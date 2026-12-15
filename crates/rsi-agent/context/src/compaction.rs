@@ -34,7 +34,7 @@ struct SummaryReplacement {
     batches: crate::outcomes::Batches,
     remap: TurnRemap,
 }
-type SummaryReplacements = BTreeMap<TurnKey, SummaryReplacement>;
+type SummaryReplacements = BTreeMap<usize, SummaryReplacement>;
 
 fn adjacent(left: &CompactionSelection, right: &CompactionSelection) -> bool {
     left.first + left.count == right.first
@@ -559,10 +559,7 @@ impl ContextFold {
             let count = self
                 .turn_index
                 .get(turn)
-                .copied()
-                .map(|ordinal| self.relative_index(ordinal))
-                .transpose()?
-                .map(|index| &self.turns[index])
+                .map(|&index| &self.turns[index])
                 .map_or(0, |turn| turn.messages.len());
             if indices.len() > crate::MAXIMUM_CONTEXT_MESSAGES
                 || indices.keys().any(|index| *index >= count)
@@ -575,10 +572,7 @@ impl ContextFold {
             if self
                 .turn_index
                 .get(turn)
-                .copied()
-                .map(|ordinal| self.relative_index(ordinal))
-                .transpose()?
-                .map(|index| &self.turns[index])
+                .map(|&index| &self.turns[index])
                 .is_none_or(|turn| *index >= turn.messages.len())
             {
                 return Err(invalid("semantic cache human position is invalid"));
@@ -1065,7 +1059,7 @@ impl ContextFold {
     ) -> SummaryReplacements {
         let mut replacements = BTreeMap::new();
         let mut remaining = selections;
-        for turn in &self.turns {
+        for (index, turn) in self.turns.iter().enumerate() {
             if remaining.is_empty() {
                 break;
             }
@@ -1096,7 +1090,7 @@ impl ContextFold {
             }
             let batches = crate::outcomes::retained(&turn.batches, &remap);
             replacements.insert(
-                turn.id.clone(),
+                index,
                 SummaryReplacement {
                     messages,
                     batches,
@@ -1119,28 +1113,22 @@ impl ContextFold {
     ) -> Result<(usize, usize)> {
         let projected = crate::pruning::project(
             PruneMode::CanonicalPruned,
-            self.turns.iter().map(|turn| {
-                (
-                    &turn.id,
-                    replacements
-                        .get(&turn.id)
-                        .map_or(turn.messages.as_slice(), |replacement| {
-                            replacement.messages.as_slice()
-                        }),
-                    replacements
-                        .get(&turn.id)
-                        .map_or(&turn.batches, |replacement| &replacement.batches),
-                )
+            self.turns.iter().enumerate().map(|(index, turn)| {
+                let (messages, batches) = match replacements.get(&index) {
+                    Some(replacement) => (&replacement.messages, &replacement.batches),
+                    None => (&turn.messages, &turn.batches),
+                };
+                (&turn.id, messages.as_slice(), batches)
             }),
         )?;
         let view = assemble_view(
             self.system_message.as_ref(),
             head,
-            self.turns.iter().map(|turn| {
+            self.turns.iter().enumerate().map(|(index, turn)| {
                 (
                     projected[&turn.id].as_ref(),
                     replacements
-                        .get(&turn.id)
+                        .get(&index)
                         .map_or(&turn.batches, |replacement| &replacement.batches),
                     turn.terminal,
                 )
@@ -1247,7 +1235,7 @@ impl ContextFold {
         start: u32,
         end: u32,
     ) -> Result<Vec<CompactionSelection>> {
-        if start > end || self.turns.back().is_none_or(|turn| turn.terminal) {
+        if start > end || self.turns.last().is_none_or(|turn| turn.terminal) {
             return Err(invalid(
                 "compaction region requires an ordered range and an open Turn",
             ));
@@ -1302,7 +1290,7 @@ impl ContextFold {
     ) -> Result<Vec<InteractionUnit<'_>>> {
         let state = self.semantic();
         let units = self.interaction_units(projected)?;
-        let Some(current) = self.turns.back() else {
+        let Some(current) = self.turns.last() else {
             return Ok(Vec::new());
         };
         let original_input = current
@@ -1695,32 +1683,28 @@ impl ContextFold {
         let head = head
             .map(|content| -> Result<_> { Ok((content.digest()?, content)) })
             .transpose()?;
-        let mut replacements = replacements
-            .into_iter()
-            .map(|(id, replacement)| {
-                let bytes = message_bytes(&replacement.messages)?;
-                Ok((id, (replacement, bytes)))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let mut retained_messages = 0usize;
-        let mut retained_bytes = 0usize;
-        for turn in &self.turns {
-            let (count, bytes) = if let Some((replacement, bytes)) = replacements.get(&turn.id) {
-                (replacement.messages.len(), *bytes)
-            } else {
-                (turn.messages.len(), turn.message_bytes)
-            };
-            retained_messages = retained_messages
-                .checked_add(count)
-                .ok_or_else(|| invalid("compaction count overflow"))?;
-            retained_bytes = retained_bytes
-                .checked_add(bytes)
-                .ok_or_else(|| invalid("compaction byte overflow"))?;
+        let mut retained_messages = self.retained_messages;
+        let mut retained_bytes = self.retained_message_bytes;
+        let mut staged = Vec::with_capacity(replacements.len());
+        for (index, replacement) in replacements {
+            let turn = &self.turns[index];
+            let bytes = message_bytes(&replacement.messages)?;
+            retained_messages =
+                retained_messages - turn.messages.len() + replacement.messages.len();
+            retained_bytes = retained_bytes - turn.message_bytes + bytes;
+            staged.push((index, replacement, bytes));
         }
-        // Everything that can fail has completed. Preserve untouched allocations.
-        let state = self.semantic_mut();
-        for (turn, indices) in &mut state.instructions {
-            if let Some((replacement, _)) = replacements.get(turn) {
+        if retained_messages > crate::MAXIMUM_CONTEXT_MESSAGES
+            || retained_bytes > crate::MAXIMUM_CONTEXT_BYTES
+        {
+            return Err(ContextError::TooLarge);
+        }
+
+        // The staged positions stay valid until empty terminal Turns are released.
+        let state = self.semantic.as_mut().expect("usable semantic fold");
+        for (index, replacement, bytes) in staged {
+            let turn = &mut self.turns[index];
+            if let Some(indices) = state.instructions.get_mut(&turn.id) {
                 *indices = std::mem::take(indices)
                     .into_iter()
                     .filter_map(|(index, kind)| {
@@ -1728,32 +1712,22 @@ impl ContextFold {
                     })
                     .collect();
             }
-        }
-        state.last_human.retain(|turn, index| {
-            if let Some((replacement, _)) = replacements.get(turn) {
+            if let Some(index) = state.last_human.get_mut(&turn.id) {
                 if let Some(mapped) = replacement.remap.get(*index) {
                     *index = mapped;
-                    true
                 } else {
-                    false
+                    state.last_human.remove(&turn.id);
                 }
-            } else {
-                true
             }
-        });
-        for turn in &mut self.turns {
-            if let Some((replacement, bytes)) = replacements.remove(&turn.id) {
-                turn.messages = replacement.messages;
-                turn.runtime_context = turn
-                    .runtime_context
-                    .and_then(|index| replacement.remap.get(index));
-                turn.batches = replacement.batches;
-                turn.message_bytes = bytes;
-            }
+            turn.messages = replacement.messages;
+            turn.runtime_context = turn
+                .runtime_context
+                .and_then(|index| replacement.remap.get(index));
+            turn.batches = replacement.batches;
+            turn.message_bytes = bytes;
         }
         self.retained_messages = retained_messages;
         self.retained_message_bytes = retained_bytes;
-        let state = self.semantic_mut();
         if let Some((text_sha256, text)) = head {
             state.last_region = None;
             state.summary = Some(InstalledSummary {
@@ -1786,26 +1760,30 @@ impl ContextFold {
     }
 
     fn release_summarized_turns(&mut self) {
-        self.turns
-            .retain(|turn| !turn.terminal || !turn.messages.is_empty());
-        self.base_ordinal = 0;
-        let turn_index: BTreeMap<_, _> = self
-            .turns
-            .iter()
-            .enumerate()
-            .map(|(index, turn)| (turn.id.clone(), index))
-            .collect();
-        let state = self.semantic_mut();
+        let mut position = 0;
+        let mut shifted = false;
+        self.turns.retain(|turn| {
+            if turn.terminal && turn.messages.is_empty() {
+                self.turn_index.remove(&turn.id);
+                shifted = true;
+                return false;
+            }
+            if shifted {
+                *self.turn_index.get_mut(&turn.id).expect("retained Turn") = position;
+            }
+            position += 1;
+            true
+        });
+        let state = self.semantic.as_mut().expect("usable semantic fold");
         state
             .sources
-            .retain(|turn, _| turn_index.contains_key(turn));
+            .retain(|turn, _| self.turn_index.contains_key(turn));
         state
             .instructions
-            .retain(|turn, _| turn_index.contains_key(turn));
+            .retain(|turn, _| self.turn_index.contains_key(turn));
         state
             .last_human
-            .retain(|turn, _| turn_index.contains_key(turn));
-        self.turn_index = turn_index;
+            .retain(|turn, _| self.turn_index.contains_key(turn));
     }
 
     pub(crate) fn summary_installed(&self, effect: &EffectId) -> bool {
@@ -1886,10 +1864,8 @@ mod view_tests {
         }
     }
 
-    #[test]
-    #[allow(clippy::too_many_lines)] // One staged install checks all retained coordinate owners together.
-    fn summary_install_preserves_untouched_vectors_and_stages_before_mutation() {
-        use crate::{DefaultContextBuilder, ModelContextBuilder, ProjectedTurn};
+    fn summary_fold() -> ContextFold {
+        use crate::{DefaultContextBuilder, ModelContextBuilder};
         use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings, SessionHeader};
         let header = SessionHeader::new_local(
             SessionId::new("remap").unwrap(),
@@ -1906,9 +1882,67 @@ mod view_tests {
             .unwrap(),
         )
         .unwrap();
-        let mut fold = ContextFold::new(header, crate::ContextBudget::default()).unwrap();
+        let fold = ContextFold::new(header, crate::ContextBudget::default()).unwrap();
         fold.validate_builder(DefaultContextBuilder::default().identity())
             .unwrap();
+        fold
+    }
+
+    #[test]
+    fn region_replacement_checks_the_net_size_before_mutation() {
+        let mut fold = summary_fold();
+        let session = fold.header.session_id().clone();
+        let key = TurnKey::new(&session, &TurnId::new("affected").unwrap());
+        let message = |bytes| {
+            Message::assistant(vec![MessageContent::Text {
+                text: "x".repeat(bytes),
+            }])
+            .unwrap()
+        };
+        let small = message(1);
+        fold.insert_group(key.clone(), vec![small.clone()], true)
+            .unwrap();
+        let overhead = encoded_message_bytes(&small).unwrap() - 1;
+        let block = crate::MAXIMUM_CONTEXT_BYTES / 256;
+        let mut rest = vec![message(block - overhead); 255];
+        rest.push(message(block - 2 * overhead - 1));
+        fold.insert_group(
+            TurnKey::new(&session, &TurnId::new("rest").unwrap()),
+            rest,
+            true,
+        )
+        .unwrap();
+        assert_eq!(fold.retained_message_bytes, crate::MAXIMUM_CONTEXT_BYTES);
+        let selection = CompactionSelection {
+            session: session.clone(),
+            turn: key.turn,
+            first: 0,
+            count: 1,
+        };
+        let effect = EffectId::new("region").unwrap();
+        for bytes in [2, 1] {
+            let replacements =
+                fold.summary_replacements(std::slice::from_ref(&selection), Some(message(bytes)));
+            let result =
+                fold.commit_replacement(&effect, session.clone(), 2, 1, &[], None, replacements);
+            if bytes == 2 {
+                assert_eq!(result, Err(ContextError::TooLarge));
+                assert!(!fold.summary_installed(&effect));
+            } else {
+                result.unwrap();
+                assert!(fold.summary_installed(&effect));
+            }
+            assert_eq!(fold.turns[0].messages, std::slice::from_ref(&small));
+            assert_eq!(fold.retained_message_bytes, crate::MAXIMUM_CONTEXT_BYTES);
+            assert_eq!(fold.retained_messages, 257);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One staged install checks all retained coordinate owners together.
+    fn summary_install_preserves_untouched_vectors_and_stages_before_mutation() {
+        use crate::ProjectedTurn;
+        let mut fold = summary_fold();
         for id in ["affected", "untouched"] {
             let messages = vec![
                 Message::assistant(vec![MessageContent::Text {
@@ -1923,7 +1957,7 @@ mod view_tests {
                 TurnKey::new(fold.header.session_id(), &TurnId::new(id).unwrap()),
                 fold.turns.len(),
             );
-            fold.turns.push_back(ProjectedTurn {
+            fold.turns.push(ProjectedTurn {
                 runtime_context: None,
                 id: TurnKey::new(fold.header.session_id(), &TurnId::new(id).unwrap()),
                 context_input_times: BTreeMap::from([(

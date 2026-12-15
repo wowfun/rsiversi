@@ -38,7 +38,7 @@ use rsi_media_protocol::{MediaDescriptor, MediaKind};
 use rsi_tools_protocol::{ToolContent, ToolResult};
 use serde::{Deserialize, Serialize};
 use std::borrow::{Borrow, Cow};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::sync::Arc;
 use thiserror::Error;
@@ -157,8 +157,7 @@ struct ContextFold {
     seed_sources: usize,
     checkpointable_prefix: bool,
     retention_limits: ContextLimits,
-    turns: VecDeque<ProjectedTurn>,
-    base_ordinal: usize,
+    turns: Vec<ProjectedTurn>,
     turn_index: BTreeMap<TurnKey, usize>,
     pending_models: BTreeMap<EffectId, PendingModel>,
     retained_messages: usize,
@@ -361,8 +360,7 @@ impl ContextFold {
             seed_sources: 0,
             checkpointable_prefix: true,
             retention_limits: limits,
-            turns: VecDeque::new(),
-            base_ordinal: 0,
+            turns: Vec::new(),
             turn_index: BTreeMap::new(),
             pending_models: BTreeMap::new(),
             retained_messages: 0,
@@ -491,9 +489,7 @@ impl ContextFold {
         let next = self
             .turn_index
             .get(&id)
-            .map(|ordinal| self.relative_index(*ordinal))
-            .transpose()?
-            .map(|index| self.turn_metadata_weight(&self.turns[index]))
+            .map(|&index| self.turn_metadata_weight(&self.turns[index]))
             .transpose()?;
         let previous = match next {
             Some(weight) => self.metadata_weights.insert(id, weight),
@@ -568,7 +564,6 @@ impl ContextFold {
             if let Some(key) = &turn {
                 self.semantic_mut().record(key, fact.seq())?;
             }
-            self.compact_retained()?;
             self.reaccount_fact(turn)
         })();
         self.ingesting_source = None;
@@ -701,7 +696,6 @@ impl ContextFold {
                 "checkpoint retained projection exceeds absolute bounds".into(),
             ));
         }
-        fold.compact_retained()?;
         Ok(fold)
     }
 
@@ -739,10 +733,6 @@ impl ContextFold {
                         ContextError::Invalid("checkpoint message bytes overflowed".into())
                     })?;
             }
-            let absolute = self
-                .base_ordinal
-                .checked_add(self.turns.len())
-                .ok_or_else(|| ContextError::Invalid("turn ordinal overflowed".into()))?;
             self.retained_messages = self
                 .retained_messages
                 .checked_add(turn.messages.len())
@@ -751,8 +741,8 @@ impl ContextFold {
                 .retained_message_bytes
                 .checked_add(message_bytes)
                 .ok_or_else(|| ContextError::Invalid("message bytes overflowed".into()))?;
-            self.turn_index.insert(turn.id.clone(), absolute);
-            self.turns.push_back(ProjectedTurn {
+            self.turn_index.insert(turn.id.clone(), self.turns.len());
+            self.turns.push(ProjectedTurn {
                 runtime_context: turn.runtime_context,
                 id: turn.id,
                 context_input_times: turn.context_input_times,
@@ -1007,15 +997,6 @@ impl ContextFold {
         // Private callers hold projection credit throughout materialization.
         ContextLimits::new(limits.max_messages, limits.max_bytes)?;
         self.semantic_projection(limits)
-    }
-
-    fn compact_retained(&mut self) -> Result<()> {
-        if self.retained_messages > MAXIMUM_CONTEXT_MESSAGES
-            || self.retained_message_bytes > MAXIMUM_CONTEXT_BYTES
-        {
-            return Err(ContextError::TooLarge);
-        }
-        Ok(())
     }
 
     fn admit_message(&mut self, message: &Message) -> Result<usize> {
@@ -1409,12 +1390,7 @@ impl ContextFold {
     }
 
     fn require_live_turn(&self, turn_id: &TurnId) -> Result<()> {
-        let index = self
-            .turn_index
-            .get(&self.turn_key(turn_id))
-            .copied()
-            .ok_or_else(|| ContextError::Invalid("Fact references an unknown turn".into()))?;
-        let index = self.relative_index(index)?;
+        let index = self.turn_position(turn_id)?;
         if self.turns[index].terminal {
             return Err(ContextError::Invalid(
                 "Fact references a terminal turn".into(),
@@ -1433,10 +1409,7 @@ impl ContextFold {
                 "turn was accepted more than once".into(),
             ));
         }
-        let index = self
-            .base_ordinal
-            .checked_add(self.turns.len())
-            .ok_or_else(|| ContextError::Invalid("turn ordinal overflowed".into()))?;
+        let index = self.turns.len();
         let mut message_bytes = 0;
         for message in &messages {
             message_bytes += self.admit_message(message)?;
@@ -1444,7 +1417,7 @@ impl ContextFold {
         // A new prompt implies that any prior idle command has released its claim.
         self.pending_models
             .retain(|_, active| active.turn_id.is_some());
-        self.turns.push_back(ProjectedTurn {
+        self.turns.push(ProjectedTurn {
             id: key.clone(),
             context_input_times: BTreeMap::new(),
             runtime_context: None,
@@ -1486,19 +1459,10 @@ impl ContextFold {
     }
 
     fn turn_position(&self, turn_id: &TurnId) -> Result<usize> {
-        let absolute = self
-            .turn_index
+        self.turn_index
             .get(&self.turn_key(turn_id))
             .copied()
-            .ok_or_else(|| ContextError::Invalid("Fact references an unknown turn".into()))?;
-        self.relative_index(absolute)
-    }
-
-    fn relative_index(&self, absolute: usize) -> Result<usize> {
-        absolute
-            .checked_sub(self.base_ordinal)
-            .filter(|index| *index < self.turns.len())
-            .ok_or_else(|| ContextError::Invalid("turn index is corrupt".into()))
+            .ok_or_else(|| ContextError::Invalid("Fact references an unknown turn".into()))
     }
 }
 
@@ -2011,22 +1975,21 @@ mod checkpoint_encoding_tests {
                     .unwrap();
             }
         };
+        let claim =
+            |turn_id: &TurnId, source, version: &str| SessionFactBody::InputMessageClaimed {
+                turn_id: turn_id.clone(),
+                step_id: StepId::new(format!("{version}-step")).unwrap(),
+                source,
+                content: vec![AgentMessageContent::Text {
+                    text: format!("{version} instructions"),
+                }],
+            };
         for index in 0..128 {
             let turn_id = TurnId::new(format!("turn-{index}")).unwrap();
             apply(&mut fold, accounting_acceptance(&turn_id, "task"));
             if index == 0 {
                 for source in &instructions {
-                    apply(
-                        &mut fold,
-                        SessionFactBody::InputMessageClaimed {
-                            turn_id: turn_id.clone(),
-                            step_id: StepId::new("old-step").unwrap(),
-                            source: source.clone(),
-                            content: vec![AgentMessageContent::Text {
-                                text: "old instructions".into(),
-                            }],
-                        },
-                    );
+                    apply(&mut fold, claim(&turn_id, source.clone(), "old"));
                 }
             }
             apply(
@@ -2042,17 +2005,7 @@ mod checkpoint_encoding_tests {
         apply(&mut fold, accounting_acceptance(&turn_id, "task"));
         for source in instructions {
             fold.metadata_recounts.set(0);
-            apply(
-                &mut fold,
-                SessionFactBody::InputMessageClaimed {
-                    turn_id: turn_id.clone(),
-                    step_id: StepId::new("new-step").unwrap(),
-                    source,
-                    content: vec![AgentMessageContent::Text {
-                        text: "new instructions".into(),
-                    }],
-                },
-            );
+            apply(&mut fold, claim(&turn_id, source, "new"));
             assert_eq!(fold.metadata_recounts.get(), 2, "only changed Turn owners");
             let retained = fold.credit.bytes();
             fold.reaccount().unwrap();

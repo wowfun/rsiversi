@@ -1795,7 +1795,11 @@ fn assert_expanded_replay_boundary(history: &[Arc<SessionFact>], request: &str) 
     let request: rsi_ai_protocol::LanguageRequest = serde_json::from_str(request).unwrap();
     let expanded_bytes = serde_json::to_vec(request.messages()).unwrap().len();
     let model = ModelRef::new("deployment", "model").unwrap();
-    let mut fold = ContextFold::new(header("instructions"), Default::default()).unwrap();
+    let mut fold = ContextFold::new(
+        header("instructions"),
+        rsi_agent_context::ContextBudget::default(),
+    )
+    .unwrap();
     fold.apply(history).unwrap();
     fold.observe_conversation_usage(
         &ModelPurpose::Conversation,
@@ -3418,38 +3422,21 @@ fn equal_turn_ids_keep_source_bindings_through_compaction_checkpoint_and_replay(
         ));
     }
     append(&mut child, &mut own, bodies);
-    let plan = |state: &ModelContextState| {
-        state
-            .plan_compaction(
-                &rsi_ai_protocol::LanguageRequestOptions::default(),
-                &ModelRef::new("deployment", "model").unwrap(),
-                &profile(),
-                Some(CompactionTrigger::ProviderContextLimit),
-                false,
-            )
-            .unwrap()
-            .unwrap()
-    };
     let planned = plan(&child);
-    assert!(
-        planned
-            .plan
-            .selections
-            .iter()
-            .any(|s| s.session == *header("instructions").session_id()
-                && s.turn.as_str() == "shared")
-    );
-    assert!(
-        planned
-            .plan
-            .selections
-            .iter()
-            .any(|s| s.session == *child_header.session_id() && s.turn.as_str() == "shared")
-    );
-    for selection in &planned.plan.selections {
+    for session in [
+        header("instructions").session_id(),
+        child_header.session_id(),
+    ] {
         assert!(
             planned
-                .plan
+                .selections
+                .iter()
+                .any(|s| &s.session == session && s.turn.as_str() == "shared")
+        );
+    }
+    for selection in &planned.selections {
+        assert!(
+            planned
                 .sources
                 .iter()
                 .any(|s| s.session == selection.session && s.turn == selection.turn)
@@ -3457,43 +3444,31 @@ fn equal_turn_ids_keep_source_bindings_through_compaction_checkpoint_and_replay(
     }
     let checkpoint = child.checkpoint().unwrap();
     let restored = child.restored(&checkpoint).unwrap();
-    assert_eq!(plan(&restored).plan, planned.plan);
-    let mut missing_parent = planned.plan.clone();
+    assert_eq!(plan(&restored), planned);
+    let mut missing_parent = planned.clone();
     missing_parent
         .sources
         .retain(|s| s.session == *child_header.session_id());
-    let mut changed_source = planned.plan.clone();
+    let mut changed_source = planned.clone();
     changed_source.sources[0].turn = TurnId::new("other-turn").unwrap();
-    for invalid in [missing_parent, changed_source] {
-        let mut rejected = child.restored(&checkpoint).unwrap();
-        append(
-            &mut rejected,
-            &mut own.clone(),
-            model_bodies(
-                "shared",
-                "summary",
-                ModelPurpose::ContextCompaction(Box::new(invalid)),
-                "Both sources summarized.",
-                None,
-                FinishReason::Stop,
-            ),
-        );
-        assert!(!rejected.summary_installed(&EffectId::new("summary").unwrap()));
-    }
-    let mut reversed = planned.plan;
-    reversed.sources.reverse();
-    append(
-        &mut child,
-        &mut own,
+    let summary = |plan| {
         model_bodies(
             "shared",
             "summary",
-            ModelPurpose::ContextCompaction(Box::new(reversed)),
+            ModelPurpose::ContextCompaction(Box::new(plan)),
             "Both sources summarized.",
             None,
             FinishReason::Stop,
-        ),
-    );
+        )
+    };
+    for invalid in [missing_parent, changed_source] {
+        let mut rejected = child.restored(&checkpoint).unwrap();
+        append(&mut rejected, &mut own.clone(), summary(invalid));
+        assert!(!rejected.summary_installed(&EffectId::new("summary").unwrap()));
+    }
+    let mut reversed = planned;
+    reversed.sources.reverse();
+    append(&mut child, &mut own, summary(reversed));
     assert!(child.summary_installed(&EffectId::new("summary").unwrap()));
     let expected = wire(&mut child);
     assert!(expected.contains("Both sources summarized."));

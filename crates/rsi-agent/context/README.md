@@ -345,9 +345,12 @@ binding to the latest head would reject valid summaries of an active Turn.
 Transitive raw bindings are not copied into every descendant plan. Fully
 summarized completed Turns and their source metadata are released. The cold
 materialization bounds count projected messages (4,096 / 32 MiB), not Facts.
-The semantic fold admits messages against these absolute limits before retention.
-Source messages remain available until an admitted summary replaces them; whole
-Turns are never discarded merely to fit a request.
+The fold checks these limits when adding a message, restoring a checkpoint
+or staging a summary replacement. Only affected Turns contribute to the
+replacement delta. An oversized replacement leaves the original messages
+intact until the caller handles the failure. Retained Turns use their current
+positions in conversation order. Removing completed Turns updates those
+positions. Whole Turns are never discarded merely to fit a request.
 Raw source metadata shares the 4,096 cold retention ceiling. At 1,024 retained
 sources, every subsequent planning opportunity requests compaction. Each plan
 selects at most 1,024 source Turns, oldest first. Selection stops before the

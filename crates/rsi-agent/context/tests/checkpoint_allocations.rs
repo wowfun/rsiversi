@@ -60,6 +60,57 @@ unsafe impl GlobalAlloc for Counting {
 }
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
+
+fn checkpoint_history() -> Vec<Arc<SessionFact>> {
+    let mut facts = Vec::with_capacity(72);
+    for i in 0..24_u64 {
+        let turn = TurnId::new(format!("turn-{i}")).unwrap();
+        facts.push(Arc::new(
+            SessionFact::new(
+                i * 3 + 1,
+                1,
+                SessionFactBody::TurnAccepted {
+                    reasoning_effort: None,
+                    turn_id: turn.clone(),
+                    text: "payload-界\"".repeat(65536),
+                    model: None,
+                    sandbox: SandboxMode::WorkspaceWrite,
+                    require_approval: false,
+                },
+            )
+            .unwrap(),
+        ));
+        facts.push(Arc::new(
+            SessionFact::new(
+                i * 3 + 2,
+                1,
+                SessionFactBody::StepInputsPrepared {
+                    turn_id: turn.clone(),
+                    step_id: StepId::new("fixture-input").unwrap(),
+                    decision: StepInputDecision::enter(vec![PreparedInput::Claimed {
+                        claim: InputClaimRef::new(i * 3 + 1, 0).unwrap(),
+                    }])
+                    .unwrap(),
+                },
+            )
+            .unwrap(),
+        ));
+        facts.push(Arc::new(
+            SessionFact::new(
+                i * 3 + 3,
+                1,
+                SessionFactBody::TurnTerminal {
+                    turn_id: turn,
+                    outcome: TurnOutcome::Completed,
+                    result: None,
+                },
+            )
+            .unwrap(),
+        ));
+    }
+    facts
+}
+
 #[test]
 fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
     let header = SessionHeader::new_local(
@@ -84,53 +135,7 @@ fn full_builder_preserves_projected_messages_without_a_third_full_copy() {
         rsi_agent_context::ContextBudget::default(),
     )
     .unwrap();
-    let mut facts = Vec::new();
-    for i in 0..24_u64 {
-        let turn = TurnId::new(format!("turn-{i}")).unwrap();
-        facts.push(
-            SessionFact::new(
-                i * 3 + 1,
-                1,
-                SessionFactBody::TurnAccepted {
-                    reasoning_effort: None,
-                    turn_id: turn.clone(),
-                    text: "payload-界\"".repeat(65536),
-                    model: None,
-                    sandbox: SandboxMode::WorkspaceWrite,
-                    require_approval: false,
-                },
-            )
-            .unwrap(),
-        );
-        facts.push(
-            SessionFact::new(
-                i * 3 + 2,
-                1,
-                SessionFactBody::StepInputsPrepared {
-                    turn_id: turn.clone(),
-                    step_id: StepId::new("fixture-input").unwrap(),
-                    decision: StepInputDecision::enter(vec![PreparedInput::Claimed {
-                        claim: InputClaimRef::new(i * 3 + 1, 0).unwrap(),
-                    }])
-                    .unwrap(),
-                },
-            )
-            .unwrap(),
-        );
-        facts.push(
-            SessionFact::new(
-                i * 3 + 3,
-                1,
-                SessionFactBody::TurnTerminal {
-                    turn_id: turn,
-                    outcome: TurnOutcome::Completed,
-                    result: None,
-                },
-            )
-            .unwrap(),
-        );
-    }
-    let facts: Vec<_> = facts.into_iter().map(Arc::new).collect();
+    let facts = checkpoint_history();
     let first_ingest = ALLOCATED.load(Ordering::Relaxed);
     state.ingest(ContextPage::Canonical(&facts[..12])).unwrap();
     let first_allocated = ALLOCATED.load(Ordering::Relaxed) - first_ingest;

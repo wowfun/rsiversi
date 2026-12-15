@@ -52,7 +52,7 @@ impl ContextFold {
             .ok_or_else(|| {
                 ContextError::Invalid("input capture references an unknown Turn".into())
             })?;
-        Ok(&self.turns[self.relative_index(index)?].claimed)
+        Ok(&self.turns[index].claimed)
     }
 
     pub(super) fn enter_prepared_inputs(
