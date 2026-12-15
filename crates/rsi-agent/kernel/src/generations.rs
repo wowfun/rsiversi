@@ -166,7 +166,10 @@ impl AgentKernel {
         header: &SessionHeader,
         composition: &AgentCompositionPin,
         expected_domain_seq: Option<u64>,
-    ) -> TurnResult<Option<AtomicAgentCommit>> {
+    ) -> TurnResult<(
+        Option<AtomicAgentCommit>,
+        rsi_agent_store_protocol::StoreDomainStatePage,
+    )> {
         let page = observation::read_domain_states_bounded(&self.inner, header.session_id(), None)
             .await
             .map_err(turn_store_error)?;
@@ -185,7 +188,8 @@ impl AgentKernel {
                 "Session preset changed since resume preparation".into(),
             ));
         }
-        self.generation_commit(header, composition, &page).await
+        let commit = self.generation_commit(header, composition, &page).await?;
+        Ok((commit, page))
     }
 
     pub(super) async fn generation_commit(

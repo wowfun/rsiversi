@@ -1235,7 +1235,7 @@ impl AgentKernel {
             return Ok(admission);
         }
         let load_guard = SessionLoadGuard::new(&self.inner, session_id.clone(), Arc::clone(&load));
-        let commit = self
+        let (commit, _) = self
             .prepare_cold_generation(header, composition, prepared.domain_control_seq())
             .await?;
         // Turn Facts are unchanged by the control-only generation commit. Read

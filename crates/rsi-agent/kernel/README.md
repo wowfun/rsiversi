@@ -374,7 +374,11 @@ identity, and pointer identity of the one resident Header allocation.
 
 Session command discovery lists the public descriptors in the prepared composition
 and reads the current durable control cursor from Store metadata. Command execution
-reads the Domain states used by the callback.
+reads Domain state for the callback. Cold preparation supplies that same
+snapshot when the selected generation is unchanged. If preparation publishes
+a recovery control, the callback reads the new cut. Under submission admission,
+the Kernel rechecks the command revision and proposed changes against current
+heads and stream positions without loading state or generation payloads.
 
 The independent Session projection read service reports `ProjectionCapacity`
 when concurrent capture admission is exhausted.

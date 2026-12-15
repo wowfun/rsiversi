@@ -73,7 +73,7 @@ async fn store_admission_command_refusal_preserves_known_prewrite_capacity() {
 }
 
 #[tokio::test]
-async fn command_discovery_reads_the_control_tail_without_domain_state() {
+async fn command_discovery_and_submission_only_load_state_for_the_callback() {
     let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
     let fixture = Fixture::start(store.clone(), false).await;
     let historical = store
@@ -88,18 +88,20 @@ async fn command_discovery_reads_the_control_tail_without_domain_state() {
         .prepare_resume(&fixture.session_id)
         .await
         .unwrap();
-    let committed = fixture
+    let session = fixture
         .kernel
-        .execute(
-            fixture
-                .kernel
-                .prepare_resume(&fixture.session_id)
-                .await
-                .unwrap(),
-            fixture.invocation("advance-catalog-cursor", true).await,
-        )
+        .prepare_resume(&fixture.session_id)
         .await
         .unwrap();
+    let invocation = fixture.invocation("advance-catalog-cursor", true).await;
+    let states = store.projection_reads.load(Ordering::SeqCst);
+    let heads = store.domain_admission_reads.load(Ordering::SeqCst);
+    let committed = fixture.kernel.execute(session, invocation).await.unwrap();
+    assert_eq!(store.projection_reads.load(Ordering::SeqCst), states + 1);
+    assert_eq!(
+        store.domain_admission_reads.load(Ordering::SeqCst),
+        heads + 1
+    );
     assert!(committed.control_seq() > historical.durable_control_seq);
     store.stale_domain_read.store(true, Ordering::Release);
     assert!(

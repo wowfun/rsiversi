@@ -416,6 +416,7 @@ impl AgentKernel {
         {
             self.inner.continuation_issuer.request_round(lease)?;
         }
+        let mut captured = None;
         if session.domain_control_seq().is_some() {
             let admission = self
                 .inner
@@ -425,22 +426,29 @@ impl AgentKernel {
             let cold = !lock_state(&self.inner)
                 .sessions
                 .contains_key(header.session_id());
-            if cold
-                && let Some(commit) = self
+            if cold {
+                let (commit, page) = self
                     .prepare_cold_generation(header, composition, session.domain_control_seq())
-                    .await?
-            {
-                let kernel = self.clone();
-                self.owned_commit(async move {
-                    let _admission = admission;
-                    kernel.publish_cold_generation(commit).await
-                })
-                .await?;
+                    .await?;
+                if let Some(commit) = commit {
+                    drop(page);
+                    let kernel = self.clone();
+                    self.owned_commit(async move {
+                        let _admission = admission;
+                        kernel.publish_cold_generation(commit).await
+                    })
+                    .await?;
+                } else {
+                    captured = Some(page);
+                }
             }
         }
-        let page = observation::read_domain_states_bounded(&self.inner, header.session_id(), None)
-            .await
-            .map_err(turn_store_error)?;
+        let page = match captured {
+            Some(page) => page,
+            None => observation::read_domain_states_bounded(&self.inner, header.session_id(), None)
+                .await
+                .map_err(turn_store_error)?,
+        };
         let revision = authorization.check_revision(page.durable_control_seq)?;
         composition
             .domains()
@@ -582,9 +590,10 @@ impl AgentKernel {
         {
             return matching_receipt(receipt, &candidate.request).map(Ok);
         }
-        let page = observation::read_domain_states_bounded(&self.inner, &session_id, None)
+        let page = observation::read_domain_admission_bounded(&self.inner, &session_id)
             .await
             .map_err(turn_store_error)?;
+        let watermarks = page.watermarks();
         if let CommandAuthorization::Continuation {
             lease,
             reservation: Some(_),
@@ -598,7 +607,7 @@ impl AgentKernel {
         invocation.expected_revision = candidate
             .request
             .authorization
-            .check_revision(page.durable_control_seq)?;
+            .check_revision(watermarks.control_seq)?;
         candidate.proposals.sort_by(|a, b| {
             a.snapshot()
                 .identity()
@@ -625,20 +634,12 @@ impl AgentKernel {
             candidate.inputs.clone(),
         )
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let seq = page
-            .durable_control_seq
+        let seq = watermarks
+            .control_seq
             .checked_add(1)
             .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-        rsi_agent_store_protocol::domain_heads_after(
-            &page
-                .states
-                .iter()
-                .map(|state| state.head.clone())
-                .collect::<Vec<_>>(),
-            seq,
-            &commit,
-        )
-        .map_err(turn_store_error)?;
+        rsi_agent_store_protocol::domain_heads_after(page.heads(), seq, &commit)
+            .map_err(turn_store_error)?;
         let control = AgentControlRecord::new(
             seq,
             self.inner.clock.now_ms().max(1),
@@ -799,8 +800,8 @@ impl AgentKernel {
             _admission: admission,
             append: AtomicSessionAppend {
                 session_id,
-                expected_fact_seq: page.durable_fact_seq,
-                expected_control_seq: page.durable_control_seq,
+                expected_fact_seq: watermarks.fact_seq,
+                expected_control_seq: watermarks.control_seq,
                 header: None,
                 facts: vec![],
                 controls,
