@@ -162,7 +162,8 @@ export function createSettingsDialogController(
 
   const close = () => {
     if (!view) return;
-    const {dialogEl, labels, actionLists, rail, orientTabs} = view;
+    const {dialogEl, labels, actionLists, rail, orientTabs, topCloseBtnEl} = view;
+    topCloseBtnEl.removeEventListener("click", close);
     view = undefined;
     rail.removeEventListener("change", orientTabs);
     unsubscribeSections?.();
@@ -1131,7 +1132,7 @@ export function createSettingsDialogController(
         else if (id.id === "remote") tabBtn.append(icon(doc, "remote"));
         tabBtn.append(title);
         tabBtn.addEventListener("click", () => {
-          if (id === activeTab) return;
+          if (id === activeTab || tabBtn.parentElement !== view?.tabsBarEl) return;
           activeTab = id;
           localValidationError = null;
           rerender();

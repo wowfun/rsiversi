@@ -1312,7 +1312,10 @@ Background updates and changes to other sections preserve its form and focus.
 Finishing a provider save refreshes the model editor only while Models is
 visible. An open General disclosure keeps its input and keyboard focus.
 Replacing the selected registration opens its replacement. Removing it returns
-to General. Opening Settings puts keyboard focus on the selected tab, including
+to General. Removed tabs and close buttons cannot navigate or dismiss a later
+dialog. Leaving Remote connections stops observation. Its retired controls
+cannot subscribe, invite or decide on a device.
+Opening Settings puts keyboard focus on the selected tab, including
 when opened directly in Models. Closing releases the panel and restores focus
 to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.

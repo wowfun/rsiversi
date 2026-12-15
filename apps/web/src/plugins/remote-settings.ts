@@ -64,7 +64,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   function button(key: string, run: () => void, style = "") {
     const btn = element("button", t(key), "rsi-btn " + style);
     btn.type = "button";
-    btn.onclick = run;
+    btn.onclick = () => { if (host.contains(btn)) run(); };
     return btn;
   }
 
@@ -327,6 +327,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   doc.addEventListener("visibilitychange", countdownTick);
   observe();
   return () => {
+    form.onsubmit = origins.onchange = null;
     window.clearTimeout(timer);
     unsubscribe?.();
     current?.abort();

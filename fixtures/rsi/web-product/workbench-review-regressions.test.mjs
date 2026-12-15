@@ -4489,6 +4489,33 @@ async function checkSettingsSections(page, name) {
   const general = dialog.getByRole('tab').first();
   const close = dialog.locator('[data-action="close-settings"]');
   assert(await general.evaluate(el => el === document.activeElement), 'opening Settings focuses its selected tab');
+  const retiredTab = await dialog.locator('[data-settings-tab="remote"]').elementHandle();
+  const retiredClose = await close.elementHandle();
+  await retiredTab.click();
+  const resubscribe = await dialog.locator('.rsi-remote .rsi-remote-row button').first().elementHandle();
+  const remoteForm = await dialog.locator('.rsi-remote form').elementHandle();
+  await page.evaluate(() => {
+    const observer = [...window.__E2E__.streams.values()].find(s => s.path.includes('/browser-pairing/'));
+    observer.handlers.onItem({listeners:[{id:1,origin:"https://example.test",invitation:null}],devices:[]});
+  });
+  await page.keyboard.press("Escape");
+  await opener.click();
+  assert.deepEqual(await page.evaluate(([tab, dismiss, refresh, form]) => {
+    const {streams, rpcLog} = window.__E2E__;
+    const count = () => [...streams.values()].filter(s => s.path.includes('/browser-pairing/')).length;
+    const closed = count();
+    refresh.click();
+    form.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true}));
+    const resumed = count();
+    const invited = rpcLog.some(c => c.path.includes('/browser-pairing/invite/'));
+    tab.click();
+    const selected = document.querySelector('.rsi-settings-tabs [aria-selected=true]')?.dataset.settingsTab;
+    dismiss.click();
+    return {closed, resumed, invited, selected, open:!!document.querySelector('dialog.rsi-modal[open]')};
+  }, [retiredTab, retiredClose, resubscribe, remoteForm]), {
+    closed:0, resumed:0, invited:false, selected:"general", open:true,
+  });
+  for (const handle of [retiredTab, retiredClose, resubscribe, remoteForm]) await handle.dispose();
   const priorView = await dialog.locator('#rsi-setting-display-transcript_view').elementHandle();
   const priorLink = await dialog.locator('[data-slot="settings.navigation.action"] button').elementHandle();
   await page.keyboard.press('ArrowDown');
