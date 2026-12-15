@@ -4659,6 +4659,37 @@ async function checkSettingsSections(page, name) {
   assert.equal(await reader.locator('pre').textContent(), '# notebook <b>literal text</b>');
   assert.equal(await reader.locator('pre b').count(), 0);
   assert(await reader.getByRole('region', {name:'Notebook · TOML'}).isVisible());
+  const copySource = reader.getByRole('button', {name:/Make a copy|创建副本/});
+  const beforeCopy = page.viewportSize();
+  await page.setViewportSize({width:280, height:480});
+  await copySource.click();
+  const copyId = reader.getByRole('textbox');
+  assert(await copyId.evaluate(input => {
+    const bounds = input.getBoundingClientRect();
+    const hint = input.form.querySelector('small').getBoundingClientRect();
+    const submit = input.form.querySelector('button').getBoundingClientRect();
+    return document.activeElement === input && input.scrollWidth <= input.clientWidth &&
+      bounds.height >= 44 && hint.top >= bounds.bottom && submit.top >= hint.bottom;
+  }), 'Copy ID and hint must fit above the submit button');
+  await page.setViewportSize({width:320, height:267});
+  const submitCopy = reader.locator('form button');
+  assert(await submitCopy.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    const dialog = button.closest('dialog').getBoundingClientRect();
+    return rect.top >= dialog.top && rect.bottom <= dialog.bottom;
+  }), 'Keep the submit action visible with the keyboard open');
+  await copyId.press('Shift+Tab');
+  assert(await reader.locator('pre').evaluate(el => {
+    const css = getComputedStyle(el);
+    const line = el.getBoundingClientRect().top + parseFloat(css.paddingTop) + parseFloat(css.borderTopWidth);
+    const height = parseFloat(css.lineHeight);
+    const clip = el.parentElement.getBoundingClientRect();
+    return document.activeElement === el && line >= 0 && line + height <= Math.min(clip.bottom, innerHeight);
+  }), 'A focused source must show at least one line on short screens');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  assert(await submitCopy.evaluate(button => document.activeElement === button));
+  await page.setViewportSize(beforeCopy);
   await page.keyboard.press('Escape');
   assert(await inspect.evaluate(el => el === document.activeElement));
   const formReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>

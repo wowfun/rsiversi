@@ -264,7 +264,7 @@ export function openPresetEditor(
         text.setAttribute("aria-labelledby", title.id);
         text.textContent = source.content;
         body.append(text);
-        actions.append(button(t("preset.copy"), copy, "rsi-btn-primary"));
+        actions.append(button(t("preset.copy"), copy));
       } else {
         edit(source, source.revision);
       }

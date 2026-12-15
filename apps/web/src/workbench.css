@@ -3812,14 +3812,24 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 @media (max-width: 520px) {
   .rsi-preset-document { padding: 14px; max-height: calc(100dvh - 28px); }
   .rsi-preset-document[open] { gap: 10px; }
-  .rsi-preset-body textarea { font-size: 16px; }
+  .rsi-preset-body textarea, .rsi-preset-document form input { font-size: 16px; }
+  .rsi-preset-document form input { min-height: 44px; }
+}
+@media (max-width: 520px) and (height > 400px) {
+  .rsi-preset-document form { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 }
 .rsi-preset-document[open]:has(pre) {
   width: min(720px, calc(100% - 48px)); max-height: calc(100dvh - 48px);
   padding: 18px 24px 24px; gap: 20px; border: 0; border-radius: 24px;
   background: var(--rsi-surface-layer-2); box-shadow: var(--rsi-elevation-prominent);
 }
-.rsi-preset-document:has(pre) .rsi-preset-body { display: flex; }
+@media (max-height: 400px) {
+  .rsi-preset-document[open]:has(pre) {
+    width: min(720px, calc(100% - 16px)); max-height: calc(100dvh - 16px);
+    padding: 8px 16px 12px; gap: 8px;
+  }
+}
+.rsi-preset-document:has(pre) .rsi-preset-body { display: flex; min-height: 48px; }
 .rsi-preset-body pre {
   flex: 1; box-sizing: content-box; overflow: auto; overscroll-behavior: contain;
   border: 1px solid var(--rsi-border-l4); border-radius: 12px;
