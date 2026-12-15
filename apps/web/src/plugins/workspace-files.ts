@@ -167,10 +167,10 @@ export function mountWorkspaceFiles(
     dispose: () => void;
   }>();
 
-  function observeEntry(key: string, invalidate: () => void) {
+  function observeEntry(key: string, invalidate: () => void, lost?: () => void) {
     if (!controller.localSessionWorkspace || !mux.connected) return;
     const path = workspacePathText(key);
-    if (path !== null) return files.observeEntry(path, invalidate);
+    if (path !== null) return files.observeEntry(path, invalidate, lost);
   }
 
   function stopPreviewWatch(key: string) {
@@ -180,11 +180,15 @@ export function mountWorkspaceFiles(
 
   function observePreview(key: string) {
     const existing = previewWatches.get(key);
-    if (existing?.active) return existing.ready;
+    if (existing) return existing.ready;
     const watch = observeEntry(key, () => {
       if (pendingPrefetch?.pathKey === key) clearPendingPrefetch();
       if (selected?.path === key) void open(selected, true);
       else viewerPool.delete(key);
+    }, () => {
+      previewWatches.delete(key);
+      if (pendingPrefetch?.pathKey === key) clearPendingPrefetch();
+      viewerPool.delete(key);
     });
     if (watch) previewWatches.set(key, watch);
     return watch?.ready;
@@ -578,7 +582,13 @@ export function mountWorkspaceFiles(
 
   function startRead(path: string, name: string): PreviewRead {
     return createBoundedPreviewTask(async signal => {
-      await observePreview(path);
+      const ready = observePreview(path);
+      if (ready) {
+        const stop = () => stopPreviewWatch(path);
+        signal.addEventListener("abort", stop, { once: true });
+        await ready;
+        signal.removeEventListener("abort", stop);
+      }
       signal.throwIfAborted();
       return fetchPreviewPayload(path, name, signal);
     }, lifetime.signal);
@@ -680,7 +690,7 @@ export function mountWorkspaceFiles(
 
     selected?.button?.removeAttribute("aria-current");
     file.button?.setAttribute("aria-current", "true");
-    if (selected?.path === path && !forceReload && (readTask || displayed === path)) {
+    if (selected?.path === path && !forceReload && (readTask || (displayed === path && previewWatches.has(path)))) {
       selected.button = file.button;
       revealLayout();
       return;
@@ -718,14 +728,24 @@ export function mountWorkspaceFiles(
       const entry = cached ?? await task!.promise;
       await view.ready;
       if (!current()) return;
-      const cacheable = !entry.bytes || entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES;
+      const cacheable = previewWatches.has(path) && (!entry.bytes || entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES);
       if (!cached && cacheable) viewerPool.set(path, entry);
       displayPreview(view, entry, cacheable);
       revealLayout();
     } catch (error) {
       if (current()) {
         task?.abort();
-        showStatus(`${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
+        showStatus(error instanceof DOMException && error.name === "TimeoutError"
+          ? t("files.previewTimeout")
+          : `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
+        const retry = button(t("files.retry"));
+        retry.className = "rsi-btn";
+        retry.addEventListener("click", () => {
+          if (selected !== file) return;
+          toggle.focus();
+          void open(file, true);
+        }, { once: true, signal: lifetime.signal });
+        previewStatus.append(" ", retry);
       }
     } finally {
       clearTimeout(loading);
@@ -996,10 +1016,7 @@ export function mountWorkspaceFiles(
     if (!controller.localSessionWorkspace) return;
     void launcher.load();
     for (const dir of directories.values()) dir.observe();
-    for (const [key] of viewerPool.entries()) {
-      if (!previewWatches.get(key)?.active) viewerPool.delete(key);
-    }
-    if (selected && !previewWatches.get(selected.path)?.active) void open(selected, true);
+    if (selected && !previewWatches.has(selected.path)) void open(selected, true);
   }
 
   return {

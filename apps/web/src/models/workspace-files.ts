@@ -71,13 +71,17 @@ export function workspaceFiles(mux: MuxClient, target: string) {
     deleteEntry(path: string, recursive = false) {
       return mutate<{path:string}>("delete", {path, recursive}, body => body.path === path);
     },
-    observeEntry(path: string, invalidate: () => void) {
+    observeEntry(path: string, invalidate: () => void, lost?: () => void) {
       let active = true;
       let begin!: () => void;
       const ready = new Promise<void>(resolve => { begin = resolve; });
       function end() {
         active = false;
         begin();
+      }
+      function unavailable() {
+        end();
+        lost?.();
       }
       const unsubscribe = mux.subscribe<{type: "ready" | "changes"}>(
         `/api/v2/${FILES_API}/files/watch/2/stream`,
@@ -87,8 +91,8 @@ export function workspaceFiles(mux: MuxClient, target: string) {
             if (frame.type === "ready") begin();
             else if (active) invalidate();
           },
-          onError: end,
-          onEnd: end,
+          onError: unavailable,
+          onEnd: unavailable,
         },
       );
       return {

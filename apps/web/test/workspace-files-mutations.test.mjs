@@ -93,11 +93,13 @@ test("an unsupported, ended or cancelled watch releases the initial read", async
     },
   }, "sess_files");
   for (const end of ["onError", "onEnd", "stop"]) {
-    const observation = files.observeEntry("", () => assert.fail("unexpected invalidation"));
+    let lost = false;
+    const observation = files.observeEntry("", () => assert.fail("unexpected invalidation"), () => { lost = true; });
     if (end === "stop") observation.stop();
     else handlers[end]();
     await observation.ready;
     assert.equal(observation.active, false);
+    assert.equal(lost, end !== "stop");
   }
 });
 

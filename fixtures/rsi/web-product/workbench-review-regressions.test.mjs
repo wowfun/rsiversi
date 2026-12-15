@@ -37,6 +37,37 @@ for (const locale of ['en', 'zh-CN']) {
   test(`Chromium workbench interactions (${locale})`, () => checkWorkbench(locale));
 }
 
+async function checkPreviewDeadline(browser, origin, locale) {
+  const page = await browser.newPage({locale, hasTouch:true, viewport:{width:1440,height:900}});
+  await page.clock.install();
+  await page.goto(origin + '/workbench');
+  await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
+  await chooseConversationAction(page, 'button[data-dock-tab="files"]');
+  await page.locator('.rsi-file-list summary').filter({hasText:'docs'}).click();
+  await page.evaluate(() => { window.__E2E__.stallWatch = 'docs/notes.txt'; });
+  const reads = () => page.evaluate(() =>
+    window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/document/2/read')).length);
+  const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
+  await page.getByRole('button', {name:'notes.txt', exact:true}).click();
+  assert.deepEqual(await watches(), ['', 'docs', 'docs/notes.txt']);
+  await page.clock.fastForward(15_000);
+  assert.deepEqual(await watches(), ['', 'docs']);
+  assert.equal(await reads(), 0);
+  const status = page.locator('.rsi-file-viewer [role="status"]');
+  assert.match(await status.innerText(), locale === 'en' ? /timed out/ : /超时/);
+  await page.evaluate(() => { delete window.__E2E__.stallWatch; });
+  const retry = status.getByRole('button', {name:locale === 'en' ? 'Try again' : '重试'});
+  const box = await retry.boundingBox();
+  assert(box.width >= 44 && box.height >= 44);
+  await retry.press('Enter');
+  await page.frameLocator('.rsi-file-preview iframe').locator('pre').waitFor();
+  assert.equal(await reads(), 1);
+  assert.deepEqual(await watches(), ['', 'docs', 'docs/notes.txt']);
+  assert(await status.isHidden());
+  assert(await page.evaluate(() => document.activeElement.closest('.rsi-file-preview > header') !== null));
+  await page.close();
+}
+
 async function checkSidebarBrowser(browser, origin, locale) {
   const page = await browser.newPage({ locale, hasTouch:true });
   const failures = [];
@@ -298,7 +329,7 @@ const mockMux = {
         jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : "text/plain")),
         binaryBytes: new TextEncoder().encode(image
           ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>'
-          : '<strong>Workspace 文本</strong>'),
+          : window.__E2E__.fileBody ?? '<strong>Workspace 文本</strong>'),
       };
     }
     const ws = req?.session_id === "sess_b" ? wsB : wsA;
@@ -822,7 +853,9 @@ const mockMux = {
         },
       };
       watches.add(subscription);
-      queueMicrotask(() => handlers.onItem({type:"ready", path:req.input.path, version:null}));
+      if (window.__E2E__.stallWatch !== req.input.path) {
+        queueMicrotask(() => handlers.onItem({type:"ready", path:req.input.path, version:null}));
+      }
       return () => watches.delete(subscription);
     }
     if (path.includes("session/export/2/stream")) {
@@ -1004,6 +1037,7 @@ window.__E2E__ = {
   try {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
+    await checkPreviewDeadline(browser,serverOrigin,locale);
     await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
     await checkWindowsMenus(context,serverOrigin,locale);
@@ -3060,9 +3094,26 @@ window.__E2E__ = {
     await frame.locator('pre').waitFor();
     await iconFile.click();
     await frame.locator('img').waitFor();
+    const endNoteWatch = text => page.evaluate(value => {
+      const mock = window.__E2E__;
+      [...mock.fileWatches].find(w => w.input.path === 'docs/notes.txt').disconnect();
+      mock.fileBody = value;
+    }, text);
+    assert.equal(await fileReads(), firstReads + 5);
+    const beforeWatchEnd = await documentReads();
+    await endNoteWatch('Changed while inactive');
+    await notes.click();
+    await frame.getByText('Changed while inactive').waitFor();
+    await endNoteWatch('Changed while selected');
+    await notes.press('Enter');
+    await frame.getByText('Changed while selected').waitFor();
+    assert.equal(await documentReads(), beforeWatchEnd + 2);
+    await page.evaluate(() => { delete window.__E2E__.fileBody; });
+    await iconFile.click();
+    await frame.locator('img').waitFor();
     await page.evaluate(() => [...window.__E2E__.fileWatches].find(w => w.input.path === 'docs/notes.txt').invalidate());
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg']);
-    assert.equal(await fileReads(), firstReads + 5);
+    assert.equal(await fileReads(), firstReads + 7);
     await closeFile.click();
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
     const beforeFailure = await documentReads();

@@ -944,6 +944,7 @@ pre,
   .rsi-file-nav-header button:not([hidden]),
   .rsi-file-preview > header > button:not([hidden]),
   .rsi-file-preview .rsi-open-in-split > button,
+  .rsi-file-viewer .rsi-btn,
   .rsi-file-row-menu { min-width: 44px; min-height: 44px; }
   .rsi-file-row > .rsi-file-entry-btn, .rsi-file-dir-summary { min-height: 44px; }
 }

@@ -368,7 +368,11 @@ preview. Actions whose native operation requires a text path are unavailable for
 such a selection. Each expanded directory and cached or active preview observes
 its own entry. Changes and `rescan_required` invalidate just that observation.
 Reads start after watch readiness, or directly for unwatchable paths and
-unavailable streams. An invalidation during a directory read schedules one
+unavailable streams. When a file stream ends, the pane drops its cached
+bytes immediately, including bytes held by the viewer. The displayed
+document stays visible. A later selection, drag or download cannot reuse
+that snapshot. Losing an observation alone never starts a retry loop.
+An invalidation during a directory read schedules one
 follow-up. Collapsing or unmounting a directory releases its subtree.
 Reconnecting the same Session restores ended observations and refreshes
 the affected views. Closing the panel or switching Session stops all reads
