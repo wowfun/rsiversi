@@ -13,7 +13,8 @@ mod lifecycle;
 #[cfg(any(unix, windows))]
 pub use lifecycle::{
     LifecycleControl, LifecycleControlContract, LifecycleFactory, LifecycleIdentity,
-    LifecycleOperation, LifecycleStatus, request_lifecycle, request_lifecycle_identity,
+    LifecycleOperation, LifecycleOwner, LifecycleStatus, request_lifecycle,
+    request_lifecycle_identity,
 };
 #[cfg(any(unix, windows))]
 mod local_api;

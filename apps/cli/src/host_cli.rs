@@ -6,6 +6,8 @@ use super::{
     owner_process_is_current, prepare_standard_composition, probe_service_host,
     profile_management_error, report_error, standard_paths,
 };
+#[cfg(any(target_os = "linux", windows))]
+use rsi_service_host::{LifecycleIdentity, LifecycleOwner};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 #[cfg(target_os = "linux")]
@@ -47,7 +49,7 @@ pub(super) async fn run_host(command: HostCommand) -> u8 {
         HostOperation::Serve => serve_host_daemon(&command.profile, command.detached_child).await,
         HostOperation::Start => start_host_daemon(&command.profile).await,
         HostOperation::Restart => restart_host_daemon(&command.profile, command.force).await,
-        HostOperation::Stop => stop_host_daemon(command.force, false).await,
+        HostOperation::Stop => stop_host_daemon(command.force).await,
         HostOperation::Status => status_host_daemon().await,
         HostOperation::Reload => reload_host_daemon().await,
     };
@@ -693,7 +695,7 @@ impl Drop for DaemonChildGuard {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-pub(super) async fn stop_host_daemon(force: bool, quiet: bool) -> rsi::Result<()> {
+async fn stop_host_daemon(force: bool) -> rsi::Result<()> {
     let paths = standard_paths()?;
     let host_paths = ServiceHostPaths::from_host_paths(&paths)
         .map_err(|error| RsiError::Boot(error.to_string()))?;
@@ -711,6 +713,15 @@ pub(super) async fn stop_host_daemon(force: bool, quiet: bool) -> rsi::Result<()
         );
         return Ok(());
     }
+    stop_observed(&metadata, force, false).await
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(super) async fn stop_observed(
+    metadata: &LifecycleIdentity,
+    force: bool,
+    quiet: bool,
+) -> rsi::Result<()> {
     if metadata.mode != HostOwnerMode::Daemon {
         return Err(RsiError::Boot(
             "the active Service Host is embedded and cannot be stopped as a daemon".into(),
@@ -720,39 +731,30 @@ pub(super) async fn stop_host_daemon(force: bool, quiet: bool) -> rsi::Result<()
         metadata
             .force_stop()
             .map_err(|error| RsiError::Boot(error.to_string()))?;
-    } else {
-        rsi_service_host::stop_gracefully(&metadata)
-            .await
-            .map_err(|error| RsiError::Boot(format!("{error}; if graceful shutdown cannot complete, explicitly use rsi host stop --force")))?;
-        if quiet {
-            eprintln!("stopped\t{}", metadata.pid);
-        } else {
-            println!("stopped\t{}", metadata.pid);
-        }
-        return Ok(());
-    }
-    let wait = FORCE_HOST_STOP_TIMEOUT;
-    let deadline = tokio::time::Instant::now() + wait;
-    loop {
-        if !metadata
+        let deadline = tokio::time::Instant::now() + FORCE_HOST_STOP_TIMEOUT;
+        while metadata
             .is_current()
             .map_err(|error| RsiError::Boot(error.to_string()))?
         {
-            if quiet {
-                eprintln!("stopped\t{}", metadata.pid);
-            } else {
-                println!("stopped\t{}", metadata.pid);
+            if tokio::time::Instant::now() >= deadline {
+                return Err(RsiError::Boot(format!(
+                    "Service Host did not exit within {} seconds after force-stop; inspect the verified process before retrying",
+                    FORCE_HOST_STOP_TIMEOUT.as_secs()
+                )));
             }
-            return Ok(());
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(RsiError::Boot(format!(
-                "Service Host did not exit within {} seconds after force-stop; inspect the verified process before retrying",
-                wait.as_secs()
-            )));
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    } else {
+        rsi_service_host::stop_gracefully(metadata)
+            .await
+            .map_err(|error| RsiError::Boot(format!("{error}; if graceful shutdown cannot complete, explicitly use rsi host stop --force")))?;
     }
+    if quiet {
+        eprintln!("stopped\t{}", metadata.pid);
+    } else {
+        println!("stopped\t{}", metadata.pid);
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -763,28 +765,30 @@ pub(super) async fn restart_host_daemon(
     let paths = standard_paths()?;
     let host_paths = ServiceHostPaths::from_host_paths(&paths)
         .map_err(|error| RsiError::Boot(error.to_string()))?;
-    if let Some(identity) = host_paths
-        .read_lifecycle_identity()
+    if let Some(owner) = host_paths
+        .read_lifecycle_owner()
         .map_err(|error| RsiError::Boot(error.to_string()))?
-        && identity
+        && owner
             .is_current()
             .map_err(|error| RsiError::Boot(error.to_string()))?
     {
-        let impact = match host_paths.read_metadata().ok().flatten() {
-            Some(metadata) => rsi::workflow_restart_impact(&metadata).await,
-            None => Err(RsiError::Boot("product metadata differs".into())),
+        let impact = match &owner {
+            LifecycleOwner::Compatible(metadata) => {
+                rsi::workflow_restart_impact(metadata).await.ok()
+            }
+            LifecycleOwner::LifecycleOnly(_) => None,
         };
         match impact {
-            Ok(impact) => eprintln!(
+            Some(impact) => eprintln!(
                 "Host restart interrupts {}{} unfinished workflows; scripts are not replayed.",
                 if impact.truncated { "at least " } else { "" },
                 impact.unfinished
             ),
-            Err(_) => eprintln!(
+            None => eprintln!(
                 "Host restart interrupts unfinished workflows; current count is unavailable. Scripts are not replayed."
             ),
         }
-        stop_host_daemon(force, false).await?;
+        stop_observed(&owner.into_identity(), force, false).await?;
     }
     start_host_daemon(profile_id).await
 }
@@ -794,22 +798,19 @@ pub(super) async fn status_host_daemon() -> rsi::Result<()> {
     let paths = standard_paths()?;
     let host_paths = ServiceHostPaths::from_host_paths(&paths)
         .map_err(|error| RsiError::Boot(error.to_string()))?;
-    let Some(metadata) = host_paths
-        .read_lifecycle_identity()
+    let Some(owner) = host_paths
+        .read_lifecycle_owner()
         .map_err(|error| RsiError::Boot(error.to_string()))?
     else {
         println!("stopped");
         return Ok(());
     };
+    let compatible = matches!(owner, LifecycleOwner::Compatible(_));
+    let metadata = owner.into_identity();
     let current = metadata
         .is_current()
         .map_err(|error| RsiError::Boot(error.to_string()))?;
-    let compatible = host_paths
-        .read_metadata()
-        .ok()
-        .flatten()
-        .is_some_and(|product| product.is_compatible_with_current().unwrap_or(false));
-    let responsive = if current && metadata.mode == HostOwnerMode::Daemon {
+    let responsive = if current && compatible && metadata.mode == HostOwnerMode::Daemon {
         rsi_service_host::request_lifecycle_identity(
             &metadata,
             rsi_service_host::LifecycleOperation::Status,

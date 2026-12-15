@@ -6,6 +6,12 @@ and can outlive the launching `run` command. An embedded Service can
 write the Executor's [checkpoint diagnostics](../../crates/rsi-agent/executor/README.md)
 to stderr; resident Service diagnostics remain in its owner log.
 
+Host status and restart use [one publication](../../crates/rsi/service-host/README.md)
+for lifecycle identity and product compatibility. Restart inspects workflow
+impact only on that compatible generation. It and core maintenance stop only
+the daemon they observed, even if a successor publishes before the stop.
+A later start still checks for an active owner.
+
 Top-level help groups Usage, Applications, Commands, Global options and Examples.
 Each public entry has one summary; application owners maintain detailed help.
 Nested management help is recognized before home maintenance or path-value

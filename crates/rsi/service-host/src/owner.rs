@@ -210,7 +210,18 @@ impl HostOwnerMetadata {
     /// Required operation descriptors are checked by each client after connecting.
     pub fn is_compatible_with_current(&self) -> Result<bool, ServiceHostError> {
         self.validate()?;
-        Ok(matches!(self.format, 2..=4) && self.protocol_epoch == SERVICE_HOST_PROTOCOL_EPOCH)
+        Ok(self.compatible())
+    }
+
+    fn compatible(&self) -> bool {
+        matches!(self.format, 2..=4) && self.protocol_epoch == SERVICE_HOST_PROTOCOL_EPOCH
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ServiceHostError> {
+        let metadata: Self = serde_json::from_slice(bytes)
+            .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
+        metadata.validate()?;
+        Ok(metadata)
     }
 }
 
@@ -482,9 +493,7 @@ impl ServiceHostPaths {
         let Some(bytes) = self.read_owner_bytes()? else {
             return Ok(None);
         };
-        let metadata: HostOwnerMetadata = serde_json::from_slice(&bytes)
-            .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
-        metadata.validate()?;
+        let metadata = HostOwnerMetadata::decode(&bytes)?;
         self.validate_home_authority(metadata.home_authority.as_deref())?;
         Ok(Some(metadata))
     }
@@ -497,11 +506,36 @@ impl ServiceHostPaths {
         let Some(bytes) = self.read_owner_bytes()? else {
             return Ok(None);
         };
-        let identity: crate::LifecycleIdentity = serde_json::from_slice(&bytes)
+        self.decode_lifecycle(&bytes).map(Some)
+    }
+
+    /// Discovers product compatibility and lifecycle identity in one publication.
+    #[cfg(any(unix, windows))]
+    pub fn read_lifecycle_owner(&self) -> Result<Option<crate::LifecycleOwner>, ServiceHostError> {
+        let Some(bytes) = self.read_owner_bytes()? else {
+            return Ok(None);
+        };
+        let owner = match HostOwnerMetadata::decode(&bytes) {
+            Ok(metadata) => {
+                self.validate_home_authority(metadata.home_authority.as_deref())?;
+                if metadata.compatible() {
+                    crate::LifecycleOwner::Compatible(metadata)
+                } else {
+                    crate::LifecycleOwner::LifecycleOnly(metadata.into())
+                }
+            }
+            Err(_) => crate::LifecycleOwner::LifecycleOnly(self.decode_lifecycle(&bytes)?),
+        };
+        Ok(Some(owner))
+    }
+
+    #[cfg(any(unix, windows))]
+    fn decode_lifecycle(&self, bytes: &[u8]) -> Result<crate::LifecycleIdentity, ServiceHostError> {
+        let identity: crate::LifecycleIdentity = serde_json::from_slice(bytes)
             .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
         identity.validate()?;
         self.validate_home_authority(identity.home_authority.as_deref())?;
-        Ok(Some(identity))
+        Ok(identity)
     }
 
     fn validate_home_authority(&self, authority: Option<&str>) -> Result<(), ServiceHostError> {

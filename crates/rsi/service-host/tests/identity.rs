@@ -474,6 +474,60 @@ async fn publish_identity_and_devices(
 }
 
 #[test]
+fn lifecycle_discovery_keeps_identity_and_compatibility_on_one_generation() {
+    use rsi_service_host::{HostOwnerMetadata, HostOwnerMode, LifecycleOwner};
+    let root = tempfile::tempdir().unwrap();
+    let paths = paths(root.path());
+    let lease = HostOwnerLease::try_acquire(paths.clone()).unwrap();
+    assert!(paths.read_lifecycle_owner().unwrap().is_none());
+    let mut owner = HostOwnerMetadata::current(
+        HostOwnerMode::Embedded,
+        "a".repeat(64),
+        HostEpoch::generate().unwrap(),
+        rsi_api_protocol::EndpointId::from_bytes([1; 16]),
+        None,
+    )
+    .unwrap();
+    lease.publish(&owner).unwrap();
+    let first = paths.read_lifecycle_owner().unwrap().unwrap();
+    assert!(matches!(first, LifecycleOwner::Compatible(_)));
+    let original = paths.read_lifecycle_identity().unwrap().unwrap();
+
+    owner.host_epoch = HostEpoch::generate().unwrap();
+    owner.protocol_epoch += 1;
+    owner.home_authority = Some(paths.home_authority().unwrap());
+    let mut wire = serde_json::to_value(&owner).unwrap();
+    let write = |value: &Value| {
+        std::fs::write(paths.owner_metadata(), serde_json::to_vec(value).unwrap()).unwrap();
+    };
+    write(&wire);
+    let next = paths.read_lifecycle_owner().unwrap().unwrap();
+    assert!(matches!(next, LifecycleOwner::LifecycleOnly(_)));
+    assert_eq!(first.into_identity(), original);
+    let successor = paths.read_lifecycle_identity().unwrap().unwrap();
+    assert_ne!(original.host_epoch, successor.host_epoch);
+    assert_eq!(next.into_identity(), successor);
+
+    wire["home_authority"] = json!("0".repeat(64));
+    write(&wire);
+    assert!(paths.read_lifecycle_owner().is_err());
+    wire["format"] = json!(9876);
+    wire["protocol_epoch"] = json!({"future": true});
+    write(&wire);
+    assert!(paths.read_lifecycle_owner().is_err());
+    wire["home_authority"] = json!(paths.home_authority().unwrap());
+    write(&wire);
+    assert!(paths.read_metadata().is_err());
+    assert!(matches!(
+        paths.read_lifecycle_owner().unwrap(),
+        Some(LifecycleOwner::LifecycleOnly(identity)) if identity == successor
+    ));
+    wire["process_start_token"] = json!("invalid");
+    write(&wire);
+    assert!(paths.read_lifecycle_owner().is_err());
+}
+
+#[test]
 fn lifecycle_and_owner_admit_the_same_bounded_process_tokens() {
     use rsi_service_host::{HostOwnerMetadata, HostOwnerMode, LifecycleIdentity};
     let mut owner = HostOwnerMetadata::current(

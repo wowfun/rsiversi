@@ -195,7 +195,11 @@ Those fallback tokens do not enable native daemon liveness or signalling.
 It ignores product fields and product metadata format revisions. The Lifecycle v1
 response contains only this identity and shutdown status; it never embeds the
 evolving product metadata schema. Product compatibility is a separate optional
-status diagnostic. Force-stop remains native process-handle control.
+status diagnostic. When a caller needs both, discovery decodes the product
+from one publication and projects the stable identity from those same bytes
+if the product format is unknown or invalid. A home mismatch or an invalid
+lifecycle identity always rejects discovery. Force-stop remains native
+process-handle control.
 
 `LocalServiceListener` lets a product plugin bind a named sibling stream while
 retaining the same owner lease. It validates the native peer before returning a

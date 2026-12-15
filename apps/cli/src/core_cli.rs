@@ -1,7 +1,7 @@
 //! Explicit core replacement; all executable bytes pass ordinary package admission.
 use super::{HostProfileId, OsString, RsiError};
 use rsi_installation::upgrade::Upgrade as CoreUpgrade;
-use rsi_service_host::{HostOwnerMode, HostStartupLease, ServiceHostPaths};
+use rsi_service_host::{HostOwnerMode, HostStartupLease, LifecycleIdentity, ServiceHostPaths};
 use std::path::{Path, PathBuf};
 
 use super::cli::CORE_HELP as HELP;
@@ -73,7 +73,7 @@ async fn execute(command: Command) -> rsi::Result<()> {
         .find(|file| file.path == export.path)
         .ok_or_else(|| error("core export is not a declared file"))?
         .digest;
-    let was_running = active(&host)?;
+    let previous = active(&host)?;
     for home in [paths.config(), paths.state()] {
         rsi_files_native_fs::create_absolute_directory_no_follow(home).map_err(error)?;
     }
@@ -82,7 +82,7 @@ async fn execute(command: Command) -> rsi::Result<()> {
         &candidate,
         digest,
         &paths,
-        was_running,
+        previous.is_some(),
         &package,
     )
     .map_err(error)?;
@@ -90,7 +90,9 @@ async fn execute(command: Command) -> rsi::Result<()> {
         transaction.finish(false).map_err(error)?;
         return Err(failure);
     }
-    if was_running && let Err(failure) = super::host_cli::stop_host_daemon(false, true).await {
+    if let Some(owner) = previous
+        && let Err(failure) = super::host_cli::stop_observed(&owner, false, true).await
+    {
         transaction.finish(false).map_err(error)?;
         return Err(failure);
     }
@@ -117,7 +119,7 @@ async fn execute(command: Command) -> rsi::Result<()> {
     );
     Ok(())
 }
-fn active(host: &ServiceHostPaths) -> rsi::Result<bool> {
+fn active(host: &ServiceHostPaths) -> rsi::Result<Option<LifecycleIdentity>> {
     match host.read_lifecycle_identity().map_err(error)? {
         Some(owner) if owner.is_current().map_err(error)? => {
             if owner.mode != HostOwnerMode::Daemon {
@@ -125,9 +127,9 @@ fn active(host: &ServiceHostPaths) -> rsi::Result<bool> {
                     "close the embedded Host owner before core maintenance",
                 ));
             }
-            Ok(true)
+            Ok(Some(owner))
         }
-        _ => Ok(false),
+        _ => Ok(None),
     }
 }
 async fn start(
@@ -151,8 +153,8 @@ async fn restore(
     host: &ServiceHostPaths,
     startup: &HostStartupLease,
 ) -> rsi::Result<()> {
-    if active(host)? {
-        super::host_cli::stop_host_daemon(false, true).await?;
+    if let Some(owner) = active(host)? {
+        super::host_cli::stop_observed(&owner, false, true).await?;
     }
     transaction.rollback().map_err(error)?;
     if transaction.was_running() {

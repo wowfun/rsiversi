@@ -29,6 +29,18 @@ pub struct LifecycleIdentity {
     /// Recorded local product endpoint; control derives its sibling endpoint.
     pub socket_path: Option<std::path::PathBuf>,
 }
+impl From<HostOwnerMetadata> for LifecycleIdentity {
+    fn from(owner: HostOwnerMetadata) -> Self {
+        Self {
+            pid: owner.pid,
+            process_start_token: owner.process_start_token,
+            mode: owner.mode,
+            host_epoch: owner.host_epoch,
+            home_authority: owner.home_authority,
+            socket_path: owner.socket_path,
+        }
+    }
+}
 impl From<&HostOwnerMetadata> for LifecycleIdentity {
     fn from(owner: &HostOwnerMetadata) -> Self {
         Self {
@@ -70,6 +82,33 @@ impl LifecycleIdentity {
             self.mode,
             crate::HostSignal::ForceStop,
         )
+    }
+}
+
+/// One observed owner, with product details only when negotiation is possible.
+#[derive(Debug)]
+pub enum LifecycleOwner {
+    /// A supported product publication.
+    Compatible(HostOwnerMetadata),
+    /// Only the stable lifecycle fields are usable.
+    LifecycleOnly(LifecycleIdentity),
+}
+
+impl LifecycleOwner {
+    /// Tests the observed generation without reading the publication again.
+    pub fn is_current(&self) -> Result<bool, ServiceHostError> {
+        match self {
+            Self::Compatible(owner) => crate::owner_process_is_current(owner),
+            Self::LifecycleOnly(identity) => identity.is_current(),
+        }
+    }
+
+    /// Keeps just the fields used by the lifecycle channel.
+    pub fn into_identity(self) -> LifecycleIdentity {
+        match self {
+            Self::Compatible(owner) => owner.into(),
+            Self::LifecycleOnly(identity) => identity,
+        }
     }
 }
 
