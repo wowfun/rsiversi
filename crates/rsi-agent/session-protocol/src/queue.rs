@@ -92,7 +92,9 @@ impl QueueMutationRequest {
     /// Validates external/durable input shape before admission.
     pub fn validate(&self) -> Result<()> {
         self.validate_shape()?;
-        crate::bounded_compact_json_len(self, crate::MAXIMUM_SESSION_FACT_BYTES)?;
+        if matches!(self.mutation, QueueMutation::Replace { .. }) {
+            crate::bounded_compact_json_len(self, crate::MAXIMUM_SESSION_FACT_BYTES)?;
+        }
         Ok(())
     }
     fn validate_shape(&self) -> Result<()> {
@@ -283,6 +285,34 @@ impl QueueMutationReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identifier_only_requests_fit_the_fact_limit_at_maximum_length() {
+        let id = "a".repeat(crate::MAXIMUM_AGENT_IDENTIFIER_BYTES);
+        for mutation in [
+            QueueMutation::Withdraw,
+            QueueMutation::ConvertToSteer {
+                new_message_id: MessageId::new("b".repeat(id.len())).unwrap(),
+                expected_turn_id: TurnId::new(id.as_str()).unwrap(),
+            },
+        ] {
+            let mut request = QueueMutationRequest {
+                operation_id: QueueOperationId::new(id.as_str()).unwrap(),
+                slot_id: QueueSlotId::new(id.as_str()).unwrap(),
+                expected_message_id: MessageId::new(id.as_str()).unwrap(),
+                mutation,
+            };
+            request.validate().unwrap();
+            assert!(
+                serde_json::to_vec(&request).unwrap().len() <= crate::MAXIMUM_SESSION_FACT_BYTES
+            );
+            if let Some(successor) = request.mutation.new_message_id() {
+                request.expected_message_id = successor.clone();
+                assert!(request.validate().is_err());
+                assert!(request.fingerprint().is_err());
+            }
+        }
+    }
+
     #[test]
     fn frozen_mutation_hash_binds_predecessor_and_complete_content() {
         let mut request = QueueMutationRequest {

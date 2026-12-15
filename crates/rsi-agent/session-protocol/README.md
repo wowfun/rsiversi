@@ -501,6 +501,10 @@ Queue withdrawal preserves the input's source and does not cancel a claimed Turn
 Only replacement and steering conversion require Human provenance. The initial
 input of a ProgramRun-owned child requires Program cancellation rather than plain
 withdrawal; its execution owner, not the message source, determines that relation.
+Withdrawal and steering conversion contain only bounded identifiers and fixed
+tags. Their maximum encoded size fits the Fact limit by construction. Only
+replacement needs an encoded size check during request validation. Every
+mutation still binds its complete canonical request to the receipt.
 
 A `DomainStateCommit` can publish domain replacements, command-produced inputs,
 or both. An input-only commit requires a command or an initial publication.
