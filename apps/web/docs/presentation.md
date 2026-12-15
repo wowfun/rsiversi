@@ -174,8 +174,10 @@ plugin controls retain their DOM state across that switch. The built-in local
 (`"Default workspace"` / `"默认工作区"`) in workspace selectors and sidebar
 headings while keeping its underlying filesystem path in tooltips and
 descriptions. An empty list remains usable when the browser lacks the grant
-to initialize a default workspace. Registered workspace rows expose quick disclosure and new-session
-actions on hover or touch, and the expanded sidebar footer pairs the Settings
+to initialize a default workspace. Each registered workspace has one disclosure. Its actions are available
+on hover, keyboard focus and touch. On coarse pointers the disclosure stays
+visible beside the name and grouped row controls have separate hit areas of
+at least 44 × 44 CSS pixels. The expanded sidebar footer pairs the Settings
 launcher and Sign Out action on a single compact row.
 Plugins stays in the sidebar. Automation tasks can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
@@ -616,13 +618,17 @@ Navigation. Older conversations load on request. A scan with no visible
 matches can still offer a continuation. Opening a conversation reads its
 latest history by Session ID and requests workspace coordinates when needed.
 Earlier pages and live subscriptions use the same ID. Long row labels use an ellipsis. Keyboard focus remains
-visible along all four edges of the row inside the scrollable list. Private drafts remain
+visible along all four edges of the row inside the scrollable list. New sessions remain
 visible until their durable rows arrive.
 
 The sidebar groups conversations by their registered workspace. A workspace
 name selects its latest conversation or unsent draft. Its disclosure opens
-the list without changing the conversation. An expanded workspace offers
-its unsent draft and five conversations, with more rows available on request.
+the list without changing the conversation. New Session creates a shared
+session. The pencil opens a draft in this window without creating a session.
+An expanded workspace shows the draft in place of the pencil while it is
+selected or has content or pending work. Leaving an empty draft removes the
+row. The draft does not count against the five conversations shown initially.
+More conversations are available on request.
 The selected conversation, pins, and conversations needing attention among
 the first fifty also appear in their directory order. Revealing one of these
 rows keeps the other pages folded until requested.

@@ -467,10 +467,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       toggle.dataset.workspaceId = key;
       toggle.className = "rsi-disclosure";
       toggle.setAttribute("aria-label", t("nav.toggleWorkspace", {workspace:name}));
-      heading.append(toggle);
       const select = ws ? button("select-workspace", name) : doc.createElement("span");
       select.className = "rsi-workspace-name";
+      heading.append(toggle, select);
       let folderGlyph: SVGSVGElement | undefined;
+      let draftRow: HTMLButtonElement | undefined;
       if (ws) {
         const label = doc.createElement("span");
         label.className = "rsi-session-title";
@@ -482,23 +483,30 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         select.title = ws.path;
         select.setAttribute("aria-description", select.title);
         if (key === activeWorkspaceId) select.setAttribute("aria-current", "true");
-        select.onclick = () => {
-          rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
-          navigate();
-          controller.selectWorkspace(key);
-        };
-      } else select.textContent = name;
-      heading.append(select);
-      if (ws) {
+        select.onclick = () => openWorkspace("recent");
         const rowActions = doc.createElement("span");
         rowActions.className = "rsi-ws-row-actions";
-        const menuBtn = button("toggle-workspace-menu", "");
-        menuBtn.className = "rsi-btn-ghost";
-        menuBtn.dataset.workspaceId = key;
-        menuBtn.title = t("nav.toggleWorkspace", { workspace: name });
-        menuBtn.setAttribute("aria-label", menuBtn.title);
-        menuBtn.append(icon(doc, "more"));
-        menuBtn.onclick = () => toggle.click();
+        const draft = button("workspace-draft", "");
+        draft.dataset.workspaceId = key;
+        draft.onclick = () => openWorkspace("blank");
+        function openWorkspace(conversation: "blank" | "recent") {
+          rowsShown.set(key, Math.max(pageSize, rowsShown.get(key) ?? 0));
+          navigate();
+          controller.selectWorkspace(key, conversation);
+        }
+        const currentDraft = key === activeWorkspaceId && !activeSessionId;
+        if (currentDraft || controller.hasRetainedWorkspaceDraft(key)) {
+          draft.className = "rsi-workspace-draft";
+          draft.textContent = t("nav.windowDraft");
+          if (currentDraft) markCurrent(draft);
+          draftRow = draft;
+        } else {
+          draft.className = "rsi-btn-ghost";
+          draft.title = `${t("nav.windowDraft")} · ${name}`;
+          draft.setAttribute("aria-label", draft.title);
+          draft.append(icon(doc, "edit-sm"));
+          rowActions.append(draft);
+        }
         const newWsSession = button("new-workspace-session", "");
         newWsSession.className = "rsi-btn-ghost";
         newWsSession.dataset.workspaceId = key;
@@ -509,9 +517,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           navigate();
           void controller.startNewSession(key);
         };
-        rowActions.append(menuBtn, newWsSession);
+        rowActions.append(newWsSession);
         heading.append(rowActions);
-      }
+      } else select.textContent = name;
       section.append(heading);
       root.append(section);
       let children: HTMLUListElement | undefined;
@@ -535,7 +543,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         }
         const opening = !children;
         const list = children ??= doc.createElement("ul");
-        let nextRow = list.children.item(shown + (ws ? 1 : 0));
+        let nextRow = list.children.item(shown + (draftRow ? 1 : 0));
         function addRow(control: HTMLButtonElement) {
           const li = doc.createElement("li");
           li.append(control);
@@ -545,15 +553,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (opening) {
           list.className = "rsi-session-list";
           section.append(list);
-        }
-        if (opening && ws) {
-          const draft = button("workspace-draft", t("nav.newSession"));
-          draft.setAttribute("role", "treeitem");
-          draft.dataset.workspaceId = key;
-          draft.className = "rsi-workspace-draft";
-          if (key === activeWorkspaceId && !activeSessionId) markCurrent(draft);
-          draft.onclick = () => { navigate(); controller.selectWorkspace(key, "blank"); };
-          addRow(draft);
+          if (draftRow) addRow(draftRow);
         }
         function addSession(item: SessionSummaryItem) {
           if (nextRow?.firstElementChild?.getAttribute("data-session-id") === item.sessionId) {

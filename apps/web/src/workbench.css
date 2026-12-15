@@ -1623,6 +1623,13 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-workspace-more { padding-inline-start: 32px; font-size: 12px; color: var(--rsi-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsi-workspace-draft[aria-current="page"] { background: var(--rsi-hover-bg); }
+@media (pointer: coarse) {
+  .rsi-workspace-row { height: 44px; padding-inline-start: 44px; }
+  .rsi-disclosure { opacity: 1; inset-inline-start: 0; }
+  .rsi-ws-row-actions { display: inline-flex; }
+  .rsi-disclosure, .rsi-ws-row-actions button, .rsi-workspace-group .rsi-row-action { width: 44px; height: 44px; }
+  .rsi-workspace-name, .rsi-workspace-draft, .rsi-workspace-more, .rsi-workspace-group .rsi-session-item { min-height: 44px; }
+}
 @media (hover: hover) {
   button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-workspace-more):hover {
     background: var(--rsi-surface-muted);

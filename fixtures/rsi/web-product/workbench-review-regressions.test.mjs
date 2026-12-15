@@ -1101,6 +1101,21 @@ window.__E2E__ = {
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
+      await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
+      const workspaceRow = touchPage.locator('#rsi-navigation .rsi-workspace-row').first();
+      const buttons = workspaceRow.locator('button');
+      const touchAreas = await buttons.evaluateAll(rows => rows.map(el => {
+        const {width,height,x,y} = el.getBoundingClientRect();
+        return width >= 44 && height >= 44 && getComputedStyle(el).opacity === '1'
+          && el.contains(document.elementFromPoint(x + width/2, y + height/2));
+      }));
+      assert(touchAreas.length >= 3 && touchAreas.every(Boolean), JSON.stringify(touchAreas));
+      const fold = workspaceRow.locator('[data-action=toggle-workspace]');
+      const expanded = await fold.getAttribute('aria-expanded');
+      await fold.tap();
+      assert.notEqual(await fold.getAttribute('aria-expanded'),expanded);
+      await fold.tap();
+      await touchPage.locator('#rsi-navigation [data-action=toggle-navigation]').tap();
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
       const longToken = 'ghp_' + 'x'.repeat(36);
@@ -3551,6 +3566,33 @@ window.__E2E__ = {
       0,
       'clicking recent session in Workspace B must immediately retire Workspace A plugins',
     );
+    {
+      const creates = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/session/create/')).length);
+      const before = await creates();
+      const draft = secondGroup.locator('[data-action=workspace-draft]');
+      const row = secondGroup.locator('.rsi-workspace-draft');
+      const name = locale === 'en' ? 'Draft in this window' : '本窗口草稿';
+      assert.equal(await row.count(), 0);
+      const workspace = secondGroup.locator('[data-action=select-workspace]');
+      await workspace.press('Tab');
+      assert(await draft.evaluate(el => el === document.activeElement));
+      assert((await draft.getAttribute('aria-label')).startsWith(name));
+      await draft.press('Enter');
+      await row.waitFor();
+      assert.equal(await row.textContent(), name);
+      assert.equal(await row.getAttribute('aria-current'), 'page');
+      const editor = page.locator('textarea[name=prompt]');
+      await editor.fill('unshared text');
+      const recent = secondGroup.locator('[data-session-id=sess_b]');
+      await recent.click();
+      assert.equal(await row.getAttribute('aria-current'), null);
+      await row.click();
+      assert.equal(await editor.inputValue(), 'unshared text');
+      await editor.fill('');
+      await recent.click();
+      assert.equal(await row.count(), 0);
+      assert.equal(await creates(), before);
+    }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => {
       const { bridge } = window.__E2E__;

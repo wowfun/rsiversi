@@ -1461,6 +1461,10 @@ export class WorkbenchController {
     return workspace.id;
   }
 
+  hasRetainedWorkspaceDraft(workspaceId: string): boolean {
+    return this.#inactiveComposers.has(`workspace:${workspaceId}`);
+  }
+
   selectWorkspace(workspaceId: string | null, conversation: "recent" | "blank" = "recent"): void {
     const snap = this.store.getSnapshot();
     const ws = snap.workspaces.find(w => w.id === workspaceId);
