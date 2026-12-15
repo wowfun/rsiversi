@@ -56,15 +56,17 @@ pub struct Catalog {
     pub bindings: Vec<Binding>,
 }
 /// Validates and trims a terminal tab title (1–120 non-control Unicode scalars).
-pub fn normalize_title(title: &str) -> rsi_pty_protocol::Result<String> {
+pub fn normalize_title(title: &str) -> rsi_pty_protocol::Result<&str> {
     let trimmed = title.trim();
     if trimmed.is_empty()
-        || trimmed.chars().count() > 120
-        || trimmed.chars().any(char::is_control)
+        || trimmed
+            .chars()
+            .enumerate()
+            .any(|(index, c)| index == 120 || c.is_control())
     {
         return Err(PtyError::Invalid("invalid terminal title".into()));
     }
-    Ok(trimmed.to_owned())
+    Ok(trimmed)
 }
 fn validate_key(key: &str) -> rsi_pty_protocol::Result<()> {
     if key.is_empty()
@@ -467,7 +469,12 @@ mod tests {
         assert!(rename.validate().is_ok());
         assert!(rename.validate_reply(&Reply::Done).is_ok());
         assert!(rename.validate_reply(&Reply::List(vec![])).is_err());
-        assert_eq!(normalize_title("  Build logs  ").unwrap(), "Build logs");
+        let title = "  Build logs  ";
+        let normalized = normalize_title(title).unwrap();
+        assert_eq!(normalized, "Build logs");
+        assert_eq!(normalized.as_ptr(), title.trim().as_ptr());
+        assert!(normalize_title(&"界".repeat(120)).is_ok());
+        assert!(normalize_title(&"界".repeat(121)).is_err());
         for bad in ["", "   ", "bad\nline", &"a".repeat(121)] {
             assert!(
                 Request::Rename {

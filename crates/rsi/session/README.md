@@ -403,6 +403,9 @@ for a running terminal. Rename and close observation also accept an exited
 terminal until its binding is removed. Each of these lookups reads one
 authorized binding. Only catalog reads join bindings with the status list.
 A title change or a different terminal opening cannot complete a close wait.
+Create, Close and Rename keep their own request data until completion.
+Admitted key mutations outlive a disconnected waiter. A validated title
+moves into its binding, trimmed if necessary.
 
 Service retirement attempts every terminal scope even if one cleanup fails. The
 first cleanup error propagates through the Session plugin's finalizer; successful

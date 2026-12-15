@@ -306,18 +306,14 @@ impl LocalSessionHandle {
                 .read_until_retired(terminals.operate(&self.session_id, operation, None))
                 .await;
         }
-        let activity = self.begin_activity()?;
-        enum KeyAction {
-            Create {
-                size: rsi_pty_protocol::Size,
-                shell: String,
-                title: Option<String>,
-                launch: TerminalLaunch,
-            },
-            Rename(String),
-            Close,
-        }
-        let (key, action) = match request {
+        let guards = (admission, self.begin_activity()?);
+        let binding = |key| {
+            (
+                terminals.clone(),
+                (self.session_id.clone(), self.terminal_owner().cloned(), key),
+            )
+        };
+        match request {
             Request::Create {
                 key,
                 size,
@@ -338,25 +334,28 @@ impl LocalSessionHandle {
                 if persisted != *header {
                     return Err(unavailable("Session Header is no longer current"));
                 }
-                let normalized_title = title
-                    .as_deref()
-                    .map(rsi_session_protocol::terminal::normalize_title)
-                    .transpose()?;
-                let (shell_id, launch) = self
+                let (shell, launch) = self
                     .prepare_terminal(terminals, &header, size, shell.as_deref())
                     .await?;
-                (
-                    key,
-                    KeyAction::Create {
-                        size,
-                        shell: shell_id,
-                        title: normalized_title,
-                        launch,
-                    },
-                )
+                let (terminals, identity) = binding(key);
+                settle_keyed(guards, async move {
+                    terminals
+                        .create_keyed(identity, size, shell, title, launch)
+                        .await
+                })
+                .await
             }
-            Request::Rename { key, title } => (key, KeyAction::Rename(title)),
-            Request::CloseKey { key } => (key, KeyAction::Close),
+            Request::Rename { key, title } => {
+                let (terminals, identity) = binding(key);
+                settle_keyed(guards, async move {
+                    terminals.rename_keyed(identity, title).await
+                })
+                .await
+            }
+            Request::CloseKey { key } => {
+                let (terminals, identity) = binding(key);
+                settle_keyed(guards, async move { terminals.close_keyed(identity).await }).await
+            }
             Request::Operate { operation } => {
                 let execution = if matches!(
                     operation,
@@ -366,37 +365,29 @@ impl LocalSessionHandle {
                 } else {
                     None
                 };
-                return terminals
+                terminals
                     .operate(&self.session_id, operation, execution)
-                    .await;
+                    .await
             }
-        };
-        let identity = (self.session_id.clone(), self.terminal_owner().cloned(), key);
-        let terminals = terminals.clone();
-        // The admitted key mutation settles even if its caller loses the reply.
-        tokio::runtime::Handle::try_current()
-            .map_err(|_| unavailable("terminal creation keys require a runtime"))?
-            .spawn(async move {
-                let _guards = (admission, activity);
-                match action {
-                    KeyAction::Create {
-                        size,
-                        shell,
-                        title,
-                        launch,
-                    } => {
-                        terminals
-                            .create_keyed(identity, size, shell, title, launch)
-                            .await
-                    }
-                    KeyAction::Rename(title) => terminals.rename_keyed(identity, title).await,
-                    KeyAction::Close => terminals.close_keyed(identity).await,
-                }
-            })
-            .await
-            .map_err(|_| PtyError::OutcomeUnknown)?
+        }
     }
 }
+
+// Keep admission and Session activity until the mutation settles, even if its caller leaves.
+async fn settle_keyed(
+    guards: impl Send + 'static,
+    mutation: impl Future<Output = Result<Reply>> + Send + 'static,
+) -> Result<Reply> {
+    tokio::runtime::Handle::try_current()
+        .map_err(|_| unavailable("terminal creation keys require a runtime"))?
+        .spawn(async move {
+            let _guards = guards;
+            mutation.await
+        })
+        .await
+        .map_err(|_| PtyError::OutcomeUnknown)?
+}
+
 enum TerminalLaunch {
     Native(rsi_process::PtyProcessSpec),
     Execution(rsi_process::PtyProcessSpec<rsi_execution::PreparedProcess>),

@@ -38,7 +38,58 @@ impl Receipt {
         }
     }
 }
+// Request validation already checked the trimmed title's content and length.
+fn trimmed_title(title: String) -> String {
+    let trimmed = title.trim();
+    if trimmed.len() == title.len() {
+        title
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 impl super::Registry {
+    fn reserve_creation(
+        &mut self,
+        identity: &Identity,
+        size: Size,
+        shell: &str,
+    ) -> Result<Option<Attachment>> {
+        Ok(match self.creations.get(identity) {
+            Some(Receipt::ClosingAllocation | Receipt::Retired { .. }) => {
+                return Err(SessionError::TerminalKeyRetired);
+            }
+            Some(
+                Receipt::Reserved {
+                    size: initial,
+                    shell: initial_shell,
+                    ..
+                }
+                | Receipt::Issued {
+                    size: initial,
+                    shell: initial_shell,
+                    ..
+                },
+            ) if *initial != size || initial_shell != shell => {
+                return Err(PtyError::Invalid(
+                    "terminal creation key has different initial dimensions or shell".into(),
+                )
+                .into());
+            }
+            Some(Receipt::Reserved { .. }) => return Err(PtyError::OutcomeUnknown.into()),
+            Some(Receipt::Issued { attachment, .. }) => Some(attachment.clone()),
+            None => {
+                self.insert_creation(
+                    identity.clone(),
+                    Receipt::Reserved {
+                        size,
+                        shell: shell.to_owned(),
+                    },
+                )?;
+                None
+            }
+        })
+    }
     fn insert_creation(&mut self, identity: Identity, receipt: Receipt) -> Result<()> {
         if self.creations.len() >= 8192 && !self.creations.contains_key(&identity) {
             return Err(PtyError::Capacity.into());
@@ -144,46 +195,11 @@ impl Terminals {
                 .ok_or(SessionError::TerminalKeyRetired)?
         };
         let _mutation = scope.entry.mutation.lock().await;
-        let prior = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match state.creations.get(&identity) {
-                Some(Receipt::ClosingAllocation | Receipt::Retired { .. }) => {
-                    return Err(SessionError::TerminalKeyRetired);
-                }
-                Some(
-                    Receipt::Reserved {
-                        size: initial,
-                        shell: initial_shell,
-                        ..
-                    }
-                    | Receipt::Issued {
-                        size: initial,
-                        shell: initial_shell,
-                        ..
-                    },
-                ) if *initial != size || initial_shell != &shell => {
-                    return Err(PtyError::Invalid(
-                        "terminal creation key has different initial dimensions or shell".into(),
-                    )
-                    .into());
-                }
-                Some(Receipt::Reserved { .. }) => return Err(PtyError::OutcomeUnknown.into()),
-                Some(Receipt::Issued { attachment, .. }) => Some(attachment.clone()),
-                None => {
-                    state.insert_creation(
-                        identity.clone(),
-                        Receipt::Reserved {
-                            size,
-                            shell: shell.clone(),
-                        },
-                    )?;
-                    None
-                }
-            }
-        };
+        let prior = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reserve_creation(&identity, size, &shell)?;
         if let Some(issued) = prior {
             if matches!(
                 scope.entry.scope.phase(&issued.terminal.id)?,
@@ -221,7 +237,7 @@ impl Terminals {
                 *receipt = Receipt::Issued {
                     size,
                     shell,
-                    title,
+                    title: title.map(trimmed_title),
                     attachment: issued.clone(),
                 };
                 Ok(Reply::Attached(issued))
@@ -239,7 +255,6 @@ impl Terminals {
         }
     }
     pub(super) async fn rename_keyed(&self, identity: Identity, title: String) -> Result<Reply> {
-        let normalized = rsi_session_protocol::terminal::normalize_title(&title)?;
         let (scope, terminal_id) = {
             let mut state = self.running()?;
             let terminal_id = match state.creations.get(&identity) {
@@ -268,7 +283,7 @@ impl Terminals {
                     attachment,
                     ..
                 }) if attachment.terminal.id == terminal_id => {
-                    *stored = Some(normalized);
+                    *stored = Some(trimmed_title(title));
                 }
                 Some(Receipt::ClosingAllocation | Receipt::Retired { .. }) => {
                     return Err(SessionError::TerminalKeyRetired);

@@ -605,6 +605,8 @@ The product discovers and authorizes the finite shell catalog and terminal
 policy; `Request::Create` may select an optional verified `shell` ID or exact
 discovered program path from that catalog and an optional initial `title`, while
 rejecting arbitrary unverified executables, environments, or policies.
+Validation borrows the trimmed title. The Session owner stores that title
+only with the live terminal binding.
 `Request::Rename` updates a live binding's title (1–120 trimmed characters) for
 the owning caller. A service generation
 retains at most 256 Session scopes, each with the bounds and controller/receipt

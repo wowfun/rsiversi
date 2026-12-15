@@ -32,6 +32,34 @@ fn launch(size: Size) -> TerminalLaunch {
 }
 
 #[tokio::test]
+async fn dropped_transport_keeps_the_admitted_mutation_and_releases_its_guards() {
+    let (guard, released) = tokio::sync::oneshot::channel::<()>();
+    let (resume, ready) = tokio::sync::oneshot::channel();
+    let (done, completed) = tokio::sync::oneshot::channel();
+    {
+        let request = super::super::settle_keyed(guard, async move {
+            ready.await.unwrap();
+            done.send(()).unwrap();
+            Ok(Reply::Done)
+        });
+        tokio::select! {
+            biased;
+            result = request => panic!("mutation finished before admission was released: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+    }
+    tokio::pin!(released);
+    tokio::select! {
+        biased;
+        _ = &mut released => panic!("disconnect dropped the guard"),
+        () = std::future::ready(()) => {}
+    }
+    resume.send(()).unwrap();
+    completed.await.unwrap();
+    assert!(released.await.is_err());
+}
+
+#[tokio::test]
 async fn replay_and_rename_look_up_only_the_issued_terminal() {
     let provider = Scope::new(false, false);
     let registry = registry(provider.clone(), Scope::new(false, false));
@@ -55,10 +83,35 @@ async fn replay_and_rename_look_up_only_the_issued_terminal() {
     let mut other = key.clone();
     other.2 = String::from("another-tab");
     registry.wait_key_closed(other).await.unwrap();
+    let title = String::from("Build");
+    let allocation = title.as_ptr();
+    registry.rename_keyed(key.clone(), title).await.unwrap();
+    {
+        let state = registry.state.lock().unwrap();
+        let super::super::creation::Receipt::Issued {
+            title: Some(stored),
+            ..
+        } = &state.creations[&key]
+        else {
+            panic!()
+        };
+        assert_eq!(stored.as_ptr(), allocation);
+    }
     registry
-        .rename_keyed(key.clone(), String::from("Build"))
+        .rename_keyed(key.clone(), String::from("  Job  "))
         .await
         .unwrap();
+    {
+        let state = registry.state.lock().unwrap();
+        let super::super::creation::Receipt::Issued {
+            title: Some(stored),
+            ..
+        } = &state.creations[&key]
+        else {
+            panic!()
+        };
+        assert_eq!(stored, "Job");
+    }
     registry.close_keyed(key.clone()).await.unwrap();
     tokio::select! {
         biased;
