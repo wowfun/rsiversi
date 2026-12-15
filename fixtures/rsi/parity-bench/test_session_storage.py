@@ -8,9 +8,9 @@ from pathlib import Path
 
 from unittest.mock import patch
 
-from process_family import measured_disks, temporary_home
+from process_family import allocation, measured_disks, temporary_home
 from storage_fields import dictionary, paths
-from session_storage import column_count, shared_blank_delta, snapshot, storage_report
+from session_storage import RECOVERY_PHASES, column_count, shared_blank_delta, snapshot, storage_report
 
 
 class StorageSchemaTest(unittest.TestCase):
@@ -27,6 +27,23 @@ class StorageSchemaTest(unittest.TestCase):
             self.assertEqual(result["fields"]["records"], 1)
             self.assertEqual(result["fields"]["log"], 1)
         self.assertFalse(disk.exists())
+
+    def test_detailed_recovery_inventory_counts_each_file_once_and_omits_supplied_data(self):
+        with temporary_home("rsi-test-") as home:
+            data = home / "state"
+            data.mkdir()
+            original = data / "store"
+            original.write_bytes(b"123")
+            (data / "alias").hardlink_to(original)
+            supplied = home / "input"
+            supplied.write_bytes(b"seed")
+            report = allocation(home, supplied, detailed=True)
+            entry, = report["entries"]
+            self.assertIn(entry["path"], {"state/store", "state/alias"})
+            self.assertEqual(entry["logical"], 3)
+            self.assertEqual(entry["allocated"], report["allocated"])
+            self.assertEqual(report["logical"], 3)
+            self.assertEqual(report["files"], 1)
 
     def test_mixed_volumes_and_memory_filesystems_fail_disk_comparison(self):
         disk = {"type": "NTFS", "local_disk": True}
@@ -62,6 +79,11 @@ class StorageSchemaTest(unittest.TestCase):
             runs[product] = {"snapshots": dict.fromkeys(("workspace_ready", "private_draft", "stopped"), row)}
             blanks[product] = {"previous_session": "a", "shared_blank_session": "b",
                                "reopened": ["b", "a"], "snapshots": {"prepared": row, "shared_blank": row}}
+        recovery = {"created": ["a", "b"], "reopened": ["b", "a"], "model_requests": 0,
+                    "remaining_workspaces": 0, "remaining_sessions": 0, "login": [200, 401, 401],
+                    "files": dict.fromkeys(RECOVERY_PHASES, {"entries": [{"path": "config/rsi.toml"}]})}
+        blanks["native"]["recovery"] = recovery
+
         def report():
             return storage_report(runs, blanks, {"disk_backed": True})
         self.assertFalse(report()["passed"])
@@ -70,6 +92,11 @@ class StorageSchemaTest(unittest.TestCase):
             run["snapshots"]["running"] = {"browser_fields": {"fields": 0}}
         self.assertTrue(report()["passed"])
         self.assertFalse(report()["design_budget"]["within_columns"])
+        for key, bad in (("created", ["a", "a"]), ("reopened", ["a"]), ("remaining_workspaces", 1),
+                         ("remaining_sessions", 1), ("model_requests", 1), ("login", [200, 401, 200]),
+                         ("files", {name: v for name, v in recovery["files"].items() if name != "blank_1"})):
+            with patch.dict(recovery, {key: bad}):
+                self.assertFalse(report()["passed"], key)
         for key in ("log", "nested"):
             native["fields"][key] += 1
             self.assertFalse(report()["checks"][key + "_fields"])

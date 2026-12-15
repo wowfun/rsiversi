@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { reviewedToolReply, startService, waitUntil } from '../web-product/service.mjs';
 import { acknowledgeDurableTurn } from './cold-turn.mjs';
-import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { chooseConversationAction, launchBrowserOptions, fixtureDefaultWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider, presentFile } from './messages-provider.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 import { openSettings, waitForTheme } from './workbench-settings.mjs';
@@ -126,14 +126,11 @@ async function restartProduct(beginTiming = false) {
 await mkdir(report,{recursive:true});
 try {
   if (native) {
-    service = await startService({binary, assets, report, localWeb:true, scriptedTurn});
+    service = await startService({binary, assets, report, localWeb: true, defaultWorkspace: true, scriptedTurn});
     provider = service.provider;
     workspace = service.workspace;
     await openBrowser(service.launchUrl);
-    const target = await registerWorkspace(page,workspace);
-    await page.reload();
-    await waitForWorkbench(page);
-    await page.locator('[data-action="select-workspace"][data-workspace-id="' + target.id + '"]').click();
+    await fixtureDefaultWorkspace(page, service.home);
   } else {
     workspace = await configureReferenceWorkspace(home);
     provider = await messagesProvider(prompt, scriptedTurn);

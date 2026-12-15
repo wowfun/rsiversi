@@ -12,7 +12,9 @@ import {
   isSessionSettled,
   launchBrowserOptions,
   protocols,
+  fixtureDefaultWorkspace,
   registerWorkspace,
+  workspaceKey,
   rsiApi,
   submitSessionPrompt,
   waitForWorkbench,
@@ -355,7 +357,7 @@ async function runNativeList3000() {
     binary,
     assets,
     report: listReport,
-    localWeb: true,
+    localWeb: true, defaultWorkspace: true,
     async configure({ config }) {
       const profilePath = join(config, 'host-profiles/fixture/host.profile.toml');
       await writeFile(
@@ -393,7 +395,7 @@ max_output_reserve_tokens = 16384
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
-    const workspace = await registerWorkspace(page, service.workspace);
+    const workspace = await fixtureDefaultWorkspace(page, service.home);
 
     // Recency is set by real commits. Settle each turn before creating its successor.
     const specs = Array.from({length: LIST_COUNT}, (_, i) => ({
@@ -516,7 +518,7 @@ async function runNativeFts1000(ftsRows) {
     binary,
     assets,
     report: ftsReport,
-    localWeb: true,
+    localWeb: true, defaultWorkspace: true,
     async configure({ config, workspace }) {
       const quote = JSON.stringify;
       const profilePath = join(config, 'host-profiles/fixture/host.profile.toml');
@@ -573,7 +575,7 @@ ${winAcpEnv}`,
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
-    const workspace = await registerWorkspace(page, service.workspace);
+    const workspace = await fixtureDefaultWorkspace(page, service.home);
 
     // Seed 1,000 real settled sessions with body-only search tokens (96-session waves, concurrency <= 6).
     const specs = ftsRows.map(({id, prompt}) => ({id, prompt}));
@@ -585,10 +587,11 @@ ${winAcpEnv}`,
     await openNewestSession(page, product, ftsRows, ftsRows.at(-1).reply);
 
     const resets = [];
-    const reset = () => resetHistoryIndex(workspace.workspaceKey, ftsRows, after =>
+    const historyKey = workspaceKey(workspace.coordinates.path);
+    const reset = () => resetHistoryIndex(historyKey, ftsRows, after =>
       rsiApi(page, protocols.history, 'history', 'reset', 2, 'mutation', {
         operation: 'reset',
-        scope: {kind: 'workspace', workspace: workspace.workspaceKey},
+        scope: {kind: 'workspace', workspace: historyKey},
         after,
       })
     );
@@ -685,7 +688,7 @@ ${winAcpEnv}`,
         resumedQuery.body.matches[0].scope.conversation.id === `fts-${pad4(WARM_TARGETS[5].sessionNum)}`;
 
       // Invariant 2: post_revocation_invisibility
-      const revokedDir = join(service.workspace, '..', 'revoked-ws');
+      const revokedDir = join(service.home, 'revoked-ws');
       await mkdir(revokedDir, { recursive: true });
       const revokedWs = await registerWorkspace(page, revokedDir);
       const revSessionId = 'fts-revoked-001';

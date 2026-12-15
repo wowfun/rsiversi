@@ -12,7 +12,7 @@ import {
   isSessionSettled,
   launchBrowserOptions,
   protocols,
-  registerWorkspace,
+  fixtureDefaultWorkspace,
   rsiApi,
   submitSessionPrompt,
   waitForWorkbench,
@@ -500,7 +500,7 @@ async function runNative(corpus, streamPayloads) {
     binary,
     assets,
     report,
-    localWeb: true,
+    localWeb: true, defaultWorkspace: true,
     async configure({ config }) {
       const profilePath = join(config, 'host-profiles/fixture/host.profile.toml');
       await writeFile(
@@ -541,9 +541,7 @@ default = "low"
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
-    const workspace = await registerWorkspace(page, service.workspace);
-    await page.reload();
-    await waitForWorkbench(page);
+    const workspace = await fixtureDefaultWorkspace(page, service.home);
 
     // Seed deterministic 200-turn (>= 500k) session via Native session API.
     const foldSessionId = 'conv-fold-200';

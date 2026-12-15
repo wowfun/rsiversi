@@ -411,25 +411,27 @@ export async function fixtureDefaultWorkspace(page, home) {
   return record;
 }
 
+export function workspaceKey(path) {
+  return createHash('sha256').update(path, 'utf8').digest('hex');
+}
+
 export async function registerWorkspace(page, cwd) {
-  const initialKey = createHash('sha256').update(cwd, 'utf8').digest('hex');
   let resp = await rsiApi(page, protocols.workspace, 'workspace', 'register', 6, 'mutation', {
     location: { kind: 'local' },
     path: cwd,
   });
   if (resp.status !== 200) {
     resp = await rsiApi(page, protocols.workspace, 'workspace', 'find', 6, 'read', {
-      key: initialKey,
+      key: workspaceKey(cwd),
     });
   }
   assert.equal(resp.status, 200, `workspace register/find failed: ${resp.rawText}`);
   const record = resp.body;
   const canonicalPath = record?.coordinates?.path ?? cwd;
-  const workspaceKey = createHash('sha256').update(canonicalPath, 'utf8').digest('hex');
   return {
     id: record.id,
     path: canonicalPath,
-    workspaceKey,
+    workspaceKey: workspaceKey(canonicalPath),
     record,
   };
 }

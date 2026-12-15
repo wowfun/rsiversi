@@ -78,6 +78,10 @@ def benchmark(directory, reference, binary, assets, screenshots, *, timing=None)
     return storage_report(runs, blanks, measured_disks(reference, binary, assets))
 
 
+RECOVERY_PHASES = ("inputs", "ready", "removed", "after_removal_kill", "empty_restart", "prepared", "blank_1",
+                   "blank_2", "after_blanks_kill", "selected", "stopped")
+
+
 def storage_report(runs, blanks, disks):
     native = runs["native"]["snapshots"]
     baseline = runs["reference"]["snapshots"]
@@ -95,8 +99,16 @@ def storage_report(runs, blanks, disks):
         fields[product] = {"nested": observed.get("nested", "unknown"),
                            "log": observed.get("log", "unknown"),
                            "browser": run["snapshots"].get("running", {}).get("browser_fields", {}).get("fields", "unknown")}
+    recovery = blank.get("recovery", {})
+    ids = recovery.get("created", [])
+    files = recovery.get("files", {})
     checks = {"disk_backed": disks["disk_backed"], "private_draft": draft_delta == 0,
               "crash_reopen": blank.get("reopened") == [blank["shared_blank_session"], blank["previous_session"]],
+              "blank_recovery": len(set(ids)) == len(ids) == 2 and recovery.get("reopened") == ids[::-1]
+                                and recovery.get("model_requests") == 0,
+              "removed_default": recovery.get("remaining_workspaces") == recovery.get("remaining_sessions") == 0,
+              "revoked_device": recovery.get("login") == [200, 401, 401],
+              "recovery_files": all(files.get(phase, {}).get("entries") for phase in RECOVERY_PHASES),
               "shared_blank": blank_delta <= min(110, reference_blank_delta), "native_columns": columns <= reference_columns,
               "stopped_storage": stopped <= min(60_000, baseline["stopped"]["home"]["allocated"])}
     for kind, value in fields["native"].items():
@@ -113,4 +125,6 @@ def storage_report(runs, blanks, disks):
 
 
 if __name__ == "__main__":
-    print(json.dumps(snapshot(sys.argv[1], Path(sys.argv[2]).resolve(), sys.argv[3] == "stopped")))
+    product, root, phase = sys.argv[1:]
+    home = Path(root).resolve()
+    print(json.dumps(allocation(home, detailed=True) if phase == "inventory" else snapshot(product, home, phase == "stopped")))

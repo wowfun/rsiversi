@@ -7,7 +7,6 @@ import http from "node:http";
 import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mkdtemp, mkdir, readFile, writeFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -197,7 +196,7 @@ async function startProvider(onRequest, scriptedTurn) {
     async close() { const closed = new Promise(resolve => server.close(resolve)); for (const socket of sockets) socket.destroy(); await closed; } };
 }
 
-export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTurn, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false }) {
+export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTurn, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false, defaultWorkspace = false }) {
   assert(!(embedded && watchAssets), "embedded fixture uses an explicit application Profile");
   const networkEnvironment = liveProxyEnvironment(networkProxy);
   const temporary = await mkdtemp(join(tmpdir(), "rsi-web-"));
@@ -205,7 +204,6 @@ export async function startService({ binary, assets, report, configure, registra
   let child; let stopped; let hostStarted = false;
   let hostProcess; let hostExit;
   let stderr = "";
-  const workspace = join(temporary, "workspace");
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(([key]) =>
       process.platform === 'win32'
@@ -215,6 +213,8 @@ export async function startService({ binary, assets, report, configure, registra
   );
   const env = { ...inherited, ...networkEnvironment, HOME: join(temporary, "home"), XDG_CONFIG_HOME: join(temporary, "config"), XDG_DATA_HOME: join(temporary, "data"), XDG_STATE_HOME: join(temporary, "state"), XDG_CACHE_HOME: join(temporary, "cache"), XDG_RUNTIME_DIR: join(temporary, "runtime"), DBUS_SESSION_BUS_ADDRESS: `unix:path=${temporary}/absent-session-bus`, RSI_OPENAI_COMPATIBLE_API_KEY: "isolated-fixture-secret" };
   env.RSI_PERSONAL_HOME = env.HOME;
+  const documents = join(env.HOME, "Documents");
+  const workspace = defaultWorkspace ? join(documents, "RSIversi", "default-workspace") : join(temporary, "workspace");
   if (process.platform === 'win32') {
     env.USERPROFILE = env.HOME;
     env.APPDATA = join(env.HOME, 'AppData', 'Roaming');
@@ -304,7 +304,8 @@ export async function startService({ binary, assets, report, configure, registra
     );
   }
   try {
-    await mkdir(workspace); await mkdir(join(env.HOME, "Documents"), {recursive:true});
+    await mkdir(workspace, {recursive:true});
+    if (!defaultWorkspace) await mkdir(documents, {recursive:true});
     if (process.platform === 'win32') {
       await Promise.all([env.APPDATA, env.LOCALAPPDATA, env.TEMP].map(path => mkdir(path, {recursive:true})));
     }
@@ -372,11 +373,14 @@ export async function startService({ binary, assets, report, configure, registra
       hostExit = once(hostProcess, 'exit');
       const owner = join(env.XDG_STATE_HOME,'rsiversi/session-host/owner.json');
       try {
-        await waitUntil(() => {
+        await waitUntil(async () => {
           assert(hostProcess.exitCode === null && hostProcess.signalCode === null, 'fixture foreground Host exited during startup');
-          if (!existsSync(owner)) return false;
-          const fields = run(['host','status']).stdout.trim().split('\t');
-          return fields[0] === 'running' && fields.includes('pid='+hostProcess.pid);
+          try {
+            return JSON.parse(await readFile(owner, 'utf8')).pid === hostProcess.pid;
+          } catch (error) {
+            if (error.code === 'ENOENT') return false;
+            throw error;
+          }
         }, 'fixture foreground Host readiness', 180_000);
       } catch (error) {
         hostProcess.kill();

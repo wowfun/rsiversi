@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { startService } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHistory,
-  registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+  fixtureDefaultWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { verifyRecovery } from './native-recovery.mjs';
 import { measureBrowserFields } from './browser-storage.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
@@ -85,8 +86,8 @@ function referenceHistory(page, sessionId, beforeSeq, throughSeq) {
 }
 
 async function nativeCorpus(page) {
-  const service = await startService({ binary, assets, report, localWeb: true, foregroundHost: measureBlank });
-  const root = dirname(service.workspace);
+  const service = await startService({ binary, assets, report, localWeb: true, defaultWorkspace: true, foregroundHost: measureBlank });
+  const root = dirname(service.home);
   let finished = false;
   let failure;
   let measuring = true;
@@ -110,10 +111,7 @@ async function nativeCorpus(page) {
   }));
   try {
     await connectWithLocalLaunch(page, service.launchUrl);
-    const workspace = await registerWorkspace(page, service.workspace);
-    await page.reload();
-    await waitForWorkbench(page);
-    await page.locator(`[data-action="select-workspace"][data-workspace-id="${workspace.id}"]`).click();
+    const workspace = await fixtureDefaultWorkspace(page, service.home);
     const editor = page.locator('textarea[name="prompt"]');
     if (!measureTiming && !measureBlank) await privateDraft(editor, root);
     const fresh = 'sess_storage_fixture';
@@ -271,6 +269,10 @@ const browser = await chromium.launch(launchBrowserOptions());
 try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true, locale: 'en', viewport: { width: 1440, height: 900 } });
   const evidence = product === 'native' ? await nativeCorpus(page) : await referenceCorpus(page);
+  if (product === 'native' && measureBlank) {
+    evidence.recovery = await verifyRecovery(browser, binary, assets, join(report, 'recovery'),
+      root => JSON.parse(execFileSync(process.env.RSI_STORAGE_PYTHON, [sampler, product, root, 'inventory'], {encoding:'utf8'})));
+  }
   await writeFile(join(report, 'result.json'), JSON.stringify({ turns: prompts.length,
     browser: browser.version(), ...evidence, ...(measureTiming ? {} : {snapshots}) }, null, 2));
 } finally {

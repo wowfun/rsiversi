@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import stat
 import statistics
 import subprocess
 import sys
@@ -110,7 +111,7 @@ def temporary_home(prefix):
         yield parent / Path(directory).name
 
 
-def allocation(home, supplied_file=None):
+def allocation(home, supplied_file=None, *, detailed=False):
     home = disk_path(home)
     if supplied_file is not None:
         supplied_file = disk_path(supplied_file)
@@ -118,22 +119,26 @@ def allocation(home, supplied_file=None):
     files = []
     seen = set()
     for path in home.rglob("*"):
-        if path == supplied_file or not path.is_file() or path.is_symlink():
+        if path == supplied_file:
             continue
         try:
-            stat = path.stat()
-            identity = stat.st_dev, stat.st_ino
-            if identity in seen:
+            info = path.lstat()
+            identity = info.st_dev, info.st_ino
+            if not stat.S_ISREG(info.st_mode) or identity in seen:
                 continue
-            physical = allocated_windows(path) if os.name == "nt" else stat.st_blocks * 512
+            physical = allocated_windows(path) if os.name == "nt" else info.st_blocks * 512
         except FileNotFoundError:
             continue
         seen.add(identity)
         totals["files"] += 1
-        totals["logical"] += stat.st_size
+        totals["logical"] += info.st_size
         totals["allocated"] += physical
-        files.append((physical, path.relative_to(home).as_posix()))
-    totals["largest_files"] = [{"path": path, "allocated": size} for size, path in sorted(files, reverse=True)[:10]]
+        files.append((physical, path.relative_to(home).as_posix(), info.st_size))
+    if detailed:
+        totals["entries"] = [{"path": path, "logical": size, "allocated": physical}
+                             for physical, path, size in sorted(files)]
+    else:
+        totals["largest_files"] = [{"path": path, "allocated": size} for size, path, _ in sorted(files, reverse=True)[:10]]
     return totals
 
 

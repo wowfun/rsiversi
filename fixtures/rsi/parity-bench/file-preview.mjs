@@ -15,7 +15,7 @@ import {
   connectWithLocalLaunch,
   launchBrowserOptions,
   protocols,
-  registerWorkspace,
+  fixtureDefaultWorkspace,
   rsiApi,
   waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
@@ -1086,7 +1086,7 @@ async function runNative(page) {
     binary,
     assets,
     report,
-    localWeb: true,
+    localWeb: true, defaultWorkspace: true,
     onRequest(body) {
       if (ceremonyOnly || diffMutated || !nativeWorkspace) return;
       const messages = body?.messages ?? [];
@@ -1106,10 +1106,7 @@ async function runNative(page) {
     await stageWorkspaceFixtures(service.workspace);
     if (!ceremonyOnly) await page.addInitScript(installNativePreviewClock);
     await connectWithLocalLaunch(page, service.launchUrl);
-    const workspace = await registerWorkspace(page, service.workspace);
-    await page.reload();
-    await waitForWorkbench(page);
-    await page.locator(`[data-action="select-workspace"][data-workspace-id="${workspace.id}"]`).click();
+    const workspace = await fixtureDefaultWorkspace(page, service.home);
     const sessionId = 'sess_preview_bench';
     const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
       workspace_id: workspace.id,

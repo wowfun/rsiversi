@@ -140,7 +140,9 @@ test("renderer watch uses ordinary Web launch and a disjoint relative package re
     syncBuiltinESMExports();
     let config;
     service = await startService({binary:'fixture', assets, report:directory, watchAssets:true,
-      configure(value) { config=value.config; }});
+      defaultWorkspace:true, configure(value) { config=value.config; }});
+    assert.equal(service.workspace, join(service.home, 'Documents', 'RSIversi', 'default-workspace'));
+    await access(service.workspace);
     await assert.rejects(access(join(config, 'application-profiles/browser-fixture')), {code:'ENOENT'});
     assert.equal(service.origin,'http://127.0.0.1:43210');
     assert.equal(new URL(service.launchUrl).hash,'#rsi-launch=fixture-43210');
@@ -244,8 +246,12 @@ test("a foreground Host that exits before publication starts no status or stop s
       return launch(process.execPath, ['-e','process.exitCode = 1'], options);
     });
     syncBuiltinESMExports();
-    await assert.rejects(startService({binary:'fixture',assets:report,report,localWeb:true,foregroundHost:true}),
-      /fixture foreground Host exited during startup/);
+    await assert.rejects(startService({binary:'fixture',assets:report,report,localWeb:true,foregroundHost:true,
+      async configure({workspace}) {
+        const directory = join(workspace, '..', 'state/rsiversi/session-host');
+        await mkdir(directory, {recursive:true});
+        await writeFile(join(directory, 'owner.json'), JSON.stringify({pid:process.pid}));
+      }}), /fixture foreground Host exited during startup/);
     assert.equal(statusCalls, 0);
   } finally {
     t.mock.restoreAll();

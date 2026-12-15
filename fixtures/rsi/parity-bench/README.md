@@ -13,6 +13,9 @@ reference checkout is present, the alternate build must use the same commit.
 Native shell launches select the fixture's [personal home](../../../crates/rsi/core/docs/launch.md).
 Both products resolve the default workspace beneath the scratch Documents
 directory. Neither may use an existing workspace in the operator's account.
+Single-workspace scenarios stage files there and use the initial selection.
+They must not register another directory and reload the native page. Deliberate
+cross-workspace checks register additional roots separately.
 Shell navigation failures report the timeout or network error without the launch
 URL. The visual runner keeps the product and view on capture errors, including
 when the browser exits during that view. Failure reports omit page content and
@@ -227,6 +230,17 @@ allocation sample, the native fixture kills the Host, reconnects, and selects
 the blank and the settled conversation by their recorded IDs. The native
 allocated delta must fit both 110 bytes and the measured reference delta.
 The separate homes keep that extra conversation out of the 45-turn result.
+
+The native recovery check uses another private home outside the paired samples.
+It records relative filenames, logical bytes and allocated bytes from input
+configuration through shutdown. A first abrupt Host exit follows removal of the
+default registration and revocation of a working Device. While both Workspace
+and Session lists are still empty, initialization must return no registration
+and the original Device must fail login. A second abrupt exit follows creation
+of one shared blank in each of two different workspaces. Both must reopen by
+their original IDs without a model request. Missing evidence fails the storage
+check independently of the paired byte deltas.
+
 During preparation the reference can
 replace its initial draft as that session loads. The fixture restores an empty
 draft before sending the first prompt once. Native state and reference session storage

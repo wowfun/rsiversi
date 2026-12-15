@@ -3,7 +3,7 @@ import {readFile, writeFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
 import {cleanupAll} from '../web-product/cleanup.mjs';
 import {startService, reviewedToolReply, waitUntil} from '../web-product/service.mjs';
-import {chooseConversationAction, registerWorkspace, waitForWorkbench} from '../web-product/workbench-browser.mjs';
+import {chooseConversationAction, fixtureDefaultWorkspace} from '../web-product/workbench-browser.mjs';
 import {configureReferenceWorkspace, launchShell} from './shell-process.mjs';
 import {fillReferenceSeed, navigateShell} from './idle-workbench.mjs';
 import {messagesProvider, presentFile} from './messages-provider.mjs';
@@ -31,10 +31,6 @@ async function enableTeam(page, native) {
 async function publish(page, native, workspace, tool, reply) {
   await writeFile(join(workspace, file), contents, {flag: 'wx'});
   if (native) {
-    const target = await registerWorkspace(page, workspace);
-    await page.reload();
-    await waitForWorkbench(page);
-    await page.locator('[data-action="select-workspace"][data-workspace-id="' + target.id + '"]').click();
     if (tool?.name === 'team_task_create') await enableTeam(page, true);
     await page.locator('textarea[name="prompt"]').fill(seed);
     await page.locator('[data-action="send-prompt"]').click();
@@ -119,7 +115,7 @@ export async function startConversation(options) {
   const scriptedTurn = {seed, tool};
   const reply = tool ? reviewedToolReply : answer;
   const delivery = native ? '.rsi-delivery-card' : '[data-presented-file]';
-  const service = native ? await startService({binary, assets, report:home, localWeb:true, scriptedTurn, foregroundHost:process.platform === 'win32'}) : null;
+  const service = native ? await startService({binary, assets, report:home, localWeb: true, defaultWorkspace: true, scriptedTurn, foregroundHost:process.platform === 'win32'}) : null;
   const workspace = native ? service.workspace : await configureReferenceWorkspace(home, {disableTitleLlm:true});
   const provider = native ? service.provider : await messagesProvider(undefined, scriptedTurn);
   let shell;
@@ -143,6 +139,7 @@ export async function startConversation(options) {
       },
       async open(page, compact) {
         if (!sessionRow) {
+          if (native) await fixtureDefaultWorkspace(page, service.home);
           sessionRow = await publish(page, native, workspace, tool, reply);
         } else {
           if (compact) {
