@@ -9,7 +9,9 @@ mod tests;
 use futures_util::{Stream, StreamExt};
 pub use native::{FileWriteError, write_file, write_stream};
 use rsi_agent_session_protocol::{SessionFact, SessionHeader, SessionId};
-use rsi_agent_store_protocol::{SessionStore, SessionValidationLease, StoreError};
+use rsi_agent_store_protocol::{
+    InheritedInterval, SessionStore, SessionValidationLease, StoreError,
+};
 use rsi_session_protocol::{
     Result, SessionError,
     export::{
@@ -25,19 +27,46 @@ type TextStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
 const FACT_PAGE_COUNT: usize = 32;
 type FactStream<'a> = Pin<Box<dyn Stream<Item = Result<SessionFact>> + Send + 'a>>;
 
-struct Interval {
-    id: SessionId,
+#[derive(Clone, Copy)]
+struct Interval<'a> {
+    header: &'a SessionHeader,
     after: u64,
     through: u64,
+}
+
+impl<'a> Interval<'a> {
+    fn inherited(row: &'a InheritedInterval) -> Self {
+        let origin = row
+            .source
+            .history_origin()
+            .expect("authenticated parent interval");
+        Self {
+            header: &row.parent,
+            after: origin.resolved_after_seq,
+            through: origin.resolved_terminal_seq,
+        }
+    }
 }
 struct Cut {
     context_budget: rsi_agent_context::ContextBudget,
     store: Arc<dyn SessionStore>,
     header: Arc<SessionHeader>,
     through: u64,
-    intervals: Vec<Interval>,
-    fork_sources: Vec<SessionHeader>,
-    _leases: Vec<SessionValidationLease>,
+    inherited: Vec<InheritedInterval>,
+    _lease: Option<SessionValidationLease>,
+}
+
+impl Cut {
+    fn intervals(&self) -> impl DoubleEndedIterator<Item = Interval<'_>> {
+        self.inherited
+            .iter()
+            .map(Interval::inherited)
+            .chain((self.through != 0).then_some(Interval {
+                header: &self.header,
+                after: 0,
+                through: self.through,
+            }))
+    }
 }
 
 /// Header and local publication state frozen by the authorizing Session owner.
@@ -60,8 +89,8 @@ pub async fn export(
     stopped: CancellationToken,
     context_budget: rsi_agent_context::ContextBudget,
 ) -> Result<ExportStream> {
-    let (header, through, mut leases) = match session {
-        ExportSession::Draft(header) => (header, 0, vec![]),
+    let (header, through, lease) = match session {
+        ExportSession::Draft(header) => (header, 0, None),
         ExportSession::Published(header) => {
             let id = header.session_id();
             let lease = store.prepare_session(id).await.map_err(store_error)?;
@@ -72,47 +101,23 @@ pub async fn export(
             if summary.header != *header {
                 return Err(invalid("export Header changed"));
             }
-            (header, summary.durable_fact_seq, vec![lease])
+            (header, summary.durable_fact_seq, Some(lease))
         }
     };
-    let mut intervals = vec![];
-    let mut fork_sources = vec![];
     let inherited = rsi_agent_store_protocol::capture_inherited_intervals(store.as_ref(), &header)
         .await
         .map_err(|error| match error {
             rsi_agent_store_protocol::InheritedReadError::Store(error) => store_error(error),
-            rsi_agent_store_protocol::InheritedReadError::Header(error) => encoding(error),
             other => invalid(&format!("export {other}")),
         })?;
-    for row in inherited {
-        let origin = row
-            .source
-            .history_origin()
-            .ok_or_else(|| invalid("captured interval has no fork origin"))?;
-        intervals.push(Interval {
-            id: origin.parent_session_id.clone(),
-            after: origin.resolved_after_seq,
-            through: origin.resolved_terminal_seq,
-        });
-        fork_sources.push(row.source);
-        leases.push(row.lease);
-    }
-    if through != 0 {
-        intervals.push(Interval {
-            id: header.session_id().clone(),
-            after: 0,
-            through,
-        });
-    }
     Ok(stream(
         Cut {
             context_budget,
             store,
             header,
             through,
-            intervals,
-            fork_sources,
-            _leases: leases,
+            inherited,
+            _lease: lease,
         },
         options,
         stopped,
@@ -163,12 +168,12 @@ fn page_limit(count: u64) -> usize {
     usize::try_from(count.min(FACT_PAGE_COUNT as u64)).expect("bounded page")
 }
 
-fn facts<'a>(store: &'a dyn SessionStore, interval: &'a Interval) -> FactStream<'a> {
+fn facts<'a>(store: &'a dyn SessionStore, interval: Interval<'a>) -> FactStream<'a> {
     Box::pin(async_stream::try_stream! {
         let mut after = interval.after;
         while after < interval.through {
             let limit = page_limit(interval.through - after);
-            let page = store.read_facts(&interval.id, after, limit, rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES).await.map_err(store_error)?;
+            let page = store.read_facts(interval.header.session_id(), after, limit, rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES).await.map_err(store_error)?;
             if page.facts.is_empty() { Err(invalid("export history made no progress"))?; }
             for fact in page.facts {
                 if fact.seq() != after + 1 || fact.seq() > interval.through { Err(invalid("export history escaped its cut"))?; }
@@ -221,23 +226,23 @@ fn document(cut: Cut, options: ExportOptions) -> TextStream {
                 }
                 ExportInclude::Messages | ExportInclude::ProviderInputEvidence | ExportInclude::LastProviderResponse => {
                     let mut response = None;
-                    let intervals = if section == ExportInclude::LastProviderResponse {
+                    let (single, all) = if section == ExportInclude::LastProviderResponse {
                         let Some(last) = latest.take() else {
                             yield render_value(&json!({"availability":"unavailable","reason":"no_completed_conversation"}), json_format)?;
                             continue;
                         };
-                        let metadata = json!({"raw":false,"reconstructed":true,"session_id":last.interval.id,"effect_id":last.effect,"intent_seq":last.intent.to_string(),"completed_seq":last.response.seq().to_string()});
+                        let metadata = json!({"raw":false,"reconstructed":true,"session_id":last.interval.header.session_id(),"effect_id":last.effect,"intent_seq":last.intent.to_string(),"completed_seq":last.response.seq().to_string()});
                         if json_format {
                             let mut text = serde_json::to_string(&metadata).map_err(encoding)?;
                             text.pop();
                             yield format!("{text},\"events\":");
                         } else { yield render_value(&metadata, false)?; }
                         response = Some(last.response);
-                        std::slice::from_ref(last.interval)
-                    } else { cut.intervals.as_slice() };
+                        (Some(last.interval), None)
+                    } else { (None, Some(cut.intervals())) };
                     if json_format { yield "[\n".into(); }
                     let mut first = true;
-                    for interval in intervals {
+                    for interval in single.into_iter().chain(all.into_iter().flatten()) {
                         let mut records = projection::records(cut.store.as_ref(), interval, section, reasoning, response.take());
                         let mut markdown = projection::Markdown::default();
                         while let Some(record) = records.next().await {

@@ -650,6 +650,8 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
         vec![
             accepted("parent inherited"),
             prepared(turn(), &[1]),
+            intent("parent-call", evidence()),
+            answer("parent-call", "parent response"),
             SessionFactBody::TurnTerminal {
                 turn_id: turn(),
                 outcome: TurnOutcome::Completed,
@@ -701,12 +703,21 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
         vec![accepted("child own"), prepared(turn(), &[1])],
     )
     .await;
+    let reads = store.activity_read_counts().2;
     let text = collect(
         store.clone(),
         child.clone(),
-        options("m", ExportFormat::Json),
+        options("m,lpr,last-provider-response", ExportFormat::Json),
     )
     .await;
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["last_provider_request"]["availability"], "available");
+    assert_eq!(value["last_provider_response"]["effect_id"], "parent-call");
+    assert_eq!(
+        store.activity_read_counts().2 - reads,
+        2,
+        "one summary for the child and one authenticated parent Header"
+    );
     assert!(
         text.contains("parent inherited")
             && text.contains("child own")
@@ -1647,17 +1658,12 @@ async fn reconstruction_capacity_is_reported_after_initial_diagnostic_admission(
     .await;
     let budget = rsi_agent_context::ContextBudget::new(64 * 1024).unwrap();
     let cut = Cut {
-        fork_sources: vec![],
+        inherited: vec![],
         context_budget: budget.clone(),
         store,
         header: Arc::new(header.clone()),
         through: 3,
-        intervals: vec![Interval {
-            id: header.session_id().clone(),
-            after: 0,
-            through: 3,
-        }],
-        _leases: vec![],
+        _lease: None,
     };
     let latest = diagnostic::latest(&cut).await.unwrap().unwrap();
     let result = diagnostic::request(&cut, &latest).await.unwrap();

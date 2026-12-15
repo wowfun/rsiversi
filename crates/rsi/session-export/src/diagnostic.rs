@@ -22,7 +22,7 @@ const DIAGNOSTIC_METADATA_HEADROOM: usize = 16 * 1024;
 const REQUEST_WORKSPACE_FACTOR: usize = 4;
 
 pub(super) struct Latest<'a> {
-    pub interval: &'a Interval,
+    pub interval: Interval<'a>,
     pub effect: EffectId,
     pub intent: u64,
     pub response: SessionFact,
@@ -31,7 +31,7 @@ pub(super) struct Latest<'a> {
 }
 
 pub(super) async fn latest(cut: &Cut) -> Result<Option<Latest<'_>>> {
-    for interval in cut.intervals.iter().rev() {
+    for interval in cut.intervals().rev() {
         let mut before = interval
             .through
             .checked_add(1)
@@ -41,7 +41,7 @@ pub(super) async fn latest(cut: &Cut) -> Result<Option<Latest<'_>>> {
             let page = cut
                 .store
                 .read_facts_before(
-                    &interval.id,
+                    interval.header.session_id(),
                     before,
                     super::page_limit(before - 1 - interval.after),
                     rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
@@ -224,8 +224,13 @@ pub(super) async fn request(cut: &Cut, latest: &Latest<'_>) -> Result<Diagnostic
     let Ok(mut credit) = cut.context_budget.reserve(initial) else {
         return Ok(capacity_unavailable());
     };
-    let evidence = resolve(cut.store.as_ref(), &latest.interval.id, evidence).await?;
-    let mut result = json!({"raw":false,"reconstructed":true,"approximate":true,"session_id":latest.interval.id,"intent_seq":latest.intent.to_string(),"effect_id":latest.effect,"snapshot":snapshot,
+    let evidence = resolve(
+        cut.store.as_ref(),
+        latest.interval.header.session_id(),
+        evidence,
+    )
+    .await?;
+    let mut result = json!({"raw":false,"reconstructed":true,"approximate":true,"session_id":latest.interval.header.session_id(),"intent_seq":latest.intent.to_string(),"effect_id":latest.effect,"snapshot":snapshot,
         "reconstructor":DefaultContextBuilder::default().identity(),"projection_limits":ContextLimits::default(),
         "warnings":["Reconstructed with the current default context builder; historical custom builders, context limits and provider transformations are not recorded. Default-context pruning and omission can differ from historical input. Recorded system/developer messages are placed before the reconstructed conversation; historical interleaving may differ.","Media are immutable references, not original provider payload bytes."],"evidence":evidence});
     if result["evidence"]["availability"] != "available" {
@@ -268,10 +273,6 @@ fn context_error(error: rsi_agent_context::ContextError) -> super::SessionError 
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one admitted reconstruction binds the exact export interval and recorded options"
-)]
 async fn reconstruct(
     cut: &Cut,
     latest: &Latest<'_>,
@@ -284,14 +285,7 @@ async fn reconstruct(
             "inherited request requires history before the selected parent interval",
         ));
     }
-    let header = if latest.interval.id == *cut.header.session_id() {
-        (*cut.header).clone()
-    } else {
-        cut.store
-            .header(&latest.interval.id)
-            .await
-            .map_err(store_error)?
-    };
+    let header = latest.interval.header;
     let builder = DefaultContextBuilder::default();
     let mut cursor = builder
         .open(ContextInit {
@@ -304,24 +298,16 @@ async fn reconstruct(
         .map_err(context_error)?;
     // Only the exported Session's authenticated inherited chain may be consulted.
     if header.history_origin().is_some() {
-        if latest.interval.id != *cut.header.session_id() {
+        if header.session_id() != cut.header.session_id() {
             return Err(invalid(
                 "inherited request requires an ancestor outside the selected export",
             ));
         }
-        for source_header in &cut.fork_sources {
-            let origin = source_header
-                .history_origin()
-                .ok_or_else(|| invalid("fork source has no inherited interval"))?;
+        for row in &cut.inherited {
             cursor
-                .ingest(ContextPage::ForkSource(source_header))
+                .ingest(ContextPage::ForkSource(&row.source))
                 .map_err(context_error)?;
-            let interval = Interval {
-                id: origin.parent_session_id.clone(),
-                after: origin.resolved_after_seq,
-                through: origin.resolved_terminal_seq,
-            };
-            let mut source = facts(cut.store.as_ref(), &interval);
+            let mut source = facts(cut.store.as_ref(), Interval::inherited(row));
             while let Some(fact) = source.next().await {
                 cursor
                     .ingest(ContextPage::ForkSeed(&[Arc::new(fact?)]))
@@ -333,11 +319,10 @@ async fn reconstruct(
             .map_err(context_error)?;
     }
     let interval = Interval {
-        id: latest.interval.id.clone(),
-        after: 0,
         through: latest.intent - 1,
+        ..latest.interval
     };
-    let mut source = facts(cut.store.as_ref(), &interval);
+    let mut source = facts(cut.store.as_ref(), interval);
     while let Some(fact) = source.next().await {
         cursor
             .ingest(ContextPage::Canonical(&[Arc::new(fact?)]))

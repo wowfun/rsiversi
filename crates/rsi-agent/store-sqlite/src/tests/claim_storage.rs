@@ -416,6 +416,7 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
         .unwrap();
     assert_eq!(inherited.len(), 1);
     let interval = &inherited[0];
+    assert_eq!(interval.parent, header);
     let origin = interval.source.history_origin().unwrap();
     let page = store
         .read_facts(

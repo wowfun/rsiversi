@@ -13,6 +13,8 @@ only queued inputs can still export its Header at Fact sequence zero.
 contacts a provider, refreshes tools or reads current workspace instructions.
 An unpublished draft exports its frozen Header at local sequence zero. A fork
 also exports its selected ancestor intervals, up to their captured boundaries.
+Every section reads the same captured intervals. A diagnostic uses the parent
+Header validated at capture and cannot consult history outside its selection.
 Reading either kind of draft leaves it unpublished.
 Every section selection, including last-request/response diagnostics, is valid for
 a draft; absent provider calls produce explicit unavailable diagnostics.

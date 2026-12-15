@@ -5,14 +5,14 @@ use std::collections::BTreeSet;
 
 pub(super) fn records<'a>(
     store: &'a dyn super::SessionStore,
-    interval: &'a super::Interval,
+    interval: super::Interval<'a>,
     section: super::ExportInclude,
     reasoning: bool,
     response: Option<SessionFact>,
 ) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Value>> + Send + 'a>> {
     use futures_util::StreamExt;
     Box::pin(async_stream::try_stream! {
-        let id = &interval.id;
+        let id = interval.header.session_id();
         let mut claims = super::input::Claims::new(interval.after);
         let mut source: super::FactStream<'_> = match response {
             Some(fact) => Box::pin(futures_util::stream::iter([Ok(fact)])),

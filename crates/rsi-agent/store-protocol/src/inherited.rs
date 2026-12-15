@@ -5,8 +5,8 @@ use super::{ForkTurnSelection, SessionHeader, SessionStore, SessionValidationLea
 pub struct InheritedInterval {
     /// Session whose immutable origin specifies this interval.
     pub source: SessionHeader,
-    /// Creation time from the authenticated parent Header, for history presentation.
-    pub parent_created_at_ms: u64,
+    /// Parent Header authenticated against the source's immutable origin.
+    pub parent: SessionHeader,
     /// Retains the parent's validation proof throughout the consumer's operation.
     /// Does not prevent retirement; readers still check current availability.
     pub lease: SessionValidationLease,
@@ -21,9 +21,6 @@ pub enum InheritedReadError {
     /// The Header or Fact/control prefix no longer matches the origin.
     #[error("inherited history binding changed")]
     Binding,
-    /// A parent Header could not be fingerprinted.
-    #[error(transparent)]
-    Header(#[from] rsi_agent_session_protocol::SessionError),
     /// Store validation or lookup failed.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -60,16 +57,16 @@ pub async fn capture_inherited_intervals(
         {
             return Err(InheritedReadError::Binding);
         }
-        let inherited = matches!(origin.requested_turns, ForkTurnSelection::All);
+        let next = (matches!(origin.requested_turns, ForkTurnSelection::All)
+            && parent.history_origin().is_some())
+        .then(|| parent.clone());
         intervals.push(InheritedInterval {
             source,
-            parent_created_at_ms: parent.created_at_ms(),
+            parent,
             lease,
         });
-        if !inherited {
-            break;
-        }
-        source = parent;
+        let Some(next) = next else { break };
+        source = next;
     }
     intervals.reverse();
     Ok(intervals)

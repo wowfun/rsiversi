@@ -9,6 +9,11 @@ through or before a native Turn counts each earlier exchange as one
 complete conversation group. A selection ending in this prefix inherits
 exactly the creation control. The invoking point remains a native Turn.
 
+A captured inherited interval keeps the child Header with its immutable
+selection, the parent Header authenticated against it and the parent's
+validation lease. The lease retains the validation proof. A later read still
+requires the parent to be available.
+
 An executable-generation read returns the latest selection and stream
 watermarks at the same cut. Clients can determine the effective preset and
 whether a first Turn has started without resolving plugins or reading Domain
