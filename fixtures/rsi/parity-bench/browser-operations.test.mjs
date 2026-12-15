@@ -34,7 +34,24 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   assert.equal(await page.evaluate(() => JSON.parse(JSON.stringify('界'))), '界');
   assert.equal(await page.frames()[1].evaluate(() => atob(btoa('roundtrip'))), 'roundtrip');
   assert.equal(await worker.evaluate(() => decodeURIComponent(encodeURIComponent('文'))), '文');
+  assert(await page.evaluate(async () => {
+    const part = new Uint8Array(32).subarray(8, 13);
+    await crypto.subtle.digest('SHA-256', part);
+    const key = await crypto.subtle.importKey('raw', new Uint8Array(16),
+      {name:'HMAC', hash:'SHA-256'}, false, ['sign','verify']);
+    const signature = await crypto.subtle.sign('HMAC', key, part);
+    if (!await crypto.subtle.verify('HMAC', key, signature, part)) return false;
+    return navigator.locks.request('probe', held => navigator.locks.request('probe',
+      {ifAvailable:true}, refused => !!held && refused === null));
+  }));
+  await page.frames()[1].evaluate(() => crypto.subtle.digest('SHA-256', new ArrayBuffer(7)));
+  await worker.evaluate(() => crypto.subtle.digest('SHA-256', new DataView(new ArrayBuffer(11), 2, 3)));
   const {document, frames: [frame], workers: [calls]} = await readBrowserCalls(page);
+  assert.deepEqual([document, frame, calls].map(r => r['SubtleCrypto.digest']), [1, 1, 1]);
+  assert.deepEqual([document, frame, calls].map(r => r['SubtleCrypto.digestBytes']), [5, 7, 3]);
+  assert.equal(document['SubtleCrypto.verify'], 1);
+  assert.equal(document['LockManager.request'], 2);
+  assert.equal(document['LockManager.acquired'], 1);
   assert.equal(document['JSON.stringify'], 1);
   assert.equal(document['JSON.parse'], 1);
   assert.equal(document.atob, 0);
@@ -48,6 +65,29 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   for (const interval of [empty.document, ...empty.frames, ...empty.workers]) {
     assert(Object.values(interval).every(value => value === 0 || value === null));
   }
+
+  await page.evaluate(async () => {
+    const held = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    window.release = release.resolve;
+    window.holding = navigator.locks.request('probe', () => {
+      held.resolve();
+      return release.promise;
+    });
+    await held.promise;
+    window.queued = navigator.locks.request('probe', lock => lock.name);
+  });
+  const waiting = (await readBrowserCalls(page)).document;
+  assert.equal(waiting['LockManager.request'], 2);
+  assert.equal(waiting['LockManager.acquired'], 1);
+  assert.equal(await page.evaluate(async () => {
+    window.release();
+    await window.holding;
+    return window.queued;
+  }), 'probe');
+  const granted = (await readBrowserCalls(page)).document;
+  assert.equal(granted['LockManager.request'], 0);
+  assert.equal(granted['LockManager.acquired'], 1);
 
   const closed = worker.waitForEvent('close');
   await page.evaluate(() => window.worker.terminate());

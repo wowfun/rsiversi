@@ -344,8 +344,14 @@ the current main document and samples its live child frames and dedicated worker
 separately. Reports contain counts only, without URLs, arguments or results.
 Unavailable APIs are null. A child that cannot be sampled is `unknown`.
 Each realm checks one known call per available JSON, text, URI and Base64
-operation before counting application calls. Other API counts are observations
-only. No instrumented run contributes an elapsed-time acceptance result.
+operation before counting application calls. The isolated browser test also
+calibrates digest input bytes for bounded views, verification calls and Web
+Lock acquisitions. Digest bytes measure the supplied range, not its backing
+allocation. Requests and acquisitions have separate counters. A refused
+nonblocking request contributes only a request. A lock acquired after an
+interval resets belongs to the interval in which its callback receives the
+lock. These observations cannot establish contention time or native counts.
+No instrumented run contributes an elapsed-time acceptance result.
 
 Browser coverage remains partial. Replaced documents, detached frames,
 dedicated worker startup before attachment, terminated workers, shared and

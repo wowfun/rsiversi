@@ -1,6 +1,6 @@
 function instrumentBrowserOperations() {
   const calls = {};
-  function count(owner, method, name = method) {
+  function count(owner, method, name = method, observe) {
     const original = owner?.[method];
     if (typeof original !== 'function') {
       calls[name] = null;
@@ -9,6 +9,7 @@ function instrumentBrowserOperations() {
     calls[name] = 0;
     owner[method] = function (...args) {
       calls[name]++;
+      observe?.(args);
       return Reflect.apply(original, this, args);
     };
   }
@@ -35,8 +36,21 @@ function instrumentBrowserOperations() {
     calls[name] = 0;
   }
 
-  count(globalThis.SubtleCrypto?.prototype, 'digest', 'SubtleCrypto.digest');
-  count(globalThis.LockManager?.prototype, 'request', 'LockManager.request');
+  const subtle = globalThis.SubtleCrypto?.prototype;
+  count(subtle, 'digest', 'SubtleCrypto.digest', ([, input]) => {
+    calls['SubtleCrypto.digestBytes'] += input?.byteLength ?? 0;
+  });
+  calls['SubtleCrypto.digestBytes'] = calls['SubtleCrypto.digest'];
+  count(subtle, 'verify', 'SubtleCrypto.verify');
+  count(globalThis.LockManager?.prototype, 'request', 'LockManager.request', args => {
+    const callback = args.at(-1);
+    if (typeof callback !== 'function') return;
+    args[args.length - 1] = function (lock) {
+      if (lock) calls['LockManager.acquired']++;
+      return Reflect.apply(callback, this, [lock]);
+    };
+  });
+  calls['LockManager.acquired'] = calls['LockManager.request'];
   count(globalThis.Storage?.prototype, 'setItem', 'Storage.setItem');
   count(globalThis.IDBFactory?.prototype, 'open', 'IDBFactory.open');
   count(WebSocket.prototype, 'send', 'WebSocket.send');
