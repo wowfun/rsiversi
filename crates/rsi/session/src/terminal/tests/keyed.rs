@@ -32,6 +32,46 @@ fn launch(size: Size) -> TerminalLaunch {
 }
 
 #[tokio::test]
+async fn replay_and_rename_look_up_only_the_issued_terminal() {
+    let provider = Scope::new(false, false);
+    let registry = registry(provider.clone(), Scope::new(false, false));
+    let key = (SessionId::new("first").unwrap(), None, String::from("tab"));
+    let size = Size {
+        rows: 24,
+        columns: 80,
+    };
+    let create =
+        || registry.create_keyed(key.clone(), size, String::from("bash"), None, launch(size));
+    provider.release.notify_one();
+    let issued = create().await.unwrap();
+    assert_eq!(create().await.unwrap(), issued);
+    let wait = registry.wait_key_closed(key.clone());
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        result = &mut wait => panic!("live binding disappeared: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let mut other = key.clone();
+    other.2 = String::from("another-tab");
+    registry.wait_key_closed(other).await.unwrap();
+    registry
+        .rename_keyed(key.clone(), String::from("Build"))
+        .await
+        .unwrap();
+    registry.close_keyed(key.clone()).await.unwrap();
+    tokio::select! {
+        biased;
+        result = &mut wait => result.unwrap(),
+        () = std::future::ready(()) => panic!("close missed its observer"),
+    }
+    assert!(matches!(
+        create().await,
+        Err(SessionError::TerminalKeyRetired)
+    ));
+}
+
+#[tokio::test]
 async fn close_during_allocation_rejects_original_duplicate_and_late_creates() {
     let provider = Scope::new(false, false);
     let registry = registry(provider.clone(), Scope::new(false, false));

@@ -1,7 +1,7 @@
 //! Controller epochs and input receipts remain authoritative in Rust.
 use super::{
-    Arc, Digest, InputReceipt, InputState, Operation, Ordering, Phase, PtyError, RECEIPTS, Record,
-    Reply, Result, Scope, Sha256, Term, TermState, Terminal, lock, unavailable,
+    Arc, Digest, InputReceipt, InputState, Operation, Phase, PtyError, RECEIPTS, Record, Reply,
+    Result, Scope, Sha256, Term, TermState, Terminal, lock, unavailable,
 };
 impl Scope {
     pub(super) async fn dispatch(
@@ -10,12 +10,9 @@ impl Scope {
         lease: Option<rsi_execution::ExecutionLease>,
     ) -> Result<Reply> {
         operation.validate()?;
-        if self.shared.stopped.load(Ordering::Acquire) || lock(&self.inner).retired {
-            return Err(unavailable());
-        }
         match operation {
             Operation::List => Ok(Reply::List(
-                lock(&self.inner)
+                self.active()?
                     .terminals
                     .values()
                     .map(|term| lock(&term.inner).status.clone())
@@ -75,7 +72,7 @@ impl Scope {
             }
             Operation::Close { terminal } => {
                 let _closing = self.closing.lock().await;
-                let term = lock(&self.inner).terminals.get(&terminal).cloned();
+                let term = self.active()?.terminals.get(&terminal).cloned();
                 if let Some(term) = term {
                     term.process.terminate();
                     term.closed().await?;

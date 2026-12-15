@@ -317,7 +317,7 @@ fn snapshot(
     Ok(Arc::new(Snapshot { text, permit }))
 }
 impl Scope {
-    fn term(&self, id: &str) -> Result<Arc<Term>> {
+    fn active(&self) -> Result<std::sync::MutexGuard<'_, ScopeState>> {
         if self.shared.stopped.load(Ordering::Acquire) {
             return Err(unavailable());
         }
@@ -325,13 +325,21 @@ impl Scope {
         if state.retired {
             return Err(unavailable());
         }
-        state.terminals.get(id).cloned().ok_or_else(unavailable)
+        Ok(state)
+    }
+    fn term(&self, id: &str) -> Result<Arc<Term>> {
+        self.active()?
+            .terminals
+            .get(id)
+            .cloned()
+            .ok_or_else(unavailable)
     }
     async fn close_all(&self, retire: bool) -> Result<()> {
         let _closing = self.closing.lock().await;
-        {
-            let mut state = lock(&self.inner);
-            state.retired |= retire;
+        if retire {
+            lock(&self.inner).retired = true;
+        } else {
+            drop(self.active()?);
         }
         self.creating.wait().await;
         let terminals = lock(&self.inner).terminals.clone();
@@ -365,6 +373,13 @@ impl PtyScope for Scope {
     fn is_empty(&self) -> bool {
         let state = lock(&self.inner);
         state.terminals.is_empty() && self.creating.active.load(Ordering::Acquire) == 0
+    }
+    fn phase(&self, terminal: &str) -> Result<Option<Phase>> {
+        Ok(self
+            .active()?
+            .terminals
+            .get(terminal)
+            .map(|term| lock(&term.inner).status.phase.clone()))
     }
     async fn create(&self, spec: PtyProcessSpec) -> Result<Attachment> {
         self.create_launch(Launch::Native(spec)).await

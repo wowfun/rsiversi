@@ -91,7 +91,10 @@ impl Terminals {
                 else {
                     return None;
                 };
-                let terminal = live.iter().find(|row| row.id == attachment.terminal.id)?.clone();
+                let terminal = live
+                    .iter()
+                    .find(|row| row.id == attachment.terminal.id)?
+                    .clone();
                 Some(rsi_session_protocol::terminal::Binding {
                     key: key.clone(),
                     shell: shell.clone(),
@@ -100,6 +103,27 @@ impl Terminals {
                 })
             })
             .collect())
+    }
+    pub(super) async fn wait_key_closed(&self, identity: Identity) -> Result<()> {
+        loop {
+            // notify_waiters observes this registration even before its first poll.
+            let changed = self.changed.notified();
+            let (scope, terminal) = {
+                let state = self.running()?;
+                let Some(Receipt::Issued { attachment, .. }) = state.creations.get(&identity)
+                else {
+                    return Ok(());
+                };
+                let Some(entry) = state.scopes.get(&identity.0) else {
+                    return Ok(());
+                };
+                (entry.scope.clone(), attachment.terminal.id.clone())
+            };
+            if scope.phase(&terminal)?.is_none() {
+                return Ok(());
+            }
+            changed.await;
+        }
     }
     pub(super) async fn create_keyed(
         &self,
@@ -161,17 +185,14 @@ impl Terminals {
             }
         };
         if let Some(issued) = prior {
-            let Reply::List(rows) = scope.entry.scope.execute(Operation::List).await? else {
-                return Err(PtyError::OutcomeUnknown.into());
-            };
-            if !self
+            if matches!(
+                scope.entry.scope.phase(&issued.terminal.id)?,
+                Some(Phase::Running)
+            ) && !self
                 .running()?
                 .creations
                 .get(&identity)
                 .is_some_and(Receipt::retired)
-                && rows
-                    .iter()
-                    .any(|row| row.id == issued.terminal.id && matches!(row.phase, Phase::Running))
             {
                 return Ok(Reply::Attached(issued));
             }
@@ -203,7 +224,6 @@ impl Terminals {
                     title,
                     attachment: issued.clone(),
                 };
-                self.changed.notify_waiters();
                 Ok(Reply::Attached(issued))
             }
             Err(error) => {
@@ -237,10 +257,7 @@ impl Terminals {
             (scope, terminal_id)
         };
         let _mutation = scope.entry.mutation.lock().await;
-        let Reply::List(rows) = scope.entry.scope.execute(Operation::List).await? else {
-            return Err(PtyError::OutcomeUnknown.into());
-        };
-        if !rows.iter().any(|row| row.id == terminal_id) {
+        if scope.entry.scope.phase(&terminal_id)?.is_none() {
             return Err(SessionError::TerminalKeyRetired);
         }
         {
@@ -259,7 +276,6 @@ impl Terminals {
                 _ => return Err(super::unavailable("live terminal key is unavailable")),
             }
         }
-        self.changed.notify_waiters();
         Ok(Reply::Done)
     }
     pub(super) async fn close_keyed(&self, identity: Identity) -> Result<Reply> {

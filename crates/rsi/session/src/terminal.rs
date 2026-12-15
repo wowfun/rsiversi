@@ -280,20 +280,13 @@ impl LocalSessionHandle {
             .terminals
             .as_ref()
             .ok_or_else(|| unavailable("terminal provider is absent"))?;
-        loop {
-            let changed = terminals.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if !terminals
-                .bindings(&self.session_id, self.terminal_owner())
-                .await?
-                .iter()
-                .any(|row| row.key == key)
-            {
-                return Ok(());
-            }
-            changed.await;
-        }
+        terminals
+            .wait_key_closed((
+                self.session_id.clone(),
+                self.terminal_owner().cloned(),
+                key.into(),
+            ))
+            .await
     }
     pub(super) async fn terminal_request(&self, request: Request) -> Result<Reply> {
         let admission = self.admit_mutation()?;
@@ -1011,6 +1004,9 @@ mod tests {
         }
         fn is_empty(&self) -> bool {
             self.empty.load(Ordering::Acquire)
+        }
+        fn phase(&self, id: &str) -> rsi_pty_protocol::Result<Option<rsi_pty_protocol::Phase>> {
+            Ok((id == "shell" && !self.is_empty()).then_some(rsi_pty_protocol::Phase::Running))
         }
         async fn create(
             &self,

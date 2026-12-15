@@ -405,6 +405,8 @@ pub trait PtyScope: fmt::Debug + Send + Sync + 'static {
     /// Returns a non-I/O snapshot including in-flight creation and cleanup ownership.
     /// A true result does not fence concurrent creation; callers own that serialization.
     fn is_empty(&self) -> bool;
+    /// Looks up a single retained shell without attaching or listing other terminals.
+    fn phase(&self, terminal: &str) -> Result<Option<Phase>>;
     /// Creates a shell only from the exact product-authenticated confined plan.
     async fn create(&self, spec: rsi_process::PtyProcessSpec) -> Result<Attachment>;
     /// Creates a terminal through one exact location-bound opaque plan.

@@ -13,6 +13,9 @@ before changing native size or parser storage. Snapshots reserve 160 bytes per
 visible cell plus 16 KiB before serialization, capped at 16 MiB.
 
 Each follower retains at most 2 MiB of live output plus its admitted snapshot.
+An operation observes retirement and selects its terminal under one scope
+lock. A phase query returns only the requested lifecycle state. It does
+not copy the terminal status list or acquire a controller.
 The generation admits at most 32 followers; detached shells need no follower
 reservation. Follower reclamation follows the [family lease contract](../README.md).
 Pages coalesce consecutive ready native chunks into at most 64 KiB of UTF-8

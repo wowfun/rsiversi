@@ -169,6 +169,29 @@ fn fixture_with_process(
     });
     (scope, term, process)
 }
+#[tokio::test]
+async fn phase_distinguishes_a_retained_exit_from_a_missing_or_retired_terminal() {
+    let (scope, term, _) = fixture();
+    assert_eq!(scope.phase("pty").unwrap(), Some(Phase::Running));
+    assert_eq!(scope.phase("other").unwrap(), None);
+    let exit = Phase::Exited {
+        exit_code: Some(0),
+        signal: None,
+    };
+    lock(&term.inner).status.phase = exit.clone();
+    assert_eq!(scope.phase("pty").unwrap(), Some(exit));
+    scope
+        .execute(Operation::Close {
+            terminal: "pty".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(scope.phase("pty").unwrap(), None);
+    scope.retire().await.unwrap();
+    assert!(scope.phase("pty").is_err());
+    assert!(scope.execute(Operation::CloseAll).await.is_err());
+}
+
 async fn op(scope: &Scope, operation: Operation) -> Result<Reply> {
     scope.execute(operation).await
 }

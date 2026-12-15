@@ -398,7 +398,11 @@ failed first creation also releases that slot. Detach and Kernel eviction retain
 nonempty scopes. Explicit operation leases determine the last admitted operation,
 independently of incidental shared-owner clones. Its release checks the local
 scope emptiness snapshot without issuing a List operation. Concurrent creation
-and closure serialize scope mutations.
+and closure serialize scope mutations. A replayed creation key checks
+for a running terminal. Rename and close observation also accept an exited
+terminal until its binding is removed. Each of these lookups reads one
+authorized binding. Only catalog reads join bindings with the status list.
+A title change or a different terminal opening cannot complete a close wait.
 
 Service retirement attempts every terminal scope even if one cleanup fails. The
 first cleanup error propagates through the Session plugin's finalizer; successful

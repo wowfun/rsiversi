@@ -6,6 +6,9 @@ consumers must not infer it from an Agent's settings or the browser's platform.
 Typed live terminal scope, bounded operation and attachment contracts. Scope
 possession is trusted in-process authority. Product adapters authenticate and
 narrow Session targets before using it. No type here is a durable Session record.
+An owner can read one terminal's phase in process without enumerating a
+scope or attaching a follower. An exited terminal still has a phase until
+removed. A missing ID yields no phase. A retired scope is unavailable.
 
 Read cursors count UTF-8 bytes in one attachment stream epoch. The receiver
 checks each page's byte extent and matches the terminal, attachment and
