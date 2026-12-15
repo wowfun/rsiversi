@@ -1105,6 +1105,28 @@ window.__E2E__ = {
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
+      const nav = touchPage.locator('#rsi-navigation');
+      const touchTargets = async (locator, expected, height = 44) => {
+        const hits = await locator.evaluateAll((elements, dy) => elements.map(el => {
+          const box = el.getBoundingClientRect();
+          const x = box.x + box.width / 2;
+          const y = box.y + box.height / 2;
+          return [[0, 0], [0, -dy], [0, dy], [-21, 0], [21, 0]].every(
+            ([dx, offset]) => el.contains(document.elementFromPoint(x + dx, y + offset)));
+        }), height / 2 - 1);
+        assert.deepEqual(hits, Array(expected).fill(true));
+      };
+      await touchTargets(nav.locator([
+        '[data-action=toggle-navigation]', '[data-action=new-session]',
+        '[data-action=search-history]', '[data-action=session-view-options]',
+        '[data-action=add-workspace]', '[data-action=open-settings]', '[data-action=logout]',
+      ].join(',')), 7);
+      await touchTargets(nav.locator('.rsi-panel-list button:visible'), 4, 32);
+      const pin = nav.locator('[data-action=pin-schedules]');
+      await pin.tap();
+      await nav.locator('[data-action=more-panels]').tap();
+      await touchTargets(nav.getByRole('menu').getByRole('menuitem'), 4, 34);
+      await pin.tap();
       const workspaceRow = touchPage.locator('#rsi-navigation .rsi-workspace-row').first();
       const buttons = workspaceRow.locator('button');
       const touchAreas = await buttons.evaluateAll(rows => rows.map(el => {
@@ -1119,6 +1141,22 @@ window.__E2E__ = {
       assert.notEqual(await fold.getAttribute('aria-expanded'),expanded);
       await fold.tap();
       await touchPage.locator('#rsi-navigation [data-action=toggle-navigation]').tap();
+      await touchPage.keyboard.press('Control+/');
+      const dialog = touchPage.locator('dialog.rsi-shortcuts[open]');
+      const search = dialog.getByRole('searchbox');
+      await search.fill('a');
+      await touchTargets(dialog.locator('.rsi-shortcuts-close, .rsi-shortcut-clear, input'), 3);
+      await dialog.locator('.rsi-shortcut-clear').tap();
+      assert.equal(await search.inputValue(), '');
+      const bindings = dialog.locator("button.rsi-shortcut-keys");
+      const edges = await bindings.evaluateAll(buttons => buttons.slice(0, 2).map(button => {
+        const row = button.closest(".rsi-shortcut-row").getBoundingClientRect();
+        return [row.height, ...[row.top + 1, row.bottom - 1].map(y =>
+          button.contains(document.elementFromPoint(row.left + 10, y)))];
+      }));
+      assert.deepEqual(edges, [[42, true, true], [42, true, true]]);
+      await dialog.locator('.rsi-shortcuts-close').tap();
+      await dialog.waitFor({state:'detached'});
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
       const longToken = 'ghp_' + 'x'.repeat(36);

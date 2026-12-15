@@ -189,7 +189,9 @@ to initialize a default workspace. Each registered workspace has one disclosure.
 on hover, keyboard focus and touch. On coarse pointers the disclosure stays
 visible beside the name and grouped row controls have separate hit areas of
 at least 44 × 44 CSS pixels. The expanded sidebar footer pairs the Settings
-launcher and Sign Out action on a single compact row.
+launcher and Sign Out action on a single compact row. On coarse pointers
+the navigation toggle, New Session, workspace toolbar and footer actions each
+have at least 44 × 44 CSS pixels.
 Plugins stays in the sidebar. Automation tasks can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
@@ -204,9 +206,10 @@ The More popup opens 4 pixels from its button and uses 288 pixels of width
 where the viewport allows. When contributed actions exceed the available height,
 the menu scrolls within the viewport, including after a resize. A divider groups hidden launchers above the
 plugin actions. Its translucent surface keeps the menu text legible over the sidebar. Sidebar
-panel launchers and `More` menu rows keep compact row geometry (`32px`/`34px`)
-across viewports with clear hit-target separation while message actions and
-coarse-pointer inputs retain enlarged touch targets where needed.
+panel launchers and `More` menu rows keep their full-width 32 and 34 CSS
+pixel rows on both pointer types. Pin and unpin have their own hit area
+at least 44 CSS pixels wide on touchscreens. Neither action overlaps the
+launcher beside it or the rows above and below.
 More opens the plugin catalog or prepares an editable plugin request in the
 workspace's private composer. Preparing the request preserves existing draft
 text and attachments and leaves submission to the user.
@@ -1154,7 +1157,10 @@ directs the user to model settings.
 Choosing anywhere on an editable command row opens the inline shortcut editor
 (`Press a shortcut`, `Restore default`, and `Remove` when assigned). A `12px`
 edit icon marks editable rows on touch/coarse-pointer devices, on hover, and on
-keyboard focus.
+keyboard focus. On coarse pointers the dialog's close and clear controls
+have separate 44 × 44 CSS pixel targets. Search, recording controls and footer actions
+are at least 44 CSS pixels tall. Each editable command fills its 42 CSS pixel
+row up to the boundary with the next command. Keycaps stay compact.
 Escape dismisses an open navigation drawer while the browser is still reading
 custom shortcuts. An open modal keeps keyboard priority even if a disabled or
 removed control temporarily leaves focus on the document. Rebindable commands
