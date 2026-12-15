@@ -122,7 +122,14 @@ async fn withdraw_durable(
         receipt.outcome,
         rsi_agent_session_protocol::QueueMutationOutcome::Withdrawn
     );
-    assert_eq!(handle.mutate_queue(request).await.unwrap(), receipt);
+    assert_eq!(handle.mutate_queue(request.clone()).await.unwrap(), receipt);
+    let mut conflict = request;
+    conflict.expected_message_id =
+        rsi_agent_session_protocol::MessageId::new("different-predecessor").unwrap();
+    assert!(matches!(
+        handle.mutate_queue(conflict).await,
+        Err(rsi_session_protocol::SessionError::QueueOperationConflict)
+    ));
     assert_eq!(
         handle.execute_command(invocation).await.unwrap(),
         command_receipt

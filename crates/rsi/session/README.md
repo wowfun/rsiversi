@@ -415,8 +415,10 @@ by the Store's single metadata snapshot before returning its activity and cuts.
 A new queue replacement validates and verifies its replacement content in place
 under normal Session input admission, including aggregate image media bounds,
 before Kernel submission. Validation neither clones the replacement payload nor
-converts it through an intermediate wire representation; committed retries still
-resolve their receipt before reading media or workspace state.
+converts it through an intermediate wire representation. Replacement and
+conversion resolve committed retries before reading media or workspace
+state. Withdrawal needs neither and relies on the Kernel's receipt lookup
+under queue admission.
 
 Output observation resolves the Session's existing scope once and delegates
 paging to the [PTY stream](../../rsi-pty/protocol/README.md). The ordinary

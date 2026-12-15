@@ -2421,7 +2421,7 @@ impl SessionHandle for LocalSessionHandle {
 
     async fn mutate_queue(
         &self,
-        mut request: rsi_agent_session_protocol::QueueMutationRequest,
+        request: rsi_agent_session_protocol::QueueMutationRequest,
     ) -> Result<rsi_agent_session_protocol::QueueMutationReceipt> {
         use rsi_agent_session_protocol::QueueMutation;
         let _admission = self.admit_mutation()?;
@@ -2430,32 +2430,28 @@ impl SessionHandle for LocalSessionHandle {
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         self.reconcile_fresh_read().await?;
-        // A committed retry is resolved before reconnecting or reading media.
-        let committed = self
-            .turns
-            .queue_mutation_status(self.session_id(), &request.operation_id)
-            .await
-            .map_err(map_turn_error)?
-            .is_some();
-        let mut execution = None;
-        let mut _publications = Vec::new();
-        if !committed {
-            match &mut request.mutation {
-                QueueMutation::Replace { content, .. } => {
-                    let header = self.header_snapshot().await?;
-                    let (lease, publications) =
-                        self.verify_message_content(content, &header).await?;
-                    execution = lease;
-                    _publications = publications;
-                }
-                QueueMutation::ConvertToSteer { .. } => {
-                    execution = self
-                        .prepare_workspace(self.header_snapshot().await?.as_ref())
-                        .await?;
-                }
-                QueueMutation::Withdraw => {}
+        let (execution, _publications) = match &request.mutation {
+            QueueMutation::Withdraw => (None, Vec::new()),
+            // Resolve retries before reconnecting or reading media.
+            _ if self
+                .turns
+                .queue_mutation_status(self.session_id(), &request.operation_id)
+                .await
+                .map_err(map_turn_error)?
+                .is_some() =>
+            {
+                (None, Vec::new())
             }
-        }
+            QueueMutation::Replace { content, .. } => {
+                let header = self.header_snapshot().await?;
+                self.verify_message_content(content, &header).await?
+            }
+            QueueMutation::ConvertToSteer { .. } => (
+                self.prepare_workspace(self.header_snapshot().await?.as_ref())
+                    .await?,
+                Vec::new(),
+            ),
+        };
         let pending = match &request.mutation {
             QueueMutation::Replace { content, .. } => content
                 .iter()
@@ -2658,7 +2654,8 @@ impl SessionHandle for LocalSessionHandle {
             let _admission = self.admit()?;
             let _activity = self.begin_read()?;
             recorded_tool::read(self.store.as_ref(), self.session_id(), request).await
-        }).await
+        })
+        .await
     }
 
     async fn history_before(
