@@ -375,9 +375,9 @@ impl ApiHandler for WatchHandler {
         Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
             let _lease = lease;
             let _execution = execution;
-            let mut ticks = tokio::time::interval(WATCH_SCAN_INTERVAL);
+            let first_scan = tokio::time::Instant::now() + WATCH_SCAN_INTERVAL;
+            let mut ticks = tokio::time::interval_at(first_scan, WATCH_SCAN_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            ticks.tick().await;
             let mut ready = Some(registration.ready(&baseline));
             let mut incomplete = baseline.truncated;
             loop {

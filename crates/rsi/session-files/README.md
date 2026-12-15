@@ -169,8 +169,10 @@ the caller disconnects.
   `SandboxMode::ReadOnly`, workspace root deletion, and symlink targets.
 - `files/watch/2` (`Subscription` / `Stream`) takes a workspace-relative text
   `path` and a `scope`. `Ready` establishes the observation before a caller
-  reads the initial listing or preview. Coalesced `Changes` subsequently
-  invalidate the observed data.
+  reads the initial listing or preview. Once the initial scan succeeds,
+  the subscription can deliver `Ready` without waiting for a timer.
+  The first periodic scan is due one scan interval later. Coalesced
+  `Changes` invalidate the observed data.
 
   The `entry` scope observes one file's version or one directory's namespace
   through the opened identity and native modification and change times.

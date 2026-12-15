@@ -676,6 +676,7 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
     )));
 
     // Read-only Session is allowed to watch.
+    tokio::time::pause();
     let mut stream = watcher_client
         .watch_files(
             ro_session.clone(),
@@ -686,12 +687,19 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
         )
         .await
         .unwrap();
+    let subscribed = tokio::time::Instant::now();
     let ready = tokio::time::timeout(Duration::from_secs(2), stream.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
     assert!(matches!(ready, WatchFilesFrame::Ready { ref path, .. } if path.is_empty()));
+    assert_eq!(
+        subscribed.elapsed(),
+        Duration::ZERO,
+        "Ready waited for a tick"
+    );
+    tokio::time::resume();
 
     // In-process mutation wakes the watch stream immediately.
     writer_client
