@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { clientPreferences } from "../src/models/client-preferences.ts";
 import { WorkbenchController } from "../src/models/session-store.ts";
-import { cacheHit, outputSpeed, readTokenCounts, TurnUsageWindow } from "../src/models/usage.ts";
+import { cacheHitPercent, outputSpeed, readTokenCounts, TurnUsageWindow } from "../src/models/usage.ts";
 import { decodeSettledAttempt } from "../src/models/model-live.ts";
 
 const first = {input_tokens:100, output_tokens:18, cache_read_tokens:90, cache_write_tokens:6, reasoning_tokens:12};
@@ -23,11 +23,26 @@ test("settled usage includes hidden attempts and rejects unsafe or contradictory
   for (const data of [null, {}, {...first,input_tokens:1.5}, {...first,output_tokens:-1},
     {...first,reasoning_tokens:19}, {...first,cache_write_tokens:11}, {...first,cache_read_tokens:"2"},
     {...first,input_tokens:Number.MAX_SAFE_INTEGER}]) assert.equal(readTokenCounts(data), undefined);
-  assert.equal(cacheHit(first), 90);
-  assert.equal(cacheHit(second), 0);
-  assert.equal(cacheHit({input_tokens:0,output_tokens:18,cache_read_tokens:0}), undefined);
+  assert.equal(cacheHitPercent(first), "90");
+  assert.equal(cacheHitPercent(second), "0");
+  assert.equal(cacheHitPercent({input_tokens:0,output_tokens:18,cache_read_tokens:0}), undefined);
   assert.equal(outputSpeed({decode_ms:250,decode_output_tokens:20}),80);
   assert.equal(outputSpeed({decode_ms:0,decode_output_tokens:20}),undefined);
+});
+
+test("rounded percentages distinguish every partial hit from a full cache hit", () => {
+  const hit = (read, total, places) => cacheHitPercent({input_tokens:total, output_tokens:0, cache_read_tokens:read}, places);
+  assert.equal(hit(null, 5), undefined);
+  assert.equal(hit(5, 5), "100");
+  assert.equal(hit(29, 200), "15");
+  assert.equal(hit(29, 200, 1), "14.5");
+  assert.equal(hit(4, 5, 1), "80");
+  assert.equal(hit(199, 200), "99.5");
+  assert.equal(hit(9999, 10000, 1), "99.99");
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.equal(hit(max - 1, max), "99.99999999999999");
+  assert.equal(hit(Math.floor(max / 2), max), "50");
+  assert.equal(hit(1, max, 1), "0");
 });
 
 test("a partial, unreported or overflowing attempt suppresses the entire Turn reading", () => {

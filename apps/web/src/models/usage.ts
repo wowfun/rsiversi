@@ -150,8 +150,27 @@ export function outputSpeed(timing?: SessionTiming): number | undefined {
   }
 }
 
-export function cacheHit(tokens?: TokenCounts): number | undefined {
-  if (tokens?.cache_read_tokens != null && tokens.input_tokens > 0) {
-    return tokens.cache_read_tokens / tokens.input_tokens * 100;
+export function cacheHitPercent(tokens: TokenCounts, places: 0 | 1 = 0): string | undefined {
+  const {input_tokens: total, cache_read_tokens: hits} = tokens;
+  if (!total || hits == null) return;
+  if (hits === total) return "100";
+
+  const scale = places ? 1000 : 100;
+  if (total * scale * 2 <= Number.MAX_SAFE_INTEGER) {
+    const rounded = Math.round(hits * scale / total);
+    if (rounded < scale) return String(rounded / (scale / 100));
+  }
+
+  // Large totals and near-full hits need exact half-up rounding. Increase
+  // precision only until the missed tokens affect the displayed percentage.
+  const numerator = BigInt(hits);
+  const denominator = BigInt(total);
+  let units = BigInt(scale);
+  for (let digits: number = places; ; digits++, units *= 10n) {
+    const rounded = (numerator * units + denominator / 2n) / denominator;
+    if (rounded === units) continue;
+    const text = String(rounded).padStart(digits + 1, "0");
+    if (!digits) return text;
+    return (text.slice(0, -digits) + "." + text.slice(-digits)).replace(/\.0$/, "");
   }
 }

@@ -6010,8 +6010,8 @@ async function checkUsageControls(context, origin, locale) {
     assert.deepEqual(await activityReads(), [true, false], 'reopening reads the current roster');
     await page.setViewportSize({width:390, height:844});
     await turn.locator('span').waitFor({state:'hidden'});
-    assert.match(await activity.innerText(), /40\.0/);
-    assert.match(await usage.innerText(), /240.*80\.0%/);
+    assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
+    assert.match(await usage.innerText(), /240.*80%/);
     const initial = await reads();
     const bounds = async (scrollTurn = false) => {
       for (const size of [{width:320,height:260}, page.viewportSize()]) {
@@ -6038,7 +6038,7 @@ async function checkUsageControls(context, origin, locale) {
     await popup.waitFor();
     assert.match(await popup.evaluate(el => getComputedStyle(el).backgroundColor), /^rgb\(/, "opaque readings");
     await bounds(true);
-    assert.deepEqual(await popup.locator('dd').allTextContents(),["120","100","80","20","4","80.0%"]);
+    assert.deepEqual(await popup.locator('dd').allTextContents(),["120","100","80","20","4","80%"]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'turn-usage-'+locale+'.png')});
     await page.keyboard.press('Escape');
     await popup.waitFor({state:'hidden'});
@@ -6046,8 +6046,8 @@ async function checkUsageControls(context, origin, locale) {
     await activity.getByRole("button").click();
     await bounds();
     assert.deepEqual(await popup.locator('dd').allTextContents(),locale === "en"
-      ? ["2","2","40.0 tok/s","1400 ms","200 ms"]
-      : ["2","2","40.0 Token/秒","1400 毫秒","200 毫秒"]);
+      ? ["2","2","40 tok/s","1400 ms","200 ms"]
+      : ["2","2","40 Token/秒","1400 毫秒","200 毫秒"]);
     await usage.getByRole("button").click();
     await bounds();
     assert.equal(await popup.count(),1);
@@ -6064,8 +6064,8 @@ async function checkUsageControls(context, origin, locale) {
     assert.equal(await dock.getByRole("button").count(),1);
     assert(await meter.isVisible());
     assert.doesNotMatch(await usage.innerText(),/240/);
-    assert.match(await usage.innerText(),/80\.0%/);
-    assert.match(await activity.innerText(),/40\.0/);
+    assert.match(await usage.innerText(), /80%/);
+    assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
     assert.equal(await reads(), initial);
     assert.equal(await page.evaluate(() => localStorage.getItem("rsi.transcript.usage")), "compact");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'compact-usage-'+locale+'.png')});

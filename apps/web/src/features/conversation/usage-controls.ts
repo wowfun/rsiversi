@@ -1,7 +1,7 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import type { SlotRegistry } from "../../kernel/slots.ts";
 import type { PerformanceUsageMode } from "../../models/client-preferences.ts";
-import { cacheHit, isCount, outputSpeed, type SessionMetrics, type TokenCounts } from "../../models/usage.ts";
+import { cacheHitPercent, isCount, outputSpeed, type SessionMetrics, type TokenCounts } from "../../models/usage.ts";
 import { slotList } from "../../plugins/slot-list.ts";
 import { icon } from "../../primitives/icon.ts";
 import { formatTokenCount } from "./session-panel.ts";
@@ -11,20 +11,21 @@ type Stat = "activity" | "usage";
 
 function speedText(snapshot: SessionMetrics) {
   const speed = outputSpeed(snapshot.timing);
-  return speed === undefined ? "" : t("stats.rate", {rate: speed.toFixed(1)});
+  if (speed === undefined) return "";
+  return t("stats.rate", {rate: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10});
 }
 
 function cacheText(tokens: TokenCounts) {
-  const hit = cacheHit(tokens);
-  return hit === undefined ? "" : t("stats.hit", {percent: hit.toFixed(1)});
+  const percent = cacheHitPercent(tokens);
+  return percent === undefined ? "" : t("stats.hit", {percent});
 }
 
 function tokenLabel(tokens: TokenCounts) {
   return t("stats.tokens", {count: formatTokenCount(tokens.input_tokens + tokens.output_tokens)});
 }
 
-function tokenRows(tokens: TokenCounts): Reading[] {
-  const hit = cacheHit(tokens);
+function tokenRows(tokens: TokenCounts, places: 0 | 1 = 0): Reading[] {
+  const hit = cacheHitPercent(tokens, places);
   return [
     [t("stats.total"), tokens.input_tokens + tokens.output_tokens],
     [t("sessionPanel.tokensInput"), tokens.input_tokens],
@@ -32,7 +33,7 @@ function tokenRows(tokens: TokenCounts): Reading[] {
     [t("stats.cacheWrite"), tokens.cache_write_tokens],
     [t("sessionPanel.tokensOutput"), tokens.output_tokens],
     [t("sessionPanel.tokensReasoning"), tokens.reasoning_tokens],
-    [t("stats.cacheRatio"), hit === undefined ? "" : `${hit.toFixed(1)}%`],
+    [t("stats.cacheRatio"), hit === undefined ? "" : `${hit}%`],
   ];
 }
 
@@ -194,7 +195,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   return {
     dock, popup,
     turnButton(tokens: TokenCounts, turnNumber: number) {
-      return control(tokenLabel(tokens), t("stats.turnUsage", {n:turnNumber}), () => tokenRows(tokens), true);
+      return control(tokenLabel(tokens), t("stats.turnUsage", {n:turnNumber}), () => tokenRows(tokens, 1), true);
     },
     update(id: string | null, data: SessionMetrics | null, nextMode: PerformanceUsageMode) {
       const next = data?.sessionId === id ? data : null;

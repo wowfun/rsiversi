@@ -1593,9 +1593,14 @@ available output speed and cache-hit percentage as plain text. The selection
 does not change accounting, reread history, or persist measurements.
 
 Output speed divides reported decode tokens by recorded decode time. Cache
-hit uses cache-read tokens as a fraction of inclusive input. Neither ratio
-appears with a zero denominator. Missing or partial usage never appears as
-zero or as an exact total. The context meter is independent of this setting.
+hit uses cache-read tokens as a fraction of inclusive input. Show speeds as
+whole tokens per second from 10 up and at most one decimal below 10. Round
+the Session cache percentage to a whole number and the Turn breakdown to
+tenths, without trailing zeros. If rounding would make a partial hit look
+complete, retain the minimum extra digits that distinguish it from 100%.
+Neither ratio appears with a zero denominator. Missing or partial usage never
+appears as zero or as an exact total. The context meter is independent of this
+setting.
 
 Active Chat sessions expose a topbar `SessionPanel` toggle
 (`[data-action="toggle-session-panel"]`). The panel initially shows the working
