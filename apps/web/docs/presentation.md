@@ -267,6 +267,9 @@ can be cleared if catalog access changes. A fork inherits its source preset.
 Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision
 in one request. Source groups keep system, configured and user entries distinct.
+When cards are replaced or the section closes, the old cards can no longer
+select a preset or open a source or guide. A reader that is already open
+survives a roster refresh.
 Each card has a radio for the default used by future conversations and an
 independent source action. The whole card body selects its radio. The checked
 state and default badge identify the current choice. A working built-in card

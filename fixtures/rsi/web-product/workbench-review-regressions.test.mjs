@@ -4601,6 +4601,7 @@ async function checkSettingsSections(page, name) {
   const defaultWrites = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
     c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent-presets').length);
   const written = await defaultWrites();
+  const retired = await Promise.all([standard, broken, how].map(item => item.elementHandle()));
   await delayDefault();
   await notes.press('ArrowUp');
   assert(await standard.isChecked());
@@ -4616,6 +4617,20 @@ async function checkSettingsSections(page, name) {
   await page.keyboard.press('Escape');
   await page.locator('.rsi-preset-document').waitFor({state:'detached'});
   assert(await broken.evaluate(el => el === document.activeElement));
+  const beforeRetired = await calls();
+  const stale = await page.evaluate(([radio, view, help]) => {
+    radio.dispatchEvent(new Event('change', {bubbles:true}));
+    view.click();
+    help.click();
+    return {
+      detached:[radio, view, help].every(el => !el.isConnected),
+      editor:!!document.querySelector('.rsi-preset-document[open]'),
+      guide:!!document.querySelector('.rsi-preset-guide[open]'),
+    };
+  }, retired);
+  for (const handle of retired) await handle.dispose();
+  assert.deepEqual({...stale, calls:(await calls()) - beforeRetired},
+    {detached:true, editor:false, guide:false, calls:0});
   const inspect = cards.nth(1).getByRole('button');
   await inspect.press('Enter');
   assert(await page.getByRole('dialog', {name:'Notebook · TOML',exact:true}).isVisible());

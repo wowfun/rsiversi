@@ -108,7 +108,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         radio.value = row.id;
         radio.disabled = Boolean(row.broken);
         radio.checked = selected;
-        radio.onchange = () => { selection = choose(radio); };
+        radio.onchange = () => { if (host.contains(radio)) selection = choose(radio); };
         const title = doc.createElement("strong");
         title.textContent = name;
         const active = doc.createElement("span");
@@ -148,7 +148,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
             help.textContent = t("preset." + page);
             help.setAttribute("aria-label", help.textContent + " · " + name);
             help.setAttribute("aria-haspopup", "dialog");
-            help.onclick = () => openPresetGuide(host, name, guide, page);
+            help.onclick = () => { if (host.contains(help)) openPresetGuide(host, name, guide, page); };
             footer.append(help);
           }
         }
@@ -159,6 +159,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         view.setAttribute("aria-label", view.title + " · " + name);
         view.setAttribute("aria-haspopup", "dialog");
         view.onclick = () => {
+          if (!host.contains(view)) return;
           openPresetEditor(host, setup, row.id, name, async (action, target) => {
             if (selection) {
               await selection;
