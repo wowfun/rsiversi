@@ -35,95 +35,30 @@ export const defaultDisplayPreferences: DisplayPreferences = {
   performance_usage: "detailed",
 };
 const namespace = "rsi.client";
-export const TRANSCRIPT_VIEW_STORAGE_KEY = "rsi.transcript.view";
+const displayKeys = {
+  transcript_view: "rsi.transcript.view",
+  collapse_timing: "rsi.transcript.timing",
+  folded_replies: "rsi.transcript.replies",
+  performance_usage: "rsi.transcript.usage",
+};
 
-function loadSavedTranscriptDisplay(): Partial<DisplayPreferences> {
+function loadTranscriptDisplay(): DisplayPreferences {
+  const display = { ...defaultDisplayPreferences };
   try {
-    if (typeof globalThis.localStorage === "undefined") return {};
-    const raw = globalThis.localStorage.getItem(TRANSCRIPT_VIEW_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as { view?: unknown; timing?: unknown; replies?: unknown; usage?: unknown };
-    const out: Partial<DisplayPreferences> = {};
-    if (
-      parsed.view === "compact"
-      || parsed.view === "standard"
-      || parsed.view === "detailed"
-      || parsed.view === "verbose"
-    ) {
-      out.transcript_view = parsed.view;
-    }
-    if (parsed.timing === "completion" || parsed.timing === "next-input") {
-      out.collapse_timing = parsed.timing;
-    }
-    if (parsed.replies === "all" || parsed.replies === "final") {
-      out.folded_replies = parsed.replies;
-    }
-    if (parsed.usage === "compact" || parsed.usage === "detailed") {
-      out.performance_usage = parsed.usage;
-    }
-    return out;
+    const storage = globalThis.localStorage;
+    if (!storage) return display;
+    const view = storage.getItem(displayKeys.transcript_view);
+    const timing = storage.getItem(displayKeys.collapse_timing);
+    const replies = storage.getItem(displayKeys.folded_replies);
+    const usage = storage.getItem(displayKeys.performance_usage);
+    display.transcript_view = TRANSCRIPT_VIEWS.find(([id]) => id === view)?.[0] ?? display.transcript_view;
+    if (timing === "completion" || timing === "next-input") display.collapse_timing = timing;
+    if (replies === "all" || replies === "final") display.folded_replies = replies;
+    if (usage === "compact" || usage === "detailed") display.performance_usage = usage;
   } catch {
-    return {};
+    // An origin can disallow local storage.
   }
-}
-
-function persistTranscriptDisplay(next: DisplayPreferences): void {
-  try {
-    if (typeof globalThis.localStorage === "undefined") return;
-    const defaults = defaultDisplayPreferences;
-    const overrides = {
-      view: next.transcript_view === defaults.transcript_view ? undefined : next.transcript_view,
-      timing: next.collapse_timing === defaults.collapse_timing ? undefined : next.collapse_timing,
-      replies: next.folded_replies === defaults.folded_replies ? undefined : next.folded_replies,
-      usage: next.performance_usage === defaults.performance_usage ? undefined : next.performance_usage,
-    };
-    if (overrides.view || overrides.timing || overrides.replies || overrides.usage) {
-      globalThis.localStorage.setItem(TRANSCRIPT_VIEW_STORAGE_KEY, JSON.stringify(overrides));
-    } else {
-      globalThis.localStorage.removeItem(TRANSCRIPT_VIEW_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
-  }
-}
-
-let pendingDisplayToPersist: DisplayPreferences | undefined;
-let displayPersistTimer: number | undefined;
-let displayFlushBound = false;
-
-function flushPendingTranscriptDisplay(): void {
-  if (displayPersistTimer !== undefined && typeof window !== "undefined") {
-    window.clearTimeout(displayPersistTimer);
-    displayPersistTimer = undefined;
-  }
-  const next = pendingDisplayToPersist;
-  if (!next) return;
-  pendingDisplayToPersist = undefined;
-  persistTranscriptDisplay(next);
-}
-
-function schedulePersistTranscriptDisplay(next: DisplayPreferences): void {
-  const isBrowser = typeof window !== "undefined"
-    && typeof window.addEventListener === "function"
-    && typeof window.requestAnimationFrame === "function";
-  if (!isBrowser) {
-    persistTranscriptDisplay(next);
-    return;
-  }
-  pendingDisplayToPersist = next;
-  if (!displayFlushBound) {
-    displayFlushBound = true;
-    window.addEventListener("pagehide", flushPendingTranscriptDisplay);
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden") flushPendingTranscriptDisplay();
-      });
-    }
-  }
-  if (displayPersistTimer !== undefined) {
-    window.clearTimeout(displayPersistTimer);
-  }
-  displayPersistTimer = window.setTimeout(flushPendingTranscriptDisplay, 250);
+  return display;
 }
 
 export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: boolean): Delivery {
@@ -137,10 +72,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
   type Choices = {theme: Pick<Appearance, "theme">; locale: {locale: LocaleCode}};
   let pending: Partial<Choices> = {};
   const store = createStore(initial);
-  const displayStore = createStore<DisplayPreferences>({
-    ...defaultDisplayPreferences,
-    ...loadSavedTranscriptDisplay(),
-  });
+  const displayStore = createStore(loadTranscriptDisplay());
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
   function publish() {
@@ -166,11 +98,17 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     publish();
   }
   function setDisplay<K extends keyof DisplayPreferences>(key: K, value: DisplayPreferences[K]) {
-    displayStore.setState(current => {
-      if (current[key] === value) return current;
-      const next = { ...current, [key]: value };
-      schedulePersistTranscriptDisplay(next);
-      return next;
+    const current = displayStore.getSnapshot();
+    if (current[key] === value) return;
+    displayStore.setState({ ...current, [key]: value });
+    queueMicrotask(() => {
+      if (displayStore.getSnapshot()[key] !== value) return;
+      try {
+        if (value === defaultDisplayPreferences[key]) globalThis.localStorage?.removeItem(displayKeys[key]);
+        else globalThis.localStorage?.setItem(displayKeys[key], value);
+      } catch {
+        // Keep the choice in memory if storage is unavailable.
+      }
     });
   }
   function disconnect() {

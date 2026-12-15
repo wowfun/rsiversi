@@ -61,13 +61,14 @@ Presentation-only layout and transcript view preferences live in browser-local
   default. In a narrower Chat, the toggle opens an overlay for that session
   only. Dismissal, switching sessions or views, and gaining room to dock
   clear the overlay in memory.
-- `rsi.transcript.view` contains only overrides of the local display defaults
-  for `view`, `timing`, `replies` and `usage`. Resetting all four removes the
-  key. Session readings and Turn totals remain in memory for the selection.
-  Interactive mode switches in browser windows coalesce writes via a
-  `250 ms` write-behind timer flushed immediately on `pagehide` /
-  `visibilitychange` (zero synchronous `localStorage` writes during active
-  folding transitions).
+- `rsi.transcript.view`, `rsi.transcript.timing`, `rsi.transcript.replies` and
+  `rsi.transcript.usage` each store one explicit non-default display choice as
+  a string. A new workbench reads each choice independently. Unknown values
+  use the local default. Choosing the default removes only that field.
+  The workbench publishes the choice immediately and writes just that field
+  in a microtask after the synchronous fold update. Editing one field in an
+  older window keeps other windows' choices for the remaining fields. Session
+  readings and Turn totals stay in memory for the selection.
 - `rsi.navigation.groupBy`: optional string `"flat"`, written only when the
   operator switches the session list out of the default `"workspace"` grouping
   (`+0 B` Host disk, zero writes on boot or in `"workspace"` mode), and removed

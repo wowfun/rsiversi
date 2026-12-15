@@ -5785,7 +5785,7 @@ async function checkUsageControls(context, origin, locale) {
     assert.match(await usage.innerText(),/80\.0%/);
     assert.match(await activity.innerText(),/40\.0/);
     assert.equal(await reads(), initial);
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem("rsi.transcript.view"))?.usage === "compact");
+    assert.equal(await page.evaluate(() => localStorage.getItem("rsi.transcript.usage")), "compact");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'compact-usage-'+locale+'.png')});
     await mode('detailed');
     await turn.waitFor();

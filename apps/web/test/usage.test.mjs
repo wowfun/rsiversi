@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clientPreferences, TRANSCRIPT_VIEW_STORAGE_KEY } from "../src/models/client-preferences.ts";
+import { clientPreferences } from "../src/models/client-preferences.ts";
 import { WorkbenchController } from "../src/models/session-store.ts";
 import { cacheHit, outputSpeed, readTokenCounts, TurnUsageWindow } from "../src/models/usage.ts";
 import { decodeSettledAttempt } from "../src/models/model-live.ts";
@@ -136,29 +136,44 @@ test("partial Session metrics never turn reported subsets into exact totals", as
   assert.equal(calls,3);
 });
 
-test("the device writes only actual overrides and restores the performance setting", t => {
+test("local display changes in separate workbenches preserve unrelated choices", async t => {
+  const saved = new Map();
   const writes = [];
-  let saved = null;
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {configurable:true,value:{
-    getItem() {return saved;},
-    setItem(key, value) {assert.equal(key, TRANSCRIPT_VIEW_STORAGE_KEY); writes.push(saved=value);},
-    removeItem(key) {assert.equal(key, TRANSCRIPT_VIEW_STORAGE_KEY); writes.push(saved=null);},
+    getItem: key => saved.get(key) ?? null,
+    setItem(key,value) {writes.push(key); saved.set(key,value);},
+    removeItem(key) {writes.push(key); saved.delete(key);},
   }});
   t.after(() => {
     if (original) Object.defineProperty(globalThis,"localStorage",original);
     else delete globalThis.localStorage;
   });
   const create = () => clientPreferences({},assert.fail);
-  const preferences = create();
-  assert.equal(preferences.displayStore.getSnapshot().performance_usage,"detailed");
-  preferences.setDisplay("performance_usage","detailed");
+  const first = create();
+  const second = create();
+  first.setDisplay("performance_usage","detailed");
   assert.deepEqual(writes, []);
-  preferences.setDisplay("performance_usage","compact");
-  assert.deepEqual(JSON.parse(saved),{usage:"compact"});
+  first.setDisplay("performance_usage","compact");
+  second.setDisplay("collapse_timing","next-input");
+  await Promise.resolve();
   const restored = create();
-  assert.equal(restored.displayStore.getSnapshot().performance_usage, "compact");
+  assert.equal(restored.displayStore.getSnapshot().performance_usage,"compact");
+  assert.equal(restored.displayStore.getSnapshot().collapse_timing,"next-input");
+  assert.deepEqual(writes, ["rsi.transcript.usage","rsi.transcript.timing"]);
   restored.setDisplay("performance_usage","detailed");
-  assert.equal(saved, null);
+  assert.equal(restored.displayStore.getSnapshot().performance_usage,"detailed");
   assert.equal(writes.length,2);
+  await Promise.resolve();
+  assert.deepEqual([...saved],[["rsi.transcript.timing","next-input"]]);
+  second.setDisplay("collapse_timing","completion");
+  await Promise.resolve();
+  assert.equal(saved.size,0);
+  saved.set("rsi.transcript.view",'{"usage":"compact"}');
+  saved.set("rsi.transcript.replies","final");
+  const loaded = create().displayStore.getSnapshot();
+  assert.equal(loaded.transcript_view,"detailed");
+  assert.equal(loaded.performance_usage,"detailed");
+  assert.equal(loaded.folded_replies,"final");
+  assert.equal(writes.length,4);
 });
