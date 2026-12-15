@@ -155,7 +155,9 @@ preference. Manual expansion changes the current visibility only. Crossing
 Below 768 pixels (`SIDEBAR_DRAWER_BREAKPOINT = 768`) it opens over the
 conversation as a drawer. The navigation drawer keeps the 280-pixel expanded
 width where possible and leaves at least 48 pixels for dismissing it from the
-backdrop. Opening navigation instead of the inspector dismisses its drawer,
+backdrop. Dismissing the navigation drawer with Escape or the backdrop
+returns focus to its toggle in the current header or window menu.
+Opening navigation instead of the inspector dismisses its drawer,
 including fullscreen, floating and automatic plugin placement. Closing an
 already closed drawer or selecting an unchanged tab leaves the layout snapshot
 intact. Manually choosing an automatically opened plugin tab takes ownership.

@@ -1486,7 +1486,19 @@ window.__E2E__ = {
     assert.equal(await left.getByRole('button', {name:automationLabel, exact:true}).getAttribute('aria-controls'), 'rsi-main-panel');
     await page.setViewportSize({ width: 767, height: 844 });
     await left.waitFor({ state: 'hidden' });
-    await page.locator('[data-action="toggle-navigation"]').click();
+    const drawerToggle = page.locator('[data-action="toggle-navigation"]:visible');
+    for (const dismiss of [
+      () => page.keyboard.press('Escape'),
+      () => page.locator('.rsi-drawer-scrim').click(),
+    ]) {
+      await drawerToggle.click();
+      await left.waitFor({state:'visible'});
+      await left.locator('[data-action="open-schedules"]').focus();
+      await dismiss();
+      await left.waitFor({state:'hidden'});
+      assert(await drawerToggle.evaluate(b => document.activeElement === b), 'navigation dismissal must restore focus');
+    }
+    await drawerToggle.click();
     await left.waitFor({ state: 'visible' });
     await left.getByRole('button', {name:automationLabel, exact:true}).press('Enter');
     await left.waitFor({ state: 'hidden' });

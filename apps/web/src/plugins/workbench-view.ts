@@ -1443,7 +1443,7 @@ export function mountWorkbenchApp(
 
   function closeDrawer() {
     if (!rightAside.hidden) toggleInspector();
-    else dock.closeCompactDrawers();
+    else toggleNavigation();
   }
 
   const selectViewTab = () => {
