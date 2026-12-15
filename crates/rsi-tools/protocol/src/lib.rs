@@ -122,12 +122,7 @@ impl ToolDefinition {
         let name = name.into();
         let description = description.into();
         validate_model_tool_name(&name)?;
-        validate_safe_text(
-            "tool description",
-            &description,
-            MAXIMUM_TOOL_DESCRIPTION_BYTES,
-            true,
-        )?;
+        validate_tool_description(&description)?;
         if !matches!(input_schema, Value::Object(_) | Value::Bool(_)) {
             return Err(ToolError::InvalidInput(
                 "tool input schema must be an object or boolean JSON Schema".into(),
@@ -1691,6 +1686,16 @@ pub fn validate_model_tool_name(value: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Checks a borrowed model-facing description against the Tool definition limits.
+pub fn validate_tool_description(description: &str) -> Result<()> {
+    validate_safe_text(
+        "tool description",
+        description,
+        MAXIMUM_TOOL_DESCRIPTION_BYTES,
+        true,
+    )
 }
 
 fn validate_safe_text(

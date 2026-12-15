@@ -44,6 +44,34 @@ fn tool(server: &str, name: &str) -> FrozenTool {
     FrozenTool { definition: serde_json::from_value(json!({"name":name,"inputSchema":{"type":"object","properties":{"count":{"const":18_446_744_073_709_551_615_u64}}},"outputSchema":{"type":"object"},"annotations":{"readOnlyHint":true},"_meta":{"title":"完整 metadata"}})).unwrap(), selected: true, public_name: public_tool_name(server,name) }
 }
 #[test]
+fn unselected_tools_require_safe_descriptions_and_bounded_object_schemas() {
+    use rsi_tools_protocol::{MAXIMUM_TOOL_DESCRIPTION_BYTES, MAXIMUM_TOOL_JSON_BYTES};
+
+    let mut catalog = server("fixture");
+    let mut entry = tool("fixture", "tool 中文");
+    entry.selected = false;
+    entry.definition.description = Some("a".repeat(MAXIMUM_TOOL_DESCRIPTION_BYTES));
+    catalog.tools.push(entry);
+    catalog.validate().unwrap();
+
+    for text in [
+        "bad\u{1b}".into(),
+        "x".repeat(MAXIMUM_TOOL_DESCRIPTION_BYTES + 1),
+    ] {
+        catalog.tools[0].definition.description = Some(text);
+        assert_eq!(catalog.validate(), Err("Invalid MCP Tool metadata".into()));
+    }
+    catalog.tools[0].definition.description = None;
+    catalog.tools[0].definition.input_schema = json!(true);
+    assert!(catalog.validate().is_err());
+    catalog.tools[0].definition.input_schema = json!({"extra":"x".repeat(MAXIMUM_TOOL_JSON_BYTES)});
+    assert_eq!(
+        catalog.validate(),
+        Err("Invalid MCP Tool input schema".into())
+    );
+}
+
+#[test]
 fn saved_manifest_round_trips_complete_metadata_and_exact_numbers() {
     let mut server = server("fixture");
     server.tools.push(tool("fixture", "tool 中文"));

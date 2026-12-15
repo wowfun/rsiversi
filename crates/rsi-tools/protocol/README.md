@@ -62,6 +62,9 @@ uniqueness and aggregate limits. Narrower capabilities retain their own limits.
 
 `validate_model_tool_name` exposes the same name admission used by definitions
 and calls so narrower durable authorities do not maintain a second grammar.
+A protocol with its own name and schema shape can check borrowed inputs with
+`validate_tool_description` and `validate_json` before materializing any
+selected definitions.
 
 A successful Tool result may carry `concludes_turn: true` to waive the
 otherwise expected model follow-up for its batch. The marker travels with the

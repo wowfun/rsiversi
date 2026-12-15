@@ -157,7 +157,10 @@ impl McpTool {
         if !self.input_schema.is_object()
             || !name(&self.name, 256)
             || self.title.as_ref().is_some_and(|s| !name(s, 256))
-            || self.description.as_ref().is_some_and(|s| s.len() > 4096)
+            || self
+                .description
+                .as_deref()
+                .is_some_and(|s| rsi_tools_protocol::validate_tool_description(s).is_err())
             || self
                 .output_schema
                 .as_ref()
@@ -169,13 +172,8 @@ impl McpTool {
         {
             return Err("Invalid MCP Tool metadata".into());
         }
-        rsi_tools_protocol::ToolDefinition::new(
-            public_tool_name("validation", &self.name),
-            self.description.clone().unwrap_or_default(),
-            self.input_schema.clone(),
-        )
-        .map_err(|_| "Invalid MCP Tool input schema".to_owned())?;
-        Ok(())
+        rsi_tools_protocol::validate_json("tool input schema", &self.input_schema)
+            .map_err(|_| "Invalid MCP Tool input schema".to_owned())
     }
 }
 impl ServerManifest {

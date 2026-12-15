@@ -42,6 +42,12 @@ candidates separately, merging them with the frozen Local stdio configuration.
 The SSH server holds the same selection fields as any other server and exactly
 one `SshStdio` transport. The `kind` discriminator belongs to the mixed catalog.
 
+Every advertised Tool, including an unselected one, must provide an object
+input schema. Check the original description and schema against the
+[Tools limits](../../rsi-tools/protocol/README.md) by reference. Invalid
+description text is a metadata error. Check the public name against the
+actual server and raw Tool name when admitting the manifest.
+
 A complete frozen manifest retains selected flags, original server Tool definitions,
 resource descriptors, protocol version, capabilities and attributed instructions.
 It contains at most 1,024 advertised Tools and 4,096 resource entries (including
