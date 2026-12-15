@@ -47,7 +47,11 @@ oversized or mismatched canonical records. Retained-state checks stay inside the
 write transaction so revision admission observes the same state as publication.
 SQLite stores current Domain heads under their Session and Domain names, and
 versions under those names and the control sequence. These composite primary
-keys address both reads and bounded retirement directly.
+keys address both reads and bounded retirement directly. When reading states,
+SQLite visits selected controls in sequence order, decoding once per distinct
+control shared by heads and the optional generation. The returned states
+remain in domain name order. Each resolver checks its canonical control
+kind together with the requested head, generation or request identity.
 Historical membership selects the last bounded name-set projection at its cut,
 then seeks each selected name's latest version. Work is independent of names
 retired before that cut and names introduced later. Canonical control replay

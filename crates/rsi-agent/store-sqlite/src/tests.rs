@@ -4288,6 +4288,24 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
 
 #[tokio::test]
 #[cfg(any(unix, windows))]
+async fn domain_reads_share_the_generation_control_and_keep_empty_selections() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("generation-query");
+    let id = header.session_id().clone();
+    rsi_agent_testkit::assert_generation_store_contract(&store, header, test_fact(1)).await;
+    let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    for (horizon, members, decodes) in [(1, 2, 1), (2, 2, 2), (3, 1, 1), (4, 0, 1)] {
+        crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
+        let page = domain::read_states(root.path(), &connection, &id, Some(horizon), None).unwrap();
+        assert_eq!(page.generation.unwrap().control_seq, horizon);
+        assert_eq!(page.states.len(), members);
+        assert_eq!(crate::session_log::ADMITTED_CONTROL_DECODES.get(), decodes);
+    }
+}
+
+#[tokio::test]
+#[cfg(any(unix, windows))]
 async fn domain_reads_query_only_the_selected_keys_and_reuse_their_common_control() {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     thread_local! {

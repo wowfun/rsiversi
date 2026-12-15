@@ -96,10 +96,10 @@ pub(super) fn read_executable_generation(
     let pos = read_generation_position_at(connection, session, &state.index, cuts.control_seq)?;
     let selection = pos
         .map(|seq| {
-            let record = read_domain_control(
-                &mut session_log::ControlReader::new(root, connection, session),
+            let record = session_log::ControlReader::new(root, connection, session).read(
                 &state,
                 seq,
+                MAXIMUM_DOMAIN_CONTROL_BYTES,
             )?;
             rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)
         })
@@ -196,23 +196,6 @@ fn named_domain_lookup_does_not_scan_revision_history() {
     }
 }
 
-fn read_domain_control(
-    reader: &mut session_log::ControlReader<'_>,
-    state: &SessionLogState,
-    seq: u64,
-) -> Result<AgentControlRecord> {
-    let record = reader.read(state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
-    if !matches!(
-        record.body(),
-        AgentControlRecordBody::DomainStateCommitted { .. }
-    ) {
-        return Err(StoreError::Corrupt(
-            "domain position differs from its canonical control".into(),
-        ));
-    }
-    Ok(record)
-}
-
 pub(super) fn read_request(
     root: &Path,
     connection: &Connection,
@@ -224,10 +207,10 @@ pub(super) fn read_request(
     else {
         return Ok(None);
     };
-    let record = read_domain_control(
-        &mut session_log::ControlReader::new(root, connection, session),
+    let record = session_log::ControlReader::new(root, connection, session).read(
         &state,
         entry.control_seq,
+        MAXIMUM_DOMAIN_CONTROL_BYTES,
     )?;
     if !matches!(record.body(), AgentControlRecordBody::DomainStateCommitted { commit } if commit.request_id() == Some(request))
     {
@@ -276,13 +259,12 @@ pub(super) fn read_states(
         ));
     }
     let domain_control_seq = max_domain_seq_at(connection, session, &state.index, horizon)?;
-    let mut states = Vec::new();
-    let generation = if domain.is_none() {
+    let mut generation = if domain.is_none() {
         read_generation_position_at(connection, session, &state.index, selected_control_seq)?
     } else {
         None
     };
-    let heads = match domain {
+    let mut heads = match domain {
         Some(id) => {
             read_domain_version_at(connection, session, &state.index, id, selected_control_seq)?
                 .into_iter()
@@ -296,22 +278,23 @@ pub(super) fn read_states(
             "domain head count exceeds its bound".into(),
         ));
     }
-    let mut grouped = BTreeMap::<_, Vec<_>>::new();
-    for head in heads {
-        grouped.entry(head.control_seq).or_default().push(head);
-    }
-    if let Some(seq) = generation {
-        grouped.entry(seq).or_default();
-    }
+    let mut states = Vec::with_capacity(heads.len());
+    heads.sort_unstable_by_key(|head| head.control_seq);
+    let mut heads = heads.into_iter().peekable();
     let mut selection = None;
     let mut reader = session_log::ControlReader::new(root, connection, session);
-    for (seq, heads) in grouped {
-        let record = read_domain_control(&mut reader, &state, seq)?;
-        if Some(seq) == generation {
+    while let Some(seq) = generation
+        .into_iter()
+        .chain(heads.peek().map(|head| head.control_seq))
+        .min()
+    {
+        let record = reader.read(&state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+        if generation == Some(seq) {
             selection =
                 Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)?);
+            generation = None;
         }
-        for head in heads {
+        while let Some(head) = heads.next_if(|head| head.control_seq == seq) {
             let snapshot = head.snapshot_from(&record)?.clone();
             states.push(StoreDomainState { head, snapshot });
         }
