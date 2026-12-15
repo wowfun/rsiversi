@@ -383,6 +383,14 @@ export async function rsiStream(page, protocol, domain, operation, version, payl
   );
 }
 
+export async function chooseDefaultPreset(page, id) {
+  // A conflict replaces the radio. Locator.check() could retry on the new revision.
+  const roster = page.locator('.rsi-preset-roster');
+  await roster.locator(`input[value="${id}"]:enabled`).focus();
+  await page.keyboard.press('Space');
+  await page.locator('.rsi-preset-roster[aria-busy]').waitFor({state:'detached'});
+}
+
 export async function selectBlankWorkspace(page, id) {
   const button = page.locator('[data-action="select-blank-workspace"]');
   await button.click();

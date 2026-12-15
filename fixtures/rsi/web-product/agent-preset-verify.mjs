@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium, firefox} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {attachSession, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, selectBlankWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
+import {attachSession, chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, selectBlankWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -110,9 +110,9 @@ try {
   await waitUntil(() => isSessionSettled(first.page, original.sessionId), 'published conversation');
   const publishedRequests = service.provider.requests.length;
   assert(publishedRequests > 0);
-  await first.page.locator('.rsi-preset-roster input[value="notes"]').check();
+  await chooseDefaultPreset(first.page, 'notes');
   assert.equal(await first.choice.inputValue(), 'notes');
-  await second.page.locator('.rsi-preset-roster input[value="workflow"]').check();
+  await chooseDefaultPreset(second.page, 'workflow');
   await second.page.getByRole('status').filter({hasText:/changed in another window|其他窗口已更改/}).waitFor();
   assert.equal(await second.choice.inputValue(), 'notes');
   for (const [i, {page}] of editors.entries()) {

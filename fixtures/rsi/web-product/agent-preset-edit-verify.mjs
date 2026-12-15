@@ -8,7 +8,7 @@ import {assistantText} from './model-attempt.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
-  connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions,
+  chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions,
   readSessionHistory, submitSessionPrompt,
 } from './workbench-browser.mjs';
 
@@ -141,7 +141,7 @@ try {
   assert.equal(await stale.dialog.locator('textarea').inputValue(), saved);
   await stale.capture('toml');
   await stale.page.keyboard.press('Escape');
-  await first.page.locator(`.rsi-preset-roster input[value="${target}"]`).check();
+  await chooseDefaultPreset(first.page, target);
   assert.equal(await first.choice.inputValue(), target);
   assert.equal(service.provider.requests.length, 0);
   await Promise.all([first.page.close(), stale.page.close()]);
