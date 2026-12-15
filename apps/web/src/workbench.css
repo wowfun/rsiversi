@@ -339,7 +339,7 @@ pre,
   min-height: 28px;
   color: var(--rsi-text-muted);
 }
-.rsi-window-bar .rsi-new-session {
+:is(.rsi-window-bar, .rsi-topbar) .rsi-new-session {
   width: 28px;
   height: 28px;
   padding: 0;
@@ -347,14 +347,9 @@ pre,
   background: transparent;
   color: var(--rsi-text-muted);
 }
-.rsi-window-bar .rsi-new-session:hover { background: var(--rsi-hover-bg); }
-.rsi-window-bar .rsi-new-session span { display: none; }
-.rsi-window-bar .rsi-new-session .rsi-icon {
-  box-sizing: border-box;
-  padding: 1px;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-}
+:is(.rsi-window-bar, .rsi-topbar) .rsi-new-session:hover { background: var(--rsi-hover-bg); }
+:is(.rsi-window-bar, .rsi-topbar) .rsi-new-session span { display: none; }
+:is(.rsi-window-bar, .rsi-topbar) .rsi-new-session .rsi-icon { width: 18px; height: 18px; }
 .rsi-window-bar [data-action="toggle-navigation"] .rsi-icon { width: 16px; height: 16px; }
 .rsi-window-bar [aria-expanded="true"][role="menuitem"] { background: var(--rsi-hover-bg); }
 [data-action="application-menu"] { anchor-name: --application-menu; }
@@ -1085,6 +1080,7 @@ pre,
     bottom: 0;
     z-index: 30;
   }
+  .rsi-pane-left:not([hidden]) ~ .rsi-pane-main [data-action="toggle-navigation"] { visibility: hidden; }
   .rsi-pane-left {
     left: 0;
     max-width: max(0px, 100vw - 48px);
@@ -4284,7 +4280,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-schedule-column { padding-top: 0; }
   .rsi-schedule-column header { grid-template-columns: 1fr auto; grid-template-rows: 48px auto; row-gap: 28px; }
   .rsi-schedule-column header [data-action="toggle-navigation"] { display: grid; place-items: center; grid-area: 1 / 1; justify-self: start; margin-inline-start: -12px; width: 36px; height: 36px; padding: 0; }
-  .rsi-pane-left:not([hidden]) ~ .rsi-schedules [data-action="toggle-navigation"] { visibility: hidden; }
   .rsi-schedule-column header [data-action="close-schedules"] { grid-area: 1 / 2; justify-self: end; }
   .rsi-schedule-column h1 { grid-area: 2 / 1; }
   .rsi-schedule-new { grid-area: 2 / 2; }
@@ -4540,7 +4535,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 @media (width < 768px) {
   .rsi-plugins > header { padding-top: 0; grid-template-rows: 48px auto; }
   .rsi-plugins > header [data-action="toggle-navigation"] { display: grid; justify-self: start; margin-inline-start: -12px; }
-  .rsi-pane-left:not([hidden]) ~ .rsi-plugins [data-action="toggle-navigation"] { visibility: hidden; }
   .rsi-plugins > header [data-action="close-plugins"] { grid-area: 1 / 2; align-self: center; margin-inline-end: -8px; }
   .rsi-plugins h1, .rsi-plugins > header p { grid-column: 1 / -1; }
   .rsi-plugins h1 { margin-top: 28px; }

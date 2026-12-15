@@ -167,6 +167,11 @@ actions on touch screens have at least 44 × 44 CSS pixels of hit area.
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
+With the drawer closed, a compact Desktop conversation or blank page keeps
+the same New Session control beside the navigation toggle in its header or
+window menu. Its circled plus uses a single outline. Web keeps the action
+in the drawer. Starting a session from the
+drawer closes it and focuses the composer when a workspace is selected.
 Opening Plugins or returning to the conversation changes the current navigation
 row in place. While the sidebar stays open, its workspace rows and mounted
 plugin controls retain their DOM state across that switch. The built-in local

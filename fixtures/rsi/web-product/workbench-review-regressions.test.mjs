@@ -937,7 +937,7 @@ const removeInitialScratchpad = slots.forGeneration("ext.notes@1", "ext.notes").
 });
 
 const bridge = {
-  isDesktop: window.__WindowsMenuTest === true,
+  isDesktop: window.__DesktopTest === true,
   onNativeFileDrop(listener) {
     this.drop = listener;
     return () => { delete this.drop; };
@@ -1047,6 +1047,7 @@ window.__E2E__ = {
     await checkPreviewDeadline(browser,serverOrigin,locale);
     await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
+    await checkCompactDesktop(context,serverOrigin,locale);
     await checkWindowsMenus(context,serverOrigin,locale);
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
@@ -1054,6 +1055,7 @@ window.__E2E__ = {
     await page.goto(`${serverOrigin}/workbench`);
     await page.waitForFunction(() => Boolean(window.__E2E__));
     assert.equal(await page.locator('.rsi-window-bar').count(),0,'Windows Web keeps ordinary browser controls');
+    assert.equal(await page.locator('.rsi-topbar [data-action=new-session]').count(),0);
 
     await page.evaluate(() => {
       const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
@@ -7068,11 +7070,49 @@ async function checkModelMenuPlacement(page, locale, mode) {
   assert(await trigger.evaluate(element => document.activeElement === element));
 }
 
+async function checkCompactDesktop(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.addInitScript(() => {
+      window.__DesktopTest = true;
+      Object.defineProperty(navigator, 'platform', {value:'Linux x86_64'});
+      Object.defineProperty(navigator, 'userAgent', {value:'Mozilla/5.0 (X11; Linux x86_64)'});
+    });
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => !!window.__E2E__);
+    const toggle = page.locator('.rsi-topbar [data-action=toggle-navigation]');
+    const start = page.locator('.rsi-topbar [data-action=new-session]');
+    const drawer = page.locator('#rsi-navigation');
+    assert.equal(await start.count(),1);
+    assert.equal(await start.getAttribute('aria-label'),locale === 'en' ? 'New Session' : '新会话');
+    assert.equal(await start.getAttribute('aria-keyshortcuts'),'Control+N');
+    const original = await start.elementHandle();
+    await toggle.press('Tab');
+    assert(await original.evaluate(el => el === document.activeElement));
+    await toggle.click();
+    assert(await original.evaluate(el => el.closest('#rsi-navigation') && el.clientWidth > 0));
+    await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
+    await drawer.locator('[data-action=toggle-navigation]').click();
+    assert(await toggle.isVisible());
+    assert(await original.evaluate(el => el.closest('.rsi-topbar') && el.clientWidth >= 28));
+    assert.equal(await page.locator('[data-action=new-session]').count(),1);
+    await toggle.click();
+    await drawer.locator('[data-action=new-session]').press('Enter');
+    assert(await drawer.isHidden());
+    await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().activeSessionId);
+    assert(await page.locator('textarea[name=prompt]').evaluate(el => el === document.activeElement));
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/session/create/')).length),1);
+    assert(await original.evaluate(el => el.closest('.rsi-topbar') && el.clientWidth >= 28));
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkWindowsMenus(context, origin, locale) {
   const page = await context.newPage();
   const en = locale === 'en';
   try {
-    await page.addInitScript(() => { window.__WindowsMenuTest = true; });
+    await page.addInitScript(() => { window.__DesktopTest = true; });
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => !!window.__E2E__);
     await checkModelMenuPlacement(page, locale, 'windows');

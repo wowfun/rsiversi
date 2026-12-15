@@ -1020,10 +1020,7 @@ export function mountWorkbenchApp(
   emptyHeading.append(heroMark.element, heroTitle);
   const emptyWorkspace = doc.createElement("p");
   const archive = createArchiveAction(shell, controller);
-  const workspaceBrowser = createWorkspaceBrowser(doc, controller, () => {
-    showConversation();
-    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-  }, archive, () => Boolean(panelArea.hidden));
+  const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden));
   const switcher = workspaceSwitcher(doc, controller, workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
   const preset = agentPresetPicker(doc, controller);
   const blankChoices = doc.createElement("div");
@@ -1121,20 +1118,25 @@ export function mountWorkbenchApp(
     activePanel = {opener, ...mounted};
   }
   function startDraftWith(prompt: string) {
-    showConversation();
+    navigateToConversation();
     const state = controller.store.getSnapshot();
     if (state.activeSessionId) controller.selectWorkspace(state.activeWorkspaceId, "blank");
     const draft = controller.store.getSnapshot().draft.text;
     setDraft((draft ? draft + "\n\n" : "") + prompt);
-    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
     promptInput.focus();
+  }
+  function navigateToConversation() {
+    showConversation();
+    dock.closeCompactDrawers();
   }
   function startSession() {
     clearHistorySearch();
-    showConversation();
+    navigateToConversation();
     const workspace = controller.store.getSnapshot().activeWorkspaceId;
-    if (workspace) void controller.startNewSession(workspace);
-    else openWorkspacePicker(shell, controller, "create", bridge);
+    if (workspace) {
+      void controller.startNewSession(workspace);
+      promptInput.focus();
+    } else openWorkspacePicker(shell, controller, "create", bridge);
   }
   function openSettings() {
     settingsOpener = "open-settings";
@@ -1259,6 +1261,11 @@ export function mountWorkbenchApp(
     logoutStatus.hidden = false;
     if (doc.activeElement === doc.body) logoutBtn.focus();
   };
+  function placeHeaderSessionButton() {
+    if (!bridge.isDesktop || !leftAside.hidden) return;
+    const toggle = windowsMenu?.navigation ?? topbar.querySelector('[data-action="toggle-navigation"]');
+    if (toggle && toggle.nextElementSibling !== newBtn) toggle.after(newBtn);
+  }
   const renderSidebarFrame = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -1276,7 +1283,7 @@ export function mountWorkbenchApp(
     newBtn.setAttribute("aria-label", newSession);
 
     if (leftAside.hidden) {
-      if (!newBtn.parentElement) windowsMenu?.navigation.after(newBtn);
+      placeHeaderSessionButton();
       showFooterSlots(undefined);
       settingsSlot.show(false);
       sidebarMark.show(false);
@@ -1604,7 +1611,7 @@ export function mountWorkbenchApp(
     tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
     tools.setAttribute("aria-label", tools.title);
     tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
-    const showNavigation = !windowsMenu && dockState.isCompactViewport && !dockState.leftOpen;
+    const showNavigation = !windowsMenu && dockState.isCompactViewport;
     if (state.activeSessionId) {
       const identity = doc.createElement("div");
       identity.className = "rsi-conversation-identity";
@@ -1659,6 +1666,7 @@ export function mountWorkbenchApp(
     });
     tools.popoverTargetElement = dockToggles;
     topbar.append(dockToggles);
+    if (showNavigation) placeHeaderSessionButton();
   };
 
   function buildChoices(dockToggles: HTMLElement) {
