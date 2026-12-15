@@ -2231,6 +2231,7 @@ impl CasObjectRef {
 
 /// Keeps a successful session validation available through a dependent operation.
 /// Dropping the caller must not release this lease while dispatched work still uses it.
+#[derive(Clone)]
 pub struct SessionValidationLease {
     _keepalive: Arc<dyn Send + Sync>,
 }

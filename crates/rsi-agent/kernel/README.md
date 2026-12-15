@@ -752,7 +752,8 @@ A divergent speculative append copies only that partial tail; ordinary streaming
 appends retain the same bounded chunk. No snapshot observes an unpublished suffix.
 
 Historical payload reads prepare validation before reserving materialization
-bytes. An admitted owned read task keeps its Store and byte/validation guards
+bytes. Each read takes the validation lease by value. A page retry shares
+the same proof. An admitted owned read task keeps its Store and byte/validation guards
 through actual Store completion and queued result ownership, even when its
 caller stops waiting. Observation transfers retained admission before releasing
 transient admission. Metadata-only reads do not acquire history proofs.

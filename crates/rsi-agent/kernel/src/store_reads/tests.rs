@@ -226,16 +226,18 @@ async fn cancelled_materialization_retains_bytes_until_its_worker_finishes() {
     let capacity = kernel.inner.store_read_admission.available_permits();
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
+    let proof = Arc::new(());
+    let retained = Arc::downgrade(&proof);
     let waiting = tokio::spawn({
         let inner = kernel.inner.clone();
         let entered = entered.clone();
         let release = release.clone();
         async move {
-            read(
+            read_prepared(
                 &inner,
                 &SessionId::new("unused").unwrap(),
                 1024 * 1024,
-                false,
+                Some(SessionValidationLease::new(proof)),
                 move |_, _| async move {
                     entered.notify_one();
                     release.notified().await;
@@ -248,13 +250,16 @@ async fn cancelled_materialization_retains_bytes_until_its_worker_finishes() {
     entered.notified().await;
     waiting.abort();
     assert!(waiting.await.unwrap_err().is_cancelled());
+    assert!(retained.upgrade().is_some());
     assert_eq!(
         kernel.inner.store_read_admission.available_permits(),
         capacity - 1024 * 1024
     );
     release.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while kernel.inner.store_read_admission.available_permits() != capacity {
+        while kernel.inner.store_read_admission.available_permits() != capacity
+            || retained.upgrade().is_some()
+        {
             tokio::task::yield_now().await;
         }
     })

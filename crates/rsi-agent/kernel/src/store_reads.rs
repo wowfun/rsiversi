@@ -9,7 +9,7 @@ use tokio::sync::OwnedSemaphorePermit;
 #[cfg(test)]
 mod tests;
 
-pub(super) type Materialized<T> = (T, OwnedSemaphorePermit, Option<Arc<SessionValidationLease>>);
+pub(super) type Materialized<T> = (T, OwnedSemaphorePermit, Option<SessionValidationLease>);
 pub(super) const INITIAL_PAGE_BYTES: usize = 1024 * 1024;
 
 /// Retry only a length-only first-record refusal, after the first worker has
@@ -26,7 +26,7 @@ where
     Fut: std::future::Future<Output = std::result::Result<T, StoreError>> + Send + 'static,
 {
     rsi_agent_store_protocol::validate_read_limit(limit)?;
-    let lease = Arc::new(inner.store.prepare_session(id).await?);
+    let lease = inner.store.prepare_session(id).await?;
     let mut bytes = INITIAL_PAGE_BYTES;
     for attempt in 0..2 {
         let operation = operation.clone();
@@ -65,9 +65,8 @@ where
     F: FnOnce(Arc<dyn SessionStore>, SessionId) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = std::result::Result<T, StoreError>> + Send + 'static,
 {
-    let store = Arc::clone(&inner.store);
     let lease = if prepare {
-        Some(Arc::new(store.prepare_session(id).await?))
+        Some(inner.store.prepare_session(id).await?)
     } else {
         None
     };
@@ -78,7 +77,7 @@ pub(super) async fn read_prepared<T, F, Fut>(
     inner: &KernelInner,
     id: &SessionId,
     bytes: usize,
-    lease: Option<Arc<SessionValidationLease>>,
+    lease: Option<SessionValidationLease>,
     operation: F,
 ) -> std::result::Result<Materialized<T>, StoreError>
 where
