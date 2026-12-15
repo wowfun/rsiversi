@@ -59,8 +59,8 @@ pub(super) fn read_heads(
                 "domain identity exceeds its stored byte bound".into(),
             ));
         }
-        let payload = super::optional_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
-            .map_err(sql_error)?;
+        let payload =
+            super::optional_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES).map_err(sql_error)?;
         let record = DomainHeadRecord::decode(payload.as_deref())?;
         heads.push(StoreDomainHead {
             identity: DomainIdentity::new(domain_id.to_owned(), record.2)
@@ -107,11 +107,18 @@ pub(super) fn read_executable_generation(
     Ok((cuts, selection))
 }
 
-fn membership_changed(before: &[StoreDomainHead], after: &[StoreDomainHead]) -> bool {
-    !before
-        .iter()
-        .map(|head| head.identity.id())
-        .eq(after.iter().map(|head| head.identity.id()))
+fn membership_update(
+    commit: &DomainStateCommit,
+    previous_count: usize,
+    heads: &[StoreDomainHead],
+) -> Option<Vec<String>> {
+    (commit.source().is_initial() || !commit.removed().is_empty() || heads.len() != previous_count)
+        .then(|| {
+            heads
+                .iter()
+                .map(|head| head.identity.id().to_owned())
+                .collect()
+        })
 }
 
 fn historical_heads(
@@ -368,12 +375,9 @@ pub(super) fn insert(
         }
     }
     let heads = read_heads(connection, session)?;
-    let next = domain_heads_after(&heads, record.seq(), commit)?;
-    if commit.source().is_initial() || membership_changed(&heads, &next) {
-        let names: Vec<String> = next
-            .iter()
-            .map(|head| head.identity.id().to_owned())
-            .collect();
+    let previous_count = heads.len();
+    let next = domain_heads_after(heads, record.seq(), commit)?;
+    if let Some(names) = membership_update(commit, previous_count, &next) {
         index.domain_memberships.push((record.seq(), names));
     }
     if commit.source().is_generation() {
@@ -497,13 +501,10 @@ impl Projection {
                 }
             }
         }
-        let next = domain_heads_after(&self.heads, record.seq(), commit)
+        let previous_count = self.heads.len();
+        let next = domain_heads_after(std::mem::take(&mut self.heads), record.seq(), commit)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        if commit.source().is_initial() || membership_changed(&self.heads, &next) {
-            let names: Vec<String> = next
-                .iter()
-                .map(|head| head.identity.id().to_owned())
-                .collect();
+        if let Some(names) = membership_update(commit, previous_count, &next) {
             self.memberships.push((record.seq(), names));
         }
         if commit.source().is_generation() {

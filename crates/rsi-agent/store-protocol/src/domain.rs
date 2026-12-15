@@ -204,6 +204,10 @@ impl StoreDomainAdmissionSnapshot {
     pub fn heads(&self) -> &[StoreDomainHead] {
         &self.heads
     }
+    /// Transfers the sorted set to mutation admission.
+    pub fn into_heads(self) -> Vec<StoreDomainHead> {
+        self.heads
+    }
 }
 
 /// Selected domain states and executable identity at one Store snapshot.
@@ -251,7 +255,7 @@ impl StoreDomainStatePage {
 /// Projects one canonical commit into derived positions according to its mutation source.
 /// Store adapters separately validate Turn provenance and request uniqueness in their transaction.
 pub fn domain_heads_after(
-    heads: &[StoreDomainHead],
+    mut heads: Vec<StoreDomainHead>,
     control_seq: u64,
     commit: &DomainStateCommit,
 ) -> Result<Vec<StoreDomainHead>> {
@@ -259,7 +263,6 @@ pub fn domain_heads_after(
     validate_domain_heads(heads.iter(), predecessor)?;
     let baseline = commit.source().is_initial();
     let generation = commit.source().is_generation();
-    let plugin_records = commit.source().is_plugin_records();
     if let DomainMutationSource::Command { invocation }
     | DomainMutationSource::Continuation { invocation, .. } = commit.source()
         && invocation.expected_revision
@@ -279,15 +282,14 @@ pub fn domain_heads_after(
             "domain baseline must be the first control of a fresh empty set".into(),
         ));
     }
-    let mut next = heads.to_vec();
     for removed in commit.removed() {
-        let index = next
+        let index = heads
             .binary_search_by(|head| head.identity.id().cmp(removed.id()))
             .map_err(|_| StoreError::Invalid("removed Domain is absent".into()))?;
-        if &next[index].identity != removed {
+        if &heads[index].identity != removed {
             return Err(StoreError::Invalid("removed Domain codec differs".into()));
         }
-        next.remove(index);
+        heads.remove(index);
     }
     for (update_index, update) in commit.updates().iter().enumerate() {
         let identity = update.snapshot().identity();
@@ -308,17 +310,7 @@ pub fn domain_heads_after(
                     "ordinary mutation changed domain codec".into(),
                 ));
             }
-        } else if plugin_records {
-            if update.revision().get() != 1 {
-                return Err(StoreError::Invalid(
-                    "introduced plugin-records revision must start at one".into(),
-                ));
-            }
-        } else if !baseline && !generation {
-            return Err(StoreError::Invalid(
-                "only a fresh baseline may create a domain".into(),
-            ));
-        } else if update.revision().get() != control_seq {
+        } else if generation && update.revision().get() != control_seq {
             return Err(StoreError::Invalid(
                 "introduced domain revision differs from its generation control sequence".into(),
             ));
@@ -333,14 +325,14 @@ pub fn domain_heads_after(
                 .encoded_len()
                 .map_err(|error| StoreError::Invalid(error.to_string()))?,
         };
-        match next.binary_search_by(|head| head.identity.id().cmp(identity.id())) {
-            Ok(index) => next[index] = head,
-            Err(index) => next.insert(index, head),
+        match slot {
+            Ok(index) => heads[index] = head,
+            Err(index) => heads.insert(index, head),
         }
     }
-    validate_domain_heads(next.iter(), control_seq)
+    validate_domain_heads(heads.iter(), control_seq)
         .map_err(|error| StoreError::Invalid(error.to_string()))?;
-    Ok(next)
+    Ok(heads)
 }
 
 fn validate_domain_heads<'a>(

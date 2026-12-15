@@ -2368,7 +2368,7 @@ fn apply_domain_updates(
                 .ok_or_else(|| StoreError::Invalid("domain byte count overflow".into()))?;
         }
         let heads = current_domain_heads(session);
-        let next = rsi_agent_store_protocol::domain_heads_after(&heads, record.seq(), commit)?;
+        let next = rsi_agent_store_protocol::domain_heads_after(heads, record.seq(), commit)?;
         if commit.source().is_generation() {
             session.generation_selections.insert(record.seq());
         }

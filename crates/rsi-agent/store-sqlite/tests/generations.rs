@@ -65,6 +65,15 @@ async fn generation_selections_survive_reopen_with_complete_historical_membershi
         .unwrap();
     assert!(historic.generation.is_none());
     assert_eq!(historic.states.len(), 1);
+    let replaced = store.read_domain_states(&id, Some(2), None).await.unwrap();
+    assert_eq!(
+        replaced
+            .states
+            .iter()
+            .map(|s| (s.head.identity.id(), s.head.control_seq))
+            .collect::<Vec<_>>(),
+        [("a", 1), ("c", 2)]
+    );
     let retained = store
         .read_domain_states(&id, Some(2), Some("a"))
         .await

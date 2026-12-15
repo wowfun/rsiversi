@@ -188,12 +188,11 @@ impl AgentKernel {
                 });
             }
         }
-        let seq = page
-            .watermarks()
-            .control_seq
+        let original_control_seq = page.watermarks().control_seq;
+        let seq = original_control_seq
             .checked_add(1)
             .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-        rsi_agent_store_protocol::domain_heads_after(page.heads(), seq, &commit)
+        rsi_agent_store_protocol::domain_heads_after(page.into_heads(), seq, &commit)
             .map_err(turn_store_error)?;
         let control = AgentControlRecord::new(
             seq,
@@ -247,7 +246,7 @@ impl AgentKernel {
         let candidate = Candidate {
             caller,
             original_fact_seq: live,
-            original_control_seq: page.watermarks().control_seq,
+            original_control_seq,
             turn: staged,
             facts: facts.into_iter().map(Arc::new).collect(),
         };

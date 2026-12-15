@@ -638,7 +638,7 @@ impl AgentKernel {
             .control_seq
             .checked_add(1)
             .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-        rsi_agent_store_protocol::domain_heads_after(page.heads(), seq, &commit)
+        rsi_agent_store_protocol::domain_heads_after(page.into_heads(), seq, &commit)
             .map_err(turn_store_error)?;
         let control = AgentControlRecord::new(
             seq,

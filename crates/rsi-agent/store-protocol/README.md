@@ -271,6 +271,8 @@ revisions and Kernel-assigned source. A receipt identifies that control and the
 request digest. Domain head/as-of and request indexes retain control positions,
 never a second authoritative state payload. A mutation starts with the heads
 at or before its predecessor and advances only the domains it updates.
+The projection consumes that ordered set. Distinct updates and disjoint
+removals let each lookup select both the expected revision and its write slot.
 Store does not invoke domain codecs.
 For command controls, the retained invocation's expected control revision must
 be the exact predecessor of that canonical control, in addition to each domain

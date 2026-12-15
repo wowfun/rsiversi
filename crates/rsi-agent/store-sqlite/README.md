@@ -54,8 +54,9 @@ retired before that cut and names introduced later. Canonical control replay
 verifies every membership change and rejects missing or extra projections. This
 derived index contains names only, never a second snapshot payload. The initial
 Domain commit always anchors membership, including an empty name set. Replay
-checks that one baseline row as well as subsequent membership changes; later
-commits with unchanged membership create no row.
+checks that baseline and subsequent membership changes. A removal always
+changes membership, even when additions leave the count unchanged. Without
+removals only a change in count requires another row.
 For each canonical request, replay checks its control position, originating
 Turn and logical byte count in one indexed lookup.
 
