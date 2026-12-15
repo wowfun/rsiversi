@@ -2091,18 +2091,20 @@ impl AgentKernel {
 }
 
 #[derive(serde::Deserialize)]
-struct SubagentLimits {
+pub(super) struct SubagentLimits {
     max_depth: usize,
     max_live: usize,
 }
 
 impl SubagentLimits {
+    pub(super) const DURABLE: Self = Self {
+        max_depth: rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH,
+        max_live: MAXIMUM_DURABLE_AGENT_TREE_NODES - 1,
+    };
+
     fn read(scope: Option<&dyn rsi_settings_protocol::SettingsScope>) -> TurnResult<Self> {
         let Some(scope) = scope else {
-            return Ok(Self {
-                max_depth: rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH,
-                max_live: MAXIMUM_DURABLE_AGENT_TREE_NODES - 1,
-            });
+            return Ok(Self::DURABLE);
         };
         let saved = scope
             .get()
@@ -2111,7 +2113,7 @@ impl SubagentLimits {
             .map_err(|error| TurnError::Invariant(error.to_string()))
     }
 
-    fn child_path(
+    pub(super) fn child_path(
         &self,
         tree: &rsi_agent_store_protocol::StoreAgentSubtreeSnapshot,
         parent: &SessionId,

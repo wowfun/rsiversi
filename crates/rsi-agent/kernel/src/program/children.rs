@@ -115,31 +115,25 @@ impl LiveRun {
     ) -> TurnResult<(PreparedFreshSession, SessionId)> {
         let root = self.header.agent_root_id();
         let parent_path = self.header.agent_path();
-        let tree = self
-            .kernel
-            .inner
-            .store
-            .read_agent_subtree_snapshot(root)
-            .await
-            .map_err(turn_store_error)?;
-        tree.validate().map_err(turn_store_error)?;
-        if tree.descendants.len() + 1 >= MAXIMUM_DURABLE_AGENT_TREE_NODES
-            || parent_path.depth() >= rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH
-        {
+        if parent_path.depth() >= rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH {
             return Err(TurnError::Capacity);
         }
-        let used = tree
-            .descendants
-            .iter()
-            .filter(|child| child.parent_session_id == self.descriptor.session_id)
-            .filter_map(|child| child.path.segments().last().copied())
-            .collect::<BTreeSet<_>>();
-        let segment = (1..=u16::MAX)
-            .find(|segment| !used.contains(segment))
-            .ok_or(TurnError::Capacity)?;
-        let mut segments = Vec::with_capacity(parent_path.depth() + 1);
-        segments.extend_from_slice(parent_path.segments());
-        segments.push(segment);
+        let task_name = format!("{}-{ordinal}", self.descriptor.run_id);
+        let path = {
+            let tree = self
+                .kernel
+                .inner
+                .store
+                .read_agent_subtree_snapshot(root)
+                .await
+                .map_err(turn_store_error)?;
+            turn_service::SubagentLimits::DURABLE.child_path(
+                &tree,
+                self.header.session_id(),
+                parent_path,
+                &task_name,
+            )?
+        };
         let fork = &self.descriptor.fork;
         let origin = ForkOrigin {
             parent: rsi_agent_session_protocol::HistoryOrigin {
@@ -156,8 +150,8 @@ impl LiveRun {
             }
             .into(),
             root_session_id: root.clone(),
-            path: AgentPath::new(segments).map_err(session_error)?,
-            task_name: format!("{}-{ordinal}", self.descriptor.run_id),
+            path,
+            task_name,
         };
         let policy = rsi_agent_session_protocol::DelegationPolicy::freeze(
             request.role.as_ref(),

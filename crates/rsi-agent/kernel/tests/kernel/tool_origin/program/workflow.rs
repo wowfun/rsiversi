@@ -396,6 +396,16 @@ async fn workflow_detaches_and_routes_128_initial_completions_without_parent_mai
             claim.session_id(),
             &f.run.descriptor().child_session_id(ordinal).unwrap()
         );
+        let header = claim.header();
+        assert_eq!(header.agent_root_id(), f.root.session_id());
+        assert_eq!(
+            header.agent_path().segments(),
+            [u16::try_from(ordinal).unwrap()]
+        );
+        assert_eq!(
+            header.fork_origin().unwrap().task_name,
+            format!("{}-{ordinal}", f.run.descriptor().run_id)
+        );
         assert!(
             matches!(claim.header().execution_owner(),Some(ExecutionOwner::ProgramRun{ordinal:actual,..}) if *actual==ordinal)
         );
