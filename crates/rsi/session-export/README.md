@@ -4,8 +4,11 @@
 question, reply disposition and available answer, including readable
 reasoning only on request. They supply no provider diagnostics.
 
-Session export reads one immutable Header, its accepted durable Fact watermark,
-and its exact inherited intervals. `All` follows the immutable ancestor selection;
+For a published Session, export binds the authorized Header and durable Fact
+watermark to one [Store summary](../../rsi-agent/store-protocol/README.md).
+A blank reservation cannot supply a published export. An admitted Session with
+only queued inputs can still export its Header at Fact sequence zero.
+`All` follows the immutable ancestor selection;
 `Last(n)` and `None` stop that chain, matching Context. It never resumes execution,
 contacts a provider, refreshes tools or reads current workspace instructions.
 An unpublished draft exports its frozen Header at local sequence zero. A fork

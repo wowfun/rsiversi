@@ -66,15 +66,14 @@ pub async fn export(
         ExportSession::Published(header) => {
             let id = header.session_id();
             let lease = store.prepare_session(id).await.map_err(store_error)?;
-            if store.header(id).await.map_err(store_error)? != *header {
+            let summary = store.session_summary(id).await.map_err(store_error)?;
+            if summary.is_blank() {
+                return Err(SessionError::NotFound("export source".into()));
+            }
+            if summary.header != *header {
                 return Err(invalid("export Header changed"));
             }
-            let through = store
-                .read_watermarks(id)
-                .await
-                .map_err(store_error)?
-                .durable_fact_seq;
-            (header, through, vec![lease])
+            (header, summary.durable_fact_seq, vec![lease])
         }
     };
     let mut intervals = vec![];

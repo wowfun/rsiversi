@@ -353,6 +353,8 @@ async fn cut_is_fixed_before_lazy_consumption_and_partial_generation_does_not_re
         ],
     )
     .await;
+    let headers = store.activity_read_counts().2;
+    let (watermarks, preparations, windows) = store.history_read_counts();
     let source = export(
         store.clone(),
         ExportSession::Published(Arc::new(header.clone())),
@@ -362,6 +364,11 @@ async fn cut_is_fixed_before_lazy_consumption_and_partial_generation_does_not_re
     )
     .await
     .unwrap();
+    assert_eq!(store.activity_read_counts().2, headers + 1);
+    assert_eq!(
+        store.history_read_counts(),
+        (watermarks, preparations + 1, windows)
+    );
     append(&store, &header, end, vec![answer("partial", "AFTER CUT")]).await;
     let mut bytes = Vec::new();
     write_stream(source, &mut bytes).await.unwrap();
@@ -379,6 +386,30 @@ async fn cut_is_fixed_before_lazy_consumption_and_partial_generation_does_not_re
         .collect();
     assert!(assistant.iter().all(|r| r["effect_id"] == "completed"));
     assert_eq!(assistant.last().unwrap()["partial"], false);
+}
+
+#[tokio::test]
+async fn a_reserved_blank_has_only_a_draft_export() {
+    let store = Arc::new(MemoryStore::new());
+    let header = Arc::new(header());
+    store.save_blank((*header).clone(), None).await.unwrap();
+    let open = |session| {
+        export(
+            store.clone(),
+            session,
+            ExportOptions::default(),
+            CancellationToken::new(),
+            rsi_agent_context::ContextBudget::default(),
+        )
+    };
+    let draft = open(ExportSession::Draft(header.clone())).await.unwrap();
+    assert_eq!(store.activity_read_counts().2, 0);
+    assert_eq!(store.history_read_counts(), (0, 0, 0));
+    drop(draft);
+    assert!(matches!(
+        open(ExportSession::Published(header)).await,
+        Err(rsi_session_protocol::SessionError::NotFound(_))
+    ));
 }
 
 #[tokio::test]
