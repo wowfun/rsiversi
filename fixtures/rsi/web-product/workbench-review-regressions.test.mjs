@@ -4529,6 +4529,18 @@ async function checkSettingsSections(page, name) {
   if (process.env.RSI_WEB_REPORT) await dialog.screenshot({
     path:join(process.env.RSI_WEB_REPORT,'theme-pending-'+await page.locator('html').getAttribute('lang')+'.png'),
   });
+  const language = dialog.locator('#rsi-setting-lang');
+  const displayed = await page.locator('html').getAttribute('lang');
+  const other = displayed === 'en' ? 'zh-CN' : 'en';
+  assert.equal(await language.inputValue(), '');
+  await language.selectOption(other);
+  assert.equal(await page.locator('html').getAttribute('lang'), other);
+  await page.keyboard.press('Escape');
+  await opener.click();
+  assert.equal(await language.inputValue(), other);
+  assert(await dialog.locator('#rsi-theme-'+theme).isChecked());
+  await language.selectOption(displayed);
+  assert.equal(await page.locator('html').getAttribute('lang'), displayed);
   await page.evaluate(async previous => {
     window.__E2E__.themeWrite.resolve();
     delete window.__E2E__.themeWrite;
@@ -4536,11 +4548,7 @@ async function checkSettingsSections(page, name) {
   }, previous);
   assert(await dialog.locator('#rsi-theme-'+previous).isChecked());
   const fonts = dialog.locator('.rsi-font-toggle');
-  const language = dialog.locator('#rsi-setting-lang');
-  const displayed = await page.locator('html').getAttribute('lang');
-  assert.equal(await language.inputValue(), '');
-  await language.selectOption(displayed);
-  await page.waitForFunction(tag => window.__E2E__.controller.preferences.store.getSnapshot().locale === tag, displayed);
+  assert.equal(await page.evaluate(() => window.__E2E__.controller.preferences.store.getSnapshot().locale), displayed);
   assert.equal(await language.inputValue(), displayed);
   assert.equal(await page.evaluate(() => localStorage.getItem('rsi.web.locale')), null);
   await fonts.click();

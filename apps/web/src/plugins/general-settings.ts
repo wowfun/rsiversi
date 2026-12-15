@@ -232,10 +232,7 @@ function languageRow(host: HTMLElement, controller: WorkbenchController) {
     langSelect.value = locale ?? "";
     langSelect.disabled = !version || !controller.setup.store.getSnapshot().allowed;
   }
-  langSelect.onchange = async () => {
-    await controller.preferences.saveLocale(langSelect.value as LocaleCode);
-    sync();
-  };
+  langSelect.onchange = () => { void controller.preferences.saveLocale(langSelect.value as LocaleCode); };
   const field = doc.createElement("div");
   field.className = "rsi-field";
   const label = doc.createElement("label");

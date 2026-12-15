@@ -1402,11 +1402,13 @@ panel in place, preserving expanded font controls, drafts, focus and selection.
 The served workbench uses the Profile color scheme before first paint and its
 font choices before mounting. Subsequent changes arrive on the same preference
 observation as composer settings.
-Selecting Light, Dark or System immediately previews that choice in the
-current window, including after closing and reopening Settings. An unsent
-selection superseded by a later choice does not write to the Profile. Only
-the selected theme is provisional. Other Profile changes still apply during
-the save. A failed save or disconnect restores the last accepted theme.
+Preview language and theme changes immediately in the current window,
+including after closing and reopening Settings. Each pending choice stays
+visible while the other saves. A newer choice replaces an unsent edit of
+the same field. Selecting the browser's current language still saves an
+explicit Profile preference. Other Profile changes apply during the save.
+A failed save restores the last accepted value for that field. Disconnect
+discards both previews.
 An unedited font field follows the Profile even while focused. A draft
 font value stays editable until committed. Devices with read access can
 inspect the shared values.

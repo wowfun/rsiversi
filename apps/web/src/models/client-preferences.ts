@@ -134,7 +134,8 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
 export function clientPreferences(mux: MuxClient, report: (error: string) => void, boot?: ClientPreferenceSnapshot) {
   const initial: Profile = {web: defaults, appearance:defaultAppearance, locale:null, version:null};
   let accepted = initial;
-  let choice: Pick<Appearance, "theme"> | undefined;
+  type Choices = {theme: Pick<Appearance, "theme">; locale: {locale: LocaleCode}};
+  let pending: Partial<Choices> = {};
   const store = createStore(initial);
   const displayStore = createStore<DisplayPreferences>({
     ...defaultDisplayPreferences,
@@ -143,9 +144,11 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
   function publish() {
-    const {appearance} = accepted;
-    store.setState(choice && choice.theme !== appearance.theme
-      ? {...accepted, appearance:{...appearance,...choice}} : accepted);
+    const locale = pending.locale?.locale ?? accepted.locale;
+    const appearance = pending.theme && pending.theme.theme !== accepted.appearance.theme
+      ? {...accepted.appearance, ...pending.theme} : accepted.appearance;
+    store.setState(locale === accepted.locale && appearance === accepted.appearance
+      ? accepted : {...accepted, locale, appearance});
   }
   function adopt(snapshot: ClientPreferenceSnapshot) {
     const web = snapshot?.value?.web;
@@ -157,7 +160,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     }
     const previous = accepted.version;
     if (previous?.scope_id === snapshot.scope_id && previous.revision >= snapshot.revision) return;
-    if (previous?.scope_id !== snapshot.scope_id) choice = undefined;
+    if (previous && previous.scope_id !== snapshot.scope_id) pending = {};
     accepted = {web, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
       version: {scope_id: snapshot.scope_id, revision: snapshot.revision}};
     publish();
@@ -174,7 +177,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     stop?.();
     stop = undefined;
     if (accepted.version) {
-      choice = undefined;
+      pending = {};
       accepted = {...accepted, version:null};
       publish();
     }
@@ -198,24 +201,28 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       onEnd() { disconnect(); report(t("settings.composerEnded")); },
     });
   }
-  function setTheme(theme: Appearance["theme"]) {
-    if (!accepted.version || store.getSnapshot().appearance.theme === theme) return lastSave;
-    const selection = choice = {theme};
-    const saved = edit("appearance", ({appearance}) =>
-      choice === selection && appearance.theme !== theme ? selection : undefined);
+  function preview<K extends keyof Choices>(key: K, choice: Choices[K]) {
+    const matches = (profile: Values) => "theme" in choice
+      ? profile.appearance.theme === choice.theme : profile.locale === choice.locale;
+    if (!accepted.version || matches(store.getSnapshot())) return lastSave;
+    pending[key] = choice;
+    const saved = edit(key === "theme" ? "appearance" : undefined, current =>
+      pending[key] === choice && !matches(current) ? choice : undefined);
     publish();
     return saved.then(() => {
-      if (choice === selection) {
-        choice = undefined;
-        publish();
-      }
+      if (pending[key] !== choice) return;
+      delete pending[key];
+      if (!matches(accepted)) publish();
     });
+  }
+  function setTheme(theme: Appearance["theme"]) {
+    return preview("theme", {theme});
   }
   function save<S extends keyof Sections, K extends Exclude<keyof Sections[S], "theme">>(section: S, key: K, value: Sections[S][K]) {
     return edit(section, current => current[section][key] === value ? undefined : {[key]:value});
   }
   function saveLocale(locale: LocaleCode) {
-    return edit(undefined, current => current.locale === locale ? undefined : {locale});
+    return preview("locale", {locale});
   }
   function adjustFontSizes(delta: 1 | -1) {
     return edit("appearance", ({appearance}) => {

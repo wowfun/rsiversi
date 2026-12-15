@@ -317,6 +317,45 @@ test("the latest theme previews across peer edits and reverts to the accepted pr
   assert.equal(writes.length,3);
 });
 
+test("a slow theme write cannot undo a language choice or submit superseded language edits", async () => {
+  const writes = [], errors = [];
+  const boot = {scope_id:"profile", revision:1, value:{
+    web:{submit_key:"enter",busy_submit:"queue"}, appearance:defaultAppearance,
+  }};
+  const prefs = clientPreferences({
+    call(_path, request) {
+      const reply = Promise.withResolvers();
+      writes.push({request,...reply});
+      return reply.promise;
+    },
+  }, error => errors.push(error), boot);
+  const read = prefs.store.getSnapshot;
+  const theme = prefs.setTheme("dark");
+  await Promise.resolve();
+  const first = prefs.saveLocale("zh-CN");
+  assert.equal(read().locale, "zh-CN");
+  const second = prefs.saveLocale("en");
+  const last = prefs.saveLocale("zh-CN");
+  assert.equal(writes.length, 1);
+  writes[0].resolve({...boot, revision:2, value:{...boot.value, appearance:{...defaultAppearance,theme:"dark"}}});
+  await Promise.all([theme, first, second]);
+  assert.equal(read().locale, "zh-CN");
+  assert.equal(read().appearance.theme, "dark");
+  assert.deepEqual(writes.map(({request}) => [request.expected.revision, request.fields]), [
+    [1,{theme:"dark"}], [2,{locale:"zh-CN"}],
+  ]);
+  writes[1].reject(new Error("language refused"));
+  await last;
+  assert.deepEqual(errors, ["language refused"]);
+  assert.equal(read().locale, null);
+  assert.equal(read().appearance.theme, "dark");
+  const queued = prefs.saveLocale("en");
+  prefs.disconnect();
+  await queued;
+  assert.equal(read().locale, null);
+  assert.equal(writes.length, 2);
+});
+
 test("desktop font steps commit only changed roles at the current profile revision", async () => {
   const writes = [];
   let snapshot = {scope_id:"profile",revision:7,value:{
