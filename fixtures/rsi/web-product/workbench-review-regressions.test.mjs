@@ -6867,8 +6867,26 @@ async function checkModelMenuPlacement(page, locale, mode) {
     });
     assert(edges.fits && edges.reachable && edges.gap.every(edge => edge >= 11.5),
       JSON.stringify({locale,mode,width,height,...edges}));
-    if (height === 260 && process.env.RSI_WEB_REPORT) {
-      await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'model-menu-'+mode+'-'+locale+'.png')});
+    if (height === 260) {
+      if (process.env.RSI_WEB_REPORT) {
+        await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'model-menu-'+mode+'-'+locale+'.png')});
+      }
+      const search = menu.locator('[data-action="search-models"]');
+      await search.press('ArrowUp');
+      const target = await search.evaluate(input => {
+        const option = document.getElementById(input.getAttribute('aria-activedescendant'));
+        const {x,y,width,height} = option.getBoundingClientRect();
+        return {
+          typeSize: parseFloat(getComputedStyle(input).fontSize),
+          search: input.getBoundingClientRect().height,
+          height,
+          reachable: [y+1,y+height-1].every(top => option.contains(document.elementFromPoint(x+width/2,top))),
+        };
+      });
+      assert(target.reachable && target.height >= 34, JSON.stringify(target));
+      if (mode === 'touch') {
+        assert(target.typeSize >= 16 && target.search >= 44 && target.height >= 44, JSON.stringify(target));
+      }
     }
   }
   await page.keyboard.press('Escape');

@@ -1878,6 +1878,7 @@ export function mountWorkbenchApp(
     if (event.newState === "open") {
       renderModelOptions(true);
     } else {
+      if (modelMenu.contains(doc.activeElement)) modelButton.focus();
       teamMode.element.open = false;
       effortModel = undefined;
       searchableModelPicker.close();

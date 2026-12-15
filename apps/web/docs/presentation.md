@@ -1163,7 +1163,9 @@ its selection unavailable, the trigger invites the user to choose a model.
 Opening it explains the Host's reason and offers the current catalog choices.
 The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
-the model menu is open.
+the model menu is open. Model choices are at least 34 CSS pixels high.
+On touchscreens the search field uses at least 16 px type, and both the
+field and each choice offer a 44 px minimum target height.
 
 The model and permission menus open above their buttons when space allows.
 Workspace and Agent preset choices prefer the space below their buttons,
@@ -1172,11 +1174,12 @@ returns to full height. At 384 px high or less all four pickers use the
 window directly. Each menu keeps a 12 CSS pixel inset from the window
 edges and Desktop menu bar, scrolling internally when space is tight.
 Broken presets keep their diagnostics visible in a disabled row.
-Resizing leaves the current picker
-open and Escape returns focus to its trigger. Home, End and arrow keys
-bring permission, workspace and preset choices back into view after a
-resize, even when the target already had focus. The workspace search box
-keeps Home and End for editing text.
+Resizing leaves the current picker open and Escape returns focus to its
+trigger, including from model search. Closing a picker after focus has
+moved outside leaves that focus alone. Home, End and arrow keys bring
+permission, workspace and preset choices back into view after a resize,
+even when the target already had focus. The workspace search box keeps
+Home and End for editing text.
 
 Opening Models reads the provider deployments and requests credential status
 once for the distinct provider and slot pairs on the page. An empty list

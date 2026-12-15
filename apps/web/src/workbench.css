@@ -5524,7 +5524,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-model-search {
   width: 100%;
   box-sizing: border-box;
-  font-size: 0.86rem;
+}
+@media (pointer: fine) {
+  .rsi-model-search { font-size: 0.86rem; }
 }
 .rsi-model-candidates {
   display: flex;
@@ -5536,6 +5538,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-model-candidate {
   display: flex;
   flex-direction: column;
+  justify-content: center;
+  min-height: 34px;
   gap: 3px;
   width: 100%;
   padding: 6px 8px;
@@ -5547,6 +5551,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-size: 0.84rem;
   text-align: start;
   cursor: pointer;
+}
+@media (pointer: coarse) {
+  .rsi-model-search, .rsi-model-candidate { min-height: 44px; }
 }
 .rsi-model-candidate:is(:hover, [data-highlighted="true"]) {
   background: var(--rsi-surface-muted);
