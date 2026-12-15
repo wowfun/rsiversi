@@ -91,7 +91,6 @@ pub(super) async fn read_domain_state_page_bounded(
         },
     )
     .await?;
-    page.validate()?;
     if page.selected_control_seq != at_control_seq.unwrap_or(page.durable_control_seq) {
         return Err(StoreError::Corrupt(
             "domain read changed its requested control horizon".into(),

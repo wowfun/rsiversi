@@ -2396,7 +2396,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         &self,
         session_id: &SessionId,
     ) -> Result<StoreDomainAdmissionSnapshot>;
-    /// Reads the selected domain (or all domains) at the same durable snapshot as the watermarks.
+    /// Returns the selected domain (or all domains) and watermarks from one validated snapshot.
     async fn read_domain_states(
         &self,
         session_id: &SessionId,

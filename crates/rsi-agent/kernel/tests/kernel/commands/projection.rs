@@ -585,13 +585,13 @@ async fn projection_rejects_a_historical_page_returned_for_current_state() {
     let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
     let fixture = Fixture::start(store.clone(), false).await;
     store.stale_domain_read.store(true, Ordering::Release);
-    assert!(
+    assert!(matches!(
         fixture
             .kernel
             .projection_snapshot(&fixture.session_id)
-            .await
-            .is_err()
-    );
+            .await,
+        Err(TurnError::Invariant(_))
+    ));
     assert_eq!(fixture.projection.entered.available_permits(), 0);
     store.stale_domain_read.store(false, Ordering::Release);
     fixture
