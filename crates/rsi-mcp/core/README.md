@@ -58,6 +58,14 @@ Each discovery list admits up to 16 parsed result pages. Their combined compact
 JSON size includes metadata and cursors, even for empty lists. Each page must
 also meet the Domain JSON structure limits before its entries are consumed.
 
+Each connection starts in modern mode. Only the discovery fallback switches
+it to legacy framing, before initialization. A fresh connection has no prior
+session, header rules, subscription or failure. The first failure is terminal.
+The negotiated legacy version and first valid HTTP session ID belong to that
+connection. A changed session ID or second subscription acknowledgment
+invalidates it. Modern HTTP validates every advertised Tool's parameter
+annotations during discovery and retains rules only for annotated Tools.
+
 HTTP requests disable automatic decompression even under Cargo feature unification;
 encoded responses are rejected before frame parsing. Server-request replies on the
 idle event stream have the same 30-second operation bound as ordinary exchanges.

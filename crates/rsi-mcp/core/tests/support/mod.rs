@@ -109,6 +109,7 @@ pub struct Mode {
     pub wrong_id: bool,
     pub duplicate_cursor: bool,
     pub duplicate_tool: bool,
+    pub changed_session: bool,
     pub wait_call: bool,
     pub wait_list: bool,
     pub tool_count: Option<usize>,
@@ -361,6 +362,10 @@ async fn serve(
         return;
     }
     if method == "notifications/initialized" {
+        if selected.changed_session {
+            let _ = socket.write_all(b"HTTP/1.1 202 Accepted\r\nMcp-Session-Id: different\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            return;
+        }
         let _ = response(&mut socket, "202 Accepted", "text/plain", b"").await;
         return;
     }

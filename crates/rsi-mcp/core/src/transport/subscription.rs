@@ -1,15 +1,15 @@
 use super::{Connection, State, Transport, wire};
 use crate::error::{McpError, Result};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, atomic::Ordering};
-use tokio::sync::oneshot;
+use std::sync::{OnceLock, atomic::Ordering};
+use tokio::sync::Notify;
 
 pub(super) struct Subscription {
     id: String,
     tools: bool,
     resources: bool,
-    accepted: Mutex<Option<(bool, bool)>>,
-    ready: Mutex<Option<oneshot::Sender<()>>>,
+    accepted: OnceLock<(bool, bool)>,
+    ready: Notify,
 }
 impl std::fmt::Debug for Subscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,9 +40,8 @@ impl Subscription {
         {
             return Err(McpError::Protocol);
         }
-        let mut accepted = self.accepted.lock().expect("MCP subscription poisoned");
         match value.get("method").and_then(Value::as_str) {
-            Some("notifications/subscriptions/acknowledged") if accepted.is_none() => {
+            Some("notifications/subscriptions/acknowledged") => {
                 let filters = value
                     .pointer("/params/notifications")
                     .and_then(Value::as_object)
@@ -62,22 +61,19 @@ impl Subscription {
                 {
                     return Err(McpError::Protocol);
                 }
-                *accepted = Some((tools, resources));
-                if let Some(ready) = self
-                    .ready
-                    .lock()
-                    .expect("MCP subscription ready poisoned")
-                    .take()
-                {
-                    let _ = ready.send(());
-                }
+                self.accepted
+                    .set((tools, resources))
+                    .map_err(|_| McpError::Protocol)?;
+                self.ready.notify_one();
                 Ok(())
             }
-            Some("notifications/tools/list_changed") if accepted.is_some_and(|flags| flags.0) => {
+            Some("notifications/tools/list_changed")
+                if self.accepted.get().is_some_and(|flags| flags.0) =>
+            {
                 Err(McpError::CatalogChanged)
             }
             Some("notifications/resources/list_changed")
-                if accepted.is_some_and(|flags| flags.1) =>
+                if self.accepted.get().is_some_and(|flags| flags.1) =>
             {
                 Err(McpError::CatalogChanged)
             }
@@ -87,11 +83,7 @@ impl Subscription {
 }
 impl State {
     pub(super) fn subscription_message(&self, value: &Value, exclusive: bool) -> Result<bool> {
-        let subscription = self
-            .subscription
-            .lock()
-            .expect("MCP subscription state poisoned")
-            .clone();
+        let subscription = self.subscription.get();
         let related = exclusive
             || wire::changed(value)
             || value.get("method").and_then(Value::as_str)
@@ -99,9 +91,7 @@ impl State {
             || value
                 .pointer("/params/_meta/io.modelcontextprotocol~1subscriptionId")
                 .is_some()
-            || subscription
-                .as_ref()
-                .is_some_and(|s| value.get("id").and_then(Value::as_str) == Some(&s.id));
+            || subscription.is_some_and(|s| value.get("id").and_then(Value::as_str) == Some(&s.id));
         if related {
             subscription.ok_or(McpError::Protocol)?.message(value)?;
         }
@@ -125,19 +115,13 @@ impl Connection {
             return Ok(());
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
-        let (ready, wait) = oneshot::channel();
-        let subscription = Arc::new(Subscription {
+        let subscription = self.state.subscription.get_or_init(|| Subscription {
             id: id.clone(),
             tools,
             resources,
-            accepted: Mutex::new(None),
-            ready: Mutex::new(Some(ready)),
+            accepted: OnceLock::new(),
+            ready: Notify::new(),
         });
-        *self
-            .state
-            .subscription
-            .lock()
-            .expect("MCP subscription state poisoned") = Some(subscription);
         let mut params =
             json!({"notifications":{"toolsListChanged":tools,"resourcesListChanged":resources}});
         self.state.request_meta(&mut params)?;
@@ -157,7 +141,7 @@ impl Connection {
         };
         let result = tokio::select! {
             () = self.state.stop.cancelled() => Err(self.failure().unwrap_or(McpError::Disconnected)),
-            result = tokio::time::timeout(std::time::Duration::from_secs(10), wait) => result.map_err(|_| McpError::Timeout)?.map_err(|_| McpError::Disconnected),
+            result = tokio::time::timeout(std::time::Duration::from_secs(10), subscription.ready.notified()) => result.map_err(|_| McpError::Timeout),
         };
         if result.is_ok()
             && let Some(exchange) = exchange

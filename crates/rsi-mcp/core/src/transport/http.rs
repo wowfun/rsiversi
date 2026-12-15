@@ -9,7 +9,7 @@ use rsi_credentials_protocol::{CredentialRef, CredentialsResolve};
 use rsi_mcp_protocol::MAXIMUM_FRAME_BYTES;
 use serde_json::{Value, json};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use tokio::task::JoinHandle;
@@ -50,7 +50,8 @@ struct Inner {
     credential: Option<CredentialRef>,
     credentials: Arc<dyn CredentialsResolve>,
     state: Arc<State>,
-    headers: Mutex<(Option<HeaderValue>, Option<HeaderValue>)>,
+    session: OnceLock<HeaderValue>,
+    version: OnceLock<HeaderValue>,
 }
 pub(super) struct Http {
     inner: Arc<Inner>,
@@ -81,14 +82,11 @@ impl Inner {
             header.set_sensitive(true);
             request = request.header(AUTHORIZATION, header);
         }
-        {
-            let headers = self.headers.lock().expect("MCP headers poisoned");
-            if let Some(session) = &headers.0 {
-                request = request.header("mcp-session-id", session);
-            }
-            if let Some(version) = &headers.1 {
-                request = request.header("mcp-protocol-version", version);
-            }
+        if let Some(session) = self.session.get() {
+            request = request.header("mcp-session-id", session);
+        }
+        if let Some(version) = self.version.get() {
+            request = request.header("mcp-protocol-version", version);
         }
         if let Some(body) = body {
             if self.state.modern() {
@@ -144,14 +142,13 @@ impl Inner {
             {
                 return Err(McpError::Protocol);
             }
-            let mut headers = self.headers.lock().expect("MCP headers poisoned");
-            if headers.0.as_ref().is_some_and(|current| current != session) {
+            let current = self.session.get_or_init(|| {
+                let mut header = session.clone();
+                header.set_sensitive(true);
+                header
+            });
+            if current != session {
                 return Err(McpError::Protocol);
-            }
-            if headers.0.is_none() {
-                let mut session = session.clone();
-                session.set_sensitive(true);
-                headers.0 = Some(session);
             }
         }
         Ok(response)
@@ -251,14 +248,16 @@ impl Http {
                 credential,
                 credentials,
                 state,
-                headers: Mutex::new((None, None)),
+                session: OnceLock::new(),
+                version: OnceLock::new(),
             }),
             watcher: Mutex::new(None),
         })
     }
     pub fn set_version(&self, version: &str) {
-        self.inner.headers.lock().expect("MCP headers poisoned").1 =
-            Some(HeaderValue::from_str(version).expect("validated protocol version"));
+        self.inner
+            .version
+            .get_or_init(|| HeaderValue::from_str(version).expect("validated protocol version"));
     }
     async fn error_response(
         &self,

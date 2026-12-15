@@ -5,7 +5,7 @@ use rsi_process::DuplexProcess;
 use rsi_sandbox::Sandbox;
 use serde_json::{Value, json};
 use std::sync::{
-    Arc, Mutex,
+    Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tokio::sync::Semaphore;
@@ -27,32 +27,29 @@ pub(crate) const MAXIMUM_OUTSTANDING_REQUESTS: usize = 9;
 
 #[derive(Debug)]
 pub(crate) struct State {
-    failure: Mutex<Option<McpError>>,
+    failure: OnceLock<McpError>,
     pub stop: CancellationToken,
-    version: Mutex<&'static str>,
-    subscription: Mutex<Option<Arc<subscription::Subscription>>>,
+    legacy: AtomicBool,
+    subscription: OnceLock<subscription::Subscription>,
 }
 impl State {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            failure: Mutex::new(None),
+            failure: OnceLock::new(),
             stop: CancellationToken::new(),
-            version: Mutex::new(rsi_mcp_protocol::LATEST_PROTOCOL_VERSION),
-            subscription: Mutex::new(None),
+            legacy: AtomicBool::new(false),
+            subscription: OnceLock::new(),
         })
     }
     pub fn fail(&self, error: McpError) {
-        self.failure
-            .lock()
-            .expect("MCP state poisoned")
-            .get_or_insert(error);
+        self.failure.get_or_init(|| error);
         self.stop.cancel();
     }
     pub fn invalidate(&self) {
         self.fail(McpError::Disconnected);
     }
     pub fn failure(&self) -> Option<McpError> {
-        *self.failure.lock().expect("MCP state poisoned")
+        self.failure.get().copied()
     }
     pub fn valid(&self) -> bool {
         self.failure().is_none()
@@ -70,7 +67,7 @@ pub(crate) struct Connection {
     silent_probe: AtomicBool,
     admission: Semaphore,
     outstanding: Semaphore,
-    parameters: Mutex<std::collections::BTreeMap<String, Vec<rsi_mcp_protocol::HttpParameter>>>,
+    parameters: OnceLock<std::collections::BTreeMap<String, Vec<rsi_mcp_protocol::HttpParameter>>>,
 }
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -106,7 +103,7 @@ impl Connection {
             silent_probe: AtomicBool::new(false),
             admission: Semaphore::new(1),
             outstanding: Semaphore::new(MAXIMUM_OUTSTANDING_REQUESTS),
-            parameters: Mutex::new(std::collections::BTreeMap::new()),
+            parameters: OnceLock::new(),
         })
     }
     pub async fn connect(
@@ -161,7 +158,7 @@ impl Connection {
             silent_probe: AtomicBool::new(false),
             admission: Semaphore::new(1),
             outstanding: Semaphore::new(MAXIMUM_OUTSTANDING_REQUESTS),
-            parameters: Mutex::new(std::collections::BTreeMap::new()),
+            parameters: OnceLock::new(),
         }))
     }
     pub fn valid(&self) -> bool {
@@ -293,7 +290,6 @@ impl Connection {
     }
     pub async fn initialized(&self, version: &str) -> Result<()> {
         let _permit = self.admission.try_acquire().map_err(|_| McpError::Busy)?;
-        self.state.set_version(version)?;
         let request = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         let bytes = wire::encode(&request)?;
         let mut guard = ExchangeGuard {

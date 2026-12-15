@@ -170,15 +170,23 @@ async fn listen(
         request["id"].clone()
     };
     let ack = json!({"jsonrpc":"2.0","method":if mode.modern_fault == Some("before-ack") {"notifications/tools/list_changed"} else {"notifications/subscriptions/acknowledged"},"params":{"_meta":{"io.modelcontextprotocol/subscriptionId":id},"notifications":{"toolsListChanged":true}}});
-    if write_events(&mut socket, mode, &event_bytes(mode, &[ack], true))
-        .await
-        .is_err()
+    if write_events(
+        &mut socket,
+        mode,
+        &event_bytes(mode, std::slice::from_ref(&ack), true),
+    )
+    .await
+    .is_err()
     {
         return;
     }
     if events.recv().await.is_ok() {
-        let changed = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":request["id"]}}});
-        let _ = write_events(&mut socket, mode, &event_bytes(mode, &[changed], false)).await;
+        let event = if mode.modern_fault == Some("second-ack") {
+            ack
+        } else {
+            json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":request["id"]}}})
+        };
+        let _ = write_events(&mut socket, mode, &event_bytes(mode, &[event], false)).await;
     }
     std::future::pending::<()>().await;
 }

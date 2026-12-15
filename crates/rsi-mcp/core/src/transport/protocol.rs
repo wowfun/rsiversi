@@ -2,18 +2,11 @@ use super::{Connection, State, Transport};
 use crate::error::{McpError, Result};
 use rsi_mcp_protocol::{LATEST_PROTOCOL_VERSION, McpTool, PROTOCOL_VERSIONS};
 use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::atomic::Ordering};
 
 impl State {
     pub(super) fn modern(&self) -> bool {
-        *self.version.lock().expect("MCP version poisoned") == LATEST_PROTOCOL_VERSION
-    }
-    pub(super) fn set_version(&self, version: &str) -> Result<()> {
-        let version = PROTOCOL_VERSIONS
-            .iter()
-            .find(|&&v| v == version)
-            .ok_or(McpError::UnsupportedVersion)?;
-        *self.version.lock().expect("MCP version poisoned") = version;
-        Ok(())
+        !self.legacy.load(Ordering::Relaxed)
     }
     pub(super) fn request_meta(&self, params: &mut Value) -> Result<()> {
         if self.modern() {
@@ -82,7 +75,7 @@ impl State {
 
 impl Connection {
     pub(crate) fn silent_probe(&self) -> bool {
-        self.silent_probe.load(std::sync::atomic::Ordering::Acquire)
+        self.silent_probe.load(Ordering::Acquire)
     }
     pub(crate) fn modern(&self) -> bool {
         self.state.modern()
@@ -112,14 +105,13 @@ impl Connection {
                 Err(McpError::RemoteError | McpError::MethodNotFound) => {}
                 Err(error) => {
                     if error == McpError::Timeout {
-                        self.silent_probe
-                            .store(true, std::sync::atomic::Ordering::Release);
+                        self.silent_probe.store(true, Ordering::Release);
                     }
                     return Err(error);
                 }
             }
         }
-        self.state.set_version(PROTOCOL_VERSIONS[1])?;
+        self.state.legacy.store(true, Ordering::Relaxed);
         let response = self.request("initialize", json!({"protocolVersion":PROTOCOL_VERSIONS[1],"capabilities":{},"clientInfo":{"name":"rsiversi","version":env!("CARGO_PKG_VERSION")}})).await?;
         let version = response
             .get("protocolVersion")
@@ -132,17 +124,15 @@ impl Connection {
     }
     pub(crate) fn configure_tools(&self, tools: &[McpTool]) -> Result<()> {
         if self.modern() && matches!(self.transport, Transport::Http(_)) {
-            let mut parameters = self
-                .parameters
-                .lock()
-                .expect("MCP parameter headers poisoned");
+            let mut parameters = BTreeMap::new();
             for tool in tools {
-                parameters.insert(
-                    tool.name.clone(),
-                    rsi_mcp_protocol::http_parameters(&tool.input_schema)
-                        .map_err(|_| McpError::Protocol)?,
-                );
+                let rules = rsi_mcp_protocol::http_parameters(&tool.input_schema)
+                    .map_err(|_| McpError::Protocol)?;
+                if !rules.is_empty() {
+                    parameters.insert(tool.name.clone(), rules);
+                }
             }
+            self.parameters.get_or_init(|| parameters);
         }
         Ok(())
     }
@@ -152,29 +142,25 @@ impl Connection {
         params: &Value,
     ) -> Result<Vec<(String, String)>> {
         let mut headers = Vec::new();
-        if method == "tools/call" && self.modern() {
-            let parameters = self
-                .parameters
-                .lock()
-                .expect("MCP parameter headers poisoned");
-            if let Some(parameters) = params
+        if method == "tools/call"
+            && let Some(index) = self.parameters.get()
+            && let Some(parameters) = params
                 .get("name")
                 .and_then(Value::as_str)
-                .and_then(|name| parameters.get(name))
-            {
-                let arguments = params.get("arguments").ok_or(McpError::Protocol)?;
-                let mut bytes = 0usize;
-                for parameter in parameters {
-                    if let Some((name, value)) = parameter
-                        .project(arguments)
-                        .map_err(|_| McpError::Protocol)?
-                    {
-                        bytes += name.len() + value.len();
-                        if bytes > rsi_mcp_protocol::MAXIMUM_HTTP_PARAMETER_BYTES {
-                            return Err(McpError::Capacity);
-                        }
-                        headers.push((name, value));
+                .and_then(|name| index.get(name))
+        {
+            let arguments = params.get("arguments").ok_or(McpError::Protocol)?;
+            let mut bytes = 0usize;
+            for parameter in parameters {
+                if let Some((name, value)) = parameter
+                    .project(arguments)
+                    .map_err(|_| McpError::Protocol)?
+                {
+                    bytes += name.len() + value.len();
+                    if bytes > rsi_mcp_protocol::MAXIMUM_HTTP_PARAMETER_BYTES {
+                        return Err(McpError::Capacity);
                     }
+                    headers.push((name, value));
                 }
             }
         }

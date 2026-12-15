@@ -281,6 +281,10 @@ async fn malformed_discovery_never_publishes_a_partial_manifest() {
             duplicate_tool: true,
             ..Mode::default()
         },
+        Mode {
+            changed_session: true,
+            ..Mode::default()
+        },
     ] {
         let fixture = HttpFixture::start(mode).await;
         let service = fixture.service(Arc::new(Credentials::default()));

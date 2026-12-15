@@ -61,9 +61,14 @@ async fn modern_started_calls_keep_fresh_credentials_and_cancel_without_replay()
 
 #[tokio::test]
 async fn modern_http_metadata_headers_results_resources_and_subscription_use_real_wire() {
-    for sse in [false, true] {
+    for (sse, modern_fault, failure) in [
+        (false, None, McpError::CatalogChanged),
+        (true, None, McpError::CatalogChanged),
+        (true, Some("second-ack"), McpError::Protocol),
+    ] {
         let fixture = HttpFixture::start(Mode {
             modern: true,
+            modern_fault,
             watch: true,
             sse,
             ..Mode::default()
@@ -103,7 +108,7 @@ async fn modern_http_metadata_headers_results_resources_and_subscription_use_rea
         })
         .await
         .unwrap();
-        assert_eq!(service.status()[0].error, Some(McpError::CatalogChanged));
+        assert_eq!(service.status()[0].error, Some(failure));
         assert_eq!(
             service
                 .call(
@@ -114,7 +119,7 @@ async fn modern_http_metadata_headers_results_resources_and_subscription_use_rea
                     CancellationToken::new()
                 )
                 .await,
-            Err(McpError::CatalogChanged)
+            Err(failure)
         );
         assert_eq!(fixture.calls.load(Ordering::Acquire), 1);
         service.shutdown().await.unwrap();
