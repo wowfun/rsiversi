@@ -311,7 +311,7 @@ impl Operation {
             Self::MessageStatus => (MESSAGE_STATUS_NAME, Control, Read, 8192, 16 * 1024),
             Self::ReadMessage => ("read-message", Data, Read, 8192, OBSERVATION_REPLY),
             Self::Cancel => (CANCEL_NAME, Control, Mutation, 128 * 1024, 8192),
-            Self::WaitIdle => ("wait-idle", Control, Read, 8192, 8192),
+            Self::WaitIdle => ("wait-idle", Data, Read, 8192, 8192),
             Self::InheritedHistory => ("inherited-history", Data, Read, 8192, LARGE_REPLY),
             Self::History => (HISTORY_NAME, Data, Read, 8192, LARGE_REPLY),
             Self::ConversationHistory => ("conversation-history", Data, Read, 8192, LARGE_REPLY),

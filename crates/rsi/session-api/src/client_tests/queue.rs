@@ -14,6 +14,11 @@ async fn idle_wait_uses_one_session_bound_read_and_preserves_retirement() {
         let requests = remote.requests.lock().unwrap();
         let (operation, request) = requests.last().unwrap();
         assert_eq!(operation, &Operation::WaitIdle.spec());
+        assert_eq!(operation.class, rsi_api_protocol::OperationClass::Data);
+        assert_eq!(
+            Operation::Cancel.spec().class,
+            rsi_api_protocol::OperationClass::Control
+        );
         assert!(request["input"].is_null());
     }
     assert_eq!(remote.calls.load(Ordering::Acquire), before + 1);

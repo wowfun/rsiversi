@@ -66,8 +66,10 @@ It admits `submit` v8 with non-waking `NextStep` input under
 the [Session input contract](../session-protocol/README.md). It publishes accepted
 context without starting a Turn; ordinary message bounds and receipts apply.
 
-`wait-idle` v1 is a Session-bound read that waits for
-whole-driver quiescence without retaining inbox bodies or reserving future work.
+`wait-idle` v1 is a Session-bound Data read that waits for whole-driver
+quiescence without retaining inbox bodies or reserving future work. Waiting
+for the driver must leave the [Control lane](../../rsi-api/README.md)
+available to cancel a Turn or answer an interaction.
 The `cancel` v5 mutation uses the original credential to admit exact and Session-wide
 cancellation under the [Session control contract](../session-protocol/README.md). It supports Session-wide stop and inbox-only
 clear targets as defined by the Turn protocol. Each captures a new cut, so
