@@ -8,6 +8,7 @@ import {liveFixture} from './live-fixture.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
+  emulateTheme,
   connectWithLocalLaunch, fixtureDefaultWorkspace, isSessionSettled, launchBrowserOptions,
   readSessionHistory,
 } from './workbench-browser.mjs';
@@ -157,7 +158,7 @@ try {
   await select();
   await section.getByText(subject,{exact:true}).waitFor();
   await page.setViewportSize({width:390,height:844});
-  await page.emulateMedia({colorScheme:'dark'});
+  await emulateTheme(page, 'dark');
   await open();
   assert.equal(await toggle.isChecked(),true);
   await capture('mobile-menu',menu);

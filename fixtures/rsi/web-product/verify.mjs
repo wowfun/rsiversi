@@ -9,6 +9,7 @@ import { verifyLocalLaunch } from './local-launch.mjs';
 import { verifyConversationDrafts } from './conversation-drafts.mjs';
 import { startService, waitUntil } from './service.mjs';
 import {
+  emulateTheme,
   connectWithDeviceReceipt,
   verifySignOut,
   launchBrowserOptions,
@@ -84,7 +85,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
 
     // Responsive geometry + <900px drawer open/close + Settings modal focus trap!
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.emulateMedia({ colorScheme: 'dark' });
+    await emulateTheme(page, 'dark');
     await page.locator('button[data-action="toggle-navigation"]').click();
     await page.locator('.rsi-pane-left:not([hidden])').waitFor({ state: 'visible' });
     const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -94,7 +95,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.waitForFunction(() => document.querySelector('.rsi-pane-left')?.hasAttribute('hidden'));
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.emulateMedia({ colorScheme: 'light' });
+    await emulateTheme(page, 'light');
     const wideOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert(wideOverflow <= 1, `${name} wide-light horizontal overflow: ${wideOverflow}`);
     await page.screenshot({ path: join(serviceReport, 'wide-light.png') });

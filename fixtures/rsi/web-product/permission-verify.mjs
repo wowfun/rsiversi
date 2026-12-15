@@ -6,6 +6,7 @@ import {browserNames} from './task-checks.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
+  emulateTheme,
   colorContrast, connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols,
   fixtureDefaultWorkspace, rsiApi, waitForWorkbench,
 } from './workbench-browser.mjs';
@@ -84,7 +85,8 @@ try {
   const privateMenu = page.locator('.rsi-permission-menu:popover-open');
   for (const [width,height] of [[390,844],[320,260],[1440,900]]) {
     await page.setViewportSize({width,height});
-    const inset = await privateMenu.evaluate(el => {
+    const inset = await privateMenu.evaluate(async el => {
+      await new Promise(requestAnimationFrame);
       const {left,top,right,bottom} = el.getBoundingClientRect();
       return Math.min(left,top,innerWidth-right,innerHeight-bottom);
     });
@@ -127,7 +129,8 @@ try {
   await other.waitFor();
   assert.equal(await other.inputValue(),initial);
 
-  async function hintContrast() {
+  async function hintContrast(colorScheme) {
+    await emulateTheme(page, colorScheme);
     const colors = await page.locator('textarea[name="prompt"]').evaluate(input => [
       getComputedStyle(input,'::placeholder').color,
       getComputedStyle(input.closest('.rsi-composer')).backgroundColor,
@@ -157,13 +160,12 @@ try {
     compact.push({width,row});
     await page.screenshot({path:join(report,'composer-' + width + '.png')});
   }
-  const light = await hintContrast();
+  const light = await hintContrast('light');
   await model.press('Enter');
   await page.locator('.rsi-model-menu:popover-open').waitFor();
   await page.keyboard.press('Escape');
   assert.ok(await model.evaluate(el => document.activeElement === el));
-  await page.emulateMedia({colorScheme:'dark'});
-  const dark = await hintContrast();
+  const dark = await hintContrast('dark');
   await trigger.press('Enter');
   const option = page.locator(permission('workspace-write'));
   await waitUntil(() => option.evaluate(el => document.activeElement === el),'current permission focused');
@@ -188,7 +190,7 @@ try {
   await page.locator(permission('workspace-write')).click();
   await selected(page,'workspace-write');
   await page.setViewportSize({width:1440,height:900});
-  await page.emulateMedia({colorScheme:'light'});
+  await emulateTheme(page, 'light');
   await page.locator(settings).click();
   const owner = page.locator(setting);
   assert.equal(await owner.inputValue(),initial);

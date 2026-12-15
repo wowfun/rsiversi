@@ -6,7 +6,7 @@ import { chromium, firefox } from 'playwright';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
 import { chooseConversationAction, connectWithDeviceReceipt, isSessionSettled, launchBrowserOptions, protocols,
-  registerWorkspace, rsiApi, waitForWorkbench } from './workbench-browser.mjs';
+  fixtureDefaultWorkspace, rsiApi, waitForWorkbench } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 
 const { write, utils } = createRequire(new URL('../../../apps/web/package.json', import.meta.url))('xlsx');
@@ -64,7 +64,7 @@ async function exercise(engine, name, locale) {
   const errors = [], policies = [];
   const parserRequests = [];
   try {
-    service = await startService({binary:paired.binary, assets:paired.assets, report:directory});
+    service = await startService({defaultWorkspace:true,binary:paired.binary, assets:paired.assets, report:directory});
     await writeSamples(service.workspace);
     const context = await browser.newContext({ ignoreHTTPSErrors:true, locale, hasTouch:true,
       colorScheme:locale === 'en' ? 'light' : 'dark', deviceScaleFactor:locale === 'en' ? 1 : 2,
@@ -80,7 +80,7 @@ async function exercise(engine, name, locale) {
       if (response.url().endsWith('/preview-local.html')) policies.push(response.headers()['content-security-policy']);
     });
     await connectWithDeviceReceipt(page, service.origin, service.register('spreadsheet preview'));
-    const ws = await registerWorkspace(page, service.workspace);
+    const ws = await fixtureDefaultWorkspace(page, service.home);
     const sessionId = 'sess_sheets_fixture';
     const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1,
       'mutation', {workspace_id:ws.id, fresh:sessionId, agent_preset_id:null});

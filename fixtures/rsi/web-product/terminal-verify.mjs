@@ -6,6 +6,7 @@ import { chromium, firefox } from 'playwright';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 import { startService, waitUntil } from './service.mjs';
 import {
+  emulateTheme,
   chooseConversationAction,
   colorContrast,
   connectWithDeviceReceipt,
@@ -13,7 +14,7 @@ import {
   isSessionSettled,
   launchBrowserOptions,
   protocols,
-  registerWorkspace,
+  fixtureDefaultWorkspace,
   rsiApi,
   waitForWorkbench,
 } from './workbench-browser.mjs';
@@ -33,7 +34,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   const errors = [];
   const terminal = {subscriptions:0, pages:0, binaryBytes:0};
   try {
-    service = await startService({ binary, assets, report: directory });
+    service = await startService({defaultWorkspace:true, binary, assets, report: directory });
     context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
@@ -116,9 +117,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     });
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} terminal verification`));
-    const ws = await registerWorkspace(page, service.workspace);
-    await page.reload();
-    await waitForWorkbench(page);
+    const ws = await fixtureDefaultWorkspace(page, service.home);
     const sessionId = 'sess_terminal_fixture';
     const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1,
       'mutation', {workspace_id: ws.id, fresh: sessionId, agent_preset_id: null});
@@ -153,8 +152,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const rendered = marker => waitUntil(async () => (await output.textContent()).includes(marker), 'rendered terminal output');
     terminal.contrast = {};
     for (const colorScheme of ['dark','light']) {
-      await page.emulateMedia({colorScheme});
-      await page.locator('html[data-theme="' + colorScheme + '"]').waitFor();
+      await emulateTheme(page, colorScheme);
       const colors = await input.evaluate(el => {
         const badges = [...el.closest('.rsi-terminal-pane').querySelectorAll('.rsi-terminal-badge:not([hidden])')];
         return [

@@ -41,21 +41,29 @@ export function colorContrast(foreground, background) {
   return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
 }
 
+function waitForTheme(page, scheme) {
+  return page.locator('html[data-theme="' + scheme + '"]').waitFor();
+}
+
+export async function emulateTheme(page, colorScheme) {
+  await page.emulateMedia({colorScheme});
+  await waitForTheme(page, colorScheme);
+}
+
 export async function checkPreviewThemes(page, report, settingsDocument) {
   const element = await page.locator('.rsi-file-viewer iframe').elementHandle();
   const frame = await element.contentFrame();
   const text = await frame.locator('pre').elementHandle();
   const colors = {};
-  async function check(scheme) {
-    await page.locator('html[data-theme="' + scheme + '"]').waitFor();
+  async function check() {
     const background = await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor);
     await frame.waitForFunction(color => getComputedStyle(document.body).backgroundColor === color, background);
     assert(await text.evaluate(el => el.isConnected));
     return background;
   }
   for (const colorScheme of ['dark', 'light']) {
-    await page.emulateMedia({colorScheme});
-    colors[colorScheme] = await check(colorScheme);
+    await emulateTheme(page, colorScheme);
+    colors[colorScheme] = await check();
     await page.screenshot({path:join(report, 'preview-' + colorScheme + '.png')});
   }
   assert.notEqual(colors.dark, colors.light);
@@ -72,7 +80,8 @@ export async function checkPreviewThemes(page, report, settingsDocument) {
     await page.locator('#rsi-theme-' + choice).check();
     const scheme = choice === 'system' ? await page.evaluate(() =>
       matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice;
-    assert.equal(await check(scheme), colors[scheme]);
+    await waitForTheme(page, scheme);
+    assert.equal(await check(), colors[scheme]);
   }
   await page.keyboard.press('Escape');
   await text.dispose();
