@@ -833,7 +833,7 @@ interface ActiveTerminalBinding {
   serverCols: number;
   serverRows: number;
   pendingResize: { cols: number; rows: number } | null;
-  controlChain: Promise<void>;
+  controlChain: Promise<unknown>;
 }
 
 function sessionErrorMessage(error: unknown): string {
@@ -3331,7 +3331,7 @@ export class WorkbenchController {
 
   #enqueueTerminalControl<T>(binding: ActiveTerminalBinding, task: () => Promise<T>): Promise<T> {
     const run = binding.controlChain.then(task, task);
-    binding.controlChain = run.then(() => undefined, () => undefined);
+    binding.controlChain = run;
     return run;
   }
 
@@ -3502,12 +3502,14 @@ export class WorkbenchController {
             binding.phase = output.terminal.phase;
             metaChanged = true;
           }
-          if (output.terminal.controller !== undefined || binding.phase.state !== "running") {
-            const nextControl = binding.phase.state === "running" && output.terminal.controller === binding.attachmentId;
-            if (nextControl !== binding.hasControl) {
-              binding.hasControl = nextControl;
-              metaChanged = true;
-            }
+          // Only an attachment or takeover reply grants control. An older
+          // output page cannot undo takeover or resume an uncertain write.
+          if (binding.hasControl && (binding.phase.state !== "running" ||
+              (output.terminal.controller !== undefined &&
+                (output.terminal.controller_epoch ?? binding.epoch) >= binding.epoch &&
+                output.terminal.controller !== binding.attachmentId))) {
+            binding.hasControl = false;
+            metaChanged = true;
           }
           if (output.terminal.sandbox && output.terminal.sandbox !== binding.sandbox) {
             binding.sandbox = output.terminal.sandbox;
@@ -3528,107 +3530,71 @@ export class WorkbenchController {
     );
   }
 
-  async sendTerminalBytes(rawBytes: Uint8Array, key?: string): Promise<boolean> {
-    if (rawBytes.length === 0) return true;
-    let binding = this.#activeTerminal(key);
-    if (!binding) {
-      const opened = await this.openTerminal();
-      if (!opened) return false;
-      binding = this.#activeTerminal(key);
-    }
-    if (!binding || !binding.hasControl) return false;
-    const activeBinding = binding;
-
-    return this.#enqueueTerminalControl(activeBinding, async () => {
-      if (!this.#terminals.includes(activeBinding) || !activeBinding.hasControl) return false;
-      const target = activeBinding.sessionId;
-      const maxChunk = 64 * 1024;
+  async sendTerminalBytes(rawBytes: Uint8Array): Promise<boolean> {
+    if (!rawBytes.length) return true;
+    const tab = this.#activeTerminal();
+    if (!tab?.hasControl) return false;
+    const epoch = tab.epoch;
+    return this.#enqueueTerminalControl(tab, async () => {
+      const target = tab.sessionId;
       let offset = 0;
       let capacityRetried = false;
-
       while (offset < rawBytes.length) {
-        const slice = rawBytes.subarray(offset, Math.min(rawBytes.length, offset + maxChunk));
-        const seq = activeBinding.sequence;
-        activeBinding.sequence = seq + 1;
-        const bytes = Array.from(slice);
+        if (!tab.hasControl || tab.epoch !== epoch || !this.#terminals.includes(tab)) return false;
+        const sequence = tab.sequence;
+        const bytes = Array.from(rawBytes.subarray(offset, offset + 64 * 1024));
         try {
-          const res = await this.mux.call<{
-            body?: {
-              type?: "input";
-              value?: {
-                epoch?: number;
-                sequence?: number;
-                result?:
-                  | { state: "accepted"; bytes: number }
-                  | { state: "pending" }
-                  | { state: "unknown" };
-              };
-            };
+          const reply = await this.mux.call<{
+            target: string;
+            body: { type: "input"; value: {
+              epoch: number;
+              sequence: number;
+              result: { state: "accepted"; bytes: number } | { state: "pending" | "unknown" };
+            } };
           }>(`/api/v2/${SESSION_API}/session/terminal-input/1/mutation`, {
             target,
             input: {
               type: "operate",
               operation: {
                 type: "input",
-                terminal: activeBinding.terminalId,
-                attachment: activeBinding.attachmentId,
-                epoch: activeBinding.epoch,
-                sequence: seq,
-                bytes,
+                terminal: tab.terminalId,
+                attachment: tab.attachmentId,
+                epoch, sequence, bytes,
               },
             },
           });
-          const receipt = res?.body?.type === "input" ? res.body.value : undefined;
-          const outcome = receipt?.result;
-          if (!outcome) {
-            // Mock transports returning `{}` assume full acceptance.
-            offset += slice.length;
-            capacityRetried = false;
-            continue;
-          }
-          if (outcome.state === "accepted") {
-            const accepted = Math.max(0, Math.min(slice.length, outcome.bytes));
-            if (accepted === 0) {
-              activeBinding.notice = t("terminal.inputUnknown");
-              this.#syncTerminalState();
-              return false;
-            }
-            offset += accepted;
-            capacityRetried = false;
-            continue;
-          }
-          // Unknown or pending: never blindly replay an unconfirmed sequence.
-          activeBinding.notice = t("terminal.inputUnknown");
-          this.#syncTerminalState();
-          return false;
+          const receipt = reply?.target === target && reply.body?.type === "input" ? reply.body.value : undefined;
+          if (receipt?.epoch !== epoch || receipt.sequence !== sequence || receipt.result?.state !== "accepted") break;
+          const accepted = receipt.result.bytes;
+          if (!Number.isInteger(accepted) || accepted <= 0 || accepted > bytes.length) break;
+          tab.sequence++;
+          offset += accepted;
+          capacityRetried = false;
         } catch (err) {
           if (err instanceof MuxCallError) {
             const detail = err.detail as { code?: string; error?: { type?: string } } | null;
-            if (detail?.code === "terminal" && detail.error?.type === "capacity" && !capacityRetried) {
+            const reason = detail?.code === "terminal" ? detail.error?.type : undefined;
+            if (reason === "capacity" && !capacityRetried) {
               capacityRetried = true;
-              activeBinding.sequence = seq;
               await new Promise(resolve => setTimeout(resolve, 15));
               continue;
             }
-            if (detail?.code === "terminal" && detail.error?.type === "stale_controller") {
-              activeBinding.hasControl = false;
+            if (reason === "stale_controller") {
+              tab.hasControl = false;
               this.#syncTerminalState();
               return false;
             }
-            if (
-              err.kind === "outcome_unknown" ||
-              (detail?.code === "terminal" && detail.error?.type === "outcome_unknown")
-            ) {
-              activeBinding.notice = t("terminal.inputUnknown");
-              this.#syncTerminalState();
-              return false;
-            }
+            if (err.kind === "outcome_unknown" || err.kind === "disconnected" || reason === "outcome_unknown") break;
           }
           this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
           return false;
         }
       }
-      return true;
+      if (offset === rawBytes.length) return true;
+      tab.hasControl = false;
+      tab.notice = t("terminal.inputUnknown");
+      this.#syncTerminalState();
+      return false;
     });
   }
 

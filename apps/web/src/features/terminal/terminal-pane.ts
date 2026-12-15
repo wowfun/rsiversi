@@ -304,7 +304,7 @@ export function mountTerminalPane(
     if (activeTab) {
       authorityEl.hidden = false;
       authorityEl.textContent = terminalStatus(activeTab);
-      takeoverBtn.hidden = activeTab.phase.state !== "running" || (activeTab.hasControl && !activeTab.notice);
+      takeoverBtn.hidden = activeTab.phase.state !== "running" || activeTab.hasControl;
       if (activeTab.notice) {
         noticeEl.hidden = false;
         noticeEl.textContent = activeTab.notice;
@@ -318,7 +318,7 @@ export function mountTerminalPane(
       noticeEl.hidden = true;
       noticeEl.textContent = "";
     }
-    cmdInput.readOnly = activeTab !== null && !activeTab.hasControl;
+    cmdInput.readOnly = !activeTab?.hasControl;
     runBtn.disabled = cmdInput.readOnly;
     viewport.setScreen(controller.getActiveTerminalScreen(), cmdInput.readOnly);
   };

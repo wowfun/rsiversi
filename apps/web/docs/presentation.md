@@ -809,9 +809,13 @@ execution-target (`Local` vs `SSH`) and actual OS sandbox badges
 `+` shell selector populated from
 `session/terminal-shells/1/read`, inline tab renaming (`1..=120` chars via
 `session/terminal/4/mutation` `rename`), read-only / **Take control**
-controller-epoch transfer, partial byte-prefix continuation, explicit
-non-replayed unconfirmed-input notices on `Unknown` receipts, and clean screen
-reset on slow-follower snapshot recovery. Output and
+controller-epoch transfer and a clean screen reset after slow-follower
+recovery. Only an attached writer may send input. Accept a write only for
+the selected Session, controller epoch and sequence, then continue from the
+acknowledged byte prefix. An unconfirmed write leaves output running and
+input read-only until **Take control** succeeds. Drop queued bytes from
+the previous controller. Input never creates a shell or replays an
+uncertain command. Output and
 background task updates preserve the partially typed command, caret and focus.
 When the Host declines a terminal operation, the pane reports its typed reason.
 Submitting a command sends the line followed by the terminal Enter key (CR).

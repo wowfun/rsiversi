@@ -1,4 +1,5 @@
 import test from "node:test";
+import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { localFileTarget, workspacePathText, workspacePathHex } from "../src/features/files/file-path.ts";
 import assert from "node:assert/strict";
 
@@ -441,7 +442,8 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   const calls = [];
   const streams = new Map();
   let nextTermSeq = 1;
-  let inputCallCount = 0;
+  let inputReply;
+  let epoch = 1;
 
   const fakeMux = {
     connected: true,
@@ -520,40 +522,16 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
                 size: { rows: 24, columns: 80 },
                 phase: { state: "running" },
                 controller: input.operation.attachment,
-                controller_epoch: 2,
+                controller_epoch: ++epoch,
               },
             },
           };
         }
       }
       if (path.includes(`${SESSION_API}/session/terminal-input/1/mutation`)) {
-        inputCallCount++;
         const op = payload.input.operation;
-        if (inputCallCount === 1) {
-          return {
-            target: payload.target,
-            body: {
-              type: "input",
-              value: { epoch: op.epoch, sequence: op.sequence, result: { state: "accepted", bytes: 2 } },
-            },
-          };
-        }
-        if (inputCallCount === 2) {
-          return {
-            target: payload.target,
-            body: {
-              type: "input",
-              value: { epoch: op.epoch, sequence: op.sequence, result: { state: "accepted", bytes: op.bytes.length } },
-            },
-          };
-        }
-        return {
-          target: payload.target,
-          body: {
-            type: "input",
-            value: { epoch: op.epoch, sequence: op.sequence, result: { state: "unknown" } },
-          },
-        };
+        const receipt = { epoch: op.epoch, sequence: op.sequence, result: { state: "accepted", bytes: op.bytes.length } };
+        return inputReply({target: payload.target, body: {type: "input", value: receipt}});
       }
       return {};
     },
@@ -575,6 +553,10 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   assert.equal(await controller.renameTerminalTab(tab2Key, "  Server Logs  "), true);
   assert.equal(controller.store.getSnapshot().terminalTabs[1].title, "Server Logs");
 
+  inputReply = reply => {
+    if (reply.body.value.sequence === 1) reply.body.value.result.bytes = 2;
+    return reply;
+  };
   const ok = await controller.sendTerminalBytes(new TextEncoder().encode("hello\r"));
   assert.equal(ok, true);
   const inputCalls = calls.filter(c => c.path.includes("terminal-input/1/mutation"));
@@ -583,20 +565,62 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   assert.equal(new TextDecoder().decode(Uint8Array.from(inputCalls[1].payload.input.operation.bytes)), "llo\r");
   assert.equal(inputCalls[1].payload.input.operation.sequence, 2);
 
-  const uncertain = await controller.sendTerminalBytes(new TextEncoder().encode("rm -rf\r"));
-  assert.equal(uncertain, false);
-  assert.equal(calls.filter(c => c.path.includes("terminal-input/1/mutation")).length, 3);
-  assert.ok(controller.store.getSnapshot().terminalTabs[1].notice);
-
+  const writes = () => calls.filter(call => call.path.includes("terminal-input/1/mutation"));
+  const bytes = new TextEncoder().encode("test");
   const stream2 = streams.get("pty-2");
+  const reportControl = (controller, controller_epoch) => stream2.handlers.onItem(
+    {target:"sess_multi", body:{
+      terminal:{id:"pty-2", controller, controller_epoch}, attachment:"att-pty-2",
+      stream_epoch:1, reset:false, cursor:0, next_cursor:0,
+    }},
+    new Uint8Array(), new Uint8Array(),
+  );
+  for (const [reason, change] of [
+    ["missing", () => ({})],
+    ["disconnected", () => { throw new MuxCallError("disconnected", "detached"); }],
+    ["outcome unknown", () => { throw new MuxCallError("outcome_unknown", "lost"); }],
+    ["other Session", r => { r.target = "other"; }],
+    ["other reply", r => { r.body.type = "done"; }],
+    ["other controller", r => { r.body.value.epoch++; }],
+    ["other command", r => { r.body.value.sequence++; }],
+    ["zero", r => { r.body.value.result.bytes = 0; }],
+    ["fractional", r => { r.body.value.result.bytes = 1.5; }],
+    ["too many", r => { r.body.value.result.bytes++; }],
+    ["pending", r => { r.body.value.result = { state: "pending" }; }],
+    ["unknown", r => { r.body.value.result = { state: "unknown" }; }],
+  ]) {
+    inputReply = r => change(r) ?? r;
+    const before = writes().length;
+    const outcomes = await Promise.all([controller.sendTerminalBytes(bytes), controller.sendTerminalBytes(bytes)]);
+    assert.deepEqual(outcomes, [false, false], reason);
+    assert.equal(writes().length, before + 1, reason);
+    reportControl("att-pty-2", epoch);
+    assert.ok(controller.store.getSnapshot().terminalTabs[1].notice, reason);
+    assert.equal(controller.store.getSnapshot().terminalTabs[1].hasControl, false, reason);
+    assert.equal(await controller.takeoverTerminal(), true);
+  }
+
+  // Delayed output predating takeover cannot revoke the new writer.
+  reportControl("other", epoch - 1);
+  const capacity = () => { throw new MuxCallError("domain", "busy", {code:"terminal", error:{type:"capacity"}}); };
+  inputReply = capacity;
+  assert.equal(await controller.sendTerminalBytes(bytes), false);
+  inputReply = r => r;
+  assert.equal(await controller.sendTerminalBytes(bytes), true);
+  assert.deepEqual(writes().slice(-3).map(call => call.payload.input.operation.sequence), [1, 1, 1]);
+  const nextEpoch = controller.takeoverTerminal();
+  const oldInput = controller.sendTerminalBytes(bytes);
+  assert.equal(await nextEpoch, true);
+  assert.equal(await oldInput, false);
+
   stream2.handlers.onItem(
-    { target: "sess_multi", body: { terminal: { id: "pty-2", controller: "other-att", controller_epoch: 1 }, attachment: "att-pty-2", stream_epoch: 1, reset: false, cursor: 0, next_cursor: 5 } },
+    { target: "sess_multi", body: { terminal: { id: "pty-2", controller: "other-att", controller_epoch: epoch + 1 }, attachment: "att-pty-2", stream_epoch: 1, reset: false, cursor: 0, next_cursor: 5 } },
     new Uint8Array(),
     new TextEncoder().encode("stale"),
   );
   assert.equal(controller.store.getSnapshot().terminalTabs[1].hasControl, false);
   stream2.handlers.onItem(
-    { target: "sess_multi", body: { terminal: { id: "pty-2", controller: "other-att", controller_epoch: 1 }, attachment: "att-pty-2", stream_epoch: 2, reset: true, cursor: 0, next_cursor: 5 } },
+    { target: "sess_multi", body: { terminal: { id: "pty-2", controller: "other-att", controller_epoch: epoch + 1 }, attachment: "att-pty-2", stream_epoch: 2, reset: true, cursor: 0, next_cursor: 5 } },
     new Uint8Array(),
     new TextEncoder().encode("fresh"),
   );
@@ -612,6 +636,9 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
   assert.equal(controller.store.getSnapshot().terminalTabs.length, 0);
   assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
+  const closed = calls.length;
+  assert.equal(await controller.sendTerminalBytes(bytes), false);
+  assert.equal(calls.length, closed);
 });
 
 test("local app targets preserve workspace names and require exact relative text", () => {

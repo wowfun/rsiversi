@@ -848,6 +848,12 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
         return {target:payload.target,body:{location:{kind:"local"},sandbox:"workspace-write",program:"bash",
           arguments:[],cwd:"/workspace",shells:[{id:"bash",label:"Bash",program:"bash",arguments:[],is_default:true}],bindings:[]}};
       }
+      if (path.includes("session/terminal-input/1/mutation")) {
+        const { epoch, sequence, bytes } = payload.input.operation;
+        return {target: payload.target, body: {
+          type: "input", value: {epoch, sequence, result: {state: "accepted", bytes: bytes.length}},
+        }};
+      }
       if (path.includes("session/terminal/4/mutation") && payload.input.type === "close_key") {
         return {target: payload.target, body: {type: "done"}};
       }
