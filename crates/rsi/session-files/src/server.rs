@@ -300,6 +300,20 @@ where
 #[derive(Debug)]
 struct WatchHandler(Services);
 
+fn watch_result<T>(
+    result: Result<T, SessionFilesMutationError>,
+    budget: &rsi_api_protocol::ByteBudget,
+    maximum: usize,
+) -> rsi_api_protocol::Result<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(SessionFilesMutationError::Mutation(err)) => {
+            Err(ApiError::Domain(budget.encode(&err, maximum)?))
+        }
+        Err(SessionFilesMutationError::Api(err)) => Err(err),
+    }
+}
+
 #[async_trait]
 impl ApiHandler for WatchHandler {
     async fn invoke(
@@ -325,18 +339,12 @@ impl ApiHandler for WatchHandler {
         if let Err(err) = validate_watch_request(&request.input) {
             return Err(ApiError::Domain(budget.encode(&err, maximum)?));
         }
-        let (lease, execution, _binding) = match self
+        let access = self
             .0
             .access(&context.origin, &request.target)
             .await
-            .map_err(map_access_error)
-        {
-            Ok(access) => access,
-            Err(SessionFilesMutationError::Mutation(err)) => {
-                return Err(ApiError::Domain(budget.encode(&err, maximum)?));
-            }
-            Err(SessionFilesMutationError::Api(err)) => return Err(err),
-        };
+            .map_err(map_access_error);
+        let (lease, execution, _binding) = watch_result(access, &budget, maximum)?;
         if *execution.binding().location() != ExecutionLocation::Local {
             return Err(ApiError::Domain(
                 budget.encode(&FilesMutationError::UnsupportedTarget, maximum)?,
@@ -356,14 +364,7 @@ impl ApiHandler for WatchHandler {
                 .acquire_owned()
                 .await
                 .map_err(|_| ApiError::ShuttingDown)?;
-            match registration
-                .scan(job)
-                .await
-                .map_err(|_| ApiError::Backend("workspace watch scan task panicked".into()))?
-            {
-                Ok(snapshot) => Ok(snapshot),
-                Err(err) => Err(ApiError::Domain(budget.encode(&err, maximum)?)),
-            }
+            watch_result(registration.scan(job).await, &budget, maximum)
         };
         let mut baseline = tokio::select! {
             biased;
@@ -382,8 +383,8 @@ impl ApiHandler for WatchHandler {
             let mut incomplete = baseline.truncated;
             loop {
                 let next = async {
-                    if let Some(frame) = ready.take() { return Some(frame); }
-                    if std::mem::take(&mut incomplete) { return Some(WatchFilesFrame::rescan()); }
+                    if let Some(frame) = ready.take() { return Ok(Some(frame)); }
+                    if std::mem::take(&mut incomplete) { return Ok(Some(WatchFilesFrame::rescan())); }
                     registration.changes(&mut baseline, &jobs, &mut ticks).await
                 };
                 let frame = tokio::select! {
@@ -393,7 +394,7 @@ impl ApiHandler for WatchHandler {
                     () = retiring.cancelled() => break,
                     frame = next => frame,
                 };
-                let Some(frame) = frame else { break };
+                let Some(frame) = watch_result(frame, &budget, maximum)? else { break };
                 yield ApiMessage {
                     json: match budget.encode(&frame, maximum) {
                         Err(ApiError::Invalid(_)) if matches!(frame, WatchFilesFrame::Changes { .. }) =>

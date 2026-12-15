@@ -192,8 +192,11 @@ the caller disconnects.
   only for the current descent. A partial scan cannot establish removals.
   Descendants that disappear or are inaccessible during enumeration are
   skipped. Removing a watched file's parent invalidates the file, which
-  remains observable if recreated. Local publications respect the same
-  snapshot limit as external changes.
+  remains observable if recreated. A scan that cannot safely observe the
+  workspace, for example after loss of its root or substitution of a link,
+  ends the subscription with an error. The last snapshot is no longer
+  live. A new subscription can start once access is restored. Local
+  publications respect the same snapshot limit as external changes.
   A regular-file watch observes just the target. The baseline and successive
   scans compare opened-file stamps and encode versions only for publication
   or comparison with a local mutation receipt. A subscriber owns its queue

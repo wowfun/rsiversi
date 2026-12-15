@@ -1,8 +1,11 @@
 //! Bounded, symlink-safe Session-authorized workspace watch hub and external stamp scanner.
-use crate::mutations::{FilesMutationError, map_io_error, validate_workspace_relative_path};
+use crate::mutations::{
+    FilesMutationError, SessionFilesMutationError, map_io_error, validate_workspace_relative_path,
+};
 use rsi_files_native_fs::{
-    EntryKind, FileStamp, file_stamp, is_link_rejection, open_absolute_directory_no_follow,
-    open_relative_directory_no_follow, open_relative_file_no_follow, stamp_version,
+    Directory, EntryKind, FileStamp, file_stamp, is_link_rejection,
+    open_absolute_directory_no_follow, open_relative_directory_no_follow,
+    open_relative_file_no_follow, stamp_version,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -88,12 +91,20 @@ pub(crate) fn validate_watch_request(
 
 impl WatchFilesRequest {
     fn observes(&self, path: &str) -> bool {
-        if self.path == path || self.path.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')) {
+        if self.path == path
+            || self
+                .path
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('/'))
+        {
             return true;
         }
         let relative = if self.path.is_empty() {
             path
-        } else if let Some(child) = path.strip_prefix(&self.path).and_then(|p| p.strip_prefix('/')) {
+        } else if let Some(child) = path
+            .strip_prefix(&self.path)
+            .and_then(|p| p.strip_prefix('/'))
+        {
             child
         } else {
             return false;
@@ -225,7 +236,7 @@ impl WatchRegistration {
     pub(crate) async fn scan(
         &self,
         job: tokio::sync::OwnedSemaphorePermit,
-    ) -> Result<Result<WatchedSnapshot, FilesMutationError>, tokio::task::JoinError> {
+    ) -> Result<WatchedSnapshot, SessionFilesMutationError> {
         let target = self.target.clone();
         tokio::task::spawn_blocking(move || {
             let _job = job;
@@ -236,6 +247,10 @@ impl WatchRegistration {
             )
         })
         .await
+        .map_err(|_| {
+            rsi_api_protocol::ApiError::Backend("workspace watch scan task panicked".into())
+        })?
+        .map_err(Into::into)
     }
 
     pub(crate) fn ready(&self, initial: &WatchedSnapshot) -> WatchFilesFrame {
@@ -255,13 +270,13 @@ impl WatchRegistration {
         baseline: &mut WatchedSnapshot,
         jobs: &Arc<tokio::sync::Semaphore>,
         ticks: &mut tokio::time::Interval,
-    ) -> Option<WatchFilesFrame> {
+    ) -> Result<Option<WatchFilesFrame>, SessionFilesMutationError> {
         loop {
             tokio::select! {
                 first = self.rx.recv() => {
-                    let first = first?;
+                    let Some(first) = first else { return Ok(None) };
                     if self.target.request.scope == WatchScope::Subtree {
-                        return Some(self.local_changes(baseline, first));
+                        return Ok(Some(self.local_changes(baseline, first)));
                     }
                 }
                 _ = ticks.tick() => {}
@@ -269,11 +284,9 @@ impl WatchRegistration {
             let Ok(job) = jobs.clone().try_acquire_owned() else {
                 continue;
             };
-            let Ok(Ok(next)) = self.scan(job).await else {
-                return Some(WatchFilesFrame::rescan());
-            };
+            let next = self.scan(job).await?;
             if let Some(frame) = baseline.update(next, &self.target.request.path) {
-                return Some(frame);
+                return Ok(Some(frame));
             }
         }
     }
@@ -449,27 +462,38 @@ fn scan_watched_snapshot(
     watch_path: &str,
     scope: WatchScope,
 ) -> Result<WatchedSnapshot, FilesMutationError> {
+    let root =
+        open_absolute_directory_no_follow(root_path).map_err(|error| map_io_error(&error))?;
+    match scan_target(root, watch_path, scope) {
+        // A target can disappear between classification and opening the handle.
+        Err(FilesMutationError::NotFound) if !watch_path.is_empty() => {
+            Ok(WatchedSnapshot::default())
+        }
+        result => result,
+    }
+}
+
+fn scan_target(
+    root: Directory,
+    watch_path: &str,
+    scope: WatchScope,
+) -> Result<WatchedSnapshot, FilesMutationError> {
     let map_scan_error = |error| map_io_error(&error);
-    let root = open_absolute_directory_no_follow(root_path).map_err(map_scan_error)?;
     let mut snapshot = WatchedSnapshot::default();
     let start = if watch_path.is_empty() {
         root
     } else {
         let (parent, leaf) = match watch_path.rsplit_once('/') {
-            Some((parent, name)) => {
-                match open_relative_directory_no_follow(&root, Path::new(parent)) {
-                    Ok(parent) => (parent, Path::new(name)),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        return Ok(snapshot);
-                    }
-                    Err(error) => return Err(map_scan_error(error)),
-                }
-            }
+            Some((parent, name)) => (
+                open_relative_directory_no_follow(&root, Path::new(parent))
+                    .map_err(map_scan_error)?,
+                Path::new(name),
+            ),
             None => (root, Path::new(watch_path)),
         };
-        match parent.child_kind(leaf) {
-            Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
-            Ok(EntryKind::File) => {
+        match parent.child_kind(leaf).map_err(map_scan_error)? {
+            EntryKind::Link => return Err(FilesMutationError::SymlinkRejected),
+            EntryKind::File => {
                 let file = open_relative_file_no_follow(&parent, leaf).map_err(map_scan_error)?;
                 let stamp = file_stamp(&file).map_err(map_scan_error)?;
                 if scope == WatchScope::Entry {
@@ -481,12 +505,10 @@ fn scan_watched_snapshot(
                 }
                 return Ok(snapshot);
             }
-            Ok(EntryKind::Directory) => {
+            EntryKind::Directory => {
                 open_relative_directory_no_follow(&parent, leaf).map_err(map_scan_error)?
             }
-            Ok(EntryKind::Other) => return Ok(snapshot),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(snapshot),
-            Err(error) => return Err(map_scan_error(error)),
+            EntryKind::Other => return Ok(snapshot),
         }
     };
 
@@ -515,7 +537,9 @@ fn scan_watched_snapshot(
             });
         }
         remaining -= 1;
-        let entry = item.map_err(map_scan_error)?;
+        let Some(entry) = listed_child(item)? else {
+            continue;
+        };
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if name == ".git" || name.starts_with(".rsi-tmp-") {
@@ -663,12 +687,29 @@ mod tests {
                 if events.len() == 1 && events[0].kind == WatchEventKind::Changed));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_link_is_a_failed_watch_scan_not_a_disappearance() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("note");
+        let scan = || scan_watched_snapshot(root.path(), "note", WatchScope::Entry);
+        fs::write(&path, "first").unwrap();
+        let mut previous = scan().unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(previous.update(scan().unwrap(), "note").is_some());
+        std::os::unix::fs::symlink("unavailable", &path).unwrap();
+        assert!(matches!(scan(), Err(FilesMutationError::SymlinkRejected)));
+    }
+
     #[test]
     fn local_entry_wakes_coalesce_and_skip_unrelated_descendants() {
         let hub = Arc::new(WatchHub::default());
         let mut registration = hub.subscribe(
             "root",
-            WatchFilesRequest { path: "notes/open".into(), scope: WatchScope::Entry },
+            WatchFilesRequest {
+                path: "notes/open".into(),
+                scope: WatchScope::Entry,
+            },
         );
         let publish = |path: &str| hub.notify_local("root", &[LocalChange::Changed(path, None)]);
         publish("notes/open-other");
@@ -702,7 +743,7 @@ mod tests {
             publish(&format!("notes/{i}"));
         }
         assert!(matches!(
-            registration.changes(&mut baseline, &jobs, &mut ticks).await,
+            registration.changes(&mut baseline, &jobs, &mut ticks).await.unwrap(),
             Some(WatchFilesFrame::Changes { events, rescan_required:false })
                 if events.len() == MAXIMUM_WATCH_QUEUE_EVENTS
         ));
@@ -710,7 +751,10 @@ mod tests {
             publish(&format!("notes/{i}"));
         }
         assert_eq!(
-            registration.changes(&mut baseline, &jobs, &mut ticks).await,
+            registration
+                .changes(&mut baseline, &jobs, &mut ticks)
+                .await
+                .unwrap(),
             Some(WatchFilesFrame::rescan())
         );
         assert!(registration.rx.is_empty());

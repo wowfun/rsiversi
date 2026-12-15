@@ -846,3 +846,51 @@ async fn delete_entry_never_replays_when_receipt_is_lost_or_mismatched() {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
+
+#[tokio::test]
+async fn watch_reports_loss_of_the_workspace_once_then_ends() {
+    let workspace = tempfile::tempdir().unwrap();
+    let registry = Arc::new(ApiRegistry::new(rsi_meta::Execution::native(
+        tokio::runtime::Handle::current(),
+    )));
+    let reads = Arc::new(TestReads::default());
+    let api = SessionFilesApi::register(
+        registry.as_ref(),
+        reads.clone(),
+        Arc::new(TestResolver::new()),
+    )
+    .unwrap();
+    let (session, _life) = reads.insert(
+        "watch-root",
+        &canonical_root(&workspace),
+        SandboxMode::ReadOnly,
+        false,
+    );
+    let client =
+        SessionFilesClient::new(Arc::new(DirectApiClient::new(registry, CallOrigin::Local)));
+    let mut stream = client
+        .watch_files(
+            session,
+            WatchFilesRequest {
+                scope: WatchScope::Entry,
+                path: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.next().await,
+        Some(Ok(WatchFilesFrame::Ready { .. }))
+    ));
+    workspace.close().unwrap();
+    let (first, second) = tokio::time::timeout(Duration::from_secs(3), async {
+        (stream.next().await, stream.next().await)
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(first, Some(Err(SessionFilesMutationError::Mutation(_)))) && second.is_none(),
+        "lost root should end the observation: {first:?}, {second:?}"
+    );
+    api.close().await;
+}
