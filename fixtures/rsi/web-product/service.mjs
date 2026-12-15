@@ -240,12 +240,9 @@ export async function startService({ binary, assets, report, configure, registra
     return receipt;
   };
   let registration;
-  // Only the explicitly invoked live fixture supplies this value. Default tests
-  // remain keyless even when the developer's process has a real provider key.
-  if (deepseekKey !== undefined) {
-    assert.equal(typeof deepseekKey, "string"); assert(deepseekKey.length > 0 && deepseekKey.length <= 64 * 1024);
-    env.DEEPSEEK_API_KEY = deepseekKey;
-  }
+  const hostEnv = deepseekKey === undefined ? env : {...env, DEEPSEEK_API_KEY:deepseekKey};
+  const owner = join(env.XDG_STATE_HOME, 'rsiversi/session-host/owner.json');
+  const metadata = path => stat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
   async function stopProcess(crashHost = false) {
     let failure;
     try { if (child && child.exitCode === null) {
@@ -269,7 +266,7 @@ export async function startService({ binary, assets, report, configure, registra
     }
     if (hostStarted) {
       try {
-        if (run(["host", "status"]).stdout.trim() !== "stopped") {
+        if (await metadata(owner)) {
           boundedRun(binary, ["host", "stop"], {cwd:workspace,env,encoding:"utf8"});
         }
         hostStarted = false;
@@ -294,7 +291,7 @@ export async function startService({ binary, assets, report, configure, registra
       () => writeFile(join(report, "service.stderr.log"), stderr),
       async () => {
         const log = join(env.XDG_STATE_HOME, 'rsiversi/session-host/owner.log');
-        const info = await stat(log).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        const info = await metadata(log);
         if (info && info.size <= 1024 * 1024) await writeFile(join(report, 'host.stderr.log'), await readFile(log));
       },
       () => provider.close(),
@@ -320,7 +317,7 @@ export async function startService({ binary, assets, report, configure, registra
       $owner=[System.IO.Directory]::GetAccessControl($directory).GetOwner([System.Security.Principal.SecurityIdentifier])
       if(!$owner.Equals($identity)){$acl.SetOwner($identity)}
       [System.IO.Directory]::SetAccessControl($directory,$acl)
-    `],{env:{...process.env,RSI_FIXTURE_DIRECTORY:config}});
+    `],{env:{...env,RSI_FIXTURE_DIRECTORY:config}});
     const host = join(config, "host-profiles/fixture");
     await mkdir(host, { recursive: true });
     await writeFile(join(config, "rsi.toml"), "format = 1\n[service]\nkind = 'catalog'\nid = 'fixture'\n");
@@ -354,7 +351,7 @@ export async function startService({ binary, assets, report, configure, registra
       argumentsValue = [...(watchAssets ? ["--watch"] : []), "web", "--port", "0", "--no-open", ...(watchAssets ? [] : ["--assets",assets])];
     } else {
       const certificate = join(temporary, "certificate.pem"), key = join(temporary, "key.pem");
-      if (!developmentHttp) boundedRun("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost", "-keyout", key, "-out", certificate]);
+      if (!developmentHttp) boundedRun("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost", "-keyout", key, "-out", certificate], {env});
       const reservation = net.createServer(); reservation.listen(0, "127.0.0.1"); await once(reservation, "listening");
       const address = `127.0.0.1:${reservation.address().port}`;
       origin = `${developmentHttp?'http':'https'}://${address}`;
@@ -369,9 +366,8 @@ export async function startService({ binary, assets, report, configure, registra
     const startProcess = async () => {
     hostStarted = !embedded;
     if (foregroundHost && !embedded) {
-      hostProcess = spawn(binary, ['host', 'serve', '--profile', 'fixture'], {cwd:workspace,env,stdio:'ignore',windowsHide:true});
+      hostProcess = spawn(binary, ['host', 'serve', '--profile', 'fixture'], {cwd:workspace,env:hostEnv,stdio:'ignore',windowsHide:true});
       hostExit = once(hostProcess, 'exit');
-      const owner = join(env.XDG_STATE_HOME,'rsiversi/session-host/owner.json');
       try {
         await waitUntil(async () => {
           assert(hostProcess.exitCode === null && hostProcess.signalCode === null, 'fixture foreground Host exited during startup');
@@ -390,7 +386,7 @@ export async function startService({ binary, assets, report, configure, registra
         throw error;
       }
     }
-    child = spawn(binary, argumentsValue, { cwd: workspace, env, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawn(binary, argumentsValue, { cwd: workspace, env:hostProcess ? env : hostEnv, stdio: ["ignore", "pipe", "pipe"] });
     stopped = once(child, "exit");
     child.stderr.on("data", chunk => { stderr += chunk.toString(); if (stderr.length > 1024 * 1024) { stderr = stderr.slice(0, 1024 * 1024); child.kill("SIGTERM"); } });
     const lines = createInterface({ input: child.stdout });

@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {paired, closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, registerWorkspace, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const results = [];
@@ -25,13 +25,12 @@ try {
   for (const [locale, width, height] of [['en', 1440, 900], ['zh-CN', 390, 844]]) {
     const directory = join(report, locale);
     await mkdir(directory, {recursive:true});
-    const service = await startService({binary:paired.binary, assets:paired.assets, report:directory, localWeb:true});
+    const service = await startService({defaultWorkspace:true, binary:paired.binary, assets:paired.assets, report:directory, localWeb:true});
     const context = await browser.newContext({locale, viewport:{width, height}, hasTouch:width === 390, ignoreHTTPSErrors:true});
     try {
       const page = await context.newPage();
       await connectWithLocalLaunch(page, service.launchUrl);
-      await registerWorkspace(page, service.workspace);
-      await page.reload();
+      await fixtureDefaultWorkspace(page, service.home);
       const input = page.locator('textarea[name="prompt"]');
       const title = 'Archive fixture ' + locale;
       await configureArchive(page);
@@ -128,13 +127,12 @@ try {
   }
   const remote = join(report, 'paired-device');
   await mkdir(remote, {recursive:true});
-  const service = await startService({binary:paired.binary, assets:paired.assets, report:remote});
+  const service = await startService({defaultWorkspace:true, binary:paired.binary, assets:paired.assets, report:remote});
   const context = await browser.newContext({locale:'en', ignoreHTTPSErrors:true});
   try {
     const page = await context.newPage();
     await connectWithDeviceReceipt(page, service.origin, service.register('archive peer'));
-    await registerWorkspace(page, service.workspace);
-    await page.reload();
+    await fixtureDefaultWorkspace(page, service.home);
     const input = page.locator('textarea[name="prompt"]');
     await configureArchive(page);
     await input.fill('Paired device conversation');

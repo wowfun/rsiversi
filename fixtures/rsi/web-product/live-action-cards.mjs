@@ -8,7 +8,7 @@ import { liveFixture } from './live-fixture.mjs';
 import { closePaired } from './paired-env.mjs';
 import { waitUntil } from './service.mjs';
 import {
-  connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench,
+  connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols, fixtureDefaultWorkspace, rsiApi, waitForWorkbench,
 } from './workbench-browser.mjs';
 
 const fixture = await liveFixture({ localWeb: true });
@@ -27,9 +27,7 @@ try {
   const context = await browser.newContext({ locale: 'en', viewport });
   const page = await context.newPage();
   await connectWithLocalLaunch(page, service.launchUrl);
-  await registerWorkspace(page, service.workspace);
-  await page.reload();
-  await waitForWorkbench(page);
+  await fixtureDefaultWorkspace(page, service.home);
   phase = 'live proposal';
   const offer = {action:'create_personalized_page', title:'Garden notes', brief:'Keep this planting reminder handy.',
     details:{slot:'sidebar-left', initialContent:'## Spring\n\nCheck the seedlings.'}};

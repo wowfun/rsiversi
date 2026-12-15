@@ -10,11 +10,17 @@ The first workspace, personal Agent and Skill discovery and directory picker
 must stay in the fixture home on both Windows and Linux. The live GUI
 checks the selected first workspace against that root before sending a prompt.
 Scenarios can stage files directly in the first workspace with `defaultWorkspace`.
-Other tests keep a separate directory for explicit registration. Both paths
-return the [registry record](../../../crates/rsi-workspace/protocol/README.md).
+Single-workspace composer scenarios use the selected default without
+a second registration or a reload. File checks and release signals must
+target the same directory as the conversation. Tests that exercise adding
+or switching workspaces keep a separate directory for explicit registration.
+Both paths return the [registry record](../../../crates/rsi-workspace/protocol/README.md).
 Re-registering a directory resolves its current registration. An unsuccessful
 mutation fails the check even if an older record is still readable. Only
 requests that require a Workspace key derive it from the canonical path.
+Only the process responsible for launching or embedding the Host receives
+an explicitly supplied provider key. Control commands, device registration
+and probes use the keyless fixture environment.
 The foreground launcher waits for its own Host PID in the atomically published
 owner record. A leftover file after a crash is not readiness. The application
 itself negotiates the service connection.
@@ -77,7 +83,9 @@ itself negotiates the service connection.
   pending request and revoke a completed registration. Evidence excludes
   live invitation numbers, QR images, recovery keys and credentials.
 
-- Fixture teardown lets `rsi host stop` govern its own graceful drain and
+- After the client exits, fixture teardown checks for a published owner in
+  its private state home. An absent owner requires no CLI invocation. For a
+  published owner, teardown lets `rsi host stop` govern its own graceful drain and
   process exit within the common subprocess deadline. An unsuccessful stop
   still fails verification even when forced cleanup succeeds.
 
@@ -150,7 +158,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
 - The opt-in `live-session-panel.mjs` scenario sends one arithmetic question
   through the composer, checks the settled answer, and reopens that same
   conversation after restarting the Host. It checks docked and narrow overlay
-  presentation, the folder and meter disclosures, keyboard dismissal and the stored docking preference, and
+  presentation, the folder and meter disclosures and the stored docking preference. Escape
+  keeps focus on the meter outside the overlay. From inside the overlay it
+  returns focus to the toggle, following the [Session panel contract](../../../apps/web/docs/presentation.md). The fixture also
   saves both views. The meter, Turn and Session token details, output speed
   and cache ratio must agree with the public metrics after settlement and
   after restart. The standard Linux and Windows Hosts must publish MCP status and the summary

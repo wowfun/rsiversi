@@ -8,7 +8,7 @@ import {liveFixture} from './live-fixture.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
-  connectWithLocalLaunch, registerWorkspace, isSessionSettled, launchBrowserOptions,
+  connectWithLocalLaunch, fixtureDefaultWorkspace, isSessionSettled, launchBrowserOptions,
   readSessionHistory,
 } from './workbench-browser.mjs';
 
@@ -58,7 +58,7 @@ try {
   page.setDefaultTimeout(15_000);
   page.on('pageerror', error => errors.push(error.name));
   await connectWithLocalLaunch(page,service.launchUrl);
-  const workspace = await registerWorkspace(page,service.workspace);
+  const workspace = await fixtureDefaultWorkspace(page, service.home);
   const selector = page.locator('[data-action="model-options"]');
   const menu = page.locator('.rsi-model-menu:has(.rsi-team-mode)');
   const toggle = page.getByRole('switch',{name:'Enable agent teamwork'});
@@ -78,8 +78,6 @@ try {
     if (await group.getAttribute('aria-expanded') === 'false') await group.click();
     await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
   };
-  await page.reload();
-  await page.locator('[data-action="toggle-workspace"]').waitFor();
   await page.locator('[data-action="new-session"]').click();
   await open();
   assert.equal(await toggle.isChecked(),false);

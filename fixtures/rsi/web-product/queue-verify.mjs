@@ -5,7 +5,7 @@ import {chromium, firefox} from 'playwright';
 import {browserNames} from './task-checks.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithLocalLaunch, launchBrowserOptions, registerWorkspace, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithLocalLaunch, launchBrowserOptions, fixtureDefaultWorkspace, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
@@ -43,7 +43,7 @@ async function readText(tab, expected) {
 }
 
 try {
-  service = await startService({binary:paired.binary, assets:paired.assets, report, localWeb:true, foregroundHost:true});
+  service = await startService({defaultWorkspace:true, binary:paired.binary, assets:paired.assets, report, localWeb:true, foregroundHost:true});
   const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
   browser = await {chromium,firefox}[engine].launch(launchBrowserOptions());
   const context = await browser.newContext({locale:'en-US',hasTouch:true,viewport:{width:1440,height:900},reducedMotion:'reduce'});
@@ -51,9 +51,7 @@ try {
   context.on('page', tab => tab.on('pageerror', error => errors.push(error.name)));
   page = await context.newPage();
   await connectWithLocalLaunch(page,service.launchUrl);
-  await registerWorkspace(page,service.workspace);
-  await page.reload();
-  await waitForWorkbench(page);
+  await fixtureDefaultWorkspace(page, service.home);
   await page.locator('[data-action=new-session]').click();
   await page.locator('[data-action=permission-options]').waitFor();
   await send(page,held);

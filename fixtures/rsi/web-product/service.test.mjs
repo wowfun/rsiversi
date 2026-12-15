@@ -71,6 +71,7 @@ test("embedded browser registers Windows devices before Service start and keeps 
     t.mock.method(cp, 'spawnSync', (program, args, options) => {
       if (program !== 'embedder') return certificateOrPrivateDirectory(program, args, options);
       calls.push(args);
+      assert.equal(options.env.DEEPSEEK_API_KEY, undefined);
       assert.deepEqual(args.slice(0, 2), ['--profile', process.platform === 'win32' ? 'fixture-devices' : 'devices']);
       assert.equal(options.env.RSI_PERSONAL_HOME, options.env.HOME);
       if(process.platform === 'win32') {
@@ -82,6 +83,7 @@ test("embedded browser registers Windows devices before Service start and keeps 
     });
     t.mock.method(cp, 'spawn', (program, args, {env}) => {
       assert.equal(program, 'embedder');
+      assert.equal(env.DEEPSEEK_API_KEY, 'synthetic');
       assert.equal(env.RSI_PERSONAL_HOME, env.HOME);
       assert.deepEqual(args.slice(0, 2), ['--profile', 'browser-fixture']);
       assert(!args.includes('--assets'));
@@ -92,7 +94,7 @@ test("embedded browser registers Windows devices before Service start and keeps 
       return child;
     });
     syncBuiltinESMExports();
-    service = await startService({binary:'embedder', assets:report, report, embedded:true, registrationLabel:'embedded',
+    service = await startService({binary:'embedder', assets:report, report, embedded:true, registrationLabel:'embedded', deepseekKey:'synthetic',
       async configure({config}) {
         const profile = await readFile(join(config, 'application-profiles/browser-fixture/application.profile.toml'), 'utf8');
         assert.match(profile, /plugin = "rsi.web.assets"/);
@@ -202,7 +204,6 @@ test("startup preserves its bad readiness reply when child cleanup also fails", 
     const binary = join(directory, "fixture");
     t.mock.method(cp, 'spawnSync', (program, args, options) => {
       if (program === binary) {
-        if (args[1] === 'status') return {status:0, stdout:'running\n', stderr:''};
         stops.push({args, timeout: options.timeout});
         return {status:0, stdout:'stopped\n', stderr:''};
       }
@@ -214,7 +215,12 @@ test("startup preserves its bad readiness reply when child cleanup also fails", 
       const kill=child.kill.bind(child);child.kill=()=>kill('SIGKILL');return child;
     });
     syncBuiltinESMExports();
-    await assert.rejects(startService({ binary, assets: directory, report: directory }), error => {
+    await assert.rejects(startService({ binary, assets: directory, report: directory,
+      async configure({config}) {
+        const owner = join(config, '../../state/rsiversi/session-host');
+        await mkdir(owner, {recursive:true});
+        await writeFile(join(owner, 'owner.json'), '{}');
+      }}), error => {
       assert(error instanceof AggregateError);
       assert(error.cause instanceof SyntaxError, "original invalid readiness reply must remain inspectable");
       assert.equal(error.errors[0], error.cause);
@@ -269,7 +275,6 @@ test("failed admission before Host creation preserves its primary error without 
     t.mock.method(cp, 'spawnSync', (program, args, options) => {
       if (program === binary) {
         commands.push(args);
-        assert.deepEqual(args, ['host', 'status']);
         return {status:0, stdout:'stopped\n', stderr:''};
       }
       return certificateOrPrivateDirectory(program,args,options);
@@ -284,7 +289,7 @@ test("failed admission before Host creation preserves its primary error without 
       assert.match(error.message, /Service exited before readiness: fixture admission rejected/);
       return true;
     });
-    assert.deepEqual(commands, [['host', 'status']]);
+    assert.deepEqual(commands, []);
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();

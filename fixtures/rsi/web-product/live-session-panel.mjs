@@ -7,7 +7,7 @@ import { liveFixture } from './live-fixture.mjs';
 import { closePaired } from './paired-env.mjs';
 import { waitUntil } from './service.mjs';
 import {
-  connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench,
+  connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols, fixtureDefaultWorkspace, rsiApi, waitForWorkbench,
 } from './workbench-browser.mjs';
 
 const fixture = await liveFixture({ localWeb: true });
@@ -20,9 +20,7 @@ try {
   const context = await browser.newContext({ locale: 'en', viewport: wide });
   const page = await context.newPage();
   await connectWithLocalLaunch(page, service.launchUrl);
-  await registerWorkspace(page, service.workspace);
-  await page.reload();
-  await waitForWorkbench(page);
+  await fixtureDefaultWorkspace(page, service.home);
 
   phase = 'live turn';
   const input = page.locator('textarea[name="prompt"]');
@@ -127,9 +125,20 @@ try {
     return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   }), 'send control is covered');
   await page.screenshot({ path: join(report, 'overlay.png') });
+  phase = 'Escape from the context meter';
+  const focused = control => control.evaluate(el => el === document.activeElement);
+  assert(await focused(meter), 'the context meter must keep focus after opening details');
   await page.keyboard.press('Escape');
   await panel.waitFor({ state: 'hidden' });
-  assert.equal(await toggle.evaluate(el => el === document.activeElement), true);
+  assert(await focused(meter), 'dismissal must preserve focus outside the panel');
+  phase = 'Escape from inside the panel';
+  await toggle.press('Enter');
+  await overlay.waitFor();
+  await details.focus();
+  assert(await focused(details), 'folder action did not receive focus');
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
+  assert(await focused(toggle), 'dismissal must return panel focus to its toggle');
   await page.setViewportSize(wide);
   await toggle.click();
   await dock.waitFor();
@@ -154,7 +163,7 @@ try {
     reopened_same_session: true, reopened_composer_meter: true, deterministic_provider_calls: service.provider.requests.length,
     exact_usage_before_and_after_restart: true, total_tokens: total, attempts: summary.attempts,
     speed_checked: timing.decode_ms > 0, cache_hit_checked: tokens.cache_read_tokens != null && tokens.input_tokens > 0,
-    docked_viewport: wide, overlay_viewport: narrow, escape_restored_focus: true, send_hit_test: true,
+    docked_viewport: wide, overlay_viewport: narrow, escape_restored_focus: true, meter_retained_focus: true, send_hit_test: true,
   }, null, 2));
 } catch (error) {
   failure = new Error(`Live session panel failed during ${phase}: ${fixture.redact(error.message).replace(/https?:\/\/\S+/g, '[URL]')}`);

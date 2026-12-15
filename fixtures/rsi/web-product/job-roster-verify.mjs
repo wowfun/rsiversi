@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const owner = process.argv.includes('--stop');
@@ -12,14 +12,12 @@ assert(report, 'Set RSI_WEB_REPORT to a new report directory');
 await mkdir(report, {recursive:true});
 let service, browser, page;
 try {
-  service = await startService({binary:paired.binary, assets:paired.assets, report, localWeb:owner});
+  service = await startService({defaultWorkspace:true, binary:paired.binary, assets:paired.assets, report, localWeb:owner});
   browser = await chromium.launch(launchBrowserOptions());
   page = await browser.newPage({ignoreHTTPSErrors:true, locale:'en', hasTouch:owner, viewport:{width:1440,height:900}});
   if (owner) await connectWithLocalLaunch(page, service.launchUrl);
   else await connectWithDeviceReceipt(page, service.origin, service.register('background job verification'));
-  await registerWorkspace(page, service.workspace);
-  await page.reload();
-  await waitForWorkbench(page);
+  await fixtureDefaultWorkspace(page, service.home);
   await page.locator('textarea[name="prompt"]').fill('Please observe background job.');
   await page.locator('[data-action="send-prompt"]').click();
   const badge = page.getByRole('button', {name:'Jobs (1)', exact:true});

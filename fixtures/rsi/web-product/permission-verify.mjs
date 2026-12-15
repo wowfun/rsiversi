@@ -7,7 +7,7 @@ import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
   colorContrast, connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols,
-  registerWorkspace, rsiApi, waitForWorkbench,
+  fixtureDefaultWorkspace, rsiApi, waitForWorkbench,
 } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -59,7 +59,7 @@ async function createFile(sessionId, name, allowed) {
 }
 
 try {
-  service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,foregroundHost:true});
+  service = await startService({defaultWorkspace:true, binary:paired.binary,assets:paired.assets,report,localWeb:true,foregroundHost:true});
   const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
   browser = await {chromium,firefox}[engine].launch(launchBrowserOptions());
   const context = await browser.newContext({locale:'en-US',hasTouch:true,viewport:{width:1440,height:900},reducedMotion:'reduce'});
@@ -67,9 +67,7 @@ try {
   context.on('page', tab => tab.on('pageerror', error => errors.push(error.name)));
   page = await context.newPage();
   await connectWithLocalLaunch(page,service.launchUrl);
-  const workspace = await registerWorkspace(page,service.workspace);
-  await page.reload();
-  await waitForWorkbench(page);
+  const workspace = await fixtureDefaultWorkspace(page, service.home);
   const trigger = page.locator(accessButton);
   const prompt = page.locator('textarea[name=prompt]');
   await prompt.fill('Keep this private draft');
