@@ -407,9 +407,10 @@ async fn drain(mut stream: impl AsyncRead + Unpin, tail: Arc<Tail>) -> Result<()
     }
 }
 async fn settle_job(job: &native::Job) -> Result<()> {
-    if job.active().map_err(io_error)? != 0 {
-        job.terminate().map_err(io_error)?;
+    if job.active().map_err(io_error)? == 0 {
+        return Ok(());
     }
+    job.terminate().map_err(io_error)?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if job.active().map_err(io_error)? == 0 {
@@ -504,6 +505,15 @@ mod tests {
         assert!(!temporary.path().join("marker").exists());
         assert_eq!(service.active.available_permits(), service.maximum_active);
         service.shutdown().await.unwrap();
+    }
+    #[test]
+    fn an_empty_job_settles_without_a_timer() {
+        let job = native::Job::new().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(settle_job(&job))
+            .unwrap();
     }
     #[tokio::test]
     async fn native_windows_job_captures_exact_tails_and_releases_active_admission_after_reap() {

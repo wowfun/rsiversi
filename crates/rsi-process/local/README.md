@@ -48,8 +48,9 @@ uses the Tokio I/O driver and direct-child waiting uses Windows wait registratio
 neither occupies a Tokio blocking worker. The Job forbids breakaway and uses kill-on-close.
 Termination forcibly closes the whole Job; Windows advertises no Unix TERM or
 console-control delivery. Direct-child reaping, zero active Job members and pipe
-joins precede settlement. A naturally exited leader with surviving descendants
-also closes the Job before publishing its outcome. Startup and retirement retain
+joins precede settlement. An empty Job needs no further polling or timer.
+If descendants survive their leader, the provider terminates the Job and waits
+for zero active members before publishing its outcome. Startup and retirement retain
 the same active/capture admission budgets; failures are not cleanup receipts.
 Windows pipes accept either an explicit unconfined plan or a Windows ACL plan
 with its retained primary token. The exact token is borrowed for native creation;
