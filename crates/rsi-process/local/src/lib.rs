@@ -25,7 +25,9 @@ use std::sync::{Mutex, Weak};
 #[cfg(unix)]
 use std::time::Duration;
 #[cfg(unix)]
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
+#[cfg(any(unix, windows))]
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 #[cfg(unix)]
 use tokio::sync::Notify;
 
@@ -720,9 +722,12 @@ async fn wait_for_group_disappearance(state: &Arc<ChildState>, timeout: Duration
     .is_ok()
 }
 
-#[cfg(unix)]
-async fn drain(mut reader: impl AsyncRead + Unpin, tail: Arc<Tail>) -> Result<()> {
+#[cfg(any(unix, windows))]
+async fn drain<R>(mut reader: impl AsyncRead + Unpin, tail: Arc<tail::Tail<R>>) -> Result<()> {
+    #[cfg(unix)]
     let mut buffer = [0_u8; 8 * 1024];
+    #[cfg(windows)]
+    let mut buffer = vec![0; tail.maximum.clamp(8 * 1024, 64 * 1024)];
     loop {
         let read = reader
             .read(&mut buffer)

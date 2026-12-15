@@ -84,11 +84,6 @@ impl<R> Tail<R> {
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn maximum(&self) -> usize {
-        self.maximum
-    }
-
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn reservation(&self) -> &Arc<R> {
         &self.reservation
     }

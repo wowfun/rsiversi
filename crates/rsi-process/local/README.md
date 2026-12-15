@@ -39,6 +39,10 @@ observation makes `wait` return `SettlementTimeout`; the provider releases the
 active slot only after aborting and joining its pipe tasks. This is an honest
 failure, not a claim that the kernel removed an unkillable task.
 
+On Unix and Windows, batch stdout and stderr and duplex stderr drain in
+bounded chunks independent of how few bytes the caller retains. The spill
+sink receives each raw chunk before the in-memory tail discards older bytes.
+
 Windows pipe execution requires an explicit native executable. Batch-file paths
 are refused; callers must explicitly select `cmd.exe` to execute a batch script.
 It starts the executable suspended, assigns an

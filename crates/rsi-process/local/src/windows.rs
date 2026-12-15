@@ -1,5 +1,5 @@
 //! Windows pipe ownership; generic request validation stays with Process.
-use super::ProcessLocalConfig;
+use super::{ProcessLocalConfig, drain};
 use rsi_process::{
     ManagedProcess, ProcessControl, ProcessError, ProcessOutcome, ProcessOutput, ProcessSpec,
     Result,
@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::{Notify, OwnedSemaphorePermit, Semaphore},
 };
 mod duplex;
@@ -396,16 +396,6 @@ impl ProcessControl for Child {
 }
 type Tail = super::tail::Tail<OwnedSemaphorePermit>;
 
-async fn drain(mut stream: impl AsyncRead + Unpin, tail: Arc<Tail>) -> Result<()> {
-    let mut buffer = vec![0; tail.maximum().min(65536)];
-    loop {
-        let read = stream.read(&mut buffer).await.map_err(io_error)?;
-        if read == 0 {
-            return Ok(());
-        }
-        tail.push(&buffer[..read])?;
-    }
-}
 async fn settle_job(job: &native::Job) -> Result<()> {
     if job.active().map_err(io_error)? == 0 {
         return Ok(());
@@ -607,7 +597,8 @@ mod tests {
             Some(store.scope(store.generation_scope())),
         );
         // The native pipe writes binary bytes, without shell text decoding or newline conversion.
-        for (blocks, complete) in [(80, true), (1025, false)] {
+        // Even a one-byte tail must let the spill receive the full raw stream.
+        for (blocks, retained, complete) in [(80, 1, true), (1025, 32_768, false)] {
             let script = format!(
                 "$o=[Console]::OpenStandardOutput();$b=[byte[]]::new(65536);for($i=0;$i -lt {blocks};$i++){{$o.Write($b,0,$b.Length)}};$o.Flush();[Console]::Error.Write('warning');exit 7"
             );
@@ -618,7 +609,7 @@ mod tests {
             );
             request.process.environment =
                 vec![("SystemRoot".into(), std::env::var_os("SystemRoot").unwrap())];
-            request.stdout_max_bytes = 32_768;
+            request.stdout_max_bytes = retained;
             let managed = service.spawn(request).await.unwrap();
             let outcome = tokio::time::timeout(Duration::from_secs(30), managed.wait())
                 .await
@@ -627,7 +618,8 @@ mod tests {
             assert_eq!(outcome.exit_code, Some(7));
             let output = managed.stdout().read_from(0).unwrap();
             assert_eq!(output.next_offset, blocks * 65_536);
-            assert_eq!(output.bytes, vec![0; 32_768]);
+            assert_eq!(output.bytes, vec![0; retained]);
+            assert_eq!(output.oldest_offset, output.next_offset - retained as u64);
             assert!(output.lossy);
             assert_eq!(output.full_output.is_some(), complete);
             if let Some(reference) = output.full_output {
