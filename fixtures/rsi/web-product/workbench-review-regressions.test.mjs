@@ -2673,6 +2673,17 @@ window.__E2E__ = {
       await page.locator(`[data-diff-mode="${mode}"]`).click();
       assert.equal(await diffRow.last().evaluate(el => el.dataset.ln.split("\n").at(-1)),"10000");
     }
+    const repeatReads = await reviewRequests();
+    const clearing = await page.evaluate(async () => {
+      const {controller} = window.__E2E__;
+      const check = controller.loadDiffReview({kind:"open",path:"two.txt"});
+      const {reviewStatus, reviewFile, reviewHunks} = controller.store.getSnapshot();
+      await check;
+      return [reviewStatus, reviewFile, reviewHunks.length];
+    });
+    assert.deepEqual(clearing, ["loading", null, 0]);
+    assert.equal(await reviewRequests(), repeatReads + 1, "reopen only reauthorizes the summary");
+    assert.equal(await linePage.inputValue(), "2", "the same authorized patch retains its page");
     const offPageReads = await page.evaluate(() => window.__E2E__.offPageReads);
     assert.equal(offPageReads,0,"last page read lines from earlier pages");
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.req?.operation === "diff").length), drawing.diffReads);

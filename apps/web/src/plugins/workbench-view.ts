@@ -3323,6 +3323,7 @@ export function mountWorkbenchApp(
     updatePermission();
   });
   let observedModel = controller.store.getSnapshot();
+  let indexedHunks = observedModel.reviewHunks;
   inputQueue.render(observedModel.activeSessionId, observedModel.queue);
   let prevSetup = controller.setup.store.getSnapshot();
   let prevDock = dock.store.getSnapshot();
@@ -3338,7 +3339,10 @@ export function mountWorkbenchApp(
     const next = controller.store.getSnapshot();
     // Actions such as opening Review can publish a new state synchronously.
     observedModel = next;
-    if (next.reviewHunks !== prevModel.reviewHunks) reviewView = {mode:reviewView.mode, page:1};
+    if (next.reviewHunks !== indexedHunks && next.reviewStatus !== "loading") {
+      indexedHunks = next.reviewHunks;
+      reviewView = {mode:reviewView.mode, page:1};
+    }
     if (next.activeSessionId !== prevModel.activeSessionId) {
       fileTransfers.onSessionChange(next.activeSessionId);
     }
