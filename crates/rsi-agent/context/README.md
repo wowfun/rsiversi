@@ -528,8 +528,11 @@ encoded Fact weight `F`, options weight `O`, Header weight `H`, and checkpoint
 length `C`. Each cursor owns admission for the immutable Header shared with
 `ModelContextState`. A composing builder can delegate this to its inner
 cursor. Opening the default cursor reserves `2H` for the Header and system
-message, then adjusts to `S`. Opening therefore needs `max(2H, S)`. Applying a Fact
-temporarily raises the fold's credit to `3S + 8F`; a projection/request adds
+message, then adjusts to `S`. Opening therefore needs `max(2H, S)`. An event
+that only advances an existing source cursor stays at `S`. Both sequence
+positions are already charged at their widest encoding. Applying a Fact
+that changes retained content temporarily raises the fold's credit to
+`3S + 8F`. A projection or request adds
 `4S + O` while retaining the fold,
 so it needs at least `5S + O` in an otherwise empty shared pool. Both expanded
 and pruned requests apply the target's image policy before retaining the

@@ -352,19 +352,30 @@ impl SemanticState {
         }
     }
 
+    pub fn advance(&mut self, key: &TurnKey, seq: u64) -> bool {
+        let Some(source) = self.sources.get_mut(key) else {
+            return false;
+        };
+        source.through_seq = seq;
+        true
+    }
+
     pub fn record(&mut self, key: &TurnKey, seq: u64) -> Result<()> {
-        self.sources
-            .entry(key.clone())
-            .and_modify(|source| source.through_seq = seq)
-            .or_insert_with(|| CompactionSource {
+        if self.advance(key, seq) {
+            return Ok(());
+        }
+        if self.sources.len() >= crate::MAXIMUM_CONTEXT_MESSAGES {
+            return Err(ContextError::TooLarge);
+        }
+        self.sources.insert(
+            key.clone(),
+            CompactionSource {
                 session: key.session.clone(),
                 turn: key.turn.clone(),
                 after_seq: seq - 1,
                 through_seq: seq,
-            });
-        if self.sources.len() > crate::MAXIMUM_CONTEXT_MESSAGES {
-            return Err(ContextError::TooLarge);
-        }
+            },
+        );
         Ok(())
     }
 

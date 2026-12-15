@@ -541,6 +541,25 @@ impl ContextFold {
         fact: &SessionFact,
         source: &rsi_agent_session_protocol::SessionId,
     ) -> Result<()> {
+        // An existing binding already pays for the largest possible sequence.
+        // A visible suffix can also introduce a source, which needs normal admission.
+        if let SessionFactBody::StepPrepared {
+            prompt: None,
+            turn_id,
+            ..
+        }
+        | SessionFactBody::CancelRequested { turn_id, .. }
+        | SessionFactBody::WorkspaceTouched { turn_id, .. }
+        | SessionFactBody::ContextCompactionInstalled { turn_id, .. }
+        | SessionFactBody::ModelStarted { turn_id, .. }
+        | SessionFactBody::ImageIntent { turn_id, .. }
+        | SessionFactBody::ImageStarted { turn_id, .. } = fact.body()
+            && self
+                .semantic_mut()
+                .advance(&TurnKey::new(source, turn_id), fact.seq())
+        {
+            return Ok(());
+        }
         self.admit_fact(fact)?;
         self.ingesting_source = Some(source.clone());
         self.accounting_impact = AccountingImpact::Turns;
@@ -1876,6 +1895,67 @@ mod checkpoint_encoding_tests {
                 "mutation {mutation} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn source_progress_needs_no_extra_credit_or_turn_recount() {
+        let budget = ContextBudget::new(128 * 1024).unwrap();
+        let mut fold = ContextFold::new(accounting_header(), budget.clone()).unwrap();
+        let turn_id = TurnId::new("work").unwrap();
+        fold.apply(&[SessionFact::new(1, 1, accounting_acceptance(&turn_id, "task")).unwrap()])
+            .unwrap();
+        let held = budget.reserve(budget.maximum() - budget.used()).unwrap();
+        fold.metadata_recounts.set(0);
+        let events: Vec<_> = (2..=12)
+            .map(|seq| {
+                SessionFact::new(
+                    seq,
+                    seq,
+                    SessionFactBody::StepPrepared {
+                        turn_id: turn_id.clone(),
+                        step_id: rsi_agent_session_protocol::StepId::new(format!("step-{seq}"))
+                            .unwrap(),
+                        names: vec![],
+                        application: None,
+                        prompt: None,
+                    },
+                )
+                .unwrap()
+            })
+            .collect();
+        fold.apply(&events).unwrap();
+        assert_eq!(fold.through_seq(), 12);
+        assert_eq!(fold.metadata_recounts.get(), 0);
+        assert_eq!(budget.used(), budget.maximum());
+        let end = SessionFact::new(
+            13,
+            13,
+            SessionFactBody::TurnTerminal {
+                turn_id,
+                outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
+                result: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            fold.apply(std::slice::from_ref(&end)),
+            Err(ContextError::Capacity)
+        ));
+        assert_eq!(fold.through_seq(), 12);
+        drop(held);
+        let current = fold.credit.bytes();
+        fold.reaccount().unwrap();
+        assert_eq!(fold.credit.bytes(), current);
+        let payload: serde_json::Value =
+            serde_json::from_slice(&fold.checkpoint_bytes().unwrap()).unwrap();
+        let source = payload["semantic"]["sources"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap();
+        assert_eq!(source["through_seq"], 12);
+        fold.apply(&[end]).unwrap();
     }
 
     #[test]
