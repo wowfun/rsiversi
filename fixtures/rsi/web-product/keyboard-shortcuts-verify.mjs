@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
+import { browserNames } from './task-checks.mjs';
 import { paired, closePaired } from './paired-env.mjs';
 import { startService } from './service.mjs';
 import { attachSession, connectWithDeviceReceipt, launchBrowserOptions } from './workbench-browser.mjs';
@@ -37,7 +38,8 @@ async function verifyOpeningRead(browser, service) {
     await binding.locator('kbd').filter({ hasText: CHORD_A.lastKey }).waitFor();
 
     const reader = await context.newPage();
-    await reader.addInitScript(() => {
+    await reader.addInitScript(binding => {
+      localStorage.setItem('rsi.shortcut.new-session', binding);
       const request = LockManager.prototype.request;
       window.shortcutLocks = 0;
       LockManager.prototype.request = function(name, ...args) {
@@ -52,7 +54,7 @@ async function verifyOpeningRead(browser, service) {
         }
         return snapshot;
       };
-    });
+    }, CHORD_A.stored);
     await reader.goto(service.origin + '/document/');
     await reader.waitForFunction(() => !!window.releaseShortcutRead);
     const openingLocks = await reader.evaluate(() => window.shortcutLocks);
@@ -76,7 +78,25 @@ async function verifyOpeningRead(browser, service) {
     await reader.locator('[data-shortcut="new-session"] kbd').filter({ hasText: CHORD_B.lastKey }).waitFor();
     const committed = (await readFile(writer))['new-session'];
     assert.equal(committed, CHORD_B.stored);
-    return { openingLocks, committed };
+    // Hold a page restoration across the peer's removal of the last override.
+    await reader.evaluate(() => {
+      window.releaseShortcutRead = undefined;
+      window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}));
+    });
+    await reader.waitForFunction(() => !!window.releaseShortcutRead);
+    const readerLocks = await reader.evaluate(() => window.shortcutLocks);
+    assert.equal(readerLocks, 0, 'refreshing a shortcut must not block a writer');
+    await writer.locator('[data-reset-shortcut="new-session"]').click();
+    const peerReset = reader.locator('[data-reset-shortcut="new-session"]');
+    await peerReset.waitFor({state:'detached'});
+    await reader.evaluate(async () => {
+      window.releaseShortcutRead();
+      await new Promise(requestAnimationFrame);
+    });
+    assert.equal(await peerReset.count(), 0);
+    assert.equal(await readFile(writer), null);
+    assert.equal(await reader.evaluate(() => localStorage.getItem('rsi.shortcut.new-session')), CHORD_A.stored);
+    return { openingLocks, readerLocks, committed };
   } finally { await context.close(); }
 }
 
@@ -85,7 +105,8 @@ await mkdir(report, { recursive: true });
 let service, browser;
 try {
   service = await startService({ binary: paired.binary, assets: paired.assets, report });
-  browser = await chromium.launch(launchBrowserOptions());
+  const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
+  browser = await ({ chromium, firefox })[engine].launch(launchBrowserOptions());
   const openingRead = await verifyOpeningRead(browser, service);
   const results = [];
   for (const [locale, width] of [['en', 1440], ['zh-CN', 390]]) {
@@ -269,7 +290,7 @@ try {
       await resetAll.click();
       await confirm.click();
       await confirmation.waitFor({ state: 'detached' });
-      assert.deepEqual(await readFile(page), {});
+      assert.equal(await readFile(page), null);
       assert(await resetAll.isDisabled());
       assert(await filter.evaluate(el => el === document.activeElement), await page.evaluate(() => {
         const el = document.activeElement;
@@ -307,7 +328,9 @@ try {
     }), '{');
   } finally { await corrupt.close(); }
 
-  await writeFile(join(report, 'result.json'), JSON.stringify({ platform: process.platform, openingRead, results }, null, 2));
+  await writeFile(join(report, 'result.json'), JSON.stringify({
+    platform: process.platform, engine, browser: browser.version(), openingRead, results,
+  }, null, 2));
 } finally {
   try { await browser?.close(); } finally { try { await service?.close(); } finally { await closePaired(); } }
 }

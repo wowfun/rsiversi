@@ -31,7 +31,6 @@ export interface ShortcutSpec {
 }
 
 const FILE = "rsi-shortcuts.json";
-const LEGACY_PREFIX = "rsi.shortcut.";
 const MAX_FILE_BYTES = 65536;
 const KEY_NAMES: Record<string, string> = {
   Slash: "/", Backslash: "\\", Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
@@ -185,28 +184,14 @@ async function readOverrides(dir: FileSystemDirectoryHandle): Promise<Overrides 
 }
 
 async function writeOverrides(dir: FileSystemDirectoryHandle, values: Overrides) {
-  const body = new Blob([JSON.stringify(values)]);
+  const json = JSON.stringify(values);
+  if (json === "{}") return dir.removeEntry(FILE);
+  const body = new Blob([json]);
   if (body.size > MAX_FILE_BYTES) throw Error("Shortcut file too large");
   const file = await dir.getFileHandle(FILE, { create: true });
   const writer = await file.createWritable();
   await writer.write(body);
   await writer.close();
-}
-
-function readLegacy(items: Iterable<Item>): [Item, string][] {
-  const entries: [Item, string][] = [];
-  try {
-    if (typeof localStorage === "undefined" || !localStorage.length) return entries;
-    for (const item of items) {
-      if (item.fixed) continue;
-      const value = localStorage.getItem(LEGACY_PREFIX + item.id);
-      if (value !== null) entries.push([item, value]);
-    }
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "SecurityError") return [];
-    throw error;
-  }
-  return entries;
 }
 
 export function keyLabelsFor(binding: string, platform: ShortcutPlatform): string[] {
@@ -388,55 +373,30 @@ export class ShortcutRegistry {
     for (const item of this.#items.values()) bind(item, this.#effective(item, values), this.#platform);
   }
 
-  // Called under the origin lock. The committed file wins even when it is {}.
   async #snapshot() {
-    const dir = this.#dir ?? await navigator.storage.getDirectory();
-    let values = await readOverrides(dir);
-    if (!this.#dir) {
-      const old = readLegacy(this.#items.values());
-      if (!values && old.length) {
-        const legacy: Overrides = Object.create(null);
-        for (const [item, value] of old) {
-          if (value !== item.combo && (!value || recordable(value))) legacy[item.id] = value;
-        }
-        const claimed = new Set<string>();
-        for (const id of Object.keys(legacy)) {
-          const binding = legacy[id]!;
-          if (claimed.has(binding)) legacy[id] = "";
-          else if (binding) claimed.add(binding);
-        }
-        try {
-          await writeOverrides(dir, legacy);
-        } catch (error) {
-          this.#apply(legacy);
-          throw error;
-        }
-        values = legacy;
-      }
-      this.#dir = dir;
-      for (const [item] of old) localStorage.removeItem(LEGACY_PREFIX + item.id);
-    }
-    return values ?? Object.create(null) as Overrides;
+    return readOverrides(this.#dir ??= await navigator.storage.getDirectory());
   }
 
   connect(signal: AbortSignal) {
+    let pending: Promise<Overrides | undefined> | undefined;
     const refresh = async (opening = false) => {
+      const previous = this.#overrides;
+      const read = this.#snapshot();
+      pending = read;
       try {
-        if (opening && !readLegacy(this.#items.values()).length) {
-          const previous = this.#overrides;
-          const dir = await navigator.storage.getDirectory();
-          const values = await readOverrides(dir);
-          // A local edit or peer refresh may have published while the file was open.
-          if (signal.aborted || previous !== this.#overrides) return;
-          this.#dir = dir;
-          if (!values) return;
-          this.#apply(values);
-        } else {
-          await navigator.locks.request(FILE, async () => this.#apply(await this.#snapshot()));
-        }
+        const values = await read;
+        // A newer refresh or a completed edit takes precedence over this read.
+        if (signal.aborted || pending !== read || previous !== this.#overrides) return;
+        if (opening && !values) return;
+        this.#apply(values ?? Object.create(null));
         this.onBindingsChanged?.();
       } catch { /* Keep the last usable bindings if storage is unavailable. */ }
-      finally { this.#ready = true; }
+      finally {
+        if (pending === read) {
+          pending = undefined;
+          this.#ready = true;
+        }
+      }
     };
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel(FILE);
@@ -453,7 +413,7 @@ export class ShortcutRegistry {
   async #edit(edit: (values: Overrides) => Overrides | ShortcutChangeResult): Promise<ShortcutChangeResult> {
     try {
       return await navigator.locks.request(FILE, async () => {
-        const values = await this.#snapshot();
+        const values: Overrides = await this.#snapshot() ?? Object.create(null);
         const result = edit(values);
         if (typeof result === "string") {
           this.#apply(values);

@@ -11,21 +11,20 @@ for the active `(desktop|web):(macos|windows|linux)` profile. An empty string
 leaves a command unassigned and accessible from its ordinary control. A saved
 chord takes precedence over a newly registered default. Releasing the chord
 makes that default available again without a second preference entry. Restoring
-the last default leaves an empty JSON object, so an older tab's cached
-preferences cannot be imported again. A fresh workbench creates no shortcut
-file and acquires no Web Lock on boot. Existing per-command preferences migrate
-on first load, with their old keys removed after the file commits. If multiple
-legacy customizations claim one chord, the first registered command keeps it.
+the last default removes the file. The workbench never reads or modifies
+per-command keys in browser storage.
 
-Opening a workbench without legacy keys reads the committed file directly.
-If an edit or a peer refresh completes during this first read, its bindings
-stay selected. Legacy migration and edits acquire the origin's shortcut Web Lock.
-An editor reads the current file,
-checks the expected and conflicting bindings, and closes its write before
-releasing the lock. Other workbenches on the origin receive a broadcast and
-reload the file. Restoring all defaults compares the current file with the
-overrides shown at confirmation and commits an empty object in one write.
-A concurrent change leaves the newly committed preferences intact.
+Opening a workbench, resuming a cached page and receiving a peer
+notification read the committed file without taking a Web Lock. A fresh
+workbench creates no shortcut file. A newer read supersedes an unfinished
+one, and a local edit also takes precedence over a pending read.
+
+An editor takes the origin's shortcut Web Lock, reads the current file,
+checks the expected binding and any conflicts, and commits before releasing
+the lock. Other workbenches on the origin receive a broadcast and reread the
+file. Restoring all defaults compares the saved overrides with those shown
+at confirmation before removing the file. A concurrent change leaves the
+newly committed preferences intact.
 Keyboard dispatch uses the in-memory bindings. An unreadable,
 malformed, or oversized file (over 64 KiB) is preserved when an edit fails.
 
