@@ -708,26 +708,18 @@ plugin = "rsi.application.tui"
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = CommandBuilder::new(&fixture.binary);
+        let launch = fixture.command();
+        let mut command = CommandBuilder::new(launch.get_program());
         command.args(entry);
         command.args(arguments);
         command.cwd(&fixture.workspace);
-        for (name, path) in [
-            ("HOME", "home"),
-            ("XDG_CONFIG_HOME", "config"),
-            ("XDG_DATA_HOME", "data"),
-            ("XDG_STATE_HOME", "state"),
-            ("XDG_CACHE_HOME", "cache"),
-            ("XDG_RUNTIME_DIR", "runtime"),
-        ] {
-            command.env(name, fixture.temporary.path().join(path));
-        }
-        command.env_remove("RSI_DEEPSEEK_API_KEY");
-        command.env_remove("RSI_OPENAI_API_KEY");
-        command.env_remove("DEEPSEEK_API_KEY");
-        command.env_remove("OPENAI_API_KEY");
-        command.env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret");
-        for (name, value) in environment {
+        for (name, value) in
+            launch
+                .get_envs()
+                .chain(environment.iter().map(|&(name, value)| {
+                    (std::ffi::OsStr::new(name), value.map(std::ffi::OsStr::new))
+                }))
+        {
             if let Some(value) = value {
                 command.env(name, value);
             } else {

@@ -46,6 +46,7 @@ async fn history_tui_discovers_saved_text_without_a_conversation_id() {
     terminal
         .select_menu("Freeze line 1: GLOBAL_NEEDLE 中文🦀材料")
         .await;
+    terminal.until("Captured through record").await;
     terminal.until("GLOBAL_NEEDLE").await;
     terminal.send(b"\r");
     terminal.select_menu("Add frozen reference to draft").await;
@@ -89,6 +90,7 @@ async fn history_tui_indexes_opens_selects_and_freezes_an_original_without_model
     terminal.until("Caught up at this observation").await;
     terminal.send(b"\r");
     terminal.select_menu("Search indexed text").await;
+    terminal.until("History text search").await;
     terminal.until("HISTORY_SOURCE").await;
     terminal.capture();
     terminal.send(b"\r");
@@ -99,6 +101,7 @@ async fn history_tui_indexes_opens_selects_and_freezes_an_original_without_model
     terminal
         .select_menu("Freeze line 1: HISTORY_SOURCE 中文🦀材料")
         .await;
+    terminal.until("Captured through record").await;
     terminal.until("HISTORY_SOURCE").await;
     terminal.capture();
     terminal.send(b"\r");
@@ -107,6 +110,7 @@ async fn history_tui_indexes_opens_selects_and_freezes_an_original_without_model
     terminal.send(b"DRAFT_KEEP\x10");
     terminal.select_menu("Draft references").await;
     terminal.select_menu("tui-history-source").await;
+    terminal.until("Captured through record").await;
     terminal.until("HISTORY_SOURCE").await;
     terminal.resize(PtySize {
         rows: 28,

@@ -84,7 +84,10 @@ must contain its paired `rsi`, `assets/` and receipt. Missing inputs fail explic
 these tests never fall back to an ordinary Cargo executable and arbitrary assets.
 
 Headless process tests synchronize the phase they exercise before sending a
-signal. CLI tests stop any Host they start before removing its isolated home.
+signal. PTY, headless and core upgrade fixtures use their private
+[personal home](../../crates/rsi/core/docs/launch.md) along with their product
+homes, including when the parent has its own override.
+CLI tests stop any Host they start before removing its isolated home.
 Cleanup of a detached test daemon uses its recorded lifecycle identity directly
 so an unavailable test executable cannot strand it. Explicit CLI stop cases
 continue to exercise the launcher.
@@ -101,7 +104,9 @@ then waits for the interval's completed-state field before opening files.
 Explanatory prose can mention completion while capture remains pending.
 A menu choice establishes action admission. PTY fixtures wait for the requested
 readback before issuing its next control; closing a menu does not establish that
-an asynchronous reference or workspace read has finished.
+an asynchronous reference or workspace read has finished. A frozen reference is
+ready when the detail panel reports the capture metadata. Its text may already
+be on screen in the transcript or search results.
 Native presentation fixtures build beneath the selected `CARGO_TARGET_DIR` (or
 the workspace target directory), reuse dependency artifacts across feature
 revisions, and retain a private copy of each built library before rebuilding.

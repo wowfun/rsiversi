@@ -75,6 +75,7 @@ impl Fixture {
         command
             .current_dir(self.root.path())
             .env("HOME", self.root.path().join("home"))
+            .env("RSI_PERSONAL_HOME", self.root.path().join("home"))
             .arg("--config-home")
             .arg(self.paths.config())
             .arg("--data-home")

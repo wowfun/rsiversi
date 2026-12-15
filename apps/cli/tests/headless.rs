@@ -226,21 +226,6 @@ fn test_coding_tools() -> Option<StandardCodingTools> {
     None
 }
 
-fn binary_command(binary: &str, fixture: &Fixture) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(binary);
-    command
-        .env("HOME", fixture.temporary.path())
-        .env("XDG_CONFIG_HOME", fixture.paths.config().parent().unwrap())
-        .env("XDG_DATA_HOME", fixture.paths.data().parent().unwrap())
-        .env("TMPDIR", fixture.paths.tmp())
-        .env("TMP", fixture.paths.tmp())
-        .env("TEMP", fixture.paths.tmp())
-        .env("XDG_STATE_HOME", fixture.paths.state().parent().unwrap())
-        .env("XDG_CACHE_HOME", fixture.paths.cache().parent().unwrap())
-        .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret");
-    command
-}
-
 fn assert_no_status_feedback(stderr: &[u8]) {
     for line in std::str::from_utf8(stderr).unwrap().lines() {
         assert!(line.len() < 4096, "oversized stderr diagnostic");
@@ -251,11 +236,30 @@ fn assert_no_status_feedback(stderr: &[u8]) {
 }
 
 impl Fixture {
+    fn command(&self) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rsi"));
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.temporary.path())
+            .env("RSI_PERSONAL_HOME", self.temporary.path())
+            .env("XDG_CONFIG_HOME", self.paths.config().parent().unwrap())
+            .env("XDG_DATA_HOME", self.paths.data().parent().unwrap())
+            .env("XDG_STATE_HOME", self.paths.state().parent().unwrap())
+            .env("XDG_CACHE_HOME", self.paths.cache().parent().unwrap())
+            .env("TMPDIR", self.paths.tmp())
+            .env("TMP", self.paths.tmp())
+            .env("TEMP", self.paths.tmp())
+            .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret");
+        command
+    }
+
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(clippy::unused_async))]
     async fn stop_resident_host(&self) {
         #[cfg(any(target_os = "linux", windows))]
         {
-            let output = binary_command(env!("CARGO_BIN_EXE_rsi"), self)
+            let output = self
+                .command()
                 .args(["host", "stop"])
                 .observed_output()
                 .await
@@ -972,8 +976,8 @@ async fn resume_rejects_a_different_canonical_workspace() {
     let fixture = fixture(&endpoint);
     let other = fixture.temporary.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
-    let binary = env!("CARGO_BIN_EXE_rsi");
-    let first = binary_command(binary, &fixture)
+    let first = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -987,7 +991,8 @@ async fn resume_rejects_a_different_canonical_workspace() {
         .await
         .unwrap();
     assert!(first.status.success());
-    let resumed = binary_command(binary, &fixture)
+    let resumed = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1011,8 +1016,8 @@ async fn resume_rejects_a_different_canonical_workspace() {
 async fn built_binary_separates_jsonl_and_model_text_from_status_feedback() {
     let (endpoint, server) = server().await;
     let fixture = fixture(&endpoint);
-    let binary = env!("CARGO_BIN_EXE_rsi");
-    let first = binary_command(binary, &fixture)
+    let first = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1050,7 +1055,8 @@ async fn built_binary_separates_jsonl_and_model_text_from_status_feedback() {
     }));
     let session_id = lines.first().unwrap()["session_id"].as_str().unwrap();
 
-    let second = binary_command(binary, &fixture)
+    let second = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1072,7 +1078,8 @@ async fn built_binary_separates_jsonl_and_model_text_from_status_feedback() {
     let status = String::from_utf8(second.stderr).unwrap();
     assert!(status.contains("accepted:") && status.contains("outcome: Completed"));
 
-    let mut third = binary_command(binary, &fixture)
+    let mut third = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1112,7 +1119,8 @@ async fn built_binary_separates_jsonl_and_model_text_from_status_feedback() {
 async fn built_binary_treats_help_after_separator_as_the_literal_task() {
     let (endpoint, server) = server().await;
     let fixture = fixture(&endpoint);
-    let output = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
+    let output = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1266,7 +1274,8 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
         )
         .unwrap();
     }
-    let output = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
+    let output = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1421,7 +1430,8 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
 async fn built_binary_completes_while_the_session_owns_background_work() {
     let (endpoint, calls, server) = background_server().await;
     let fixture = fixture(&endpoint);
-    let output = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
+    let output = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1464,7 +1474,8 @@ async fn built_binary_completes_while_the_session_owns_background_work() {
 async fn rejected_patch_evidence_is_complete_in_the_next_model_request() {
     let (endpoint, requests, server) = rejected_patch_server().await;
     let fixture = fixture(&endpoint);
-    let output = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
+    let output = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1540,7 +1551,8 @@ async fn built_binary_uses_fixed_failure_exit_classes() {
 
     let missing_route = fixture("http://127.0.0.1:9");
     std::fs::write(&missing_route.profile, "format = 1\n").unwrap();
-    let boot = tokio::process::Command::new(binary)
+    let boot = missing_route
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1548,26 +1560,7 @@ async fn built_binary_uses_fixed_failure_exit_classes() {
             "--cwd",
             missing_route.workspace.to_str().unwrap(),
         ])
-        .env("HOME", missing_route.temporary.path())
-        .env(
-            "XDG_CONFIG_HOME",
-            missing_route.paths.config().parent().unwrap(),
-        )
-        .env(
-            "XDG_DATA_HOME",
-            missing_route.paths.data().parent().unwrap(),
-        )
-        .env("TMP", missing_route.paths.tmp())
-        .env("TEMP", missing_route.paths.tmp())
-        .env("TMPDIR", missing_route.paths.tmp())
-        .env(
-            "XDG_STATE_HOME",
-            missing_route.paths.state().parent().unwrap(),
-        )
-        .env(
-            "XDG_CACHE_HOME",
-            missing_route.paths.cache().parent().unwrap(),
-        )
+        .env_remove("RSI_OPENAI_COMPATIBLE_API_KEY")
         .observed_output()
         .await
         .unwrap();
@@ -1577,7 +1570,8 @@ async fn built_binary_uses_fixed_failure_exit_classes() {
 
     let (endpoint, server) = failed_server().await;
     let fixture = fixture(&endpoint);
-    let failed = tokio::process::Command::new(binary)
+    let failed = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -1587,15 +1581,6 @@ async fn built_binary_uses_fixed_failure_exit_classes() {
             "--output",
             "jsonl",
         ])
-        .env("HOME", fixture.temporary.path())
-        .env("XDG_CONFIG_HOME", fixture.paths.config().parent().unwrap())
-        .env("XDG_DATA_HOME", fixture.paths.data().parent().unwrap())
-        .env("TMPDIR", fixture.paths.tmp())
-        .env("TMP", fixture.paths.tmp())
-        .env("TEMP", fixture.paths.tmp())
-        .env("XDG_STATE_HOME", fixture.paths.state().parent().unwrap())
-        .env("XDG_CACHE_HOME", fixture.paths.cache().parent().unwrap())
-        .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret")
         .observed_output()
         .await
         .unwrap();
@@ -1615,27 +1600,15 @@ async fn built_binary_uses_fixed_failure_exit_classes() {
 async fn built_binary_sigint_cancels_flushes_and_exits_130() {
     let (endpoint, first_request_started, _calls, server) = crash_server().await;
     let fixture = fixture(&endpoint);
-    let mut child = ObservedChild::spawn(
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_rsi"))
-            .args([
-                "run",
-                "test-headless",
-                "wait",
-                "--cwd",
-                fixture.workspace.to_str().unwrap(),
-                "--output",
-                "jsonl",
-            ])
-            .env("HOME", fixture.temporary.path())
-            .env("XDG_CONFIG_HOME", fixture.paths.config().parent().unwrap())
-            .env("XDG_DATA_HOME", fixture.paths.data().parent().unwrap())
-            .env("TMPDIR", fixture.paths.tmp())
-            .env("TMP", fixture.paths.tmp())
-            .env("TEMP", fixture.paths.tmp())
-            .env("XDG_STATE_HOME", fixture.paths.state().parent().unwrap())
-            .env("XDG_CACHE_HOME", fixture.paths.cache().parent().unwrap())
-            .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret"),
-    )
+    let mut child = ObservedChild::spawn(fixture.command().args([
+        "run",
+        "test-headless",
+        "wait",
+        "--cwd",
+        fixture.workspace.to_str().unwrap(),
+        "--output",
+        "jsonl",
+    ]))
     .unwrap();
     child
         .wait_provider(
@@ -1749,19 +1722,18 @@ async fn built_binary_recovers_a_real_sqlite_prefix_after_sigkill() {
     let (endpoint, first_request_started, calls, server) = crash_server().await;
     let fixture = fixture(&endpoint);
     let session_id = "session-sigkill-recovery";
-    let mut child =
-        ObservedChild::spawn(binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture).args([
-            "run",
-            "test-headless",
-            "first",
-            "--cwd",
-            fixture.workspace.to_str().unwrap(),
-            "--session-id",
-            session_id,
-            "--output",
-            "jsonl",
-        ]))
-        .unwrap();
+    let mut child = ObservedChild::spawn(fixture.command().args([
+        "run",
+        "test-headless",
+        "first",
+        "--cwd",
+        fixture.workspace.to_str().unwrap(),
+        "--session-id",
+        session_id,
+        "--output",
+        "jsonl",
+    ]))
+    .unwrap();
     child
         .wait_provider(
             first_request_started.notified(),
@@ -1799,7 +1771,8 @@ async fn built_binary_recovers_a_real_sqlite_prefix_after_sigkill() {
         .expect("crashed daemon did not exit");
     }
 
-    let resumed = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
+    let resumed = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -2208,7 +2181,8 @@ async fn model_reads_full_command_output_across_raw_utf8_page_boundaries() {
         .unwrap();
     });
     let fixture = fixture(&endpoint);
-    let output = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
+    let output = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -2308,7 +2282,8 @@ async fn child_question_is_a_model_visible_error_without_a_human_waiter() {
         .unwrap();
     });
     let fixture = fixture(&endpoint);
-    let output = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
+    let output = fixture
+        .command()
         .args([
             "run",
             "test-headless",
@@ -2405,7 +2380,7 @@ async fn verify_undrained_stdout(deltas: Option<usize>, output: &str) {
         }))).await.unwrap();
     }));
     let fixture = fixture(&format!("http://{address}"));
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_rsi"));
+    let mut command = fixture.command();
     command
         .args([
             "run",
@@ -2418,22 +2393,11 @@ async fn verify_undrained_stdout(deltas: Option<usize>, output: &str) {
             "--output",
             output,
         ])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", fixture.temporary.path())
-        .env("XDG_CONFIG_HOME", fixture.paths.config().parent().unwrap())
-        .env("XDG_DATA_HOME", fixture.paths.data().parent().unwrap())
-        .env("TMPDIR", fixture.paths.tmp())
-        .env("TMP", fixture.paths.tmp())
-        .env("TEMP", fixture.paths.tmp())
-        .env("XDG_STATE_HOME", fixture.paths.state().parent().unwrap())
-        .env("XDG_CACHE_HOME", fixture.paths.cache().parent().unwrap())
         .env("XDG_RUNTIME_DIR", fixture.temporary.path().join("runtime"))
         .env(
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}/absent", fixture.temporary.path().display()),
-        )
-        .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret");
+        );
     let mut child = child::ObservedChild::spawn_undrained(&mut command).unwrap();
     child
         .wait_provider(sent.notified(), CHILD_PROVIDER_START_TIMEOUT)
