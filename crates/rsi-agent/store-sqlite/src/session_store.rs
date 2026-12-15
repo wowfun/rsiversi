@@ -410,8 +410,7 @@ impl SessionStore for SqliteStore {
                         .map_err(sql_error)?;
                     }
                 }
-                tx.commit().map_err(sql_error)?;
-                Ok(owner.blanks.mark_promoted_in_memory(&promoted))
+                owner.blanks.commit(tx, &promoted).map_err(sql_error)
             })
             .await?;
         if promoted_any {
@@ -744,9 +743,11 @@ impl SessionStore for SqliteStore {
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 let durable_seq =
                     append_facts(&owner.root, &transaction, &batch, &references, &mut journal)?;
-                transaction.commit().map_err(sql_error)?;
+                let promoted_any = owner
+                    .blanks
+                    .commit(transaction, &promoted)
+                    .map_err(sql_error)?;
                 journal.commit();
-                let promoted_any = owner.blanks.mark_promoted_in_memory(&promoted);
                 Ok((AppendCommit { durable_seq }, promoted_any))
             })
             .await?;
@@ -845,9 +846,8 @@ impl SessionStore for SqliteStore {
                         exists_in_sql || !owner.blanks.contains(&g.session_id)
                     });
                     let subtree = validate_sqlite_quiescence_guard(&transaction, quiescence_target)?;
-                    transaction.commit().map_err(sql_error)?;
+                    let promoted_any = owner.blanks.commit(transaction, &promoted).map_err(sql_error)?;
                     journal.commit();
-                    let promoted_any = owner.blanks.mark_promoted_in_memory(&promoted);
                     if let Some(subtree) = &subtree {
                         owner.mark_subtree_validated(subtree);
                     }
@@ -897,13 +897,16 @@ impl SessionStore for SqliteStore {
         &self,
         sessions: &[SessionId],
     ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreSessionAccess>>> {
+        use rsi_agent_store_protocol::StoreSessionAccess;
         rsi_agent_store_protocol::validate_access_selection(sessions)?;
-        if self.inner.connections.get().is_none() {
+        if let Some(blanks) = self.compact_selection(sessions.iter()) {
             return Ok(sessions
                 .iter()
-                .map(|id| match self.inner.blanks.get(id) {
-                    Some(header) => Ok(rsi_agent_store_protocol::StoreSessionAccess::at(&header, 0)),
-                    None => Err(StoreError::NotFound(id.to_string())),
+                .map(|id| {
+                    blanks
+                        .get(id)
+                        .map(|h| StoreSessionAccess::at(h, 0))
+                        .ok_or_else(|| StoreError::NotFound(id.to_string()))
                 })
                 .collect());
         }
@@ -912,22 +915,18 @@ impl SessionStore for SqliteStore {
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
             let mut statement = validation::live_headers(&transaction)?;
+            let blanks = owner.blanks.view();
             let result = sessions
                 .iter()
-                .map(|id| match validation::read_selected_header(&mut statement, id) {
-                    Ok(row) => Ok(rsi_agent_store_protocol::StoreSessionAccess::at(
-                        &row.header,
-                        row.durable_fact_seq,
-                    )),
-                    Err(StoreError::NotFound(_)) => match owner.blanks.get(id) {
-                        Some(header) => {
-                            Ok(rsi_agent_store_protocol::StoreSessionAccess::at(&header, 0))
-                        }
-                        None => Err(StoreError::NotFound(id.to_string())),
-                    },
-                    Err(error) => Err(error),
+                .map(|id| {
+                    if let Some(header) = blanks.get(id) {
+                        return Ok(StoreSessionAccess::at(header, 0));
+                    }
+                    let row = validation::read_selected_header(&mut statement, id)?;
+                    Ok(StoreSessionAccess::at(&row.header, row.durable_fact_seq))
                 })
                 .collect();
+            drop(blanks);
             drop(statement);
             transaction.commit().map_err(sql_error)?;
             Ok(result)
@@ -3213,7 +3212,7 @@ impl SessionStore for SqliteStore {
                     );
                     return Err(error);
                 }
-                transaction.commit().map_err(|error| {
+                let promoted_any = owner.blanks.commit(transaction, &promoted).map_err(|error| {
                     session_log::remove_checkpoint_file_best_effort(
                         &owner.root,
                         &write.session_id,
@@ -3221,7 +3220,6 @@ impl SessionStore for SqliteStore {
                     );
                     sql_error(error)
                 })?;
-                let promoted_any = owner.blanks.mark_promoted_in_memory(&promoted);
                 if old_gen > 0 {
                     let target_epoch = owner.advance_catalog_epoch();
                     Ok((Some((write.session_id, old_gen, target_epoch)), promoted_any))

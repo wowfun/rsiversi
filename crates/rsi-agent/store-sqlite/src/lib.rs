@@ -364,28 +364,21 @@ impl StoreInner {
         if !self.blanks.is_enabled() || ids.is_empty() {
             return Ok(Vec::new());
         }
+        let blanks = self.blanks.view();
+        if blanks.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut seen = BTreeSet::new();
         let mut promoted = Vec::new();
         for id in ids {
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            let Some(blank_header) = self.blanks.get(id) else {
+            let Some(header) = blanks.get(id) else {
                 continue;
             };
-            let exists: bool = transaction
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)",
-                    [id.as_str()],
-                    |row| row.get(0),
-                )
-                .map_err(sql_error)?;
-            if exists {
-                promoted.push(id.clone());
+            if ids.len() > 1 && !seen.insert(id) {
                 continue;
             }
             let references = reference_index::Writer::new(transaction, id)?;
-            append::insert_session(transaction, &blank_header, &references)?;
+            append::insert_session(transaction, header, &references)?;
             promoted.push(id.clone());
         }
         Ok(promoted)

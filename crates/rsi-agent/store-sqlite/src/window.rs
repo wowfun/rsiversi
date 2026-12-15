@@ -45,13 +45,9 @@ fn fact_window_in_tx(
     after_seq: u64,
     limits: WindowLimits,
     history_only: bool,
-    preloaded_state: Option<session_log::SessionLogState>,
+    state: session_log::SessionLogState,
     #[cfg(any(test, feature = "test-support"))] materializations: &std::sync::atomic::AtomicU64,
 ) -> Result<StoreHistoryWindow> {
-    let state = match preloaded_state {
-        Some(state) => state,
-        None => session_log::load_live_session_log_state(transaction, session_id)?,
-    };
     let durable_seq = state.durable_seq;
     if after_seq > durable_seq {
         return Err(StoreError::Invalid(
@@ -160,7 +156,7 @@ impl SqliteStore {
                     available_bytes: maximum_bytes,
                 },
                 false,
-                None,
+                session_log::load_live_session_log_state(&transaction, &session_id)?,
                 #[cfg(any(test, feature = "test-support"))]
                 materializations.as_ref(),
             )?;
@@ -187,11 +183,11 @@ impl SqliteStore {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        if self.inner.connections.get().is_none() {
+        if let Some(blanks) = self.compact_selection(requests.iter().map(|(id, _)| id)) {
             return Ok(requests
                 .iter()
                 .map(|(session_id, after_seq)| {
-                    if self.inner.blanks.contains(session_id) {
+                    if blanks.contains(session_id) {
                         blank_window(*after_seq).map(Into::into)
                     } else {
                         Err(StoreError::NotFound(session_id.to_string()))
@@ -200,9 +196,6 @@ impl SqliteStore {
                 .collect());
         }
         let owner = Arc::clone(&self.inner);
-        let root = Arc::clone(&self.inner.root);
-        #[cfg(any(test, feature = "test-support"))]
-        let materializations = self.inner.fact_materializations.clone();
         self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -210,11 +203,26 @@ impl SqliteStore {
             let mut results = Vec::with_capacity(requests.len());
             let mut newly_validated = Vec::new();
             let mut remaining = maximum_bytes;
-            for (session_id, after_seq) in requests {
-                let mut preloaded_state = None;
-                if !owner.touch_validated_session(&session_id)
-                    && !owner.blanks.contains(&session_id)
-                {
+            // A deferred transaction gets its snapshot on the first catalog read.
+            // Capture membership once and release the view before replay or Fact I/O.
+            let blanks = owner.blanks.view();
+            let mut compact = [false; rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS];
+            if !blanks.is_empty() {
+                for ((id, _), present) in requests.iter().zip(&mut compact) {
+                    *present = blanks.contains(id);
+                }
+            }
+            let mut view = Some(blanks);
+            for ((session_id, after_seq), blank) in requests.into_iter().zip(&compact) {
+                if *blank {
+                    results.push(blank_window(after_seq).map(Into::into));
+                    continue;
+                }
+                let state = if owner.touch_validated_session(&session_id) {
+                    let state = session_log::load_live_session_log_state(&transaction, &session_id);
+                    view.take();
+                    state
+                } else {
                     let retired: bool = {
                         let mut stmt = transaction
                             .prepare_cached(
@@ -224,37 +232,28 @@ impl SqliteStore {
                         stmt.query_row([session_id.as_str()], |row| row.get(0))
                             .map_err(sql_error)?
                     };
+                    view.take();
                     if retired {
                         results.push(Err(StoreError::NotFound(session_id.to_string())));
                         continue;
                     }
-                    match owner.validate_selected_with_state(&transaction, &session_id) {
-                        Ok(state) => {
-                            newly_validated.push(session_id.clone());
-                            preloaded_state = Some(state);
-                        }
-                        Err(error) => {
-                            results.push(Err(error));
-                            continue;
-                        }
+                    let state = owner.validate_selected_with_state(&transaction, &session_id);
+                    if state.is_ok() {
+                        newly_validated.push(session_id.clone());
                     }
-                }
-                let entry = match fact_window_in_tx(
-                    &root,
+                    state
+                };
+                let entry = state.and_then(|state| fact_window_in_tx(
+                    &owner.root,
                     &transaction,
                     &session_id,
                     after_seq,
                     WindowLimits { facts: limit, original_bytes: maximum_bytes, available_bytes: remaining },
                     true,
-                    preloaded_state,
+                    state,
                     #[cfg(any(test, feature = "test-support"))]
-                    materializations.as_ref(),
-                ) {
-                    Err(StoreError::NotFound(_)) if owner.blanks.contains(&session_id) => {
-                        blank_window(after_seq).map(Into::into)
-                    }
-                    other => other,
-                };
+                    owner.fact_materializations.as_ref(),
+                ));
                 if let Ok(window) = &entry {
                     if window.through_seq == after_seq && after_seq < window.durable_seq {
                         break;

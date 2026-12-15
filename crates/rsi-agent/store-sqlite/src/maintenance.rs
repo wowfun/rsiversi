@@ -413,7 +413,9 @@ impl StoreMaintenance for SqliteStore {
                     owner
                         .purge_binding_fault
                         .store(true, std::sync::atomic::Ordering::Release);
-                    return Err(StoreError::Io("injected pre-commit admission failure".into()));
+                    return Err(StoreError::Io(
+                        "injected pre-commit admission failure".into(),
+                    ));
                 }
                 let json = serde_json::to_string(&request)
                     .map_err(|e| StoreError::Invalid(e.to_string()))?;
@@ -437,7 +439,10 @@ impl StoreMaintenance for SqliteStore {
                 transaction
                     .execute(
                         "INSERT INTO store_records(record_key, payload) VALUES(?1, ?2)",
-                        params![po_key(request.operation_id.as_str()), purge_record.encode()?],
+                        params![
+                            po_key(request.operation_id.as_str()),
+                            purge_record.encode()?
+                        ],
                     )
                     .map_err(sql_error)?;
                 for target in &request.targets {
@@ -459,9 +464,11 @@ impl StoreMaintenance for SqliteStore {
                 owner
                     .retirement_started
                     .store(true, std::sync::atomic::Ordering::Release);
-                transaction.commit().map_err(sql_error)?;
+                let promoted_any = owner
+                    .blanks
+                    .commit(transaction, &promoted)
+                    .map_err(sql_error)?;
                 journal.commit();
-                let promoted_any = owner.blanks.mark_promoted_in_memory(&promoted);
                 #[cfg(feature = "test-support")]
                 if fault == Some(true) {
                     owner

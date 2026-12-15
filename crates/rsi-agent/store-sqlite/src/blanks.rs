@@ -119,6 +119,25 @@ impl BlankTemplate {
 }
 
 impl BlankState {
+    fn remove_promoted(&mut self, ids: &[SessionId]) -> bool {
+        let mut removed_any = false;
+        for id in ids {
+            let Some(entry) = self.sessions.remove(id) else {
+                continue;
+            };
+            removed_any = true;
+            if let Ok(address) = Address::record(TABLE_BLANKS, id.as_str()) {
+                self.pending_prunes.insert(address);
+            }
+            if self.release_template(&entry.template_key)
+                && let Ok(address) = Address::record(TABLE_TEMPLATES, &entry.template_key)
+            {
+                self.pending_prunes.insert(address);
+            }
+        }
+        removed_any
+    }
+
     fn template_for(
         &self,
         header: &SessionHeader,
@@ -224,7 +243,34 @@ fn matches_scope(
     true
 }
 
+pub(super) struct BlankView<'a>(Option<std::sync::RwLockReadGuard<'a, BlankState>>);
+impl BlankView<'_> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|state| state.sessions.is_empty())
+    }
+
+    pub(super) fn get(&self, id: &SessionId) -> Option<&SessionHeader> {
+        self.0.as_ref()?.sessions.get(id).map(|entry| &entry.header)
+    }
+
+    pub(super) fn contains(&self, id: &SessionId) -> bool {
+        self.get(id).is_some()
+    }
+}
+
 impl super::SqliteStore {
+    pub(super) fn compact_selection<'a>(
+        &self,
+        mut ids: impl Iterator<Item = &'a SessionId>,
+    ) -> Option<BlankView<'_>> {
+        let view = self.inner.blanks.view();
+        (self.inner.connections.get().is_none()
+            || !view.is_empty() && ids.all(|id| view.contains(id)))
+        .then_some(view)
+    }
+
     pub(super) fn is_blank(&self, id: &SessionId) -> Result<bool> {
         if self.inner.blanks.contains(id) {
             Ok(true)
@@ -317,25 +363,20 @@ impl BlankStore {
         self.unit.is_some()
     }
 
+    pub(super) fn view(&self) -> BlankView<'_> {
+        BlankView(self.unit.as_ref().map(|_| {
+            self.state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }))
+    }
+
     pub(super) fn contains(&self, id: &SessionId) -> bool {
-        if self.unit.is_none() {
-            return false;
-        }
-        self.state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sessions
-            .contains_key(id)
+        self.view().contains(id)
     }
 
     pub(super) fn get(&self, id: &SessionId) -> Option<SessionHeader> {
-        self.unit.as_ref()?;
-        self.state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sessions
-            .get(id)
-            .map(|entry| entry.header.clone())
+        self.view().get(id).cloned()
     }
 
     pub(super) fn compare_saved(
@@ -343,31 +384,16 @@ impl BlankStore {
         header: &SessionHeader,
         previous: Option<&AgentPresetId>,
     ) -> Result<Option<rsi_agent_store_protocol::BlankWrite>> {
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .sessions
+        self.view()
             .get(header.session_id())
-            .map(|entry| {
+            .map(|existing| {
                 rsi_agent_store_protocol::BlankWrite::compare(
-                    Some((&entry.header, true)),
+                    Some((existing, true)),
                     header,
                     previous,
                 )
             })
             .transpose()
-    }
-
-    pub(super) fn activity_row(&self, id: &SessionId) -> Option<StoreActivityRow> {
-        self.unit.as_ref()?;
-        self.state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sessions
-            .get(id)
-            .map(|entry| blank_activity_row(&entry.header))
     }
 
     /// Reconciles loaded blank stubs against an authoritative `SQLite` catalog on open.
@@ -396,7 +422,14 @@ impl BlankStore {
             }
         }
         drop(state);
-        Ok(self.mark_promoted_in_memory(&promoted) || pending)
+        if promoted.is_empty() {
+            return Ok(pending);
+        }
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(state.remove_promoted(&promoted) || pending)
     }
 
     /// Persists an eligible ordinary root blank Header durably into `"rsi.agent.blanks"`
@@ -483,32 +516,22 @@ impl BlankStore {
         Ok(())
     }
 
-    /// Removes promoted or retired blank Sessions from in-memory visibility immediately
-    /// after `SQLite` commits, queueing their `"b"` and 0-refcount `"s"` records for disk prune.
-    pub(super) fn mark_promoted_in_memory(&self, ids: &[SessionId]) -> bool {
-        if self.unit.is_none() || ids.is_empty() {
-            return false;
+    /// Publish a promotion to catalog readers and compact readers together.
+    pub(super) fn commit(
+        &self,
+        transaction: rusqlite::Transaction<'_>,
+        promoted: &[SessionId],
+    ) -> rusqlite::Result<bool> {
+        if promoted.is_empty() {
+            transaction.commit()?;
+            return Ok(false);
         }
-        let mut guard = self
+        let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut removed_any = false;
-        for id in ids {
-            let Some(entry) = guard.sessions.remove(id) else {
-                continue;
-            };
-            removed_any = true;
-            if let Ok(address) = Address::record(TABLE_BLANKS, id.as_str()) {
-                guard.pending_prunes.insert(address);
-            }
-            if guard.release_template(&entry.template_key)
-                && let Ok(address) = Address::record(TABLE_TEMPLATES, &entry.template_key)
-            {
-                guard.pending_prunes.insert(address);
-            }
-        }
-        removed_any
+        transaction.commit()?;
+        Ok(state.remove_promoted(promoted))
     }
 
     /// Best-effort durable deletion of promoted blank stubs after `SQLite` has already committed.
@@ -803,7 +826,13 @@ mod tests {
         let store = open();
         store.save(header.clone()).await.unwrap();
         assert_eq!(open().get(header.session_id()), Some(header.clone()));
-        assert!(store.mark_promoted_in_memory(std::slice::from_ref(header.session_id())));
+        assert!(
+            store
+                .state
+                .write()
+                .unwrap()
+                .remove_promoted(std::slice::from_ref(header.session_id()))
+        );
         let next = test_header("next-blank");
         store.save(next.clone()).await.unwrap();
         store.flush_prunes().await;
@@ -1003,6 +1032,31 @@ mod tests {
             .await
             .unwrap();
         let reads = async {
+            let one = std::slice::from_ref(&id2);
+            assert!(
+                reopened.session_access(one).await.unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .before_first_turn
+            );
+            assert!(reopened.session_activity_summaries(one).await.unwrap()[0].is_some());
+            assert_eq!(
+                reopened.session_activity_cuts(one).await.unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .durable_fact_seq,
+                0
+            );
+            assert_eq!(
+                reopened
+                    .read_history_fact_windows(vec![(id2.clone(), 0)], 1, 4096)
+                    .await
+                    .unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .durable_seq,
+                0
+            );
             assert_eq!(reopened.session_summary(&id2).await.unwrap().header, h2);
             assert!(matches!(
                 reopened.header(&id2).await,
@@ -1055,6 +1109,26 @@ mod tests {
             1
         );
         let unknown = SessionId::new("no-such-blank").unwrap();
+        let mixed = [id2.clone(), id1.clone(), unknown.clone()];
+        let summaries = reopened.session_activity_summaries(&mixed).await.unwrap();
+        assert_eq!(summaries[0].as_ref().unwrap().session_id, id2);
+        assert_eq!(summaries[1].as_ref().unwrap().session_id, id1);
+        assert!(summaries[2].is_none());
+        let access = reopened.session_access(&mixed).await.unwrap();
+        assert!(access[0].as_ref().unwrap().before_first_turn);
+        assert!(!access[1].as_ref().unwrap().before_first_turn);
+        assert!(matches!(access[2], Err(StoreError::NotFound(_))));
+        let cuts = reopened.session_activity_cuts(&mixed).await.unwrap();
+        assert_eq!(cuts[0].as_ref().unwrap().durable_fact_seq, 0);
+        assert_eq!(cuts[1].as_ref().unwrap().durable_fact_seq, 1);
+        assert!(matches!(cuts[2], Err(StoreError::NotFound(_))));
+        let windows = reopened
+            .read_history_fact_windows(mixed.into_iter().map(|id| (id, 0)).collect(), 1, 4096)
+            .await
+            .unwrap();
+        assert_eq!(windows[0].as_ref().unwrap().durable_seq, 0);
+        assert_eq!(windows[1].as_ref().unwrap().durable_seq, 1);
+        assert!(matches!(windows[2], Err(StoreError::NotFound(_))));
         assert!(matches!(
             reopened.read_watermarks(&unknown).await,
             Err(StoreError::NotFound(_))

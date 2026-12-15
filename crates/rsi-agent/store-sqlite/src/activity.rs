@@ -7,7 +7,7 @@ use super::{
 use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
 use rsi_agent_store_protocol::{
     ActivityScope, ExecutionLocations, MAXIMUM_ORDER_MEMBERS, StoreActivityCursor,
-    StoreActivityPage, StoreActivityRow, StoreOrderSeed,
+    StoreActivityCut, StoreActivityPage, StoreActivityRow, StoreOrderSeed,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
@@ -77,26 +77,28 @@ fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
     ExecutionCoordinates::new(location, compact.p)
         .map_err(|error| StoreError::Corrupt(format!("indexed execution coordinates: {error}")))
 }
+fn compact_cut(blanks: &super::blanks::BlankView<'_>, id: SessionId) -> Result<StoreActivityCut> {
+    if blanks.contains(&id) {
+        Ok(StoreActivityCut {
+            session_id: id,
+            durable_fact_seq: 0,
+            has_open_turn: false,
+        })
+    } else {
+        Err(StoreError::NotFound(id.to_string()))
+    }
+}
+
 impl SqliteStore {
     pub(super) async fn activity_cuts(
         &self,
         sessions: &[SessionId],
-    ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreActivityCut>>> {
+    ) -> Result<Vec<Result<StoreActivityCut>>> {
         rsi_agent_store_protocol::validate_activity_cut_selection(sessions)?;
-        if self.inner.connections.get().is_none() {
+        if let Some(blanks) = self.compact_selection(sessions.iter()) {
             return Ok(sessions
                 .iter()
-                .map(|id| {
-                    if self.inner.blanks.contains(id) {
-                        Ok(rsi_agent_store_protocol::StoreActivityCut {
-                            session_id: id.clone(),
-                            durable_fact_seq: 0,
-                            has_open_turn: false,
-                        })
-                    } else {
-                        Err(StoreError::NotFound(id.to_string()))
-                    }
-                })
+                .map(|id| compact_cut(&blanks, id.clone()))
                 .collect());
         }
         let mut selected = Vec::with_capacity(sessions.len());
@@ -126,6 +128,7 @@ impl SqliteStore {
                     selected.iter().map(|(id, _)| id.as_str()),
                 ))
                 .map_err(sql_error)?;
+            let blanks = owner.blanks.view();
             let mut result = Vec::with_capacity(selected.len());
             for (session, validation) in selected {
                 let row = rows
@@ -136,22 +139,12 @@ impl SqliteStore {
                 let has_open_turn = row.get::<_, bool>(2).map_err(sql_error)?;
                 result.push(match validation {
                     Err(error) => Err(error),
-                    Ok(()) if !present => {
-                        if owner.blanks.contains(&session) {
-                            Ok(rsi_agent_store_protocol::StoreActivityCut {
-                                session_id: session,
-                                durable_fact_seq: 0,
-                                has_open_turn: false,
-                            })
-                        } else {
-                            Err(StoreError::NotFound(session.to_string()))
-                        }
-                    }
+                    Ok(()) if !present => compact_cut(&blanks, session),
                     Ok(()) => {
                         let meta_raw = optional_borrowed_text(row, 0, MAXIMUM_SESSION_META_BYTES)
                             .map_err(sql_error)?;
                         SessionCatalogMeta::decode(meta_raw).map(|meta| {
-                            rsi_agent_store_protocol::StoreActivityCut {
+                            StoreActivityCut {
                                 session_id: session,
                                 durable_fact_seq: meta.fs,
                                 has_open_turn,
@@ -173,10 +166,10 @@ impl SqliteStore {
         if sessions.is_empty() {
             return Ok(Vec::new());
         }
-        if self.inner.connections.get().is_none() {
+        if let Some(blanks) = self.compact_selection(sessions.iter()) {
             return Ok(sessions
                 .iter()
-                .map(|id| self.inner.blanks.activity_row(id))
+                .map(|id| blanks.get(id).map(super::blanks::blank_activity_row))
                 .collect());
         }
         let sessions = sessions.to_vec();
@@ -192,11 +185,12 @@ impl SqliteStore {
             );
             let mut statement = connection.prepare(&sql).map_err(sql_error)?;
             let mut rows = statement.query(rusqlite::params_from_iter(sessions.iter().map(SessionId::as_str))).map_err(sql_error)?;
+            let blanks = owner.blanks.view();
             let mut result = Vec::with_capacity(sessions.len());
             for session in &sessions {
                 let raw = rows.next().map_err(sql_error)?.ok_or_else(|| StoreError::Corrupt("missing activity summary slot".into()))?;
                 if matches!(raw.get_ref(0).map_err(sql_error)?, rusqlite::types::ValueRef::Null) {
-                    result.push(owner.blanks.activity_row(session));
+                    result.push(blanks.get(session).map(super::blanks::blank_activity_row));
                     continue;
                 }
                 let row = activity_row(raw, None)?;

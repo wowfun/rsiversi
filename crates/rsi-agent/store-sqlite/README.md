@@ -85,8 +85,13 @@ errors. A miss observes any previously completed promotion in SQLite. The
 first durable Fact/control append, checkpoint
 write, or maintenance operation touching a blank Session atomically inserts its
 Header into `sessions.sqlite3` within the same writer transaction before pruning
-the stub; on crash recovery `sessions.sqlite3` and `session_tombstones` are
-authoritative over any unpruned stub.
+the stub. Promotions commit and retire the in-memory entries under the
+same compact-store write lock. No such lock is needed to commit an ordinary
+catalog write. Access, activity and history selections take one compact view
+across the start of their SQLite read snapshot. A selection answered entirely
+by compact entries uses no catalog reader. History releases the view before
+cold replay or Fact I/O. On crash recovery `sessions.sqlite3` and
+`session_tombstones` are authoritative over any unpruned stub.
 Offline inspection, index rebuild and compaction report zero work for a closed
 Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory
