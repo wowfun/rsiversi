@@ -764,10 +764,11 @@ const mockMux = {
       return {target:req.target, body:{active_turn_id:null, tree:{descendants:[]}}};
     }
     if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
+      const turns = window.__E2E__.completedTurns ?? 2;
       return {target:req.target,body:{complete:true, summary:{
-        attempts:2, reported_attempts:2, failed_attempts:0,
-        timing:{turns:2, timed_attempts:2, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
-        tokens:{input_tokens:200, output_tokens:40, cache_read_tokens:160, reasoning_tokens:8},
+        attempts:turns, reported_attempts:turns, failed_attempts:0,
+        timing:{turns, timed_attempts:turns, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
+        tokens:{input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
         last_context:{input_tokens:100, description:{profile:{context_window_tokens:8192}}},
       }}};
     }
@@ -6147,9 +6148,34 @@ async function checkUsageControls(context, origin, locale) {
     await bounds();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-activity-'+locale+'.png')});
     const inspections = (await activityReads()).length;
-    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s, lastTerminalTurn:"three"})));
+    const nextTurn = async turns => {
+      await page.evaluate(count => {
+        window.__E2E__.completedTurns = count;
+        window.__E2E__.controller.store.setState(s => ({...s, lastTerminalTurn:String(count)}));
+      }, turns);
+      await usage.getByRole("button").filter({hasText:String(turns * 120)}).waitFor();
+    };
+    const activeButton = await activity.getByRole("button").elementHandle();
+    const closeButton = await popup.getByRole("button").elementHandle();
+    await nextTurn(3);
+    assert.equal(await popup.count(), 1, "receiving a new Session reading must not dismiss the open breakdown");
+    assert.equal(await closeButton.evaluate(node => node === document.activeElement), true);
+    assert.equal(await popup.locator("dd").first().textContent(), "3");
+    await page.keyboard.press("Escape");
+    assert.equal(await activeButton.evaluate(node => node === document.activeElement), true);
     assert.equal((await activityReads()).length, inspections + 1, "a later turn refreshes the visible activity");
     assert.equal(await reads(), initial + 1, "a later turn also refreshes the meter");
+    await usage.getByRole("button").press("Enter");
+    assert.equal(await popup.locator("dd").first().textContent(), "360");
+    await page.setViewportSize({width:390, height:844});
+    await nextTurn(4);
+    assert.equal(await popup.locator("dd").first().textContent(), "480");
+    assert.equal(await reads(), initial + 2, "refreshing an open breakdown reuses the Session metrics");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'updated-usage-'+locale+'.png')});
+    await page.keyboard.press("Escape");
+    await turn.press("Enter");
+    await nextTurn(5);
+    assert.equal(await popup.locator("dd").first().textContent(), "120", "a completed Turn keeps its exact total");
     await page.evaluate(() => window.__E2E__.controller.selectSession("sess_b"));
     await popup.waitFor({state:'hidden'});
     await usage.waitFor({state:'hidden'});

@@ -1583,8 +1583,11 @@ with 12 CSS pixels of clearance from the edges and the application menu,
 including during a resize. Dock readings open above their control when
 there is room. Turn readings stay in the window as their message scrolls.
 In short windows only the readings scroll, keeping Close reachable.
-Escape returns focus to the opener. An outside click or removal of the dock control
-dismisses the breakdown and releases its contents. Detached controls cannot
+An arriving Turn updates the Session readings and any open Session breakdown
+in place. The focused control stays mounted. An open completed Turn keeps
+its own values. Escape returns focus to the opener. Leaving Chat, switching
+Sessions, clicking outside or removing the opener dismisses the breakdown
+and releases its contents. Detached controls cannot
 reopen it. A completed Turn can open its own token breakdown when the loaded
 history includes the Turn's start and all attempts have exact usage. The usage icon includes the Turn
 number and token total in its accessible name and tooltip. A wide action

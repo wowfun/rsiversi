@@ -83,25 +83,26 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     dismiss();
   };
 
-  function control(label: string, title: string, rows: () => Reading[], turn = false) {
-    const button = doc.createElement("button");
-    button.type = "button";
-    const description = title + " · " + label;
-    if (turn) {
-      button.className = "rsi-message-action";
-      button.dataset.action = "turn-usage";
-      button.dataset.messageAction = "tokens";
-      const amount = doc.createElement("span");
-      amount.textContent = label;
-      button.append(icon(doc, "tokens"), amount);
-    } else {
-      button.className = "rsi-stat";
-      button.textContent = label;
+  function renderReadings(details: HTMLElement, rows: Reading[]) {
+    details.replaceChildren();
+    for (const [key, value] of rows) {
+      if (typeof value === "number" ? !isCount(value) : !value) continue;
+      const term = doc.createElement("dt");
+      term.textContent = key;
+      const count = doc.createElement("dd");
+      count.textContent = value!.toLocaleString(locale);
+      details.append(term, count);
     }
+  }
+
+  function bind(button: HTMLButtonElement, label: string, title: string, rows: () => Reading[]) {
+    const description = title + " · " + label;
+    button.type = "button";
     button.title = description;
     button.setAttribute("aria-label", description);
     button.setAttribute("aria-haspopup", "dialog");
-    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-expanded", String(button === opener));
+    if (button === opener) renderReadings(popup.querySelector("dl")!, rows());
     button.onclick = () => {
       if (!button.isConnected) return;
       const same = opener === button;
@@ -116,14 +117,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       close.append(icon(doc, "close"));
       close.onclick = dismiss;
       const details = doc.createElement("dl");
-      for (const [key, value] of rows()) {
-        if (typeof value === "number" ? !isCount(value) : !value) continue;
-        const term = doc.createElement("dt");
-        term.textContent = key;
-        const count = doc.createElement("dd");
-        count.textContent = value!.toLocaleString(localeStore.getSnapshot());
-        details.append(term, count);
-      }
+      renderReadings(details, rows());
       popup.replaceChildren(heading, close, details);
       popup.setAttribute("aria-label", title);
       opener = button;
@@ -131,42 +125,44 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       popup.showPopover();
       close.focus({preventScroll:true});
     };
-    return button;
   }
 
+  let session: string | null = null;
   let snapshot: SessionMetrics | null = null;
   let mode: PerformanceUsageMode = "detailed";
   let locale = localeStore.getSnapshot();
   const hosts = new Map<Stat, HTMLElement>();
 
   function showReading(id: Stat, host: HTMLElement) {
-    host.replaceChildren();
-    host.hidden = true;
-    if (!snapshot) return;
     const data = snapshot;
     const compact = mode === "compact";
-    let label: string;
-    if (id === "activity") {
+    let label = "";
+    if (data && id === "activity") {
       label = speedText(data);
       if (!compact && data.attempts && isCount(data.timing?.turns)) {
         const turns = t(data.timing.turns === 1 ? "stats.turn" : "stats.turns", {n:data.timing.turns});
         label = label ? turns + " · " + label : turns;
       }
-    } else {
-      if (!data.tokens) return;
+    } else if (data?.tokens) {
       label = cacheText(data.tokens);
       if (!compact) label = label ? tokenLabel(data.tokens) + " · " + label : tokenLabel(data.tokens);
     }
-    if (!label) return;
-    host.hidden = false;
-    if (compact) {
+    host.hidden = !label;
+    if (!label || compact) {
+      if (opener && host.contains(opener)) popup.hidePopover();
       host.textContent = host.title = label;
-    } else {
-      host.removeAttribute("title");
-      host.append(id === "activity"
-        ? control(label, t("stats.activity"), () => activityRows(data))
-        : control(label, t("stats.sessionUsage"), () => tokenRows(data.tokens!)));
+      return;
     }
+    let button = host.querySelector("button");
+    if (!button) {
+      button = doc.createElement("button");
+      button.className = "rsi-stat";
+      host.removeAttribute("title");
+      host.replaceChildren(button);
+    }
+    button.textContent = label;
+    if (id === "activity") bind(button, label, t("stats.activity"), () => activityRows(data!));
+    else bind(button, label, t("stats.sessionUsage"), () => tokenRows(data!.tokens!));
   }
 
   const plugin = "rsi.chat.statistics";
@@ -195,18 +191,30 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   return {
     dock, popup,
     turnButton(tokens: TokenCounts, turnNumber: number) {
-      return control(tokenLabel(tokens), t("stats.turnUsage", {n:turnNumber}), () => tokenRows(tokens, 1), true);
+      const label = tokenLabel(tokens);
+      const button = doc.createElement("button");
+      button.className = "rsi-message-action";
+      button.dataset.action = "turn-usage";
+      button.dataset.messageAction = "tokens";
+      const amount = doc.createElement("span");
+      amount.textContent = label;
+      button.append(icon(doc, "tokens"), amount);
+      bind(button, label, t("stats.turnUsage", {n:turnNumber}), () => tokenRows(tokens, 1));
+      return button;
     },
     update(id: string | null, data: SessionMetrics | null, nextMode: PerformanceUsageMode) {
       const next = data?.sessionId === id ? data : null;
-      if (next !== snapshot || nextMode !== mode || locale !== localeStore.getSnapshot()) {
-        if (opener) popup.hidePopover();
-        snapshot = next;
-        mode = nextMode;
-        locale = localeStore.getSnapshot();
-        for (const [key, host] of hosts) showReading(key, host);
-      }
-      show(id ?? undefined);
+      const language = localeStore.getSnapshot();
+      const moved = session !== id;
+      const changed = nextMode !== mode || language !== locale;
+      if (!moved && !changed && next === snapshot) return;
+      if (opener && (moved || changed)) popup.hidePopover();
+      session = id;
+      snapshot = next;
+      mode = nextMode;
+      locale = language;
+      if (moved) show(id ?? undefined);
+      else for (const [key, host] of hosts) showReading(key, host);
     },
     dispose() {
       if (opener) popup.hidePopover();
