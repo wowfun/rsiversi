@@ -23,7 +23,7 @@ use rsi_agent_store_protocol::{
     StoreDomainHead, StoreDomainState, StoreDomainStatePage, StoreDomainWatermarks,
     domain_heads_after,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) fn read_heads(
     connection: &Connection,
@@ -96,7 +96,11 @@ pub(super) fn read_executable_generation(
     let pos = read_generation_position_at(connection, session, &state.index, cuts.control_seq)?;
     let selection = pos
         .map(|seq| {
-            let record = read_domain_control(root, connection, session, &state, seq)?;
+            let record = read_domain_control(
+                &mut session_log::ControlReader::new(root, connection, session),
+                &state,
+                seq,
+            )?;
             rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)
         })
         .transpose()?;
@@ -186,17 +190,11 @@ fn named_domain_lookup_does_not_scan_revision_history() {
 }
 
 fn read_domain_control(
-    root: &Path,
-    connection: &Connection,
-    session: &SessionId,
+    reader: &mut session_log::ControlReader<'_>,
     state: &SessionLogState,
     seq: u64,
 ) -> Result<AgentControlRecord> {
-    let record = session_log::ControlReader::new(root, connection, session).read(
-        state,
-        seq,
-        MAXIMUM_DOMAIN_CONTROL_BYTES,
-    )?;
+    let record = reader.read(state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
     if !matches!(
         record.body(),
         AgentControlRecordBody::DomainStateCommitted { .. }
@@ -206,44 +204,6 @@ fn read_domain_control(
         ));
     }
     Ok(record)
-}
-
-fn visit_controls(
-    root: &Path,
-    connection: &Connection,
-    session: &SessionId,
-    state: &SessionLogState,
-    positions: &BTreeSet<u64>,
-    mut visit: impl FnMut(&AgentControlRecord) -> Result<()>,
-) -> Result<()> {
-    if positions.is_empty() {
-        return Ok(());
-    }
-    let seqs: Vec<u64> = positions.iter().copied().collect();
-    let mut cache = PagedIndexCache::default();
-    let controls = session_log::read_controls_admitted(
-        root,
-        connection,
-        session,
-        state,
-        &mut cache,
-        &seqs,
-        MAXIMUM_DOMAIN_CONTROL_BYTES,
-    )?;
-    for (expected_seq, (record, _)) in seqs.into_iter().zip(controls) {
-        if record.seq() != expected_seq
-            || !matches!(
-                record.body(),
-                AgentControlRecordBody::DomainStateCommitted { .. }
-            )
-        {
-            return Err(StoreError::Corrupt(
-                "domain position differs from its canonical control".into(),
-            ));
-        }
-        visit(&record)?;
-    }
-    Ok(())
 }
 
 pub(super) fn read_request(
@@ -257,7 +217,11 @@ pub(super) fn read_request(
     else {
         return Ok(None);
     };
-    let record = read_domain_control(root, connection, session, &state, entry.control_seq)?;
+    let record = read_domain_control(
+        &mut session_log::ControlReader::new(root, connection, session),
+        &state,
+        entry.control_seq,
+    )?;
     if !matches!(record.body(), AgentControlRecordBody::DomainStateCommitted { commit } if commit.request_id() == Some(request))
     {
         return Err(StoreError::Corrupt(
@@ -329,19 +293,22 @@ pub(super) fn read_states(
     for head in heads {
         grouped.entry(head.control_seq).or_default().push(head);
     }
-    let positions = grouped.keys().copied().chain(generation).collect();
+    if let Some(seq) = generation {
+        grouped.entry(seq).or_default();
+    }
     let mut selection = None;
-    visit_controls(root, connection, session, &state, &positions, |record| {
-        if Some(record.seq()) == generation {
+    let mut reader = session_log::ControlReader::new(root, connection, session);
+    for (seq, heads) in grouped {
+        let record = read_domain_control(&mut reader, &state, seq)?;
+        if Some(seq) == generation {
             selection =
-                Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(record)?);
+                Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)?);
         }
-        for head in grouped.remove(&record.seq()).unwrap_or_default() {
-            let snapshot = head.snapshot_from(record)?.clone();
+        for head in heads {
+            let snapshot = head.snapshot_from(&record)?.clone();
             states.push(StoreDomainState { head, snapshot });
         }
-        Ok(())
-    })?;
+    }
     states.sort_unstable_by(|left, right| left.head.identity.id().cmp(right.head.identity.id()));
     let page = StoreDomainStatePage {
         durable_fact_seq: state.durable_seq,

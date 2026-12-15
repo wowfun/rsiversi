@@ -299,6 +299,12 @@ bytes. Each selection checks the requested byte bound and the index
 watermark and decodes only its own body. Staged controls are borrowed
 directly. The reader and open log file never outlive the operation.
 
+Control pages retain admitted positions in order and write records and
+Fact cursors straight to the result. Only metadata is needed to reject a
+record at the byte boundary. Domain, Program, reference and purge scans
+consume selected controls in sequence and release each body after use.
+Program counterpart selection must still reject a second match.
+
 Atomic append stages Facts in contiguous sequence order with their index
 metadata. Claim controls use the Fact sequence to address the corresponding
 slot even when control order differs. Its metadata holds the acceptance

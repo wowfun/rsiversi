@@ -1,7 +1,7 @@
 //! Mechanical run membership and budget indexes; Kernel interprets lifecycle semantics.
 
 use super::catalog_records::{AP_END, AP_PREFIX};
-use super::session_index_pages::{PagedIndexCache, find_program, visit_program_runs_reverse};
+use super::session_index_pages::{find_program, visit_program_runs_reverse};
 use super::session_log::{self, IndexedProgramRun, SessionIndex, SessionLogState};
 use super::{
     AgentControlRecord, AgentControlRecordBody, Connection, MAXIMUM_SESSION_FACT_BYTES, Result,
@@ -165,37 +165,23 @@ impl SqliteStore {
                 return Ok(None);
             };
             validate_head(&entry.head)?;
-            let selected: Vec<(u64, u64)> = entry
-                .records
-                .iter()
-                .copied()
-                .filter(|&(seq, _)| seq > after)
-                .take(MAXIMUM_PROGRAM_RECORDS as usize + 1)
-                .collect();
-            let seqs: Vec<u64> = selected.iter().map(|&(seq, _)| seq).collect();
-            let mut cache = PagedIndexCache::default();
-            let controls = session_log::read_controls_admitted(
-                &root,
-                &transaction,
-                &session,
-                &state,
-                &mut cache,
-                &seqs,
-                MAXIMUM_SESSION_FACT_BYTES,
-            )?;
-            let mut records = Vec::with_capacity(controls.len());
+            let mut reader = session_log::ControlReader::new(&root, &transaction, &session);
+            if u32::try_from(entry.records.len()).ok() != Some(entry.head.record_count) {
+                return Err(StoreError::Corrupt("program record count differs".into()));
+            }
+            let start = entry.records.partition_point(|&(seq, _)| seq <= after);
+            let selected = &entry.records[start..];
+            let mut records = Vec::with_capacity(selected.len());
             let mut bytes = 0_u64;
-            for ((expected_seq, indexed_len), (record, _)) in selected.into_iter().zip(controls) {
-                let length = record.encoded_len() as u64;
+            for &(seq, indexed_len) in selected {
                 bytes = bytes
-                    .checked_add(length)
+                    .checked_add(indexed_len)
                     .ok_or_else(|| StoreError::Corrupt("program byte overflow".into()))?;
-                if bytes > MAXIMUM_PROGRAM_RECORD_BYTES
-                    || records.len() >= MAXIMUM_PROGRAM_RECORDS as usize
-                {
+                if bytes > MAXIMUM_PROGRAM_RECORD_BYTES {
                     return Err(StoreError::Corrupt("program records exceed bounds".into()));
                 }
-                if record.seq() != expected_seq || length != indexed_len {
+                let record = reader.read(&state, seq, MAXIMUM_SESSION_FACT_BYTES)?;
+                if record.encoded_len() as u64 != indexed_len {
                     return Err(StoreError::Corrupt(
                         "program control coordinates differ".into(),
                     ));
@@ -203,7 +189,10 @@ impl SqliteStore {
                 records.push(record);
             }
             let page = StoreProgramRecords {
-                head: entry.head.clone(),
+                head: match entry {
+                    std::borrow::Cow::Borrowed(run) => run.head.clone(),
+                    std::borrow::Cow::Owned(run) => run.head,
+                },
                 records,
             };
             if after == 0 {

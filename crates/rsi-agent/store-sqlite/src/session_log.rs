@@ -2601,13 +2601,19 @@ fn decode_admitted_control(
     Ok(decoded)
 }
 
+pub(super) struct ControlPosition {
+    pub(super) seq: u64,
+    pub(super) meta: ControlEntryMeta,
+    source: SegmentSource,
+}
+
 /// One Session and one snapshot. Appending control indexes does not change
 /// the published frames until the writer finishes staging the suffix.
 pub(super) struct ControlReader<'a> {
     root: &'a Path,
     pub(super) connection: &'a Connection,
     pub(super) session_id: &'a SessionId,
-    pages: PagedIndexCache,
+    pub(super) pages: PagedIndexCache,
     file: Option<(File, u64)>,
     frame: Option<(SegmentSource, Vec<u8>, FrameControls<ControlLocation>)>,
     #[cfg(test)]
@@ -2638,29 +2644,85 @@ impl<'a> ControlReader<'a> {
         seq: u64,
         maximum: usize,
     ) -> Result<AgentControlRecord> {
+        let position = self.locate(state, seq, maximum)?;
+        self.read_at(state, &position)
+    }
+
+    pub(super) fn locate(
+        &mut self,
+        state: &SessionLogState,
+        seq: u64,
+        maximum: usize,
+    ) -> Result<ControlPosition> {
         let (meta, source) =
             self.pages
                 .locate_control(self.connection, self.session_id, &state.index, seq)?;
-        check_control_size(meta, maximum)?;
+        if meta.encoded_bytes() == 0 || meta.encoded_bytes() > maximum {
+            return Err(StoreError::Corrupt(format!(
+                "Agent control exceeds {maximum} encoded bytes"
+            )));
+        }
+        Ok(ControlPosition { seq, meta, source })
+    }
+
+    fn load_frame(&mut self, state: &SessionLogState, source: SegmentSource) -> Result<Vec<u8>> {
+        let raw = read_decompressed_segment(
+            self.root,
+            self.connection,
+            self.session_id,
+            state,
+            &mut self.pages,
+            source,
+            &mut self.file,
+        )?;
+        #[cfg(test)]
+        {
+            self.loads += 1;
+        }
+        Ok(raw)
+    }
+
+    /// The page is already ordered. Scan each frame directly, without
+    /// building the random-access offsets used by point reads.
+    pub(super) fn read_page(
+        &mut self,
+        state: &SessionLogState,
+        admitted: &[ControlPosition],
+    ) -> Result<(Vec<AgentControlRecord>, Vec<u64>)> {
+        let mut records = Vec::with_capacity(admitted.len());
+        let mut fact_cursors = Vec::with_capacity(admitted.len());
+        for group in admitted.chunk_by(|a, b| a.source == b.source) {
+            let raw = self.load_frame(state, group[0].source)?;
+            let mut selected = group.iter().peekable();
+            iter_frame_records(&raw, |_, _, record| {
+                if let Some(anchor) = record.fact_watermark
+                    && let Some(position) = selected.next_if(|p| p.seq == record.seq)
+                {
+                    records.push(decode_admitted_control(record, position.meta)?);
+                    fact_cursors.push(anchor);
+                }
+                Ok(())
+            })?;
+            if selected.next().is_some() {
+                return Err(StoreError::Corrupt("missing control in frame".into()));
+            }
+        }
+        Ok((records, fact_cursors))
+    }
+
+    pub(super) fn read_at(
+        &mut self,
+        state: &SessionLogState,
+        position: &ControlPosition,
+    ) -> Result<AgentControlRecord> {
+        let &ControlPosition { seq, meta, source } = position;
         if self
             .frame
             .as_ref()
             .is_none_or(|(current, ..)| *current != source)
         {
             self.frame = None;
-            let raw = read_decompressed_segment(
-                self.root,
-                self.connection,
-                self.session_id,
-                state,
-                &mut self.pages,
-                source,
-                &mut self.file,
-            )?;
-            #[cfg(test)]
-            {
-                self.loads += 1;
-            }
+            let raw = self.load_frame(state, source)?;
             let controls = FrameControls::index(&raw, std::convert::identity)?;
             self.frame = Some((source, raw, controls));
         }
@@ -2677,69 +2739,6 @@ impl<'a> ControlReader<'a> {
             meta,
         )
     }
-}
-
-fn check_control_size(meta: ControlEntryMeta, maximum: usize) -> Result<()> {
-    if meta.encoded_bytes() == 0 || meta.encoded_bytes() > maximum {
-        return Err(StoreError::Corrupt(format!(
-            "Agent control exceeds {maximum} encoded bytes"
-        )));
-    }
-    Ok(())
-}
-
-/// Materializes an ordered slice of pre-admitted control sequences, decompressing each touched
-/// segment at most once across paged and hot `SessionIndex` slices.
-pub(super) fn read_controls_admitted(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    cache: &mut PagedIndexCache,
-    seqs: &[u64],
-    maximum_each_bytes: usize,
-) -> Result<Vec<(AgentControlRecord, u64)>> {
-    if seqs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut by_source: BTreeMap<SegmentSource, BTreeMap<u64, ControlEntryMeta>> = BTreeMap::new();
-    for &seq in seqs {
-        let (meta, source) = cache.locate_control(connection, session_id, &state.index, seq)?;
-        check_control_size(meta, maximum_each_bytes)?;
-        by_source.entry(source).or_default().insert(seq, meta);
-    }
-
-    let mut log_file: Option<(File, u64)> = None;
-    let mut decoded: BTreeMap<u64, (AgentControlRecord, u64)> = BTreeMap::new();
-    for (source, wanted) in by_source {
-        let raw = read_decompressed_segment(
-            root,
-            connection,
-            session_id,
-            state,
-            cache,
-            source,
-            &mut log_file,
-        )?;
-        iter_frame_records(&raw, |_, _, record| {
-            let seq = record.seq;
-            if let Some(fact_seq) = record.fact_watermark
-                && let Some(&meta) = wanted.get(&seq)
-            {
-                let parsed = decode_admitted_control(record, meta)?;
-                decoded.insert(seq, (parsed, fact_seq));
-            }
-            Ok(())
-        })?;
-    }
-
-    seqs.iter()
-        .map(|seq| {
-            decoded.remove(seq).ok_or_else(|| {
-                StoreError::Corrupt("missing admitted control inside segment frame".into())
-            })
-        })
-        .collect()
 }
 
 /// Replays controls from the merged index, decompressing each contributing segment once.

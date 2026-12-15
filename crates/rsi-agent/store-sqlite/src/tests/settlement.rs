@@ -216,3 +216,31 @@ async fn settlement_projection_is_atomic_persistent_and_validated() {
         Err(StoreError::Corrupt(_))
     ));
 }
+
+#[tokio::test]
+async fn control_pages_cross_a_sealed_frame_only_for_admitted_records() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "control-slots").await;
+    let first = append(&id, 0);
+    let second = append(&id, 2);
+    let boundary = [first.controls[1].clone(), second.controls[0].clone()];
+    let bytes = boundary
+        .iter()
+        .map(AgentControlRecord::encoded_len)
+        .sum::<usize>();
+    store.commit_agent(commit(vec![first])).await.unwrap();
+    let path = store.inner.root.clone();
+    store
+        .with_writer(move |db| session_log::seal_all_open_tails(db, &path))
+        .await
+        .unwrap();
+    store.commit_agent(commit(vec![second])).await.unwrap();
+    let limited = store.read_controls(&id, 1, 3, bytes - 1).await.unwrap();
+    assert_eq!(limited.records, boundary[..1]);
+    assert_eq!(limited.fact_cursors, [1]);
+    let exact = store.read_controls(&id, 1, 3, bytes).await.unwrap();
+    assert_eq!(exact.records, boundary);
+    assert_eq!(exact.fact_cursors, [1, 1]);
+    assert_eq!(exact.durable_seq, 4);
+}

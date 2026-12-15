@@ -6,9 +6,7 @@ use super::catalog_records::{
     PO_PREFIX, PurgeOperationRecord, SessionTombstoneRecord, fr_key, parse_ref_source_session,
     pending_ids, po_key, ref_source_key, ref_source_session_bounds, ref_target_session, st_key,
 };
-use super::session_index_pages::{
-    PagedIndexCache, visit_control_metas_forward, visit_fact_metas_forward,
-};
+use super::session_index_pages::visit_fact_metas_forward;
 use super::session_log;
 use super::{
     BTreeSet, Connection, Digest, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
@@ -964,7 +962,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             }
         }
         let state = session_log::load_any_session_log_state(transaction, &id)?;
-        let mut cache = PagedIndexCache::default();
+        let mut reader = session_log::ControlReader::new(root, transaction, &id);
 
         if purged_fact < state.durable_seq && removed < 512 && !full {
             let mut admitted_facts: Vec<(u64, i64)> = Vec::new();
@@ -972,7 +970,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                 transaction,
                 &id,
                 &state.index,
-                &mut cache,
+                &mut reader.pages,
                 purged_fact + 1,
                 state.durable_seq,
                 |seq, meta| {
@@ -1004,7 +1002,7 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
                     transaction,
                     &id,
                     &state,
-                    &mut cache,
+                    &mut reader.pages,
                     &seqs,
                 )?;
                 for fact in facts {
@@ -1026,65 +1024,37 @@ fn delete_batch(root: &Path, transaction: &Transaction<'_>, operation: &str) -> 
             }
         }
 
-        if purged_control < state.control_seq && removed < 512 && !full {
-            let mut admitted_controls: Vec<(u64, i64)> = Vec::new();
-            visit_control_metas_forward(
-                transaction,
-                &id,
-                &state.index,
-                &mut cache,
-                purged_control + 1,
-                state.control_seq,
-                |seq, meta| {
-                    let item_bytes = i64::try_from(meta.encoded_bytes())
-                        .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
-                        .saturating_add(edge_payload_bytes(transaction, &id_str, "control", seq)?);
-                    if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
-                        return Err(StoreError::Corrupt(
-                            "purge control exceeds stored payload bound".into(),
-                        ));
-                    }
-                    if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
-                        full = true;
-                        return Ok(ControlFlow::Break(()));
-                    }
-                    admitted_controls.push((seq, item_bytes));
-                    bytes += item_bytes;
-                    removed += 1;
-                    if removed == 512 {
-                        return Ok(ControlFlow::Break(()));
-                    }
-                    Ok(ControlFlow::Continue(()))
-                },
-            )?;
-            if !admitted_controls.is_empty() {
-                let seqs: Vec<u64> = admitted_controls.iter().map(|&(seq, _)| seq).collect();
-                let controls = session_log::read_controls_admitted(
-                    root,
-                    transaction,
-                    &id,
-                    &state,
-                    &mut cache,
-                    &seqs,
-                    MAXIMUM_STORE_CONTROL_PAGE_BYTES,
-                )?;
-                for (control, _) in controls {
-                    let seq = control.seq();
-                    let expected = reference_index::verify_control(transaction, &id, &control)?;
-                    let source = ref_source_key(&id_str, "control", seq)?;
-                    let deleted_edges = transaction
-                        .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
-                        .map_err(sql_error)?
-                        .execute([&source])
-                        .map_err(sql_error)?;
-                    if deleted_edges as u64 != expected {
-                        return Err(StoreError::Corrupt(
-                            "extra reference edges on the selected record".into(),
-                        ));
-                    }
-                    purged_control = seq;
-                }
+        while purged_control < state.control_seq && removed < 512 && !full {
+            let seq = purged_control + 1;
+            let position = reader.locate(&state, seq, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
+            let item_bytes = i64::try_from(position.meta.encoded_bytes())
+                .unwrap_or(MAXIMUM_BATCH_PAYLOAD + 1)
+                .saturating_add(edge_payload_bytes(transaction, &id_str, "control", seq)?);
+            if !(0..=MAXIMUM_BATCH_PAYLOAD).contains(&item_bytes) {
+                return Err(StoreError::Corrupt(
+                    "purge control exceeds stored payload bound".into(),
+                ));
             }
+            if bytes + item_bytes > MAXIMUM_BATCH_PAYLOAD {
+                full = true;
+                break;
+            }
+            let control = reader.read_at(&state, &position)?;
+            let expected = reference_index::verify_control(transaction, &id, &control)?;
+            let source = ref_source_key(&id_str, "control", seq)?;
+            let deleted_edges = transaction
+                .prepare_cached("DELETE FROM reference_edges WHERE source_key=?1")
+                .map_err(sql_error)?
+                .execute([&source])
+                .map_err(sql_error)?;
+            if deleted_edges as u64 != expected {
+                return Err(StoreError::Corrupt(
+                    "extra reference edges on the selected record".into(),
+                ));
+            }
+            purged_control = seq;
+            bytes += item_bytes;
+            removed += 1;
         }
 
         tombstone.pf = purged_fact;

@@ -326,31 +326,26 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
         let purged_fact = tombstone.pf;
         let purged_control = tombstone.pc;
         let state = session_log::load_any_session_log_state(connection, &id)?;
-        let mut cache = super::session_index_pages::PagedIndexCache::default();
+        let mut reader = session_log::ControlReader::new(root, connection, &id);
         let header = session_log::read_header_json(connection, &id)?;
         edges += verify_stored_header(connection, &id, &header)?;
         visit_remaining(purged_fact, state.durable_seq, |seqs| {
-            for fact in
-                session_log::read_facts_admitted(root, connection, &id, &state, &mut cache, seqs)?
-            {
-                edges += verify_fact(connection, &id, &fact)?;
-            }
-            Ok(())
-        })?;
-        visit_remaining(purged_control, state.control_seq, |seqs| {
-            for (control, _) in session_log::read_controls_admitted(
+            for fact in session_log::read_facts_admitted(
                 root,
                 connection,
                 &id,
                 &state,
-                &mut cache,
+                &mut reader.pages,
                 seqs,
-                MAXIMUM_STORE_CONTROL_PAGE_BYTES,
             )? {
-                edges += verify_control(connection, &id, &control)?;
+                edges += verify_fact(connection, &id, &fact)?;
             }
             Ok(())
         })?;
+        for previous in purged_control..state.control_seq {
+            let control = reader.read(&state, previous + 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
+            edges += verify_control(connection, &id, &control)?;
+        }
     }
     Ok(edges)
 }

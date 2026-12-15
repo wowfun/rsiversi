@@ -1,8 +1,7 @@
 use super::session_index_pages::{
     PagedIndexCache, find_program, find_turn_anywhere, latest_command_fact_seq,
     latest_settled_for_slot, load_merged_session_index, previous_intent_seq,
-    turn_contains_model_effect, visit_control_metas_forward, visit_fact_metas_backward,
-    visit_fact_metas_forward,
+    turn_contains_model_effect, visit_fact_metas_backward, visit_fact_metas_forward,
 };
 use super::session_log;
 use super::*;
@@ -1293,12 +1292,16 @@ impl SessionStore for SqliteStore {
             if state.index.control_count()? != durable_seq {
                 return Err(StoreError::Corrupt("missing canonical control".into()));
             }
-            let mut cache = PagedIndexCache::default();
+            let mut reader = session_log::ControlReader::new(&root, &transaction, &session_id);
             let previous_anchor = if after_seq == 0 {
                 0
             } else {
-                let (meta, _) =
-                    cache.locate_control(&transaction, &session_id, &state.index, after_seq)?;
+                let (meta, _) = reader.pages.locate_control(
+                    &transaction,
+                    &session_id,
+                    &state.index,
+                    after_seq,
+                )?;
                 meta.fact_seq()
             };
             if previous_anchor > durable_fact_seq {
@@ -1308,52 +1311,25 @@ impl SessionStore for SqliteStore {
             }
             let mut admitted = Vec::new();
             let mut encoded_bytes = 0_usize;
-            if after_seq < durable_seq {
-                visit_control_metas_forward(
-                    &transaction,
-                    &session_id,
-                    &state.index,
-                    &mut cache,
-                    after_seq + 1,
-                    durable_seq.min(after_seq + limit as u64),
-                    |seq, meta| {
-                        let encoded_len = meta.encoded_bytes();
-                        if encoded_len == 0 || encoded_len > MAXIMUM_STORE_CONTROL_PAGE_BYTES {
-                            return Err(StoreError::Corrupt(
-                                "Agent control exceeds its byte bound".into(),
-                            ));
-                        }
-                        let projected =
-                            encoded_bytes.checked_add(encoded_len).ok_or_else(|| {
-                                StoreError::Corrupt("control page size overflow".into())
-                            })?;
-                        if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
-                            return Ok(ControlFlow::Break(()));
-                        }
-                        encoded_bytes = projected;
-                        admitted.push(seq);
-                        Ok(ControlFlow::Continue(()))
-                    },
-                )?;
-            }
-            let decoded = session_log::read_controls_admitted(
-                &root,
-                &transaction,
-                &session_id,
-                &state,
-                &mut cache,
-                &admitted,
-                MAXIMUM_STORE_CONTROL_PAGE_BYTES,
-            )?;
-            let mut records = Vec::with_capacity(decoded.len());
-            let mut fact_cursors = Vec::with_capacity(decoded.len());
-            for (idx, (record, anchor)) in decoded.into_iter().enumerate() {
-                if idx == 0 && anchor < previous_anchor {
-                    return Err(StoreError::Corrupt("control Fact anchors descend".into()));
+            for previous in (after_seq..durable_seq).take(limit) {
+                let position =
+                    reader.locate(&state, previous + 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
+                let projected = encoded_bytes
+                    .checked_add(position.meta.encoded_bytes())
+                    .ok_or_else(|| StoreError::Corrupt("control page size overflow".into()))?;
+                if !admit_page_record(projected, maximum_bytes, admitted.is_empty())? {
+                    break;
                 }
-                fact_cursors.push(anchor);
-                records.push(record);
+                encoded_bytes = projected;
+                admitted.push(position);
             }
+            if admitted
+                .first()
+                .is_some_and(|position| position.meta.fact_seq() < previous_anchor)
+            {
+                return Err(StoreError::Corrupt("control Fact anchors descend".into()));
+            }
+            let (records, fact_cursors) = reader.read_page(&state, &admitted)?;
             let page = StoreControlPage {
                 after_seq,
                 records,

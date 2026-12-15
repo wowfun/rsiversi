@@ -949,110 +949,6 @@ fn visit_segments_fact_slice_rev(
     Ok(false)
 }
 
-/// Streams `(seq, ControlEntryMeta)` in ascending order over `start_seq..=end_seq`.
-pub(super) fn visit_control_metas_forward(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    cache: &mut PagedIndexCache,
-    start_seq: u64,
-    end_seq: u64,
-    mut visit: impl FnMut(u64, ControlEntryMeta) -> Result<ControlFlow<()>>,
-) -> Result<()> {
-    if start_seq == 0 || start_seq > end_seq {
-        return Ok(());
-    }
-    let mut expected = start_seq;
-    if start_seq <= index.base_control_seq {
-        if index.page_count == 0 {
-            return Err(StoreError::Corrupt("missing canonical control".into()));
-        }
-        let paged_end = end_seq.min(index.base_control_seq);
-        let page_bounds = verified_page_bounds(index)?;
-        for (pseq, &bounds) in page_bounds.iter().enumerate() {
-            let (_, _, fc, ec) = bounds;
-            if fc == 0 || fc > paged_end || ec < start_seq {
-                continue;
-            }
-            super::cold_validation::check()?;
-            let (pseq, bounds, page) =
-                query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
-            let broken =
-                visit_segments_control_slice(&page.segments, &mut expected, paged_end, &mut visit)?;
-            cache.insert_page(pseq, bounds, page);
-            if broken {
-                return Ok(());
-            }
-        }
-        if expected <= paged_end {
-            return Err(StoreError::Corrupt("missing canonical control".into()));
-        }
-    }
-    if expected <= end_seq {
-        if visit_segments_control_slice(&index.segments, &mut expected, end_seq, &mut visit)? {
-            return Ok(());
-        }
-        if expected <= end_seq && !index.tail.controls.is_empty() {
-            if expected < index.tail.first_control_seq {
-                return Err(StoreError::Corrupt("missing canonical control".into()));
-            }
-            let start_off = usize::try_from(expected - index.tail.first_control_seq)
-                .map_err(|_| StoreError::Corrupt("control tail offset overflow".into()))?;
-            for &meta in index.tail.controls.get(start_off..).unwrap_or(&[]) {
-                if expected > end_seq {
-                    break;
-                }
-                if visit(expected, meta)?.is_break() {
-                    return Ok(());
-                }
-                expected += 1;
-            }
-        }
-        if expected <= end_seq {
-            return Err(StoreError::Corrupt("missing canonical control".into()));
-        }
-    }
-    Ok(())
-}
-
-fn visit_segments_control_slice(
-    segments: &[LogSegmentMeta],
-    expected: &mut u64,
-    end_seq: u64,
-    visit: &mut impl FnMut(u64, ControlEntryMeta) -> Result<ControlFlow<()>>,
-) -> Result<bool> {
-    let start_idx = segments.partition_point(|seg| {
-        seg.first_control_seq
-            .saturating_add(seg.controls.len() as u64)
-            <= *expected
-    });
-    for seg in &segments[start_idx..] {
-        if seg.controls.is_empty() {
-            continue;
-        }
-        if seg.first_control_seq > end_seq {
-            break;
-        }
-        if *expected < seg.first_control_seq {
-            return Err(StoreError::Corrupt(
-                "noncontiguous control segment range".into(),
-            ));
-        }
-        let start_off = usize::try_from(*expected - seg.first_control_seq)
-            .map_err(|_| StoreError::Corrupt("control segment offset overflow".into()))?;
-        for &meta in seg.controls.get(start_off..).unwrap_or(&[]) {
-            if *expected > end_seq {
-                return Ok(false);
-            }
-            if visit(*expected, meta)?.is_break() {
-                return Ok(true);
-            }
-            *expected += 1;
-        }
-    }
-    Ok(false)
-}
-
 /// Streams all `SessionIndexPage`s of `session_id` in ascending or descending `page_seq` order.
 pub(super) fn stream_index_pages(
     connection: &Connection,
@@ -1760,14 +1656,14 @@ pub(super) fn visit_program_runs_reverse<'a>(
     )
 }
 
-pub(super) fn find_activation_controls(
+pub(super) fn find_activation_controls<'a>(
     connection: &Connection,
     session_id: &SessionId,
-    index: &SessionIndex,
+    index: &'a SessionIndex,
     activation_id: &str,
-) -> Result<Option<Vec<u64>>> {
+) -> Result<Option<Cow<'a, [u64]>>> {
     if let Some(seqs) = index.activation_controls.get(activation_id) {
-        return Ok(Some(seqs.clone()));
+        return Ok(Some(Cow::Borrowed(seqs)));
     }
     if index.page_count == 0 {
         return Ok(None);
@@ -1778,9 +1674,9 @@ pub(super) fn find_activation_controls(
         session_id,
         index.page_count,
         true,
-        |_, _, page| {
-            if let Some(seqs) = page.activation_controls.get(activation_id) {
-                found = Some(seqs.clone());
+        |_, _, mut page| {
+            if let Some(seqs) = page.activation_controls.remove(activation_id) {
+                found = Some(Cow::Owned(seqs));
                 return Ok(ControlFlow::Break(()));
             }
             Ok(ControlFlow::Continue(()))
