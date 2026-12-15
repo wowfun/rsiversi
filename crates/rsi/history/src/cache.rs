@@ -155,15 +155,18 @@ fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Resul
 }
 
 fn decode_coverage(text: &str) -> Result<Coverage> {
+    if !(1..=8192).contains(&text.len()) {
+        return Err(invalid("history coverage exceeds limit"));
+    }
     let coverage: Coverage = serde_json::from_str(text).map_err(invalid)?;
     coverage.validate()?;
     Ok(coverage)
 }
 
 fn stored_coverage(connection: &Connection, key: &str) -> Result<Option<Coverage>> {
-    let mut stmt = connection.prepare_cached(
-        "SELECT CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1",
-    ).map_err(sql)?;
+    let mut stmt = connection
+        .prepare_cached("SELECT value FROM state WHERE key=?1")
+        .map_err(sql)?;
     let mut rows = stmt.query([source_state_key(key)]).map_err(sql)?;
     let Some(row) = rows.next().map_err(sql)? else {
         return Ok(None);

@@ -260,48 +260,36 @@ impl Cache {
             let snapshot = match &mut db.catalog_snapshot {
                 Some((revision, entries)) if *revision == db.meta.revision => entries,
                 slot => {
-                    let mut retained = 0usize;
-                    let mut count = 0usize;
-                    let mut scopes: Vec<(String, Scope)> = Vec::new();
-                    let mut coverages: BTreeMap<String, Coverage> = BTreeMap::new();
-                    {
-                        let mut stmt = db
-                            .connection
-                            .prepare_cached(
-                                "SELECT key,length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE (key>='c:' AND key<'c;') OR (key>='s:' AND key<'s;') ORDER BY key",
-                            )
-                            .map_err(sql)?;
-                        let mut rows = stmt.query([]).map_err(sql)?;
-                        while let Some(row) = rows.next().map_err(sql)? {
-                            let row_key: String = row.get(0).map_err(sql)?;
-                            let length =
-                                usize::try_from(row.get::<_, i64>(1).map_err(sql)?).map_err(invalid)?;
-                            if let Some(source_key) = row_key.strip_prefix("c:") {
-                                retained = retained.checked_add(length).ok_or(ApiError::Capacity)?;
-                                count += 1;
-                                if length == 0
-                                    || length > 8192
-                                    || retained > 2 * 1024 * 1024
-                                    || count > 4096
-                                {
-                                    return Err(ApiError::Capacity);
-                                }
-                                let encoded: String = row.get(2).map_err(sql)?;
-                                let scope: Scope = serde_json::from_str(&encoded).map_err(invalid)?;
-                                scopes.push((source_key.to_owned(), scope));
-                            } else if let Some(source_key) = row_key.strip_prefix("s:") {
-                                if !(1..=8192).contains(&length) {
-                                    return Err(invalid("history coverage exceeds limit"));
-                                }
-                                let encoded: String = row.get(2).map_err(sql)?;
-                                coverages.insert(source_key.to_owned(), decode_coverage(&encoded)?);
-                            }
+                    let mut retained = 0;
+                    let mut entries = Vec::new();
+                    let mut stmt = db
+                        .connection
+                        .prepare_cached(
+                            "SELECT substr(c.key,3),c.value,s.value
+                             FROM state AS c LEFT JOIN state AS s ON s.key='s:'||substr(c.key,3)
+                             WHERE c.key>='c:' AND c.key<'c;' ORDER BY c.key",
+                        )
+                        .map_err(sql)?;
+                    let mut rows = stmt.query([]).map_err(sql)?;
+                    while let Some(row) = rows.next().map_err(sql)? {
+                        let text = row.get_ref(1).map_err(sql)?.as_str().map_err(invalid)?;
+                        retained += text.len();
+                        if entries.len() >= 4096
+                            || !(1..=8192).contains(&text.len())
+                            || retained > 2 * 1024 * 1024
+                        {
+                            return Err(ApiError::Capacity);
                         }
+                        let scope = serde_json::from_str(text).map_err(invalid)?;
+                        let coverage = row
+                            .get_ref(2)
+                            .map_err(sql)?
+                            .as_str_or_null()
+                            .map_err(invalid)?
+                            .map(decode_coverage)
+                            .transpose()?;
+                        entries.push((row.get(0).map_err(sql)?, scope, coverage));
                     }
-                    let entries = scopes.into_iter().map(|(key, scope)| {
-                        let coverage = coverages.remove(&key);
-                        (key, scope, coverage)
-                    }).collect();
                     &mut slot.insert((db.meta.revision, entries)).1
                 }
             };
@@ -436,6 +424,79 @@ mod tests {
         let current = actual().await.unwrap();
         assert_eq!(current.len(), 2);
         assert!(current.iter().any(|(_, s, _)| s == &scope("two")));
+        cache.close().await;
+    }
+
+    #[tokio::test]
+    async fn catalog_pairs_positions_by_key_and_rejects_corrupt_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let mut scopes = ["alpha", "beta", "gamma", "delta"].map(|id| {
+            serde_json::from_value::<Scope>(json!({
+                "workspace": "a".repeat(64), "conversation": {"kind": "external", "id": id},
+            }))
+            .unwrap()
+        });
+        scopes.sort_by_cached_key(key);
+        cache
+            .remember_batch(scopes[1..].to_vec(), stop.clone())
+            .await
+            .unwrap();
+        let position = |epoch| {
+            initial(ReferenceSource::Observed {
+                owner: "acp".into(),
+                id: "observed".into(),
+                epoch,
+            })
+        };
+        let keys = scopes.each_ref().map(key);
+        cache
+            .run(stop.clone(), move |db| {
+                for i in [0, 1, 3] {
+                    db.connection
+                        .execute(
+                            "INSERT INTO state VALUES(?1,?2)",
+                            params![
+                                source_state_key(&keys[i]),
+                                serde_json::to_string(&position(i as u64 + 1)).unwrap()
+                            ],
+                        )
+                        .map_err(sql)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            cache
+                .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+                .await
+                .unwrap(),
+            [Some(position(2)), None, Some(position(4))]
+                .into_iter()
+                .zip(&scopes[1..])
+                .map(|(cov, scope)| (key(scope), scope.clone(), cov))
+                .collect::<Vec<_>>()
+        );
+        cache
+            .run(stop.clone(), move |db| {
+                let tx = db.connection.transaction().map_err(sql)?;
+                tx.execute(
+                    "INSERT INTO state VALUES(?1,'{}')",
+                    [source_state_key(&key(&scopes[2]))],
+                )
+                .map_err(sql)?;
+                db.meta.commit(tx, None)
+            })
+            .await
+            .unwrap();
+        assert!(
+            cache
+                .known_and_coverages(QueryScope::AccessibleHost, stop)
+                .await
+                .is_err()
+        );
         cache.close().await;
     }
 

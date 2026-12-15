@@ -105,7 +105,10 @@ needs a matching Store epoch or a fresh read. Neither registration nor grants
 are cached across requests. The exclusive cache writer loads its generation and revision
 when it opens the database. Each metadata-changing transaction publishes the new
 in-memory values after SQLite commits. Catalog readers reuse the snapshot for that
-revision. Registration skips keys already present in that sorted snapshot.
+revision. On a miss, read registered scopes in key order with their optional
+positions. A missing position leaves the scope unindexed. Positions alone do
+not register scopes. Decode borrowed row values before advancing the reader.
+Registration skips keys already present in that sorted snapshot.
 A transaction sees its own inserts, so repeated scopes in the same page
 consume one catalog slot. Direct advance registers the scope and reads its
 position in one worker call, sharing one key with publication. Reading or
