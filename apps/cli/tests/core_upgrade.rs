@@ -523,8 +523,12 @@ fn stale_host_stop_does_not_claim_it_stopped_a_process() {
     )
     .unwrap();
     drop(owner);
-    let output = fixture.success(&["host", "stop"]);
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("is not running"));
-    assert!(host.owner_metadata().exists());
+    let stale = fixture.success(&["host", "status"]);
+    assert!(stale.stdout.starts_with(b"stale\t"));
+    for args in [&["host", "stop"][..], &["host", "stop", "--force"]] {
+        let output = fixture.success(args);
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("is not running"));
+        assert!(host.owner_metadata().exists());
+    }
 }

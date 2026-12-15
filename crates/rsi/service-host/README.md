@@ -200,6 +200,10 @@ from one publication and projects the stable identity from those same bytes
 if the product format is unknown or invalid. A home mismatch or an invalid
 lifecycle identity always rejects discovery. Force-stop remains native
 process-handle control.
+A graceful stop reports whether it stopped a live daemon. A generation
+already gone is a no-op. Liveness is checked once before each exchange.
+The client still verifies the answering generation and waits for the
+observed process to exit after a stop.
 
 `LocalServiceListener` lets a product plugin bind a named sibling stream while
 retaining the same owner lease. It validates the native peer before returning a

@@ -300,6 +300,14 @@ pub async fn request_lifecycle_identity(
             "lifecycle owner is no longer current".into(),
         ));
     }
+    request_current_daemon(owner, operation).await
+}
+
+/// Caller has just verified daemon mode and the native process generation.
+pub(crate) async fn request_current_daemon(
+    owner: &LifecycleIdentity,
+    operation: LifecycleOperation,
+) -> Result<LifecycleStatus, ServiceHostError> {
     let endpoint = crate::owner::lifecycle_endpoint(
         owner
             .socket_path

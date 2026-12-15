@@ -4,9 +4,10 @@ use crate::{HostOwnerMode, LifecycleIdentity, LifecycleOperation, ServiceHostErr
 pub const SERVICE_HOST_STOP_TIMEOUT: std::time::Duration =
     crate::SERVICE_HOST_DRAIN_TIMEOUT.saturating_add(std::time::Duration::from_secs(15));
 /// Stops exactly the observed daemon generation and waits for native exit.
-pub async fn stop_gracefully(owner: &LifecycleIdentity) -> Result<(), ServiceHostError> {
+/// Returns false if the generation had already exited.
+pub async fn stop_gracefully(owner: &LifecycleIdentity) -> Result<bool, ServiceHostError> {
     if !owner.is_current()? {
-        return Ok(());
+        return Ok(false);
     }
     let method = if cfg!(windows) {
         "inspect this PID in Task Manager and close its owning application; end that verified process only if necessary"
@@ -24,7 +25,7 @@ pub async fn stop_gracefully(owner: &LifecycleIdentity) -> Result<(), ServiceHos
             "active Host is embedded; close its owning application first".into(),
         ));
     }
-    crate::request_lifecycle_identity(owner, LifecycleOperation::Stop)
+    crate::lifecycle::request_current_daemon(owner, LifecycleOperation::Stop)
         .await
         .map_err(|e| failure(e.to_string()))?;
     let deadline = tokio::time::Instant::now() + SERVICE_HOST_STOP_TIMEOUT;
@@ -34,7 +35,7 @@ pub async fn stop_gracefully(owner: &LifecycleIdentity) -> Result<(), ServiceHos
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Cleans only the stopped generation's recorded endpoints under its home owner lease.
@@ -42,7 +43,6 @@ pub fn cleanup_stopped_endpoints(
     owner: &LifecycleIdentity,
     lease: &crate::HostOwnerLease,
 ) -> Result<(), ServiceHostError> {
-    owner.validate()?;
     if owner.is_current()? {
         return Err(ServiceHostError::OwnerActive);
     }

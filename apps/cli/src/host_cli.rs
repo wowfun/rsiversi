@@ -703,16 +703,6 @@ async fn stop_host_daemon(force: bool) -> rsi::Result<()> {
         .read_lifecycle_identity()
         .map_err(|error| RsiError::Boot(error.to_string()))?
         .ok_or_else(|| RsiError::Boot("no Service Host owner metadata exists".into()))?;
-    if !metadata
-        .is_current()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
-    {
-        eprintln!(
-            "Service Host PID {} is not running; stale metadata retained for the next host start",
-            metadata.pid
-        );
-        return Ok(());
-    }
     stop_observed(&metadata, force, false).await
 }
 
@@ -722,39 +712,54 @@ pub(super) async fn stop_observed(
     force: bool,
     quiet: bool,
 ) -> rsi::Result<()> {
-    if metadata.mode != HostOwnerMode::Daemon {
-        return Err(RsiError::Boot(
-            "the active Service Host is embedded and cannot be stopped as a daemon".into(),
-        ));
-    }
-    if force {
-        metadata
-            .force_stop()
-            .map_err(|error| RsiError::Boot(error.to_string()))?;
-        let deadline = tokio::time::Instant::now() + FORCE_HOST_STOP_TIMEOUT;
-        while metadata
-            .is_current()
-            .map_err(|error| RsiError::Boot(error.to_string()))?
-        {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(RsiError::Boot(format!(
-                    "Service Host did not exit within {} seconds after force-stop; inspect the verified process before retrying",
-                    FORCE_HOST_STOP_TIMEOUT.as_secs()
-                )));
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+    let stopped = if force {
+        force_stop(metadata).await?
     } else {
         rsi_service_host::stop_gracefully(metadata)
             .await
-            .map_err(|error| RsiError::Boot(format!("{error}; if graceful shutdown cannot complete, explicitly use rsi host stop --force")))?;
-    }
-    if quiet {
+            .map_err(|error| match metadata.mode {
+                HostOwnerMode::Embedded => RsiError::Boot(error.to_string()),
+                HostOwnerMode::Daemon => RsiError::Boot(format!("{error}; if graceful shutdown cannot complete, explicitly use rsi host stop --force")),
+            })?
+    };
+    if !stopped {
+        eprintln!(
+            "Service Host PID {} is not running; stale metadata retained for the next host start",
+            metadata.pid
+        );
+    } else if quiet {
         eprintln!("stopped\t{}", metadata.pid);
     } else {
         println!("stopped\t{}", metadata.pid);
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", windows))]
+async fn force_stop(metadata: &LifecycleIdentity) -> rsi::Result<bool> {
+    if !metadata
+        .is_current()
+        .map_err(|error| RsiError::Boot(error.to_string()))?
+    {
+        return Ok(false);
+    }
+    metadata
+        .force_stop()
+        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    let deadline = tokio::time::Instant::now() + FORCE_HOST_STOP_TIMEOUT;
+    while metadata
+        .is_current()
+        .map_err(|error| RsiError::Boot(error.to_string()))?
+    {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(RsiError::Boot(format!(
+                "Service Host did not exit within {} seconds after force-stop; inspect the verified process before retrying",
+                FORCE_HOST_STOP_TIMEOUT.as_secs()
+            )));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Ok(true)
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -807,19 +812,18 @@ pub(super) async fn status_host_daemon() -> rsi::Result<()> {
     };
     let compatible = matches!(owner, LifecycleOwner::Compatible(_));
     let metadata = owner.into_identity();
-    let current = metadata
-        .is_current()
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    let responsive = if current && compatible && metadata.mode == HostOwnerMode::Daemon {
-        rsi_service_host::request_lifecycle_identity(
+    let responsive = compatible
+        && metadata.mode == HostOwnerMode::Daemon
+        && rsi_service_host::request_lifecycle_identity(
             &metadata,
             rsi_service_host::LifecycleOperation::Status,
         )
         .await
-        .is_ok()
-    } else {
-        false
-    };
+        .is_ok();
+    let current = responsive
+        || metadata
+            .is_current()
+            .map_err(|error| RsiError::Boot(error.to_string()))?;
     println!(
         "{}\tmode={:?}\tpid={}\tepoch={}\tproduct-compatible={}",
         if current && !compatible {

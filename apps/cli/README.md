@@ -10,7 +10,10 @@ Host status and restart use [one publication](../../crates/rsi/service-host/READ
 for lifecycle identity and product compatibility. Restart inspects workflow
 impact only on that compatible generation. It and core maintenance stop only
 the daemon they observed, even if a successor publishes before the stop.
-A later start still checks for an active owner.
+A later start still checks for an active owner. A successful status exchange
+establishes liveness. On failure the CLI checks again to distinguish a
+stale record from a live, unresponsive daemon. Neither stop mode claims a
+process was stopped if its generation was already gone.
 
 Top-level help groups Usage, Applications, Commands, Global options and Examples.
 Each public entry has one summary; application owners maintain detailed help.
