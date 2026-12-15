@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { mkdtemp, mkdir, readFile, writeFile, appendFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -214,6 +214,7 @@ export async function startService({ binary, assets, report, configure, registra
     ),
   );
   const env = { ...inherited, ...networkEnvironment, HOME: join(temporary, "home"), XDG_CONFIG_HOME: join(temporary, "config"), XDG_DATA_HOME: join(temporary, "data"), XDG_STATE_HOME: join(temporary, "state"), XDG_CACHE_HOME: join(temporary, "cache"), XDG_RUNTIME_DIR: join(temporary, "runtime"), DBUS_SESSION_BUS_ADDRESS: `unix:path=${temporary}/absent-session-bus`, RSI_OPENAI_COMPATIBLE_API_KEY: "isolated-fixture-secret" };
+  env.RSI_PERSONAL_HOME = env.HOME;
   if (process.platform === 'win32') {
     env.USERPROFILE = env.HOME;
     env.APPDATA = join(env.HOME, 'AppData', 'Roaming');
@@ -303,7 +304,7 @@ export async function startService({ binary, assets, report, configure, registra
     );
   }
   try {
-    await mkdir(workspace); await mkdir(env.HOME);
+    await mkdir(workspace); await mkdir(join(env.HOME, "Documents"), {recursive:true});
     if (process.platform === 'win32') {
       await Promise.all([env.APPDATA, env.LOCALAPPDATA, env.TEMP].map(path => mkdir(path, {recursive:true})));
     }
@@ -341,10 +342,6 @@ export async function startService({ binary, assets, report, configure, registra
       await writeFile(join(application, "application.profile.toml"), `format = 1\n[[steps]]\nkind = "plugin"\nid = "service"\nplugin = "rsi.application.service"\nconfig = { host_profile = "fixture" }\n${assetStep}[[steps]]\nkind = "plugin"\nid = "http"\nplugin = "${servePlugin}"\n`);
     }
     await configure?.({ config, workspace, run, provider });
-    if(process.platform==='win32') {
-      const context={user_instruction_file:join(config,'AGENTS.md'),user_agent_roots:[join(config,'agents')],user_skill_roots:[join(config,'skills')]};
-      await appendFile(join(host,'host.profile.toml'),`\n[[steps]]\nkind = 'patch'\ntarget = 'rsi-agent-workspace-context'\nconfig_json = ${JSON.stringify(JSON.stringify(context))}\n`);
-    }
     if(registerBeforeStart) {
       const devices = join(config, 'application-profiles', deviceProfile);
       await mkdir(devices, {recursive:true});
@@ -403,7 +400,7 @@ export async function startService({ binary, assets, report, configure, registra
     await startProcess();
     if(!registerBeforeStart && registrationLabel !== undefined) registration = register(registrationLabel);
     return { get origin() { return origin; }, get launchUrl() { return launchUrl; },
-      developmentHttp: new URL(origin).protocol === 'http:', workspace, run, provider, close, register, registration, get pid() { return child.pid; },
+      developmentHttp: new URL(origin).protocol === 'http:', home:env.HOME, workspace, run, provider, close, register, registration, get pid() { return child.pid; },
       get foregroundPids() {
         return [hostProcess, child].filter(process => process && process.exitCode === null && process.signalCode === null)
           .map(process => process.pid);

@@ -224,12 +224,10 @@ pub(super) async fn run_host_profile_preview(command: &ProfileCommand) -> u8 {
     };
     #[cfg(not(any(target_os = "linux", windows)))]
     let coding = None;
-    let composition = match rsi::capture_standard_home().and_then(|home| {
-        let listeners = rsi_serve::service_addons(paths.clone())?;
+    let composition = match rsi_serve::service_addons(paths.clone()).and_then(|listeners| {
         StandardComposition::new(paths, BTreeMap::new(), coding, rsi_app_catalog::metadata())
             .with_addons(listeners)
-            .with_user_home(home)?
-            .with_documents_directory(rsi::capture_standard_documents()?)
+            .with_standard_personal_directories()
     }) {
         Ok(composition) => composition,
         Err(error) => return report_error(&error),
@@ -423,8 +421,7 @@ async fn open_management_presets() -> rsi::Result<(StandardComposition, AgentPre
     let coding = None;
     let composition =
         StandardComposition::new(paths, BTreeMap::new(), coding, rsi_app_catalog::metadata())
-            .with_user_home(rsi::capture_standard_home()?)?
-            .with_documents_directory(rsi::capture_standard_documents()?)?;
+            .with_standard_personal_directories()?;
     let manager = AgentPresetManager::open_standard(&composition).await?;
     Ok((composition, manager))
 }

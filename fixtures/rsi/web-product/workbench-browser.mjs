@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { wireDescriptor } from '../../../apps/devtools/wire-descriptors.mjs';
 
@@ -396,6 +396,19 @@ export async function selectBlankWorkspace(page, id) {
   await button.click();
   await page.locator(`.rsi-workspace-menu button[value="${id}"]`).click();
   assert.equal(await button.getAttribute('value'), id);
+}
+
+export async function fixtureDefaultWorkspace(page, home) {
+  const selector = '[data-action="select-blank-workspace"]';
+  await page.waitForFunction(key => !!document.querySelector(key)?.value, selector);
+  const result = await rsiApi(page, protocols.workspace, 'workspace', 'list', 6, 'read', {after:null, limit:2});
+  assert.equal(result.status, 200);
+  assert.equal(result.body.records.length, 1);
+  const [record] = result.body.records;
+  assert.equal(record.id, await page.locator(selector).getAttribute('value'));
+  const expected = join(home, 'Documents', 'RSIversi', 'default-workspace');
+  assert(!relative(expected, record.coordinates.path), 'Default workspace must reside in the fixture home');
+  return record;
 }
 
 export async function registerWorkspace(page, cwd) {

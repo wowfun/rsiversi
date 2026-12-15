@@ -10,6 +10,9 @@ Use `--output FILE` to keep the JSON measurements. A measured ratio below the
 plan target returns a failing exit status.
 Use `--reference PATH` for a native-filesystem build. When the repository's
 reference checkout is present, the alternate build must use the same commit.
+Native shell launches select the fixture's [personal home](../../../crates/rsi/core/docs/launch.md).
+Both products resolve the default workspace beneath the scratch Documents
+directory. Neither may use an existing workspace in the operator's account.
 Shell navigation failures report the timeout or network error without the launch
 URL. The visual runner keeps the product and view on capture errors, including
 when the browser exits during that view. Failure reports omit page content and

@@ -29,16 +29,8 @@ test('ACP live startup uses the explicit model and provider credential without c
           assert(profile.includes('credential={owner="rsi.ai.provider.deepseek",slot="default"}'));
           assert(profile.includes('context_window_tokens=1048576'));
           assert(profile.includes('max_output_reserve_tokens=393216'));
-          if(process.platform==='win32') {
-            const patch=profile.split("target = 'rsi-agent-workspace-context'")[1];
-            assert(patch,'final Host profile must isolate personal discovery before launch');
-            const encoded=patch.split('config_json = ')[1].trim();
-            assert.deepEqual(JSON.parse(JSON.parse(encoded)),{
-              user_instruction_file:join(config,'AGENTS.md'),
-              user_agent_roots:[join(config,'agents')],
-              user_skill_roots:[join(config,'skills')],
-            });
-          }
+          assert.equal(env.RSI_PERSONAL_HOME,join(dirname(env.XDG_CONFIG_HOME),'home'));
+          assert(!profile.includes('rsi-agent-workspace-context'));
           console.log('live configuration reached isolated launch boundary');
         } finally {rmSync(dirname(env.HOME),{recursive:true,force:true});}
         process.exit(0);

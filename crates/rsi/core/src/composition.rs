@@ -1016,18 +1016,29 @@ impl StandardComposition {
         Ok(self)
     }
 
-    /// Supplies the launcher's captured home for the optional personal skill root.
+    /// Captures both personal sources for standard launch, including Profile previews.
+    pub fn with_standard_personal_directories(self) -> crate::Result<Self> {
+        self.with_personal_root(crate::personal_override())
+    }
+
+    fn with_personal_root(self, root: Option<PathBuf>) -> crate::Result<Self> {
+        let (home, documents) = if let Some(home) = root {
+            let documents = home.join("Documents");
+            (Some(home), Some(documents))
+        } else {
+            (
+                crate::platform_home(),
+                dirs::document_dir().filter(|path| path.is_absolute() && path.to_str().is_some()),
+            )
+        };
+        self.with_user_home(home)?
+            .with_documents_directory(documents)
+    }
+
+    /// Supplies a personal home for Agent and Skill discovery and the directory picker.
     /// Library compositions omit it unless explicitly supplied.
     pub fn with_user_home(mut self, home: Option<PathBuf>) -> crate::Result<Self> {
-        if home
-            .as_ref()
-            .is_some_and(|path| !path.is_absolute() || path.to_str().is_none())
-        {
-            return Err(crate::RsiError::Boot(
-                "user home must be an absolute UTF-8 path".into(),
-            ));
-        }
-        self.user_home = home;
+        self.user_home = crate::checked_home(home)?;
         Ok(self)
     }
 
@@ -2702,6 +2713,40 @@ mod tests {
             .with_user_home(Some("relative".into()))
             .is_err()
         );
+    }
+
+    #[test]
+    fn explicit_personal_root_replaces_both_platform_sources_without_creating_them() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root =
+            rsi_workspace_protocol::canonical_native_path(temporary.path().canonicalize().unwrap());
+        let paths = HostPaths::new(
+            root.join("config"),
+            root.join("data"),
+            root.join("state"),
+            root.join("cache"),
+            root.join("tmp"),
+        )
+        .unwrap();
+        let compose = |home| {
+            StandardComposition::new(
+                paths.clone(),
+                BTreeMap::new(),
+                None,
+                crate::ApplicationCatalogMetadata::default(),
+            )
+            .with_personal_root(Some(home))
+        };
+        let personal = root.join("personal 世界");
+        let configured = compose(personal.clone()).unwrap();
+        assert_eq!(configured.user_home.as_ref(), Some(&personal));
+        assert_eq!(
+            configured.documents_directory,
+            Some(personal.join("Documents"))
+        );
+        assert!(!personal.exists());
+        assert!(compose("relative".into()).is_err());
+        assert!(compose(PathBuf::new()).is_err());
     }
 
     #[cfg(unix)]

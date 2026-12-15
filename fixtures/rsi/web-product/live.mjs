@@ -1,5 +1,5 @@
 import {closePaired} from './paired-env.mjs';
-import { chooseConversationAction, selectBlankWorkspace, connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import { chooseConversationAction, selectBlankWorkspace, connectWithDeviceReceipt, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
@@ -47,6 +47,7 @@ try {
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
   });
   await connectWithDeviceReceipt(page, service.origin, service.register('isolated live GUI'));
+  await fixtureDefaultWorkspace(page, service.home);
   const workspaceTools = page.getByRole('button', {name:'Workspace tools', exact:true});
   await workspaceTools.click();
   await page.getByRole('button', {name:'Files', exact:true}).waitFor();

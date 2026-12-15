@@ -13,6 +13,19 @@ reject an explicit `--tmp-home`. The scratch parent defaults to the OS temporary
 create private random children there. Service sockets remain in state, with the
 existing short Unix overflow fallback; Windows named pipes are unchanged.
 
+Personal files are independent of those five roots. Set `RSI_PERSONAL_HOME`
+to an absolute UTF-8 directory to replace the personal Agent and Skill home,
+the directory picker's home and the Host desktop home. First-use workspace
+setup then uses its existing `Documents` child. An invalid override fails
+without falling back to the account. An isolated deployment must supply this
+root as well as its product homes and use a fresh Host or restart the owner.
+This does not redirect the account or change the environment of other programs.
+
+Without that setting, Windows uses the Profile and Documents Known Folders,
+including redirected folders, independently of `HOME` and `USERPROFILE`.
+Unix uses an absolute `HOME` for personal sources and the platform Documents
+directory for first use. Unavailable optional sources are omitted.
+
 `<config-home>/rsi.toml` is a bounded versioned launch document. It references
 Profiles rather than duplicating their ordered plugin grammar. Document-relative
 paths resolve from the document's directory. The absent default document means

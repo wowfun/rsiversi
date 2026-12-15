@@ -39,6 +39,8 @@ export async function verifyPairing(binary, source) {
         env[name] = join(root, leaf);
         await mkdir(env[name], { mode: 0o700 });
       }
+      env.RSI_PERSONAL_HOME = env.HOME;
+      await mkdir(join(env.HOME, 'Documents'));
       await cp(source, assets, { recursive: true });
       const path = join(assets, 'rsi-build.json');
       if (variant === 'missing-entry') await rm(join(assets, 'index.html'));

@@ -58,7 +58,8 @@ asset selection as the browser), a private `profile` name, optional `routes`,
 optional `importer`, optional `host_desktop`, and a `process` using the installed
 package process descriptor. One supervised process owns the custom application's
 routes across local browser attachments. At activation `host_desktop` supplies
-the operating-system home as `RSI_HOST_HOME` and inherited SSH launch indicators
+the [selected personal home](../../crates/rsi/core/docs/launch.md) as
+`RSI_HOST_HOME` and inherited SSH launch indicators
 (`SSH_TTY`, `SSH_CONNECTION`, plus Linux display variables when present). Explicit
 process environment values take precedence. The Host sends `application.open`
 with a private profile directory and random upstream key over the generation's

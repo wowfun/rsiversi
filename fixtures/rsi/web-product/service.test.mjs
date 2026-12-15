@@ -62,28 +62,27 @@ test("deterministic provider keeps user routing and Tool continuation separate f
   }
 });
 
-test("embedded browser registers Windows devices with final private context before owning Service", async t => {
+test("embedded browser registers Windows devices before Service start and keeps the private home across Profile replacement", async t => {
   const report = await mkdtemp(join(tmpdir(), "rsi-embedded-adapter-"));
   let service;
   const calls = [];
-  let configuredHost, configuredSource, configuredContext;
+  let configuredHost, configuredSource;
   try {
     t.mock.method(cp, 'spawnSync', (program, args, options) => {
       if (program !== 'embedder') return certificateOrPrivateDirectory(program, args, options);
       calls.push(args);
       assert.deepEqual(args.slice(0, 2), ['--profile', process.platform === 'win32' ? 'fixture-devices' : 'devices']);
+      assert.equal(options.env.RSI_PERSONAL_HOME, options.env.HOME);
       if(process.platform === 'win32') {
-        const configured = readFileSync(configuredHost, 'utf8');
-        const encoded = configured.split('\n').find(line=>line.startsWith('config_json = '));
-        assert.deepEqual(JSON.parse(JSON.parse(encoded.slice('config_json = '.length))), configuredContext);
         const devices = readFileSync(join(options.env.XDG_CONFIG_HOME,'rsiversi/application-profiles/fixture-devices/application.profile.toml'),'utf8');
         assert.match(devices,/host_profile = "fixture"/);
         assert.match(devices,/plugin = "rsi.application.devices"/);
       }
       return {status:0, stdout:JSON.stringify(args[2] === 'register' ? {id:'device'} : {revision:'1'}), stderr:''};
     });
-    t.mock.method(cp, 'spawn', (program, args) => {
+    t.mock.method(cp, 'spawn', (program, args, {env}) => {
       assert.equal(program, 'embedder');
+      assert.equal(env.RSI_PERSONAL_HOME, env.HOME);
       assert.deepEqual(args.slice(0, 2), ['--profile', 'browser-fixture']);
       assert(!args.includes('--assets'));
       assert.equal(calls.length, process.platform === 'win32' ? 3 : 0, 'Windows registration completes before embedded ownership starts');
@@ -100,16 +99,11 @@ test("embedded browser registers Windows devices with final private context befo
         assert.match(profile, /plugin = "fixture.browser.serve"/);
         configuredHost=join(config,'host-profiles/fixture/host.profile.toml');
         configuredSource=deepseekProfile('fixture-model',{context_window_tokens:128000,default_output_reserve_tokens:4096,max_output_reserve_tokens:16384});
-        configuredContext={user_instruction_file:join(config,'AGENTS.md'),user_agent_roots:[join(config,'agents')],user_skill_roots:[join(config,'skills')]};
         await writeFile(configuredHost,configuredSource);
       }});
     const configured=await readFile(configuredHost,'utf8');
-    assert(configured.startsWith(configuredSource),'the complete configured provider profile is retained');
-    if(process.platform==='win32') {
-      assert.match(configured,/target = 'rsi-agent-workspace-context'/);
-      const encoded=configured.split('\n').find(line=>line.startsWith('config_json = '));
-      assert.deepEqual(JSON.parse(JSON.parse(encoded.slice('config_json = '.length))),configuredContext,'whole-profile replacement cannot remove personal-context isolation');
-    }
+    assert.equal(configured, configuredSource);
+    await access(join(service.home, 'Documents'));
     assert.deepEqual(service.registration, {id:'device'});
     assert.deepEqual(service.foregroundPids,[4321]);
     await service.close();

@@ -624,23 +624,37 @@ fn required_local<C: rsi_meta::LocalContract>(
         .ok_or_else(|| RsiError::Boot(format!("{name} is unavailable")))
 }
 
-/// Captures the Windows Profile Known Folder, independent of HOME.
-/// On Unix, missing, empty and relative HOME values skip this optional source.
+/// Captures the configured personal home, or the platform home when unset.
 pub fn capture_standard_home() -> Result<Option<PathBuf>> {
+    checked_home(personal_override().or_else(platform_home))
+}
+
+fn personal_override() -> Option<PathBuf> {
+    std::env::var_os("RSI_PERSONAL_HOME").map(PathBuf::from)
+}
+
+fn checked_home(home: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    if home
+        .as_ref()
+        .is_some_and(|path| !path.is_absolute() || path.to_str().is_none())
+    {
+        return Err(RsiError::Boot(
+            "user home must be an absolute UTF-8 path".into(),
+        ));
+    }
+    Ok(home)
+}
+
+fn platform_home() -> Option<PathBuf> {
     #[cfg(windows)]
-    return Ok(dirs::home_dir().filter(|path| path.is_absolute()));
+    return dirs::home_dir().filter(|path| path.is_absolute());
     #[cfg(not(windows))]
-    Ok(personal_home(std::env::var_os("HOME")))
+    personal_home(std::env::var_os("HOME"))
 }
 
 #[cfg(not(windows))]
 fn personal_home(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
     value.map(PathBuf::from).filter(|path| path.is_absolute())
-}
-
-/// Captures the operating system Documents directory without creating it.
-pub fn capture_standard_documents() -> Result<Option<PathBuf>> {
-    Ok(dirs::document_dir().filter(|path| path.is_absolute() && path.to_str().is_some()))
 }
 
 /// Resolves platform locations through the shared installation owner without creating homes.
@@ -1109,6 +1123,7 @@ mod tests {
                     "--ignored",
                 ])
                 .env(CHILD, "yes")
+                .env_remove("RSI_PERSONAL_HOME")
                 .env_remove("HOME")
                 .env_remove("XDG_CONFIG_HOME")
                 .env_remove("XDG_DATA_HOME")

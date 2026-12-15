@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
 import { boundedRun, deadline } from './service.mjs';
 import { finishFixture } from './cleanup.mjs';
-import { connectWithLocalLaunch, launchBrowserOptions, waitForWorkbench } from './workbench-browser.mjs';
+import { connectWithLocalLaunch, fixtureDefaultWorkspace, launchBrowserOptions, waitForWorkbench } from './workbench-browser.mjs';
 
 export async function verifyLocalLaunch(binary, assets, engines = [['chromium', chromium], ['firefox', firefox]]) {
   assert(engines.length > 0, 'Select at least one browser');
@@ -26,6 +26,8 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       env[key] = join(root, leaf);
       await mkdir(env[key], { mode: 0o700 });
     }
+    env.RSI_PERSONAL_HOME = env.HOME;
+    await mkdir(join(env.HOME, 'Documents'));
     let child, browser, context;
     const run = args => boundedRun(binary, args, { env, cwd: root, encoding: 'utf8' });
     async function stop() {
@@ -76,6 +78,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       });
 
       await connectWithLocalLaunch(page, link);
+      await fixtureDefaultWorkspace(page, env.HOME);
       const first = await identity(page);
       await page.reload();
       await waitForWorkbench(page);

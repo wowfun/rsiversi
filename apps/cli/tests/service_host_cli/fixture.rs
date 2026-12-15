@@ -1,7 +1,5 @@
 #[path = "../support/daemon.rs"]
 mod daemon;
-#[cfg(windows)]
-use std::fmt::Write as _;
 struct CliFixture {
     temporary: TempDir,
     paths: rsi_host::HostPaths,
@@ -88,23 +86,6 @@ max_output_reserve_tokens = 16384
             ),
         )
         .unwrap();
-        #[cfg(windows)]
-        {
-            // Native personal discovery uses the Profile Known Folder, not HOME.
-            // Isolate this fixture through the ordinary Host Profile boundary.
-            let profile = host_directory.join("host.profile.toml");
-            let mut source = std::fs::read_to_string(&profile).unwrap();
-            let context = serde_json::json!({
-                "user_instruction_file": config.join("AGENTS.md"),
-                "user_agent_roots": [config.join("agents")],
-                "user_skill_roots": [config.join("skills")]
-            });
-            write!(source,
-                "\n[[steps]]\nkind = 'patch'\ntarget = 'rsi-agent-workspace-context'\nconfig_json = {}\n",
-                toml::Value::String(context.to_string())
-            ).unwrap();
-            std::fs::write(profile, source).unwrap();
-        }
         std::fs::write(
             application_directory.join("application.profile.toml"),
             "format = 1\n[[steps]]\nkind = \"plugin\"\nid = \"connection\"\nplugin = \"rsi.application.connection\"\nconfig = { host_profile = \"fixture\" }\n[[steps]]\nkind = \"plugin\"\nid = \"application\"\nplugin = \"rsi.application.headless\"\n",
@@ -132,6 +113,7 @@ max_output_reserve_tokens = 16384
             .env_remove("RSI_DEEPSEEK_API_KEY")
             .env_remove("RSI_OPENAI_API_KEY")
             .env("HOME", self.temporary.path().join("home"))
+            .env("RSI_PERSONAL_HOME", self.temporary.path().join("home"))
             .env("XDG_CONFIG_HOME", self.temporary.path().join("config"))
             .env("XDG_DATA_HOME", self.temporary.path().join("data"))
             .env("TMPDIR", self.paths.tmp())

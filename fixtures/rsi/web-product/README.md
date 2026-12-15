@@ -3,7 +3,12 @@
 This fixture suite exercises the shipped zero-WASM static launcher (`/`),
 the repository-owned Web workbench (`/document/` over `WebModuleGraph`),
 and authenticated public RSI protocols (`/api/v2/*` and `/api/v2/mux`) against
-isolated temporary Service Host homes in Chromium.
+isolated temporary Service Host homes in Chromium. Child processes use the
+[personal home override](../../../crates/rsi/core/docs/launch.md) with their
+own Documents directory, even if a scenario replaces the complete Host Profile.
+The first workspace, personal Agent and Skill discovery and directory picker
+must stay in the fixture home on both Windows and Linux. The live GUI
+checks the selected first workspace against that root before sending a prompt.
 
 ## Architecture & Invariants
 

@@ -918,10 +918,8 @@ still checks those owners before reuse, so cached bytes never substitute for
 current readiness or current executable authority.
 
 Explicit `HostPaths` remain authoritative. The [launch contract](docs/launch.md)
-owns config/data/state/cache/tmp resolution and the `rsiversi` namespace.
+owns product and personal directory selection and the `rsiversi` namespace.
 Path discovery creates no directories and confers no permission or confinement.
-Windows personal skill discovery separately captures `FOLDERID_Profile`,
-regardless of HOME, and skips an unavailable or non-absolute result.
 Windows ACP uses the shared Host with native private stores and byte-verified
 shipped presets. Application and provider platform limits still apply;
 successful pure preview establishes catalog resolution only.
@@ -931,9 +929,6 @@ Profile builder, whose successful start may be degraded; SDK callers must check
 their required contracts. Optional failed leaves do not reject an otherwise usable
 application. A missing entry point closes the Host and retains available diagnostics,
 including the child application's typed diagnostic after degraded startup.
-
-On Unix, personal skill discovery skips missing, empty or relative HOME values.
-
 
 The standard Host includes `rsi.acp.host` with an empty endpoint list and a dedicated
 `state/acp` observation journal. Local Host Profiles may replace that leaf with
@@ -1129,7 +1124,7 @@ absolute private directory and pinned runtime, enable the existing leaf, then
 start the selected Host daemon. [Automation](../automation/README.md) owns rules,
 grants, intake diagnostics and manual redelivery.
 
-The standard CLI captures the OS Documents directory before composition and
+The standard CLI captures the [selected Documents directory](docs/launch.md) and
 supplies the product-owned [default workspace policy](../workspace-default-api/README.md).
 Library compositions provide this directory explicitly; they never infer a
 workspace from process CWD. The generic Workspace registry retains its own

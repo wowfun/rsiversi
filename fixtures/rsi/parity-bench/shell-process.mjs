@@ -316,7 +316,9 @@ export function launchShell({ product, home, reference, binary, assets, environm
     env.APPDATA = join(home, 'AppData', 'Roaming');
     env.LOCALAPPDATA = join(home, 'AppData', 'Local');
   }
-  if (!native) {
+  if (native) {
+    env.RSI_PERSONAL_HOME = home;
+  } else {
     env.DSH_HOME = home;
     if (process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
   }
