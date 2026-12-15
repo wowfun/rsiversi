@@ -1157,6 +1157,28 @@ window.__E2E__ = {
       assert.deepEqual(edges, [[42, true, true], [42, true, true]]);
       await dialog.locator('.rsi-shortcuts-close').tap();
       await dialog.waitFor({state:'detached'});
+      await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
+      await nav.locator('[data-action=open-schedules]').tap();
+      const schedules = touchPage.locator('.rsi-schedule-column');
+      const options = schedules.locator('[data-action=reminder-options]');
+      await options.waitFor();
+      await touchTargets(schedules.locator('header > button, .rsi-schedule-new > button'), 4);
+      await touchTargets(schedules.locator('.rsi-schedule-filters button, .rsi-schedule-search'), 5);
+      const menuBox = await options.boundingBox();
+      await touchPage.touchscreen.tap(menuBox.x + 2, menuBox.y + menuBox.height / 2);
+      const manual = schedules.locator('[data-action=manual-reminder]');
+      await manual.waitFor();
+      await touchPage.keyboard.press('Escape');
+      assert(await options.evaluate(b => b === document.activeElement));
+      assert.equal(await options.evaluate(b => {
+        b.click();
+        return document.activeElement.dataset.action;
+      }), 'chat-reminder', 'the menu owns Escape as soon as it opens');
+      await touchPage.keyboard.press('End');
+      assert(await manual.evaluate(b => b === document.activeElement));
+      await touchPage.keyboard.press('Escape');
+      assert(await options.evaluate(b => b === document.activeElement));
+      await schedules.locator('[data-action=close-schedules]').tap();
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
       const longToken = 'ghp_' + 'x'.repeat(36);

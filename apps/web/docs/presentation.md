@@ -931,7 +931,13 @@ linked conversation. Creation, search, status and editing use the same
 task vocabulary. Opening the workspace focuses its heading, including
 before the first Session is created. On compact screens the workspace header opens
 the navigation drawer in place. Closing the drawer restores its toggle and keeps
-the current filter and search. One caller-scoped catalog subscription
+the current filter and search. On coarse pointers, the header controls,
+filters and search field each have at least 44 CSS pixels of touch area in
+both dimensions. The new-task button and its options own adjacent targets.
+Wrapped filter rows do not overlap. The options menu opens with focus on
+its first action. Up, Down, Home and End move between enabled actions.
+Escape dismisses the menu and restores its trigger without leaving the page.
+One caller-scoped catalog subscription
 publishes changed pages together on completion and closes when the user leaves.
 Unrelated page updates and reselecting the current filter keep the selected
 reminder, text and keyboard focus intact.

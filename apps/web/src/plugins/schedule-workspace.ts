@@ -4,6 +4,7 @@ import { openScheduleEditor, reminderCommand, type Reminder, type ScheduleGroup 
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
 import { icon } from "../primitives/icon.ts";
+import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 
 type Filter = "active" | "paused" | "ended" | "all";
 type Update = {kind: "page"; index: number; sessions: ScheduleGroup[]} | {kind: "complete"; pages: number};
@@ -53,13 +54,14 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     options.focus();
     showEditor();
   }, "rsi-btn-ghost");
+  chat.autofocus = true;
+  menu.onkeydown = moveMenuFocus;
   menu.append(chat, manual);
   menu.ontoggle = event => {
     if (event.newState !== "open") return;
     const rect = options.getBoundingClientRect();
     menu.style.top = rect.bottom + 4 + "px";
     menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + "px";
-    chat.focus();
   };
   newGroup.append(start, options, menu);
   if (navigation) header.append(navigation);

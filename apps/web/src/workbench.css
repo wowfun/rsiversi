@@ -4349,9 +4349,15 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 @media (pointer: coarse) {
   .rsi-schedules :is(.rsi-schedule-detail, .rsi-schedule-options, .rsi-schedule-editor) button { min-height: 44px; }
-  .rsi-schedules :is(.rsi-schedule-new > button, .rsi-schedule-filters button, [data-action="close-schedules"], [data-action="create-reminder"]) { position: relative; }
-  .rsi-schedules :is(.rsi-schedule-new > button, .rsi-schedule-filters button, [data-action="close-schedules"], [data-action="create-reminder"])::before { content: ""; position: absolute; inset: 50% 0 auto; transform: translateY(-50%); height: 44px; }
-  .rsi-schedule-new [data-action="reminder-options"]::before { inset-inline-end: -12px; }
+  .rsi-schedule-column header > button { min-width: 44px; min-height: 44px; }
+  .rsi-schedule-filters { gap: 16px 8px; }
+  .rsi-schedule-search { height: 36px; }
+  .rsi-schedule-search input { min-height: 44px; }
+  .rsi-schedules :is(.rsi-schedule-new > button, .rsi-schedule-filters button, [data-action="create-reminder"]) {
+    position: relative;
+    min-width: 44px;
+    &::before { content: ""; position: absolute; inset: 50% 0 auto; transform: translateY(-50%); height: 44px; }
+  }
   .rsi-schedule-search input, .rsi-schedule-editor :is(input, textarea, select) { font-size: 16px; }
   .rsi-schedule-editor :is(input, select) { min-height: 44px; }
 }
