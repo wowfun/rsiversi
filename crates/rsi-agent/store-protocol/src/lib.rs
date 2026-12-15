@@ -2430,7 +2430,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             "Store does not support queue slots".into(),
         ))
     }
-    /// Looks up a lifetime-retained mutation receipt by its caller operation identity.
+    /// Returns the validated canonical receipt for this operation, if committed.
     async fn read_queue_mutation(
         &self,
         session: &SessionId,

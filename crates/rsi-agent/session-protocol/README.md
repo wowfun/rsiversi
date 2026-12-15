@@ -505,6 +505,9 @@ Withdrawal and steering conversion contain only bounded identifiers and fixed
 tags. Their maximum encoded size fits the Fact limit by construction. Only
 replacement needs an encoded size check during request validation. Every
 mutation still binds its complete canonical request to the receipt.
+A receipt has at most five such IDs, a validated SHA-256 digest, two u64
+sequences and fixed tags. The largest canonical receipt fits the 4 KiB
+budget by construction.
 
 A `DomainStateCommit` can publish domain replacements, command-produced inputs,
 or both. An input-only commit requires a command or an initial publication.

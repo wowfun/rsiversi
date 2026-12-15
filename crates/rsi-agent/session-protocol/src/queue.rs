@@ -277,7 +277,6 @@ impl QueueMutationReceipt {
             }
             QueueMutationOutcome::Withdrawn | QueueMutationOutcome::Rejected { .. } => {}
         }
-        crate::bounded_compact_json_len(self, MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES)?;
         Ok(())
     }
 }
@@ -341,6 +340,27 @@ mod tests {
         assert!(request.validate().is_err());
     }
     #[test]
+    fn largest_queue_receipt_fits_the_storage_limit() {
+        let id = "a".repeat(crate::MAXIMUM_AGENT_IDENTIFIER_BYTES);
+        let receipt = QueueMutationReceipt {
+            operation_id: QueueOperationId::new(id.as_str()).unwrap(),
+            request_fingerprint: "a".repeat(64),
+            slot_id: QueueSlotId::new(id.as_str()).unwrap(),
+            expected_message_id: MessageId::new(id.as_str()).unwrap(),
+            control_seq: u64::MAX,
+            outcome: QueueMutationOutcome::Converted {
+                message_id: MessageId::new("b".repeat(id.len())).unwrap(),
+                accepted_control_seq: u64::MAX - 1,
+                bound_turn_id: TurnId::new(id.as_str()).unwrap(),
+            },
+        };
+        receipt.validate().unwrap();
+        assert!(
+            serde_json::to_vec(&receipt).unwrap().len() <= MAXIMUM_QUEUE_MUTATION_RECEIPT_BYTES
+        );
+    }
+
+    #[test]
     fn receipt_rejects_fabricated_successor_boundary() {
         let mut receipt = QueueMutationReceipt {
             operation_id: QueueOperationId::new("edit").unwrap(),
@@ -356,6 +376,14 @@ mod tests {
         receipt.validate().unwrap();
         receipt.control_seq = 2;
         assert!(receipt.validate().is_err());
+        assert!(
+            crate::AgentControlRecord::new(
+                2,
+                1,
+                crate::AgentControlRecordBody::QueueMutationRecorded { receipt },
+            )
+            .is_err()
+        );
     }
     #[test]
     fn fingerprint_keeps_canonical_bytes_and_rejects_invalid_content() {

@@ -21,11 +21,6 @@ impl AgentKernel {
         )
         .await
         .map_err(turn_store_error)?;
-        if let Some(receipt) = &receipt {
-            receipt
-                .validate()
-                .map_err(|error| TurnError::Invariant(error.to_string()))?;
-        }
         Ok(receipt)
     }
 

@@ -618,6 +618,9 @@ replayable to distinguish an unknown outcome from a new request. Disk history ma
 grow with use; indexed reads and bounded append batches do not load that history
 into memory. SQLite's offline verifier checks derived indices against canonical
 controls. Receipt counts are an inspection/validation operation, not admission.
+The Store returns a validated receipt for the requested operation, including
+its control sequence and successor boundary. The Kernel compares the frozen
+request fingerprint on replay.
 
 `agent_message_exists` checks an indexed identity without loading message content.
 It uses the Store's validated Session boundary; callers reserve only metadata
