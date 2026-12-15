@@ -1343,15 +1343,13 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   height: 14px;
   color: light-dark(rgb(129, 133, 140), rgb(173, 178, 184));
 }
-.rsi-panel-choices .rsi-panel-row { position: relative; margin-bottom: 6.5px; }
 [data-slot="sidebar.panellist.actions"]:not([hidden]),
 [data-slot="sidebar.panellist.actions"] > span { display: contents; }
-.rsi-panel-choices .rsi-panel-row::after {
-  content: "";
-  position: absolute;
-  inset: auto 8px -3px;
-  height: .5px;
-  background: light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 12%));
+.rsi-panel-choices-scroll > hr {
+  flex: none;
+  margin: 3px 8px;
+  border: 0;
+  border-top: .5px solid var(--rsi-border-l2);
 }
 @media (prefers-reduced-transparency: reduce) {
   .rsi-panel-choices:popover-open::before { background: var(--rsi-surface); backdrop-filter: none; }

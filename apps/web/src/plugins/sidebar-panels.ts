@@ -48,6 +48,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   pin.dataset.action = "pin-schedules";
   pin.append(icon(doc, "pin"));
   reminderRow.append(schedule, pin);
+  const divider = doc.createElement("hr");
   const contributions = doc.createElement("div");
   const actions = {
     entries: [{
@@ -127,8 +128,10 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   }
   function setPinned(pinning: boolean) {
     choices.hidePopover();
-    if (pinning) more.before(reminderRow);
-    else choicesScroll.prepend(reminderRow);
+    if (pinning) {
+      divider.remove();
+      more.before(reminderRow);
+    } else choicesScroll.prepend(reminderRow, divider);
     labelPin();
     (pinning ? schedule : more).focus();
   }

@@ -204,8 +204,10 @@ is open, including when focus or the pointer moves into the menu. Its panel
 grid and plus glyph distinguishes it from the conversation actions menu.
 The More popup opens 4 pixels from its button and uses 288 pixels of width
 where the viewport allows. When contributed actions exceed the available height,
-the menu scrolls within the viewport, including after a resize. A divider groups hidden launchers above the
-plugin actions. Its translucent surface keeps the menu text legible over the sidebar. Sidebar
+the menu scrolls within the viewport, including after a resize. A non-focusable
+separator divides hidden launchers from plugin actions visually and in the
+accessibility tree. It remains visible at 1× and disappears when no launcher
+is hidden. The translucent surface keeps the menu text legible over the sidebar. Sidebar
 panel launchers and `More` menu rows keep their full-width 32 and 34 CSS
 pixel rows on both pointer types. Pin and unpin have their own hit area
 at least 44 CSS pixels wide on touchscreens. Neither action overlaps the

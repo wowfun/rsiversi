@@ -4126,6 +4126,9 @@ async function checkSidebarPanels(context, origin, locale) {
     assert(await focused(pin));
     const menu = page.getByRole('menu', {name:await more.getAttribute('aria-label')});
     assert.equal(await menu.getByRole('menuitem').count(), 4);
+    const groupLine = menu.getByRole('separator');
+    assert.equal(await groupLine.count(), 1, 'hidden launchers form a distinct group');
+    assert((await groupLine.boundingBox()).height >= 1, 'the separator must paint at 1x');
     await pin.press('Home');
     assert.equal(await pin.getAttribute('aria-label'), locale === 'en'
       ? 'Pin Automation tasks to sidebar' : '将「自动化任务」固定到侧栏');
@@ -4142,6 +4145,10 @@ async function checkSidebarPanels(context, origin, locale) {
     await schedule.press('ArrowDown');
     await pin.press('Tab');
     assert(await focused(schedule));
+    await more.press('Enter');
+    assert.equal(await groupLine.count(), 0);
+    assert(await focused(action('browse-plugins')));
+    await action('browse-plugins').press('Escape');
     await nav.click();
     await pin.click();
     await page.setViewportSize({width:390, height:844});
