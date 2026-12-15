@@ -210,11 +210,9 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<StoreActivityPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
-        if self.inner.connections.get().is_none() {
+        if let Some(blanks) = self.compact_catalog() {
             let (mut sessions, newest) =
-                self.inner
-                    .blanks
-                    .matching_activity_rows(locations, scope.coordinates(), after);
+                blanks.matching_activity_rows(locations, scope.coordinates(), after, limit + 1);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreActivityPage {
@@ -241,6 +239,7 @@ impl SqliteStore {
                 .map_err(sql_error)?;
             let key = coordinates.as_ref().map(coordinates_key).transpose()?;
             let workspace = coordinates.as_ref().zip(key.as_deref());
+            let view = owner.blanks.view();
             let mut sessions = read_rows(
                 &transaction,
                 &locations,
@@ -249,7 +248,13 @@ impl SqliteStore {
                 after.as_ref(),
                 limit + 1,
             )?;
-            let sql_has_more = sessions.len() > limit;
+            let (blank_rows, blank_newest) = view.matching_activity_rows(
+                &locations,
+                coordinates.as_ref(),
+                after.as_ref(),
+                limit + 1,
+            );
+            drop(view);
             let sql_newest = if after.is_none() {
                 sessions.first().map(StoreActivityRow::cursor)
             } else {
@@ -257,23 +262,9 @@ impl SqliteStore {
                     .first()
                     .map(StoreActivityRow::cursor)
             };
-            let (blank_rows, blank_newest) = owner.blanks.matching_activity_rows(
-                &locations,
-                coordinates.as_ref(),
-                after.as_ref(),
-            );
-            let newest = match (sql_newest, blank_newest) {
-                (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
-                (a, b) => a.or(b),
-            };
+            let newest = sql_newest.max(blank_newest);
             if !blank_rows.is_empty() {
-                let mut seen: std::collections::BTreeSet<SessionId> =
-                    sessions.iter().map(|row| row.session_id.clone()).collect();
-                for blank in blank_rows {
-                    if seen.insert(blank.session_id.clone()) {
-                        sessions.push(blank);
-                    }
-                }
+                sessions.extend(blank_rows);
                 sessions.sort_unstable_by(|left, right| {
                     right
                         .last_activity_ms
@@ -281,7 +272,7 @@ impl SqliteStore {
                         .then_with(|| right.session_id.cmp(&left.session_id))
                 });
             }
-            let has_more = sql_has_more || sessions.len() > limit;
+            let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreActivityPage {
                 after,
@@ -300,14 +291,8 @@ impl SqliteStore {
         locations: &ExecutionLocations,
         coordinates: Option<&ExecutionCoordinates>,
     ) -> Result<StoreOrderSeed> {
-        if self.inner.connections.get().is_none() {
-            let mut members = self
-                .inner
-                .blanks
-                .matching_order_members(locations, coordinates);
-            members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-            members.truncate(MAXIMUM_ORDER_MEMBERS + 1);
-            return StoreOrderSeed::from_members(members);
+        if let Some(blanks) = self.compact_catalog() {
+            return blanks.order_seed(Vec::new(), locations, coordinates);
         }
         let coordinates = coordinates.cloned();
         let locations = locations.clone();
@@ -329,6 +314,7 @@ impl SqliteStore {
                 let mut rows = statement
                     .query(rusqlite::params_from_iter(parameters))
                     .map_err(sql_error)?;
+                let blanks = owner.blanks.view();
                 let mut members = Vec::new();
                 while let Some(row) = rows.next().map_err(sql_error)? {
                     members.push((
@@ -339,21 +325,7 @@ impl SqliteStore {
                         decode_u64("member activity", row.get(3).map_err(sql_error)?)?,
                     ));
                 }
-                let blanks = owner
-                    .blanks
-                    .matching_order_members(&locations, coordinates.as_ref());
-                if !blanks.is_empty() {
-                    let mut seen: std::collections::BTreeSet<SessionId> =
-                        members.iter().map(|entry| entry.0.clone()).collect();
-                    for blank in blanks {
-                        if seen.insert(blank.0.clone()) {
-                            members.push(blank);
-                        }
-                    }
-                    members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-                    members.truncate(MAXIMUM_ORDER_MEMBERS + 1);
-                }
-                StoreOrderSeed::from_members(members)?
+                blanks.order_seed(members, &locations, coordinates.as_ref())?
             };
             transaction.commit().map_err(sql_error)?;
             Ok(seed)

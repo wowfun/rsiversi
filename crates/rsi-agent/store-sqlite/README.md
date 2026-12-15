@@ -90,8 +90,13 @@ same compact-store write lock. No such lock is needed to commit an ordinary
 catalog write. Access, activity and history selections take one compact view
 across the start of their SQLite read snapshot. A selection answered entirely
 by compact entries uses no catalog reader. History releases the view before
-cold replay or Fact I/O. On crash recovery `sessions.sqlite3` and
-`session_tombstones` are authoritative over any unpruned stub.
+cold replay or Fact I/O. Listings use the same boundary, so a promoted
+Session cannot appear twice or disappear between sources. ID pages seek
+past the cursor. Time-ordered pages inspect matching compact keys but
+materialize at most the page and one lookahead from each source. The activity
+head covers the whole scope even after a cursor. Complete membership over
+the manual-order bound returns `TooLarge`. On crash recovery `sessions.sqlite3`
+and `session_tombstones` are authoritative over any unpruned stub.
 Offline inspection, index rebuild and compaction report zero work for a closed
 Store that has only its writer lock. Its backup has a fresh, empty writer
 lock so offline tools can recognize the destination. An unrelated directory

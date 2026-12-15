@@ -5,7 +5,8 @@ use super::{
 };
 use rsi_agent_session_protocol::{AgentPresetId, ExecutionCoordinates, FrozenAgentSettings};
 use rsi_agent_store_protocol::{
-    ExecutionLocations, StoreActivityCursor, StoreActivityRow, StoreRecentSessionCursor,
+    ExecutionLocations, MAXIMUM_ORDER_MEMBERS, StoreActivityCursor, StoreActivityRow,
+    StoreOrderSeed, StoreRecentSessionCursor,
 };
 use rsi_storage::{
     Address, EncodedValue, KvUnit, Layout, Mutation, OpenedUnit, RecordPolicy, StorageError,
@@ -13,7 +14,9 @@ use rsi_storage::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, RwLock};
 
 pub(super) const BLANK_UNIT_NAME: &str = "rsi.agent.blanks";
@@ -261,6 +264,15 @@ impl BlankView<'_> {
 }
 
 impl super::SqliteStore {
+    pub(super) fn compact_catalog(&self) -> Option<BlankView<'_>> {
+        if self.inner.connections.get().is_some() {
+            return None;
+        }
+        // The first catalog may have appeared while acquiring the compact view.
+        let blanks = self.inner.blanks.view();
+        self.inner.connections.get().is_none().then_some(blanks)
+    }
+
     pub(super) fn compact_selection<'a>(
         &self,
         mut ids: impl Iterator<Item = &'a SessionId>,
@@ -568,123 +580,141 @@ impl BlankStore {
             }
         }
     }
+}
+
+impl BlankView<'_> {
+    fn by_time<T>(
+        &self,
+        locations: &ExecutionLocations,
+        coordinates: Option<&ExecutionCoordinates>,
+        after: Option<(u64, &SessionId)>,
+        count: usize,
+        project: impl Fn(&SessionHeader) -> T,
+    ) -> (Vec<T>, Option<(u64, &SessionId)>) {
+        let Some(state) = &self.0 else {
+            return (Vec::new(), None);
+        };
+        // Only retain borrowed keys that can still appear on this page.
+        let mut page = BinaryHeap::with_capacity(count.min(state.sessions.len()));
+        let mut newest = None;
+        for (id, entry) in state.sessions.iter().rev() {
+            if !matches_scope(&entry.header, locations, coordinates) {
+                continue;
+            }
+            let key = (entry.header.created_at_ms(), id);
+            newest = newest.max(Some(key));
+            if after.is_some_and(|cursor| key >= cursor) {
+                continue;
+            }
+            if page.len() < count {
+                page.push(Reverse(key));
+            } else if let Some(mut oldest) = page.peek_mut()
+                && key > oldest.0
+            {
+                *oldest = Reverse(key);
+            }
+        }
+        let rows = page
+            .into_sorted_vec()
+            .into_iter()
+            .map(|Reverse((_, id))| project(&state.sessions[id].header))
+            .collect();
+        (rows, newest)
+    }
 
     pub(super) fn matching_activity_rows(
         &self,
         locations: &ExecutionLocations,
         coordinates: Option<&ExecutionCoordinates>,
         after: Option<&StoreActivityCursor>,
+        count: usize,
     ) -> (Vec<StoreActivityRow>, Option<StoreActivityCursor>) {
-        if self.unit.is_none() {
-            return (Vec::new(), None);
-        }
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.sessions.is_empty() {
-            return (Vec::new(), None);
-        }
-        let mut newest: Option<StoreActivityCursor> = None;
-        let mut rows = Vec::new();
-        for entry in guard.sessions.values() {
-            if !matches_scope(&entry.header, locations, coordinates) {
-                continue;
-            }
-            let row = blank_activity_row(&entry.header);
-            let cursor = row.cursor();
-            if newest.as_ref().is_none_or(|best| &cursor > best) {
-                newest = Some(cursor.clone());
-            }
-            if after.is_none_or(|cut| &cursor < cut) {
-                rows.push(row);
-            }
-        }
-        rows.sort_unstable_by(|left, right| {
-            right
-                .last_activity_ms
-                .cmp(&left.last_activity_ms)
-                .then_with(|| right.session_id.cmp(&left.session_id))
-        });
-        (rows, newest)
-    }
-
-    pub(super) fn matching_order_members(
-        &self,
-        locations: &ExecutionLocations,
-        coordinates: Option<&ExecutionCoordinates>,
-    ) -> Vec<(SessionId, ExecutionCoordinates, u64, u64)> {
-        if self.unit.is_none() {
-            return Vec::new();
-        }
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .sessions
-            .values()
-            .filter(|entry| matches_scope(&entry.header, locations, coordinates))
-            .map(|entry| {
-                let ts = entry.header.created_at_ms();
-                (
-                    entry.header.session_id().clone(),
-                    entry.header.coordinates().clone(),
-                    ts,
-                    ts,
-                )
-            })
-            .collect()
-    }
-
-    pub(super) fn matching_session_ids(&self, after: Option<&SessionId>) -> Vec<SessionId> {
-        if self.unit.is_none() {
-            return Vec::new();
-        }
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .sessions
-            .keys()
-            .filter(|id| after.is_none_or(|cursor| *id > cursor))
-            .cloned()
-            .collect()
+        let (rows, newest) = self.by_time(
+            locations,
+            coordinates,
+            after.map(|cursor| (cursor.last_activity_ms, &cursor.session_id)),
+            count,
+            blank_activity_row,
+        );
+        (
+            rows,
+            newest.map(|(last_activity_ms, id)| StoreActivityCursor {
+                last_activity_ms,
+                session_id: id.clone(),
+            }),
+        )
     }
 
     pub(super) fn matching_recent_sessions(
         &self,
         locations: &ExecutionLocations,
         after: Option<&StoreRecentSessionCursor>,
+        count: usize,
     ) -> Vec<StoreRecentSession> {
-        if self.unit.is_none() {
+        self.by_time(
+            locations,
+            None,
+            after.map(|cursor| (cursor.created_at_ms, &cursor.session_id)),
+            count,
+            |header| blank_summary(header.clone()),
+        )
+        .0
+    }
+
+    pub(super) fn matching_session_ids(
+        &self,
+        after: Option<&SessionId>,
+        count: usize,
+    ) -> Vec<SessionId> {
+        let Some(state) = &self.0 else {
             return Vec::new();
+        };
+        let mut ids = Vec::with_capacity(count.min(state.sessions.len()));
+        ids.extend(
+            state
+                .sessions
+                .range::<SessionId, _>((after.map_or(Unbounded, Excluded), Unbounded))
+                .take(count)
+                .map(|(id, _)| id.clone()),
+        );
+        ids
+    }
+
+    pub(super) fn order_seed(
+        &self,
+        mut members: Vec<(SessionId, ExecutionCoordinates, u64, u64)>,
+        locations: &ExecutionLocations,
+        coordinates: Option<&ExecutionCoordinates>,
+    ) -> Result<StoreOrderSeed> {
+        let Some(state) = &self.0 else {
+            return StoreOrderSeed::from_members(members);
+        };
+        let from_catalog = members.len();
+        if coordinates.is_none()
+            && locations.selected().is_none()
+            && state.sessions.len() + from_catalog > MAXIMUM_ORDER_MEMBERS
+        {
+            return Ok(StoreOrderSeed::TooLarge);
         }
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut rows: Vec<StoreRecentSession> = guard
-            .sessions
-            .values()
-            .filter(|entry| matches_scope(&entry.header, locations, None))
-            .filter(|entry| {
-                after.is_none_or(|cursor| {
-                    (entry.header.created_at_ms(), entry.header.session_id())
-                        < (cursor.created_at_ms, &cursor.session_id)
-                })
-            })
-            .map(|entry| blank_summary(entry.header.clone()))
-            .collect();
-        rows.sort_unstable_by(|left, right| {
-            right
-                .header
-                .created_at_ms()
-                .cmp(&left.header.created_at_ms())
-                .then_with(|| right.header.session_id().cmp(left.header.session_id()))
-        });
-        rows
+        for entry in state.sessions.values() {
+            if !matches_scope(&entry.header, locations, coordinates) {
+                continue;
+            }
+            if members.len() >= MAXIMUM_ORDER_MEMBERS {
+                return Ok(StoreOrderSeed::TooLarge);
+            }
+            let created = entry.header.created_at_ms();
+            members.push((
+                entry.header.session_id().clone(),
+                entry.header.coordinates().clone(),
+                created,
+                created,
+            ));
+        }
+        if from_catalog > 0 && members.len() > from_catalog {
+            members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        }
+        StoreOrderSeed::from_members(members)
     }
 }
 
@@ -1149,6 +1179,83 @@ mod tests {
         // Mixed listing merges SQLite (id1) and blank unit (id2) cleanly.
         let mixed = reopened.list_sessions(None, 10).await.unwrap();
         assert_eq!(mixed.sessions, vec![id1.clone(), id2.clone()]);
+    }
+
+    #[tokio::test]
+    async fn mixed_pages_break_timestamp_ties_across_compact_and_catalog_rows() {
+        let root = private_tempdir();
+        let (_, records) = MemoryBlankUnit::new();
+        let store = SqliteStore::open_with_blanks(root.path(), MemoryBlankUnit::open_from(records))
+            .unwrap();
+        let locations = ExecutionLocations::all();
+        let mut ids = Vec::new();
+        for n in 0..7 {
+            let header = test_header(&format!("session-{n}"));
+            let session_id = header.session_id().clone();
+            ids.push(session_id.clone());
+            store.save_blank(header.clone(), None).await.unwrap();
+            if n % 2 == 1 {
+                store
+                    .append(AppendBatch {
+                        session_id,
+                        expected_seq: 0,
+                        header: Some(header),
+                        facts: vec![Arc::new(test_fact(1))],
+                    })
+                    .await
+                    .unwrap();
+            }
+        }
+        let mut after_id = None;
+        let mut after_recent = None;
+        let mut after_activity = None;
+        for (offset, expected) in ids.chunks(3).enumerate() {
+            let listed = store.list_sessions(after_id.as_ref(), 3).await.unwrap();
+            assert_eq!(listed.sessions, expected);
+            after_id = listed.sessions.last().cloned();
+            let recent = store
+                .list_recent_sessions(&locations, after_recent.as_ref(), 3, None)
+                .await
+                .unwrap();
+            let activity = store
+                .list_session_activity(&locations, ActivityScope::All, after_activity.as_ref(), 3)
+                .await
+                .unwrap();
+            let descending = ids.iter().rev().skip(offset * 3).take(3);
+            assert!(
+                recent
+                    .sessions
+                    .iter()
+                    .map(|r| r.header.session_id())
+                    .eq(descending.clone())
+            );
+            assert!(
+                activity
+                    .sessions
+                    .iter()
+                    .map(|r| &r.session_id)
+                    .eq(descending)
+            );
+            assert_eq!(activity.newest.unwrap().session_id, ids[6]);
+            assert_eq!(
+                [listed.has_more, recent.has_more, activity.has_more],
+                [offset < 2; 3]
+            );
+            after_recent = recent.sessions.last().map(StoreRecentSession::cursor);
+            after_activity = activity.sessions.last().map(StoreActivityRow::cursor);
+        }
+        let empty = store
+            .list_session_activity(&locations, ActivityScope::All, after_activity.as_ref(), 3)
+            .await
+            .unwrap();
+        assert_eq!(empty.newest.unwrap().session_id, ids[6]);
+        assert!(empty.sessions.is_empty() && !empty.has_more);
+        let rsi_agent_store_protocol::StoreOrderSeed::Available { members, .. } =
+            store.session_order_seed(&locations, None).await.unwrap()
+        else {
+            panic!("small selection")
+        };
+        assert!(members.iter().map(|m| &m.session).eq(&ids));
     }
 
     #[tokio::test]

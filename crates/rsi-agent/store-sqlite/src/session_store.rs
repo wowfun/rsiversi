@@ -1966,8 +1966,8 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<rsi_agent_store_protocol::StoreSessionPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
-        if self.inner.connections.get().is_none() {
-            let mut sessions = self.inner.blanks.matching_session_ids(after);
+        if let Some(blanks) = self.compact_catalog() {
+            let mut sessions = blanks.matching_session_ids(after, limit + 1);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = rsi_agent_store_protocol::StoreSessionPage {
@@ -1982,58 +1982,42 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
             let sqlite_limit = with_lookahead(limit);
-            let mut sessions = Vec::with_capacity(limit + 1);
-            if let Some(after) = &after {
-                let mut statement = connection
-                    .prepare(
-                        "SELECT session_id FROM sessions
-                         WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                           AND session_id > ?1 ORDER BY session_id LIMIT ?2",
-                    )
-                    .map_err(sql_error)?;
-                let rows = statement
-                    .query_map(params![after.as_str(), sqlite_limit], |row| {
-                        bounded_text(row, 0, 256)
-                    })
-                    .map_err(sql_error)?;
-                for row in rows {
-                    let value = row.map_err(sql_error)?;
-                    sessions.push(
-                        SessionId::new(value)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    );
-                }
+            let sql = if after.is_some() {
+                "SELECT session_id FROM sessions
+                 WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                   AND session_id > ?1 ORDER BY session_id LIMIT ?2"
             } else {
-                let mut statement = connection
-                    .prepare(
-                        "SELECT session_id FROM sessions
-                         WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                         ORDER BY session_id LIMIT ?1",
-                    )
-                    .map_err(sql_error)?;
-                let rows = statement
-                    .query_map([sqlite_limit], |row| bounded_text(row, 0, 256))
-                    .map_err(sql_error)?;
-                for row in rows {
-                    let value = row.map_err(sql_error)?;
-                    sessions.push(
-                        SessionId::new(value)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    );
-                }
+                "SELECT session_id FROM sessions
+                 WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                 ORDER BY session_id LIMIT ?1"
+            };
+            let mut statement = connection.prepare_cached(sql).map_err(sql_error)?;
+            let mut rows = match &after {
+                Some(after) => statement.query(params![after.as_str(), sqlite_limit]),
+                None => statement.query([sqlite_limit]),
             }
-            let sql_has_more = sessions.len() > limit;
-            let blanks = owner.blanks.matching_session_ids(after.as_ref());
-            if !blanks.is_empty() {
-                let mut seen: BTreeSet<SessionId> = sessions.iter().cloned().collect();
-                for id in blanks {
-                    if seen.insert(id.clone()) {
-                        sessions.push(id);
-                    }
-                }
+            .map_err(sql_error)?;
+            let view = owner.blanks.view();
+            let mut row = rows.next().map_err(sql_error)?;
+            let mut sessions = if view.is_empty() {
+                Vec::with_capacity(limit + 1)
+            } else {
+                view.matching_session_ids(after.as_ref(), limit + 1)
+            };
+            drop(view);
+            let compact = sessions.len();
+            while let Some(current) = row {
+                let value = bounded_text(current, 0, 256).map_err(sql_error)?;
+                sessions.push(
+                    SessionId::new(value)
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                );
+                row = rows.next().map_err(sql_error)?;
+            }
+            if compact > 0 && sessions.len() > compact {
                 sessions.sort_unstable();
             }
-            let has_more = sql_has_more || sessions.len() > limit;
+            let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = rsi_agent_store_protocol::StoreSessionPage {
                 after,
@@ -2245,7 +2229,7 @@ impl SessionStore for SqliteStore {
         edited_domain: Option<&str>,
     ) -> Result<StoreRecentSessionPage> {
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
-        if self.inner.connections.get().is_none() {
+        if let Some(blanks) = self.compact_catalog() {
             if edited_domain.is_some() {
                 return Ok(StoreRecentSessionPage {
                     after: after.cloned(),
@@ -2253,7 +2237,7 @@ impl SessionStore for SqliteStore {
                     has_more: false,
                 });
             }
-            let mut sessions = self.inner.blanks.matching_recent_sessions(locations, after);
+            let mut sessions = blanks.matching_recent_sessions(locations, after, limit + 1);
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreRecentSessionPage {
@@ -2287,41 +2271,34 @@ impl SessionStore for SqliteStore {
                 "SELECT session_id, {} FROM sessions WHERE session_id IN (SELECT session_id FROM ({sql})) ORDER BY created_at_ms DESC, session_id DESC",
                 crate::validation::header_projection()
             );
-            let mut sessions = Vec::with_capacity(limit + 1);
+            let mut sessions = Vec::with_capacity(limit);
             let mut sql_has_more = false;
             {
-                let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
+                let mut statement = transaction.prepare_cached(&sql).map_err(sql_error)?;
                 let mut rows = statement
                     .query(rusqlite::params_from_iter(parameters))
                     .map_err(sql_error)?;
-                while let Some(row) = rows.next().map_err(sql_error)? {
+                let view = edited_domain.is_none().then(|| owner.blanks.view());
+                let mut row = rows.next().map_err(sql_error)?;
+                let blanks = view
+                    .map(|view| view.matching_recent_sessions(&locations, after.as_ref(), limit + 1))
+                    .unwrap_or_default();
+                while let Some(current) = row {
                     if sessions.len() == limit {
                         sql_has_more = true;
                         break;
                     }
                     let session_id =
-                        SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+                        SessionId::new(bounded_text(current, 0, 256).map_err(sql_error)?)
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
                     sessions.push(crate::validation::decode_header_projection(
                         &session_id,
-                        crate::validation::read_header_projection(row, 1).map_err(sql_error)?,
+                        crate::validation::read_header_projection(current, 1).map_err(sql_error)?,
                     )?);
+                    row = rows.next().map_err(sql_error)?;
                 }
-            }
-            if edited_domain.is_none() {
-                let blanks = owner
-                    .blanks
-                    .matching_recent_sessions(&locations, after.as_ref());
                 if !blanks.is_empty() {
-                    let mut seen: BTreeSet<SessionId> = sessions
-                        .iter()
-                        .map(|row| row.header.session_id().clone())
-                        .collect();
-                    for blank in blanks {
-                        if seen.insert(blank.header.session_id().clone()) {
-                            sessions.push(blank);
-                        }
-                    }
+                    sessions.extend(blanks);
                     sessions.sort_unstable_by(|left, right| {
                         right
                             .header
