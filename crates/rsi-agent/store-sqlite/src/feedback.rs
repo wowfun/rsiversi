@@ -1,6 +1,5 @@
 //! Indexed reads of canonical message feedback over `SessionIndex`, `session_index_pages`, and `.log.zst`.
 
-use super::append::read_control_from_state_or_staged;
 use super::session_index_pages::{PagedIndexCache, find_feedback_control_seq};
 use super::session_log::{self, SessionLogState};
 use super::{
@@ -24,10 +23,7 @@ pub(super) fn read_from_state(
     else {
         return Ok(None);
     };
-    let record = read_control_from_state_or_staged(
-        root,
-        connection,
-        session,
+    let record = session_log::ControlReader::new(root, connection, session).read_or_staged(
         state,
         staged,
         seq,

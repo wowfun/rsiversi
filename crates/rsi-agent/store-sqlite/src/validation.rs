@@ -1115,7 +1115,8 @@ pub(super) fn read_indexed_agent_message(
     message_id: &MessageId,
 ) -> Result<StoreAgentMessage> {
     let state = session_log::load_any_session_log_state(connection, session_id)?;
-    super::append::read_message_in_state(root, connection, session_id, &state, &[], message_id)?
+    super::session_log::ControlReader::new(root, connection, session_id)
+        .read_message(&state, &[], message_id)?
         .ok_or_else(|| {
             StoreError::Corrupt("canonical mailbox control has no indexed message".into())
         })

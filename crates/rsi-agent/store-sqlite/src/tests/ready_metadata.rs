@@ -85,7 +85,8 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
     let message = MessageId::new("message-1").unwrap();
     READS.store(0, Ordering::Relaxed);
     assert!(
-        crate::append::read_message_in_state(root.path(), &db, &id, &state, &[], &message)
+        session_log::ControlReader::new(root.path(), &db, &id)
+            .read_message(&state, &[], &message)
             .unwrap()
             .is_some()
     );
@@ -100,7 +101,11 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
     rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
     let damaged_state = session_log::load_any_session_log_state(&db, &id).unwrap();
     assert!(matches!(
-        crate::append::read_message_in_state(root.path(), &db, &id, &damaged_state, &[], &message),
+        session_log::ControlReader::new(root.path(), &db, &id).read_message(
+            &damaged_state,
+            &[],
+            &message
+        ),
         Err(StoreError::Corrupt(_))
     ));
 }

@@ -28,10 +28,7 @@ pub(super) fn read(
     else {
         return Ok(None);
     };
-    let record = session_log::read_control(
-        root,
-        connection,
-        session,
+    let record = session_log::ControlReader::new(root, connection, session).read(
         &state,
         seq,
         MAXIMUM_RECEIPT_CONTROL_BYTES,

@@ -125,17 +125,8 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
         let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         let state = crate::session_log::load_any_session_log_state(&db, &session).unwrap();
         let staged = &append.controls[..1];
-        let lookup = |seq, maximum| {
-            crate::append::read_control_from_state_or_staged(
-                root.path(),
-                &db,
-                &session,
-                &state,
-                staged,
-                seq,
-                maximum,
-            )
-        };
+        let mut reader = crate::session_log::ControlReader::new(root.path(), &db, &session);
+        let mut lookup = |seq, maximum| reader.read_or_staged(&state, staged, seq, maximum);
         let record = &staged[0];
         assert!(
             matches!(lookup(record.seq(), record.encoded_len()).unwrap(),
@@ -147,6 +138,7 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
             lookup(1, MAXIMUM_SESSION_FACT_BYTES).unwrap(),
             std::borrow::Cow::Owned(_)
         ));
+        assert_eq!(reader.loads, 1);
     }
     append.facts.pop();
     let mut wrong = append.clone();
@@ -253,6 +245,15 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let state = crate::session_log::load_any_session_log_state(&db, &id).unwrap();
+    let mut reader = crate::session_log::ControlReader::new(root.path(), &db, &id);
+    for seq in [2, 1, 2] {
+        let record = reader.read(&state, seq, 1024 * 1024).unwrap();
+        assert_eq!(record.seq(), seq);
+        assert!(reader.read(&state, seq, record.encoded_len() - 1).is_err());
+    }
+    assert_eq!(reader.loads, 1);
     let page = store.read_facts(&id, 0, 4, 1024 * 1024).await.unwrap();
     for (fact, message) in page.facts[2..].iter().zip([&first, &second]) {
         assert!(

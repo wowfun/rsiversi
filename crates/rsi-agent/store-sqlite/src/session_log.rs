@@ -2140,56 +2140,78 @@ fn read_sealed_segment_bytes(
     decompress_frame(&compressed, seg.raw_len as usize)
 }
 
-#[derive(Default)]
-struct FrameControls {
-    first_seq: u64,
-    bodies: Vec<std::ops::Range<usize>>,
+struct ControlLocation {
+    body: std::ops::Range<usize>,
+    ms: u64,
+    fact_seq: u64,
+    line_bytes: usize,
 }
 
-impl FrameControls {
-    fn scan(raw: &[u8]) -> Result<Self> {
-        let mut controls = Self::default();
+#[derive(Default)]
+struct FrameControls<T = std::ops::Range<usize>> {
+    first_seq: u64,
+    lines: Vec<T>,
+}
+
+impl<T> FrameControls<T> {
+    fn index(raw: &[u8], select: impl Fn(ControlLocation) -> T) -> Result<Self> {
+        let mut controls = Self {
+            first_seq: 0,
+            lines: Vec::new(),
+        };
         iter_frame_records(raw, |_, end, record| {
-            if record.fact_watermark.is_some() {
+            if let Some(fact_seq) = record.fact_watermark {
                 let seq = record.seq;
-                if controls.bodies.is_empty() {
+                if controls.lines.is_empty() {
                     controls.first_seq = seq;
                 }
-                if seq.checked_sub(controls.first_seq) != Some(controls.bodies.len() as u64) {
+                if seq.checked_sub(controls.first_seq) != Some(controls.lines.len() as u64) {
                     return Err(StoreError::Corrupt(
                         "non-contiguous controls in session frame".into(),
                     ));
                 }
                 let body_end = end - 2; // closing envelope brace and LF
-                controls.bodies.push(body_end - record.body.len()..body_end);
+                controls.lines.push(select(ControlLocation {
+                    body: body_end - record.body.len()..body_end,
+                    ms: record.ms,
+                    fact_seq,
+                    line_bytes: record.line_bytes,
+                }));
             }
             Ok(())
         })?;
         Ok(controls)
     }
 
+    fn get(&self, seq: u64) -> Result<&T> {
+        seq.checked_sub(self.first_seq)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.lines.get(index))
+            .ok_or_else(|| StoreError::Corrupt("missing control in frame".into()))
+    }
+}
+
+impl FrameControls {
+    fn scan(raw: &[u8]) -> Result<Self> {
+        Self::index(raw, |control| control.body)
+    }
+
     fn acceptance<'a>(&mut self, raw: &'a [u8], seq: u64) -> Result<&'a str> {
-        if self.bodies.is_empty() {
+        if self.lines.is_empty() {
             *self = Self::scan(raw)?;
         }
-        let body = seq
-            .checked_sub(self.first_seq)
-            .and_then(|index| usize::try_from(index).ok())
-            .and_then(|index| self.bodies.get(index))
-            .ok_or_else(|| {
-                StoreError::Corrupt("missing claim acceptance control in frame".into())
-            })?;
+        let body = &raw[self.get(seq)?.clone()];
         if body.len() > MAXIMUM_SESSION_FACT_BYTES {
             return Err(StoreError::Corrupt(
                 "claim acceptance control exceeds byte bound".into(),
             ));
         }
-        std::str::from_utf8(&raw[body.clone()])
+        std::str::from_utf8(body)
             .map_err(|error| StoreError::Corrupt(format!("invalid acceptance UTF-8: {error}")))
     }
 
     fn allocated_bytes(&self) -> usize {
-        self.bodies.capacity() * size_of::<std::ops::Range<usize>>()
+        self.lines.capacity() * size_of::<std::ops::Range<usize>>()
     }
 }
 
@@ -2562,26 +2584,108 @@ pub(super) fn read_fact_at(
         .ok_or_else(|| StoreError::Corrupt("absent canonical Fact".into()))
 }
 
-pub(super) fn read_control(
-    root: &Path,
-    connection: &Connection,
-    session: &SessionId,
-    state: &SessionLogState,
-    seq: u64,
-    maximum: usize,
+fn decode_admitted_control(
+    record: FrameRecord<'_>,
+    meta: ControlEntryMeta,
 ) -> Result<AgentControlRecord> {
-    read_controls_admitted(
-        root,
-        connection,
-        session,
-        state,
-        &mut PagedIndexCache::default(),
-        &[seq],
-        maximum,
-    )?
-    .pop()
-    .map(|(record, _)| record)
-    .ok_or_else(|| StoreError::Corrupt("absent canonical control".into()))
+    let decoded = decode_control(record, meta)?;
+    #[cfg(test)]
+    {
+        ADMITTED_CONTROL_DECODES.set(ADMITTED_CONTROL_DECODES.get() + 1);
+        ADMITTED_OBSERVER.with(|scope| {
+            if let Some(counter) = &*scope.borrow() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
+    Ok(decoded)
+}
+
+/// One Session and one snapshot. Appending control indexes does not change
+/// the published frames until the writer finishes staging the suffix.
+pub(super) struct ControlReader<'a> {
+    root: &'a Path,
+    pub(super) connection: &'a Connection,
+    pub(super) session_id: &'a SessionId,
+    pages: PagedIndexCache,
+    file: Option<(File, u64)>,
+    frame: Option<(SegmentSource, Vec<u8>, FrameControls<ControlLocation>)>,
+    #[cfg(test)]
+    pub(super) loads: usize,
+}
+
+impl<'a> ControlReader<'a> {
+    pub(super) fn new(
+        root: &'a Path,
+        connection: &'a Connection,
+        session_id: &'a SessionId,
+    ) -> Self {
+        Self {
+            root,
+            connection,
+            session_id,
+            pages: PagedIndexCache::default(),
+            file: None,
+            frame: None,
+            #[cfg(test)]
+            loads: 0,
+        }
+    }
+
+    pub(super) fn read(
+        &mut self,
+        state: &SessionLogState,
+        seq: u64,
+        maximum: usize,
+    ) -> Result<AgentControlRecord> {
+        let (meta, source) =
+            self.pages
+                .locate_control(self.connection, self.session_id, &state.index, seq)?;
+        check_control_size(meta, maximum)?;
+        if self
+            .frame
+            .as_ref()
+            .is_none_or(|(current, ..)| *current != source)
+        {
+            self.frame = None;
+            let raw = read_decompressed_segment(
+                self.root,
+                self.connection,
+                self.session_id,
+                state,
+                &mut self.pages,
+                source,
+                &mut self.file,
+            )?;
+            #[cfg(test)]
+            {
+                self.loads += 1;
+            }
+            let controls = FrameControls::index(&raw, std::convert::identity)?;
+            self.frame = Some((source, raw, controls));
+        }
+        let (_, raw, controls) = self.frame.as_ref().expect("frame loaded");
+        let line = controls.get(seq)?;
+        decode_admitted_control(
+            FrameRecord {
+                seq,
+                ms: line.ms,
+                line_bytes: line.line_bytes,
+                fact_watermark: Some(line.fact_seq),
+                body: &raw[line.body.clone()],
+            },
+            meta,
+        )
+    }
+}
+
+fn check_control_size(meta: ControlEntryMeta, maximum: usize) -> Result<()> {
+    if meta.encoded_bytes() == 0 || meta.encoded_bytes() > maximum {
+        return Err(StoreError::Corrupt(format!(
+            "Agent control exceeds {maximum} encoded bytes"
+        )));
+    }
+    Ok(())
 }
 
 /// Materializes an ordered slice of pre-admitted control sequences, decompressing each touched
@@ -2601,11 +2705,7 @@ pub(super) fn read_controls_admitted(
     let mut by_source: BTreeMap<SegmentSource, BTreeMap<u64, ControlEntryMeta>> = BTreeMap::new();
     for &seq in seqs {
         let (meta, source) = cache.locate_control(connection, session_id, &state.index, seq)?;
-        if meta.encoded_bytes() == 0 || meta.encoded_bytes() > maximum_each_bytes {
-            return Err(StoreError::Corrupt(format!(
-                "Agent control exceeds {maximum_each_bytes} encoded bytes"
-            )));
-        }
+        check_control_size(meta, maximum_each_bytes)?;
         by_source.entry(source).or_default().insert(seq, meta);
     }
 
@@ -2626,16 +2726,7 @@ pub(super) fn read_controls_admitted(
             if let Some(fact_seq) = record.fact_watermark
                 && let Some(&meta) = wanted.get(&seq)
             {
-                let parsed = decode_control(record, meta)?;
-                #[cfg(test)]
-                {
-                    ADMITTED_CONTROL_DECODES.set(ADMITTED_CONTROL_DECODES.get() + 1);
-                    ADMITTED_OBSERVER.with(|scope| {
-                        if let Some(counter) = &*scope.borrow() {
-                            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    });
-                }
+                let parsed = decode_admitted_control(record, meta)?;
                 decoded.insert(seq, (parsed, fact_seq));
             }
             Ok(())

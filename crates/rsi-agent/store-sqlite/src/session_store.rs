@@ -1075,19 +1075,17 @@ impl SessionStore for SqliteStore {
         let root = Arc::clone(&self.inner.root);
         self.with_mailbox_snapshot(session, move |db, session| {
             let state = session_log::load_live_session_log_state(db, session)?;
+            let mut controls = session_log::ControlReader::new(&root, db, session);
             let pending = append::pending_for_slot(db, session, slot.as_str())?;
             let after = pending.as_ref().map_or(0, |row| row.ac);
             if let Some(settled) =
                 latest_settled_for_slot(db, session, &state.index, slot.as_str(), after)?
             {
-                return append::decode_settled_message(&root, db, session, &state, &[], &settled)
-                    .map(Some);
+                return controls.settled_message(&state, &[], &settled).map(Some);
             }
             pending
                 .as_ref()
-                .map(|row| {
-                    append::decode_pending_message_from_row(&root, db, session, &state, &[], row)
-                })
+                .map(|row| controls.pending_message(&state, &[], row))
                 .transpose()
         })
         .await
@@ -2633,13 +2631,15 @@ impl SessionStore for SqliteStore {
     ) -> Result<StoreMailboxSelection> {
         let root = Arc::clone(&self.inner.root);
         self.with_mailbox_snapshot(session_id, move |db, session| {
-            let (meta, selected) = if let Some(id) = selection.message() {
-                let state = session_log::load_live_session_log_state(db, session)?;
-                let selected = append::read_message_in_state(&root, db, session, &state, &[], id)?;
-                (state.meta, selected)
-            } else {
-                (catalog_records::read_live_session_meta(db, session)?, None)
-            };
+            let (meta, selected) =
+                if let Some(id) = selection.message() {
+                    let state = session_log::load_live_session_log_state(db, session)?;
+                    let selected = session_log::ControlReader::new(&root, db, session)
+                        .read_message(&state, &[], id)?;
+                    (state.meta, selected)
+                } else {
+                    (catalog_records::read_live_session_meta(db, session)?, None)
+                };
             let mut result = StoreMailboxSelection {
                 inbox_paused: meta.p,
                 selected,
@@ -2701,14 +2701,14 @@ impl SessionStore for SqliteStore {
                 ..Default::default()
             };
             let mut remaining = MAXIMUM_STORE_MAILBOX_PAGE_BYTES;
+            let mut controls = session_log::ControlReader::new(&root, db, session);
             mailbox.pending_count = visit_pending(db, session, |rec| {
                 let requested =
                     matches!(&query, MailboxRead::WithMessage(id) if id.as_str() == rec.m);
                 if remaining == 0 && !requested {
                     return Ok(());
                 }
-                let entry =
-                    append::decode_pending_message_from_row(&root, db, session, &state, &[], &rec)?;
+                let entry = controls.pending_message(&state, &[], &rec)?;
                 if entry.encoded_message_bytes <= remaining {
                     remaining -= entry.encoded_message_bytes;
                     if requested {
@@ -2726,8 +2726,7 @@ impl SessionStore for SqliteStore {
             if let MailboxRead::WithMessage(id) = query
                 && mailbox.selected.is_none()
             {
-                mailbox.selected =
-                    append::read_settled_message_in_state(&root, db, session, &state, &[], &id)?;
+                mailbox.selected = controls.read_settled(&state, &[], &id)?;
             }
             mailbox.validate()?;
             Ok(mailbox)

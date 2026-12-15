@@ -192,10 +192,7 @@ fn read_domain_control(
     state: &SessionLogState,
     seq: u64,
 ) -> Result<AgentControlRecord> {
-    let record = session_log::read_control(
-        root,
-        connection,
-        session,
+    let record = session_log::ControlReader::new(root, connection, session).read(
         state,
         seq,
         MAXIMUM_DOMAIN_CONTROL_BYTES,

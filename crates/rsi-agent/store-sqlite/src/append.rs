@@ -255,6 +255,7 @@ pub(super) fn apply_atomic_sqlite_append(
         append.header.as_ref(),
         &references,
     )?;
+    let mut controls = session_log::ControlReader::new(root, transaction, &append.session_id);
     let suffix = append.fact_suffix()?;
     let durable_fact_seq = suffix.last().map_or(
         append.expected_fact_seq,
@@ -274,15 +275,9 @@ pub(super) fn apply_atomic_sqlite_append(
         let (fact, acceptance) = match item {
             rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => (fact.as_ref(), None),
             rsi_agent_store_protocol::StoreFactAppend::Claimed(ref claim) => {
-                let entry = read_pending_message_in_state(
-                    root,
-                    transaction,
-                    &append.session_id,
-                    &state,
-                    &[],
-                    claim.message_id,
-                )?
-                .ok_or_else(|| StoreError::Corrupt("claim acceptance is not pending".into()))?;
+                let entry = controls
+                    .read_pending(&state, &[], claim.message_id)?
+                    .ok_or_else(|| StoreError::Corrupt("claim acceptance is not pending".into()))?;
                 entry.validate_claim_turn(claim.turn_id)?;
                 let acceptance = entry.accepted_control_seq;
                 materialized = claim.materialize(entry.message)?;
@@ -355,31 +350,19 @@ pub(super) fn apply_atomic_sqlite_append(
                 append.controls.get(index + 1).map(AgentControlRecord::body)
             && receipt.outcome == rsi_agent_session_protocol::QueueMutationOutcome::Withdrawn
         {
-            let predecessor = read_message_in_state(
-                root,
-                transaction,
-                &append.session_id,
-                &state,
-                staged,
-                message_id,
-            )?
-            .ok_or_else(|| {
-                StoreError::Corrupt("canonical mailbox control has no indexed message".into())
-            })?;
+            let predecessor = controls
+                .read_message(&state, staged, message_id)?
+                .ok_or_else(|| {
+                    StoreError::Corrupt("canonical mailbox control has no indexed message".into())
+                })?;
             rsi_agent_store_protocol::validate_queue_withdrawal(&predecessor, receipt)?;
         }
         if let AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } = record.body() {
-            let predecessor = read_message_in_state(
-                root,
-                transaction,
-                &append.session_id,
-                &state,
-                staged,
-                predecessor_id,
-            )?
-            .ok_or_else(|| {
-                StoreError::Corrupt("canonical mailbox control has no indexed message".into())
-            })?;
+            let predecessor = controls
+                .read_message(&state, staged, predecessor_id)?
+                .ok_or_else(|| {
+                    StoreError::Corrupt("canonical mailbox control has no indexed message".into())
+                })?;
             rsi_agent_store_protocol::validate_queue_successor(
                 &predecessor,
                 record,
@@ -396,6 +379,7 @@ pub(super) fn apply_atomic_sqlite_append(
             control_staged: staged,
             facts: &append.facts,
             pending_facts: &mut pending_facts,
+            controls: &mut controls,
             minimum_claimed_fact_seq,
             after_fact_seq: durable_fact_seq,
             record,
@@ -421,6 +405,7 @@ pub(super) fn apply_atomic_sqlite_append(
         }
     }
 
+    drop(controls);
     let mut all_records = Vec::with_capacity(pending_facts.len() + append.controls.len());
     for PendingFact { seq, meta, body } in pending_facts {
         let line = match body {
@@ -479,6 +464,7 @@ struct ControlIndexer<'a, 'connection, 'fact> {
     control_staged: &'a [AgentControlRecord],
     facts: &'a [std::sync::Arc<SessionFact>],
     pending_facts: &'a mut [PendingFact<'fact>],
+    controls: &'a mut session_log::ControlReader<'fact>,
     minimum_claimed_fact_seq: u64,
     after_fact_seq: u64,
     record: &'a AgentControlRecord,
@@ -731,20 +717,15 @@ impl ControlIndexer<'_, '_, '_> {
         Ok(())
     }
 
-    fn insert_message_promoted(&self, message_id: &MessageId) -> Result<()> {
-        let entry = read_pending_message_in_state(
-            self.root,
-            self.transaction,
-            self.session_id,
-            self.state,
-            self.control_staged,
-            message_id,
-        )?
-        .ok_or_else(|| {
-            StoreError::Corrupt(
-                "mailbox promotion requires eligible pending next-Step input".into(),
-            )
-        })?;
+    fn insert_message_promoted(&mut self, message_id: &MessageId) -> Result<()> {
+        let entry = self
+            .controls
+            .read_pending(self.state, self.control_staged, message_id)?
+            .ok_or_else(|| {
+                StoreError::Corrupt(
+                    "mailbox promotion requires eligible pending next-Step input".into(),
+                )
+            })?;
         let (timestamp_ms, control_seq) =
             entry.promotion_order(self.record.timestamp_ms(), self.record.seq());
         if entry.target != MessageTarget::NextStep || !entry.permits_promotion() {
@@ -807,14 +788,9 @@ impl ControlIndexer<'_, '_, '_> {
             .expect("bounded Fact suffix");
         let pending = &mut self.pending_facts[index];
         if let StagedFactBody::Inline(fact) = pending.body {
-            let entry = decode_pending_message_from_row(
-                self.root,
-                self.transaction,
-                self.session_id,
-                self.state,
-                self.control_staged,
-                &pending_row,
-            )?;
+            let entry =
+                self.controls
+                    .pending_message(self.state, self.control_staged, &pending_row)?;
             entry.validate_claim_turn(turn_id)?;
             validate_message_claim_fact(
                 &entry.message,
@@ -1135,130 +1111,152 @@ pub(super) fn message_exists_in_state(
     .is_some())
 }
 
-pub(super) fn read_control_from_state_or_staged<'a>(
-    root: &Path,
-    connection: &Connection,
-    session: &SessionId,
-    state: &SessionLogState,
-    staged: &'a [AgentControlRecord],
-    target_seq: u64,
-    maximum: usize,
-) -> Result<Cow<'a, AgentControlRecord>> {
-    if let Some(first) = staged.first()
-        && let Some(offset) = target_seq.checked_sub(first.seq())
-        && let Some(record) = usize::try_from(offset).ok().and_then(|i| staged.get(i))
-    {
-        if record.encoded_len() > maximum {
-            return Err(StoreError::Corrupt(format!(
-                "Agent control exceeds {maximum} encoded bytes"
-            )));
+impl session_log::ControlReader<'_> {
+    pub(super) fn read_or_staged<'a>(
+        &mut self,
+        state: &SessionLogState,
+        staged: &'a [AgentControlRecord],
+        target_seq: u64,
+        maximum: usize,
+    ) -> Result<Cow<'a, AgentControlRecord>> {
+        if let Some(first) = staged.first()
+            && let Some(offset) = target_seq.checked_sub(first.seq())
+            && let Some(record) = usize::try_from(offset).ok().and_then(|i| staged.get(i))
+        {
+            if record.encoded_len() > maximum {
+                return Err(StoreError::Corrupt(format!(
+                    "Agent control exceeds {maximum} encoded bytes"
+                )));
+            }
+            return Ok(Cow::Borrowed(record));
         }
-        return Ok(Cow::Borrowed(record));
+        self.read(state, target_seq, maximum).map(Cow::Owned)
     }
-    session_log::read_control(root, connection, session, state, target_seq, maximum).map(Cow::Owned)
-}
 
-pub(super) fn decode_pending_message_from_row(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    staged: &[AgentControlRecord],
-    row: &PendingMessageRecord<'_>,
-) -> Result<StoreAgentMessage> {
-    let acceptance = read_control_from_state_or_staged(
-        root,
-        connection,
-        session_id,
-        state,
-        staged,
-        row.ac,
-        MAXIMUM_SESSION_FACT_BYTES,
-    )?;
-    build_store_agent_message(
-        acceptance.into_owned(),
-        &row.m,
-        row.ac,
-        row.at,
-        &row.qs,
-        row.qt,
-        row.qc,
-        row.src,
-        row.o,
-        mailbox_target(row.rc.is_some()),
-        StoreAgentMessageState::Pending,
-    )
-}
+    pub(super) fn pending_message(
+        &mut self,
+        state: &SessionLogState,
+        staged: &[AgentControlRecord],
+        row: &PendingMessageRecord<'_>,
+    ) -> Result<StoreAgentMessage> {
+        let acceptance = self.read_or_staged(state, staged, row.ac, MAXIMUM_SESSION_FACT_BYTES)?;
+        build_store_agent_message(
+            acceptance.into_owned(),
+            &row.m,
+            row.ac,
+            row.at,
+            &row.qs,
+            row.qt,
+            row.qc,
+            row.src,
+            row.o,
+            mailbox_target(row.rc.is_some()),
+            StoreAgentMessageState::Pending,
+        )
+    }
 
-pub(super) fn decode_settled_message(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    staged: &[AgentControlRecord],
-    entry: &SettledMessageEntry,
-) -> Result<StoreAgentMessage> {
-    let acceptance = read_control_from_state_or_staged(
-        root,
-        connection,
-        session_id,
-        state,
-        staged,
-        entry.accepted_control_seq,
-        MAXIMUM_SESSION_FACT_BYTES,
-    )?;
-    let msg_state = if let Some(reason) = entry.discarded_reason {
-        StoreAgentMessageState::Discarded {
-            reason,
-            control_seq: entry.settled_control_seq,
-        }
-    } else {
-        let settled = read_control_from_state_or_staged(
-            root,
-            connection,
-            session_id,
+    pub(super) fn settled_message(
+        &mut self,
+        state: &SessionLogState,
+        staged: &[AgentControlRecord],
+        entry: &SettledMessageEntry,
+    ) -> Result<StoreAgentMessage> {
+        let acceptance = self.read_or_staged(
             state,
             staged,
-            entry.settled_control_seq,
+            entry.accepted_control_seq,
             MAXIMUM_SESSION_FACT_BYTES,
         )?;
-        let AgentControlRecordBody::MessageClaimed {
-            message_id,
-            activation_id,
-            turn_id,
-            step_id,
-            claimed_fact_seq,
-        } = settled.into_owned().into_body()
-        else {
-            return Err(StoreError::Corrupt(
-                "settled claim message does not point to a MessageClaimed control".into(),
-            ));
+        let msg_state = if let Some(reason) = entry.discarded_reason {
+            StoreAgentMessageState::Discarded {
+                reason,
+                control_seq: entry.settled_control_seq,
+            }
+        } else {
+            let settled = self.read_or_staged(
+                state,
+                staged,
+                entry.settled_control_seq,
+                MAXIMUM_SESSION_FACT_BYTES,
+            )?;
+            let AgentControlRecordBody::MessageClaimed {
+                message_id,
+                activation_id,
+                turn_id,
+                step_id,
+                claimed_fact_seq,
+            } = settled.into_owned().into_body()
+            else {
+                return Err(StoreError::Corrupt(
+                    "settled claim message does not point to a MessageClaimed control".into(),
+                ));
+            };
+            if message_id.as_str() != entry.message_id {
+                return Err(StoreError::Corrupt(
+                    "settled claim identity disagrees with its control".into(),
+                ));
+            }
+            StoreAgentMessageState::Claimed {
+                activation_id,
+                turn_id,
+                step_id,
+                claimed_fact_seq,
+            }
         };
-        if message_id.as_str() != entry.message_id {
-            return Err(StoreError::Corrupt(
-                "settled claim identity disagrees with its control".into(),
-            ));
+        build_store_agent_message(
+            acceptance.into_owned(),
+            &entry.message_id,
+            entry.accepted_control_seq,
+            entry.accepted_timestamp_ms,
+            entry.queue_slot_id(),
+            entry.queue_timestamp_ms(),
+            entry.queue_control_seq(),
+            entry.message_source(),
+            entry.has_turn_options,
+            entry.target(),
+            msg_state,
+        )
+    }
+
+    pub(super) fn read_pending(
+        &mut self,
+        state: &SessionLogState,
+        staged: &[AgentControlRecord],
+        message_id: &MessageId,
+    ) -> Result<Option<StoreAgentMessage>> {
+        let Some(row) = read_pending_row(self.connection, self.session_id, message_id)? else {
+            return Ok(None);
+        };
+        self.pending_message(state, staged, &row).map(Some)
+    }
+
+    pub(super) fn read_message(
+        &mut self,
+        state: &SessionLogState,
+        staged: &[AgentControlRecord],
+        message_id: &MessageId,
+    ) -> Result<Option<StoreAgentMessage>> {
+        if let Some(pending) = self.read_pending(state, staged, message_id)? {
+            return Ok(Some(pending));
         }
-        StoreAgentMessageState::Claimed {
-            activation_id,
-            turn_id,
-            step_id,
-            claimed_fact_seq,
-        }
-    };
-    build_store_agent_message(
-        acceptance.into_owned(),
-        &entry.message_id,
-        entry.accepted_control_seq,
-        entry.accepted_timestamp_ms,
-        entry.queue_slot_id(),
-        entry.queue_timestamp_ms(),
-        entry.queue_control_seq(),
-        entry.message_source(),
-        entry.has_turn_options,
-        entry.target(),
-        msg_state,
-    )
+        self.read_settled(state, staged, message_id)
+    }
+
+    pub(super) fn read_settled(
+        &mut self,
+        state: &SessionLogState,
+        staged: &[AgentControlRecord],
+        message_id: &MessageId,
+    ) -> Result<Option<StoreAgentMessage>> {
+        super::session_index_pages::find_settled_message(
+            self.connection,
+            self.session_id,
+            &state.index,
+            message_id.as_str(),
+        )?
+        .map(|settled| self.settled_message(state, staged, &settled))
+        .transpose()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1337,54 +1335,6 @@ fn build_store_agent_message(
         accepted_control_seq,
         state,
     })
-}
-
-pub(super) fn read_pending_message_in_state(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    staged: &[AgentControlRecord],
-    message_id: &MessageId,
-) -> Result<Option<StoreAgentMessage>> {
-    let Some(row) = read_pending_row(connection, session_id, message_id)? else {
-        return Ok(None);
-    };
-    decode_pending_message_from_row(root, connection, session_id, state, staged, &row).map(Some)
-}
-
-pub(super) fn read_message_in_state(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    staged: &[AgentControlRecord],
-    message_id: &MessageId,
-) -> Result<Option<StoreAgentMessage>> {
-    if let Some(pending) =
-        read_pending_message_in_state(root, connection, session_id, state, staged, message_id)?
-    {
-        return Ok(Some(pending));
-    }
-    read_settled_message_in_state(root, connection, session_id, state, staged, message_id)
-}
-
-pub(super) fn read_settled_message_in_state(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    staged: &[AgentControlRecord],
-    message_id: &MessageId,
-) -> Result<Option<StoreAgentMessage>> {
-    super::session_index_pages::find_settled_message(
-        connection,
-        session_id,
-        &state.index,
-        message_id.as_str(),
-    )?
-    .map(|settled| decode_settled_message(root, connection, session_id, state, staged, &settled))
-    .transpose()
 }
 
 pub(super) fn ensure_changed(changed: usize, mismatch: &str) -> Result<()> {
