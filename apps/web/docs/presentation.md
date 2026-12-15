@@ -1317,9 +1317,10 @@ when opened directly in Models. Closing releases the panel and restores focus
 to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
 On phones the settings navigation prioritizes complete labels over decorative
-icons. The standard tabs and Plugins fit at 390 CSS pixels. Narrower windows
-and extra sections can scroll horizontally. Tabs and actions keep separate
-hit targets at least 44 CSS pixels tall with four CSS pixels between them.
+icons. Labels wrap between words. The standard tabs and Plugins fit at 390 CSS
+pixels. In narrower windows or with extra sections the navigation scrolls
+horizontally to reveal the focused tab or action. Hit targets are at least
+44 CSS pixels tall with four CSS pixels between them.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
 tabs. Plugins also opens a main-panel workspace from the sidebar or rail.

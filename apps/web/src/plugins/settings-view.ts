@@ -1064,6 +1064,9 @@ export function createSettingsDialogController(
     const navigation = doc.createElement("div");
     navigation.className = "rsi-settings-navigation";
     navigation.append(tabsBarEl, navigationActions);
+    navigation.addEventListener("focusin", event => {
+      (event.target as Element).scrollIntoView({block: "nearest", inline: "nearest"});
+    });
     const panelEl = doc.createElement("div");
     panelEl.className = "rsi-settings-panel";
     panelEl.setAttribute("role", "tabpanel");

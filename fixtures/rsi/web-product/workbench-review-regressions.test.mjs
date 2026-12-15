@@ -4817,9 +4817,10 @@ async function checkSettingsSections(page, name) {
           hit: inside && Boolean(document.elementFromPoint(x, top + height / 2)?.closest('button')),
         };
       });
-      return {gaps, scale:devicePixelRatio, css:[nav, nav.querySelector('.rsi-settings-tabs')].map(el =>
-        getComputedStyle(el).columnGap)};
+      return {gaps, scale:devicePixelRatio, fits:edges.every(r => r.left >= 0 && r.right <= innerWidth),
+        css:[nav, nav.querySelector('.rsi-settings-tabs')].map(el => getComputedStyle(el).columnGap)};
     });
+    if (width === 390) assert(spacing.fits, "standard Settings should show all five actions at 390px");
     assert.deepEqual(spacing.css, ['4px','4px']);
     assert(spacing.gaps.length >= 2 && spacing.gaps.every(gap => !gap.hit && gap.pixels >= 4 * spacing.scale),
       'Settings hit targets at ' + width + 'px ' + JSON.stringify(spacing));
@@ -4828,6 +4829,15 @@ async function checkSettingsSections(page, name) {
     assert.equal(positions.length, 3);
     assert.equal(new Set(positions).size, rows, `appearance rows at ${width}px`);
   }
+  await page.setViewportSize({width:280, height:viewport.height});
+  await general.press('Tab');
+  const plugins = dialog.locator('[data-slot="settings.navigation.action"] button');
+  assert(await plugins.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return button === document.activeElement && rect.left >= 0 && rect.right <= innerWidth;
+  }), "the focused navigation action must be fully visible");
+  await plugins.press('Shift+Tab');
+  assert(await general.evaluate(tab => tab === document.activeElement && tab.getBoundingClientRect().left >= 0));
   await page.setViewportSize(viewport);
   const interaction = dialog.locator('[data-slot="settings.general.group.interaction.item"]');
   const editShortcuts = interaction.getByRole('button', {

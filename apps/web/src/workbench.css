@@ -3289,7 +3289,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-modal-header { padding: 12px 8px 0; }
   .rsi-modal-header button { min-width: 44px; min-height: 44px; }
   .rsi-modal-header [data-slot="settings.action"] { max-width: 46vw; }
-  .rsi-settings-navigation { flex-direction: row; padding: 4px 8px 10px; }
+  .rsi-settings-navigation {
+    flex-direction: row;
+    padding: 4px 8px 10px;
+    scroll-padding-inline: 8px;
+  }
   .rsi-settings-tabs { flex: 1 0 min-content; }
   .rsi-settings-navigation button {
     flex: 1 0 min-content;
@@ -3298,6 +3302,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     justify-content: center;
     text-align: center;
     overflow-wrap: normal;
+    word-break: keep-all;
   }
   .rsi-settings-panel { padding: 0 16px 24px; }
   .rsi-preferences .rsi-field-text { padding-inline-end: 16px; }
