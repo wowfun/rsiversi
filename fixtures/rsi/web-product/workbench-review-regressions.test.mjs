@@ -4678,9 +4678,14 @@ async function checkSettingsSections(page, name) {
   await reader.getByRole('button', {name:'TOML'}).click();
   assert.equal(await reader.locator('textarea').inputValue(), 'enabled = false');
   await page.keyboard.press('Escape');
+  const discard = reader.getByRole('button', {name:/Discard changes|放弃更改/});
+  const cancelledDiscard = await discard.elementHandle();
   await reader.getByRole('button', {name:/Cancel|取消/}).click();
+  await cancelledDiscard.evaluate(button => button.click());
+  assert.equal(await reader.count(), 1, 'a cancelled confirmation cannot discard the active draft');
   assert.equal(await reader.locator('textarea').inputValue(), 'enabled = false');
   await page.evaluate(() => { window.__E2E__.presetWrite = Promise.withResolvers(); });
+  const replacedSave = await savePreset.elementHandle();
   await savePreset.click();
   await page.keyboard.press('Escape');
   const confirm = reader.locator('.rsi-preset-prompt');
@@ -4693,6 +4698,7 @@ async function checkSettingsSections(page, name) {
   });
   const reload = reader.getByRole('button', {name:/Reload source|重新加载源文件/});
   await reload.waitFor();
+  await replacedSave.evaluate(button => button.click());
   assert.match(await reader.getByRole('status').innerText(), /source has changed|源文件已更改/);
   assert.equal(await reader.locator('textarea').inputValue(), 'enabled = false');
   await reader.locator('.rsi-preset-modes button').first().click();

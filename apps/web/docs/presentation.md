@@ -306,7 +306,9 @@ editor scrolls beneath its title. Both the source reader and the
 editor use Settings' theme-dependent backdrop, with 44 pixel button
 targets on touchscreens.
 Escape first cancels a confirmation. Repeated Escape cannot discard a draft
-or dismiss a pending write. A clean editor returns focus to its card. Leaving
+or dismiss a pending write. Only the current prompt can authorize an action.
+Cancelling a prompt, replacing the form or closing the editor retires the
+corresponding controls. A clean editor returns focus to its card. Leaving
 the section or losing access retires pending reads and removes the dialog.
 The column follows the available pane width when the sidebar or inspector
 changes size. The blank heading identifies the developer preview. Its logo

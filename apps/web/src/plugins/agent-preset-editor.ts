@@ -126,12 +126,14 @@ export function openPresetEditor(
   let busy: "write" | "form" | undefined;
   let dismissPrompt: (() => void) | undefined;
 
+  const active = (control: HTMLElement) => dialog.open && control.isConnected;
+
   function button(text: string, click: (() => void) | null, style = "") {
     const element = doc.createElement("button");
     element.type = "button";
     element.textContent = text;
     element.className = "rsi-btn " + style;
-    element.onclick = click;
+    if (click) element.onclick = () => { if (active(element)) click(); };
     return element;
   }
 
@@ -237,7 +239,7 @@ export function openPresetEditor(
     create.type = "submit";
     form.onsubmit = event => {
       event.preventDefault();
-      void write({action: "copy", id: input.value, name: input.value, source: id});
+      if (active(form)) void write({action: "copy", id: input.value, name: input.value, source: id});
     };
     form.append(label, hint, create);
     actions.replaceChildren(form);
