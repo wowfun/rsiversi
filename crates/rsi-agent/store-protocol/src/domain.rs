@@ -186,12 +186,8 @@ pub struct StoreDomainAdmissionSnapshot {
 impl StoreDomainAdmissionSnapshot {
     /// Validates one provider-owned read snapshot at its materialization boundary.
     pub fn new(watermarks: StoreDomainWatermarks, heads: Vec<StoreDomainHead>) -> Result<Self> {
-        validate_domain_heads(heads.iter())?;
-        if watermarks.domain_seq > watermarks.control_seq
-            || heads
-                .iter()
-                .any(|head| head.control_seq > watermarks.domain_seq)
-        {
+        validate_domain_heads(heads.iter(), watermarks.domain_seq)?;
+        if watermarks.domain_seq > watermarks.control_seq {
             return Err(StoreError::Corrupt(
                 "domain heads exceed their read snapshot".into(),
             ));
@@ -228,8 +224,9 @@ pub struct StoreDomainStatePage {
 }
 
 impl StoreDomainStatePage {
-    /// Validates positions, complete-set bounds and canonical snapshot correspondence.
-    pub fn validate(&self) -> Result<()> {
+    /// Checks the cut and complete-set bounds after [`StoreDomainHead::snapshot_from`]
+    /// has resolved each canonical snapshot.
+    pub fn validate_positions(&self) -> Result<()> {
         if self.selected_control_seq > self.durable_control_seq
             || self.domain_control_seq > self.selected_control_seq
         {
@@ -244,22 +241,10 @@ impl StoreDomainStatePage {
                 "generation selection exceeds the domain horizon".into(),
             ));
         }
-        validate_domain_heads(self.states.iter().map(|entry| &entry.head))?;
-        for entry in &self.states {
-            if entry.head.control_seq > self.selected_control_seq
-                || &entry.head.identity != entry.snapshot.identity()
-                || entry.head.snapshot_bytes
-                    != entry
-                        .snapshot
-                        .encoded_len()
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))?
-            {
-                return Err(StoreError::Corrupt(
-                    "domain snapshot disagrees with its canonical position".into(),
-                ));
-            }
-        }
-        Ok(())
+        validate_domain_heads(
+            self.states.iter().map(|entry| &entry.head),
+            self.domain_control_seq,
+        )
     }
 }
 
@@ -270,7 +255,8 @@ pub fn domain_heads_after(
     control_seq: u64,
     commit: &DomainStateCommit,
 ) -> Result<Vec<StoreDomainHead>> {
-    validate_domain_heads(heads.iter())?;
+    let predecessor = control_seq.saturating_sub(1);
+    validate_domain_heads(heads.iter(), predecessor)?;
     let baseline = commit.source().is_initial();
     let generation = commit.source().is_generation();
     let plugin_records = commit.source().is_plugin_records();
@@ -278,7 +264,7 @@ pub fn domain_heads_after(
     | DomainMutationSource::Continuation { invocation, .. } = commit.source()
         && invocation.expected_revision
             != (rsi_agent_session_protocol::CommandRevision::Durable {
-                control_seq: control_seq.saturating_sub(1),
+                control_seq: predecessor,
             })
     {
         return Err(StoreError::Invalid(
@@ -317,11 +303,9 @@ pub fn domain_heads_after(
             });
         }
         if let Ok(index) = slot {
-            if (!generation && heads[index].identity != *identity)
-                || heads[index].control_seq >= control_seq
-            {
+            if !generation && heads[index].identity != *identity {
                 return Err(StoreError::Invalid(
-                    "ordinary mutation changed domain codec or canonical order".into(),
+                    "ordinary mutation changed domain codec".into(),
                 ));
             }
         } else if plugin_records {
@@ -354,12 +338,14 @@ pub fn domain_heads_after(
             Err(index) => next.insert(index, head),
         }
     }
-    validate_domain_heads(next.iter()).map_err(|error| StoreError::Invalid(error.to_string()))?;
+    validate_domain_heads(next.iter(), control_seq)
+        .map_err(|error| StoreError::Invalid(error.to_string()))?;
     Ok(next)
 }
 
 fn validate_domain_heads<'a>(
     heads: impl ExactSizeIterator<Item = &'a StoreDomainHead>,
+    through: u64,
 ) -> Result<()> {
     if heads.len() > MAXIMUM_SESSION_DOMAINS {
         return Err(StoreError::Corrupt("too many domain heads".into()));
@@ -375,6 +361,7 @@ fn validate_domain_heads<'a>(
         }
         previous = Some(id);
         if head.control_seq == 0
+            || head.control_seq > through
             || head.revision.get() == 0
             || head.update_index >= MAXIMUM_SESSION_DOMAINS
             || head.snapshot_bytes == 0

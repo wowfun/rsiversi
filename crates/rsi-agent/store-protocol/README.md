@@ -269,7 +269,9 @@ Domain state is canonical only in `DomainStateCommitted` controls. One record
 contains all distinct-domain replacements for a bounded request, its expected
 revisions and Kernel-assigned source. A receipt identifies that control and the
 request digest. Domain head/as-of and request indexes retain control positions,
-never a second authoritative state payload. Store does not invoke domain codecs.
+never a second authoritative state payload. A mutation starts with the heads
+at or before its predecessor and advances only the domains it updates.
+Store does not invoke domain codecs.
 For command controls, the retained invocation's expected control revision must
 be the exact predecessor of that canonical control, in addition to each domain
 replacement's revision check.
@@ -290,8 +292,10 @@ matching codec and exact predecessor revision. Same request identity with
 different content conflicts. Querying a committed request recovers the exact
 receipt after an unknown result. Selecting a historical state uses the paired
 terminal control horizon, so later idle mutations cannot enter that fork.
-The Store validates the page structure, snapshot sizes and canonical
-positions before returning a domain page. Consumers bind its selected
+The Store resolves each head against its canonical control, checking revision,
+identity and snapshot size there. It then checks the ordered set and total
+size against the page bounds. No head can follow the latest domain update or
+removal at the selected horizon. Consumers bind the selected
 horizon and domain to their request:
 an explicit cursor must match exactly, and a current-state read must select the
 reported durable control tail. Structural page validation alone cannot distinguish

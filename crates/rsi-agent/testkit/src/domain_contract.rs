@@ -479,7 +479,13 @@ pub async fn assert_domain_store_contract(
         .await
         .unwrap();
     assert_eq!((baseline_usage.records, baseline_usage.bytes), (0, 0));
-    first.validate().unwrap();
+    first.validate_positions().unwrap();
+    let mut stale = first.clone();
+    stale.domain_control_seq = 0;
+    assert!(matches!(
+        stale.validate_positions(),
+        Err(StoreError::Corrupt(_))
+    ));
     assert_eq!((first.durable_fact_seq, first.durable_control_seq), (1, 1));
     assert_eq!(first.states.len(), 2);
     assert_eq!(first.states[0].head.revision, DomainRevision::new(1));
@@ -680,7 +686,7 @@ pub async fn assert_domain_store_contract(
         (usage.records, usage.bytes),
         (1, accepted_control.encoded_len() as u64)
     );
-    current.validate().unwrap();
+    current.validate_positions().unwrap();
     assert_eq!(
         (current.durable_fact_seq, current.durable_control_seq),
         (2, 2)

@@ -1056,7 +1056,7 @@ impl SessionStore for MemoryStore {
                 .transpose()?,
             states,
         };
-        page.validate()?;
+        page.validate_positions()?;
         Ok(page)
     }
 

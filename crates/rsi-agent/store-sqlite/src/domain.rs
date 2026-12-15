@@ -318,7 +318,7 @@ pub(super) fn read_states(
         generation: selection,
         states,
     };
-    page.validate()?;
+    page.validate_positions()?;
     Ok(page)
 }
 

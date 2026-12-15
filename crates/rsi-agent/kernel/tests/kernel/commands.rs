@@ -81,7 +81,7 @@ async fn command_discovery_reads_the_control_tail_without_domain_state() {
         .read_domain_states(&fixture.session_id, Some(1), None)
         .await
         .unwrap();
-    historical.validate().unwrap();
+    historical.validate_positions().unwrap();
     assert!(historical.durable_control_seq > historical.selected_control_seq);
     let prepared = fixture
         .kernel
