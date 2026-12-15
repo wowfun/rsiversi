@@ -2837,6 +2837,8 @@ window.__E2E__ = {
     const terminalTabs = page.locator(".rsi-terminal-tab-btn");
     await terminalTabs.nth(1).waitFor();
     await painted.waitFor({state:"hidden"});
+    assert.equal(await command.inputValue(), "", "a second shell must not inherit the first shell's command");
+    await command.fill("echo second");
     await terminalTabs.first().focus();
     await terminalTabs.first().press("Enter");
     assert(await terminalTabs.first().evaluate(el => document.activeElement === el));
@@ -2846,6 +2848,8 @@ window.__E2E__ = {
       buttons => buttons.map(button => button.getAttribute("aria-label")))).size, 2);
     await page.getByText("actual terminal output",{exact:true}).waitFor();
     assert.equal(await painted.count(),1, "switching terminal tabs must preserve SGR attributes");
+    assert.deepEqual(await command.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]),
+      ["echo unfinished", 3, 8]);
     await command.focus();
     await command.press('Control+Alt+p');
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});

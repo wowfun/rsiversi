@@ -127,12 +127,18 @@ export function mountTerminalPane(
 
   const cmdForm = doc.createElement("form");
   cmdForm.className = "rsi-terminal-form";
-  const cmdInput = doc.createElement("input");
-  cmdInput.type = "text";
-  cmdInput.className = "rsi-input";
-  cmdInput.name = "terminal-command";
-  cmdInput.placeholder = t("terminal.placeholder");
-  cmdInput.setAttribute("aria-label", t("terminal.placeholder"));
+  const commandField = () => {
+    const input = doc.createElement("input");
+    input.className = "rsi-input";
+    input.name = "terminal-command";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = t("terminal.placeholder");
+    input.setAttribute("aria-label", input.placeholder);
+    return input;
+  };
+  const empty = commandField();
+  let cmdInput = empty;
   const runBtn = doc.createElement("button");
   runBtn.type = "submit";
   runBtn.className = "rsi-btn rsi-btn-primary";
@@ -234,6 +240,7 @@ export function mountTerminalPane(
     tabList.appendChild(item);
     return {
       item,
+      command: commandField(),
       sync(title: string, active: boolean) {
         if (selectBtn.textContent !== title) {
           selectBtn.textContent = selectBtn.title = title;
@@ -317,6 +324,11 @@ export function mountTerminalPane(
       takeoverBtn.hidden = true;
       noticeEl.hidden = true;
       noticeEl.textContent = "";
+    }
+    const command = activeTab ? mounted.get(activeTab.key)!.command : empty;
+    if (cmdInput !== command) {
+      cmdInput.replaceWith(command);
+      cmdInput = command;
     }
     cmdInput.readOnly = !activeTab?.hasControl;
     runBtn.disabled = cmdInput.readOnly;

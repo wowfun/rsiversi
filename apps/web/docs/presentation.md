@@ -816,7 +816,10 @@ acknowledged byte prefix. An unconfirmed write leaves output running and
 input read-only until **Take control** succeeds. Drop queued bytes from
 the previous controller. Input never creates a shell or replays an
 uncertain command. Output and
-background task updates preserve the partially typed command, caret and focus.
+background task updates preserve the partially typed command, caret and
+focus. While the pane is open each shell keeps its own unsent command
+and selection. Closing that tab discards its field. A new shell starts
+with an empty field. The client never saves unsent commands to disk.
 When the Host declines a terminal operation, the pane reports its typed reason.
 Submitting a command sends the line followed by the terminal Enter key (CR).
 An open terminal follows output before, during and after command execution.
