@@ -211,6 +211,13 @@ const BLANK_DOMAIN_WATERMARKS: rsi_agent_store_protocol::StoreDomainWatermarks =
         domain_seq: 0,
     };
 
+fn fork_ancestors(header: &SessionHeader) -> impl Iterator<Item = &SessionId> {
+    header
+        .fork_origin()
+        .into_iter()
+        .flat_map(|origin| [&origin.root_session_id, origin.parent.session_id()])
+}
+
 fn blank_tree(id: &SessionId) -> StoreAgentSubtreeSnapshot {
     StoreAgentSubtreeSnapshot {
         session: StoreAgentSessionStatus {
@@ -380,12 +387,7 @@ impl SessionStore for SqliteStore {
                 let tx = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                let mut ancestors = Vec::new();
-                if let Some(origin) = header.fork_origin() {
-                    ancestors.push(origin.root_session_id.clone());
-                    ancestors.push(origin.parent.session_id().clone());
-                }
-                let promoted = owner.promote_blanks_in_tx(&tx, &ancestors)?;
+                let promoted = owner.blanks.promote(&tx, fork_ancestors(&header))?;
                 let id = header.session_id();
                 let references = reference_index::Writer::new(&tx, id)?;
                 let saved = match validation::read_session_summary(&tx, id) {
@@ -738,8 +740,7 @@ impl SessionStore for SqliteStore {
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                let promoted = owner
-                    .promote_blanks_in_tx(&transaction, std::slice::from_ref(&batch.session_id))?;
+                let promoted = owner.blanks.promote(&transaction, [&batch.session_id])?;
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 let durable_seq =
                     append_facts(&owner.root, &transaction, &batch, &references, &mut journal)?;
@@ -798,17 +799,14 @@ impl SessionStore for SqliteStore {
                             return Ok(Err((commit, proofs, missing)));
                         }
                     }
-                    let mut to_promote = Vec::new();
-                    for append in &commit.sessions {
-                        if let Some(header) = &append.header
-                            && let Some(origin) = header.fork_origin()
-                        {
-                            to_promote.push(origin.root_session_id.clone());
-                            to_promote.push(origin.parent.session_id().clone());
-                        }
-                        to_promote.push(append.session_id.clone());
-                    }
-                    let promoted = owner.promote_blanks_in_tx(&transaction, &to_promote)?;
+                    let candidates = commit.sessions.iter().flat_map(|append| {
+                        append
+                            .header
+                            .iter()
+                            .flat_map(fork_ancestors)
+                            .chain(std::iter::once(&append.session_id))
+                    });
+                    let promoted = owner.blanks.promote(&transaction, candidates)?;
                     let graph =
                         rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
                     let mut sessions = Vec::with_capacity(commit.sessions.len());
@@ -3095,7 +3093,7 @@ impl SessionStore for SqliteStore {
                 let transaction = sync
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                let promoted = owner.promote_blanks_in_tx(&transaction, std::slice::from_ref(&write.session_id))?;
+                let promoted = owner.blanks.promote(&transaction, [&write.session_id])?;
                 let (meta_raw, header_json) = transaction
                     .query_row(
                         "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,

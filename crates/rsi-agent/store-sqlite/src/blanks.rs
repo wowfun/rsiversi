@@ -122,7 +122,7 @@ impl BlankTemplate {
 }
 
 impl BlankState {
-    fn remove_promoted(&mut self, ids: &[SessionId]) -> bool {
+    fn remove_promoted<'a>(&mut self, ids: impl IntoIterator<Item = &'a SessionId>) -> bool {
         let mut removed_any = false;
         for id in ids {
             let Some(entry) = self.sessions.remove(id) else {
@@ -528,11 +528,32 @@ impl BlankStore {
         Ok(())
     }
 
+    pub(super) fn promote<'a>(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        ids: impl IntoIterator<Item = &'a SessionId>,
+    ) -> Result<BTreeSet<SessionId>> {
+        let mut promoted = BTreeSet::new();
+        let blanks = self.view();
+        if blanks.is_empty() {
+            return Ok(promoted);
+        }
+        for id in ids {
+            if let Some(header) = blanks.get(id)
+                && promoted.insert(id.clone())
+            {
+                let references = super::reference_index::Writer::new(transaction, id)?;
+                super::append::insert_session(transaction, header, &references)?;
+            }
+        }
+        Ok(promoted)
+    }
+
     /// Publish a promotion to catalog readers and compact readers together.
     pub(super) fn commit(
         &self,
         transaction: rusqlite::Transaction<'_>,
-        promoted: &[SessionId],
+        promoted: &BTreeSet<SessionId>,
     ) -> rusqlite::Result<bool> {
         if promoted.is_empty() {
             transaction.commit()?;
@@ -1306,6 +1327,30 @@ mod tests {
                 },
             )
             .unwrap();
+        // The root and parent are the same compact Session. Check activity
+        // against the tentative promotion before allowing it to become durable.
+        let commit = rsi_agent_store_protocol::AtomicAgentCommit {
+            sessions: vec![rsi_agent_store_protocol::AtomicSessionAppend {
+                session_id: child.session_id().clone(),
+                expected_fact_seq: 0,
+                expected_control_seq: 0,
+                header: Some(child.clone()),
+                facts: vec![test_fact(1).into()],
+                controls: Vec::new(),
+            }],
+            required_active_activations: Vec::new(),
+            quiescent_descendants_of: Some(parent.session_id().clone().into()),
+        };
+        assert!(matches!(
+            store.commit_agent(commit).await,
+            Err(StoreError::SessionNotQuiescent { session }) if session == child.session_id().as_str()
+        ));
+        assert!(store.inner.blanks.contains(parent.session_id()));
+        assert!(matches!(
+            store.header(child.session_id()).await,
+            Err(StoreError::NotFound(_))
+        ));
+
         store.save_blank(child.clone(), None).await.unwrap();
         assert!(store.inner.blanks.get(parent.session_id()).is_none());
         let tree = store

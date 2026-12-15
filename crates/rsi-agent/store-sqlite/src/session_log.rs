@@ -1959,17 +1959,16 @@ fn prepare_seal_one_session_in_tx(
     stage_session_log(tx, session_id, state, Vec::new(), true, 0)
 }
 
-fn seal_one_session_in_tx(
+pub(super) fn seal_open_tail_in_tx(
     tx: &Connection,
     root: &Path,
     session_id: &SessionId,
     journal: &mut LogRollbackJournal,
-) -> Result<bool> {
-    let Some(write) = prepare_seal_one_session_in_tx(tx, session_id)? else {
-        return Ok(false);
-    };
-    write.flush_to_disk(root, journal)?;
-    Ok(true)
+) -> Result<()> {
+    if let Some(write) = prepare_seal_one_session_in_tx(tx, session_id)? {
+        write.flush_to_disk(root, journal)?;
+    }
+    Ok(())
 }
 
 /// Seals every session's unsealed `tail_frame` into its `.log.zst` file in bounded keyset batches
@@ -2047,22 +2046,6 @@ pub(super) fn seal_all_open_tails_with_limit(
         }
     }
     Ok(total_sealed)
-}
-
-/// Seals open `tail_frame` blobs strictly for `targets` (leaving unrelated live sessions untouched).
-pub(super) fn seal_target_open_tails_in_tx(
-    tx: &Connection,
-    root: &Path,
-    targets: &[SessionId],
-    journal: &mut LogRollbackJournal,
-) -> Result<usize> {
-    let mut sealed = 0_usize;
-    for target in targets {
-        if seal_one_session_in_tx(tx, root, target, journal)? {
-            sealed += 1;
-        }
-    }
-    Ok(sealed)
 }
 
 #[allow(clippy::too_many_arguments)]

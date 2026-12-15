@@ -391,12 +391,10 @@ impl StoreMaintenance for SqliteStore {
                         .ok_or_else(|| StoreError::Corrupt("missing purge receipt".into()));
                 }
                 audit.ensure(&owner, &transaction)?;
-                let target_ids: Vec<SessionId> = request
-                    .targets
-                    .iter()
-                    .map(|target| target.session_id.clone())
-                    .collect();
-                let promoted = owner.promote_blanks_in_tx(&transaction, &target_ids)?;
+                let promoted = owner.blanks.promote(
+                    &transaction,
+                    request.targets.iter().map(|target| &target.session_id),
+                )?;
                 let (admission, locations) = preview(&transaction, None, &request)?;
                 if !admission.blockers.is_empty() {
                     return Ok((Err(admission), false));
@@ -422,12 +420,6 @@ impl StoreMaintenance for SqliteStore {
                 let locations = serde_json::to_string(&locations)
                     .map_err(|e| StoreError::Invalid(e.to_string()))?;
                 let digest = location_digest(&request, &locations)?;
-                session_log::seal_target_open_tails_in_tx(
-                    &transaction,
-                    &owner.root,
-                    &target_ids,
-                    &mut journal,
-                )?;
                 let purge_record = PurgeOperationRecord {
                     req: json,
                     loc: locations,
@@ -446,6 +438,12 @@ impl StoreMaintenance for SqliteStore {
                     )
                     .map_err(sql_error)?;
                 for target in &request.targets {
+                    session_log::seal_open_tail_in_tx(
+                        &transaction,
+                        &owner.root,
+                        &target.session_id,
+                        &mut journal,
+                    )?;
                     let tombstone = SessionTombstoneRecord {
                         op: request.operation_id.to_string(),
                         st: "retiring".into(),

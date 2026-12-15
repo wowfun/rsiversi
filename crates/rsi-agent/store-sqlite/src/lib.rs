@@ -354,34 +354,6 @@ impl StoreInner {
         self.connections.get_or_try_init(|| self.open_database())
     }
 
-    pub(crate) fn promote_blanks_in_tx(
-        &self,
-        transaction: &Transaction<'_>,
-        ids: &[SessionId],
-    ) -> Result<Vec<SessionId>> {
-        if !self.blanks.is_enabled() || ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let blanks = self.blanks.view();
-        if blanks.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut seen = BTreeSet::new();
-        let mut promoted = Vec::new();
-        for id in ids {
-            let Some(header) = blanks.get(id) else {
-                continue;
-            };
-            if ids.len() > 1 && !seen.insert(id) {
-                continue;
-            }
-            let references = reference_index::Writer::new(transaction, id)?;
-            append::insert_session(transaction, header, &references)?;
-            promoted.push(id.clone());
-        }
-        Ok(promoted)
-    }
-
     fn open_database(&self) -> Result<DatabaseConnections> {
         let root = self.root.as_path();
         let cas_dir = self.cas_dir.as_path();
