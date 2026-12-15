@@ -379,6 +379,9 @@ snapshot when the selected generation is unchanged. If preparation publishes
 a recovery control, the callback reads the new cut. Under submission admission,
 the Kernel rechecks the command revision and proposed changes against current
 heads and stream positions without loading state or generation payloads.
+The command commit owns the prepared input batch. Admission and publication
+use that same ordered batch to route messages and request a ready scan. The
+candidate retains domain resources through the write.
 
 The independent Session projection read service reports `ProjectionCapacity`
 when concurrent capture admission is exhausted.

@@ -426,6 +426,11 @@ async fn command_inputs_publish_atomically_keep_provenance_and_retry_once() {
                 panic!("command provenance")
             };
             assert_eq!(source.invocation_sha256, invocation.digest().unwrap());
+            assert_eq!(source.ordinal as usize, ordinal);
+            assert_eq!(
+                source.attribution.as_ref().unwrap().id,
+                format!("original:{ordinal}")
+            );
             assert_eq!(entry.wake_required, ordinal != 1);
         }
         assert_eq!(

@@ -266,7 +266,6 @@ struct CommandCandidate {
     session: PreparedResumeSession,
     request: Arc<CommandRequest>,
     proposals: Vec<ValidatedDomainProposal>,
-    inputs: Vec<rsi_agent_session_protocol::CommandMessage>,
 }
 
 struct PreparedCommandCommit {
@@ -529,9 +528,9 @@ impl AgentKernel {
                     session,
                     request,
                     proposals: output.domains,
-                    inputs,
                 },
                 invocation,
+                inputs,
             )
             .await;
         match result {
@@ -559,17 +558,18 @@ impl AgentKernel {
         &self,
         mut candidate: CommandCandidate,
         mut invocation: SessionCommandInvocation,
+        inputs: Vec<rsi_agent_session_protocol::CommandMessage>,
     ) -> TurnResult<std::result::Result<DomainMutationReceipt, PreparedCommandCommit>> {
         if matches!(
             candidate.request.authorization,
             CommandAuthorization::Agent(_)
-        ) && !candidate.inputs.is_empty()
+        ) && !inputs.is_empty()
         {
             return Err(TurnError::Invalid(
                 "Agent commands can only replace state".into(),
             ));
         }
-        if (candidate.proposals.is_empty() && candidate.inputs.is_empty())
+        if (candidate.proposals.is_empty() && inputs.is_empty())
             || candidate.proposals.len() > rsi_agent_session_protocol::MAXIMUM_SESSION_DOMAINS
         {
             return Err(TurnError::Invalid(
@@ -631,7 +631,7 @@ impl AgentKernel {
             Some(candidate.request.request_id.clone()),
             candidate.request.authorization.source(invocation),
             updates,
-            candidate.inputs.clone(),
+            inputs,
         )
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let seq = watermarks
@@ -648,9 +648,11 @@ impl AgentKernel {
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let receipt = DomainMutationReceipt::new(session_id.clone(), control.clone())?;
         let mut execution = None;
-        let mut controls = vec![control];
-        let mut command_execution = Vec::new();
-        if !candidate.inputs.is_empty() {
+        let inputs = receipt.commit().command_inputs();
+        let mut controls = Vec::with_capacity(1 + inputs.len());
+        controls.push(control);
+        let mut command_execution = Vec::with_capacity(inputs.len());
+        if !inputs.is_empty() {
             let mailbox = self
                 .inner
                 .store
@@ -674,7 +676,7 @@ impl AgentKernel {
                     })
                 })
             };
-            let wakes = candidate.inputs.iter().any(|input| match input.delivery {
+            let wakes = inputs.iter().any(|input| match input.delivery {
                 MessageDelivery::NextTurn => true,
                 MessageDelivery::Steer => active.is_none(),
                 MessageDelivery::NextStep => false,
@@ -688,12 +690,12 @@ impl AgentKernel {
                 .pending_count
                 .saturating_sub(superseded.len())
                 .saturating_add(reserved)
-                .saturating_add(candidate.inputs.len())
+                .saturating_add(inputs.len())
                 > MAXIMUM_PENDING_AGENT_MESSAGES
             {
                 return Err(TurnError::Capacity);
             }
-            for input in &candidate.inputs {
+            for input in inputs {
                 let bound_turn_id = (input.delivery == MessageDelivery::Steer)
                     .then(|| active.clone())
                     .flatten();
@@ -726,8 +728,7 @@ impl AgentKernel {
                 );
             }
             if mailbox.inbox_paused
-                && candidate
-                    .inputs
+                && inputs
                     .iter()
                     .any(|input| input.delivery != MessageDelivery::NextStep)
             {
@@ -854,6 +855,7 @@ impl AgentKernel {
             publications: _,
         } = prepared;
         let session_id = append.session_id.clone();
+        let publishes_inputs = !receipt.commit().command_inputs().is_empty();
         candidate
             .request
             .authorization
@@ -867,7 +869,7 @@ impl AgentKernel {
                 reservation: Some(_),
                 ..
             } => execution_admission::admit(candidate.session.header(), lease.execution())?,
-            _ if !candidate.inputs.is_empty() => execution_admission::admit(
+            _ if publishes_inputs => execution_admission::admit(
                 candidate.session.header(),
                 candidate.session.execution(),
             )?,
@@ -901,8 +903,7 @@ impl AgentKernel {
             })
         });
         // A successful Store commit has already notified observers of the durable change.
-        let notify_after_publication =
-            result.is_err() || reserves_round || !candidate.inputs.is_empty();
+        let notify_after_publication = result.is_err() || reserves_round || publishes_inputs;
         if let Err(error) = result {
             match self
                 .domain_request(&session_id, &candidate.request.request_id)
@@ -926,7 +927,7 @@ impl AgentKernel {
         for reservation in command_execution {
             self.inner.execution_messages.publish(reservation);
         }
-        if !candidate.inputs.is_empty() {
+        if publishes_inputs {
             self.request_ready_scan();
         }
         if notify_after_publication {
