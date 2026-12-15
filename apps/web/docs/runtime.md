@@ -314,7 +314,13 @@ Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/4/mutation`, `session/terminal-input/1/mutation`, and
 `session/terminal-output/5/stream` under the [Session API](../../../crates/rsi/session-api/README.md).
 The mux requests the [binary page format](../../../crates/rsi/session-api/README.md)
-and feeds the attachment directly to the VT100 screen. The first
+and feeds the attachment directly to the [VT100 screen](renderers.md).
+Only the attachment holding the matching controller epoch answers live
+cursor position queries. It uses the shell's own serialized input path,
+including when another tab is selected. A page waits for its batched
+reply before returning stream credit. Read-only and reset pages produce
+no writes. A change of controller invalidates queued replies.
+The first
 open uses the same catalog read for shell choices and live bindings.
 Concurrent requests to open the initial shell share the creation request.
 Explicit new tabs receive independent creation keys.

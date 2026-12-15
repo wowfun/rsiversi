@@ -169,6 +169,19 @@ function createMockDocument() {
   return doc;
 }
 
+test("VT100 reports the cursor at the query, across chunks, with no private or string replies", () => {
+  const screen = new Vt100Screen(80, 24);
+  const write = text => screen.writeBytes(new TextEncoder().encode(text));
+  assert.equal(write("界\x1b[6"), "");
+  assert.equal(write("n\x1b[23;80HA\x1b[6n\r\n"), "\x1b[1;3R\x1b[23;80R");
+  assert.equal(write("\x1b[?6n\x1b[6;7n\x1b[6 n\x1b]1;\x1b[6n\x07"), "");
+  for (const tag of ["]", "P", "_", "^", "X"]) {
+    assert.equal(write("\x1b" + tag + "x".repeat(9000) + "\x1b[6n\x1b"), "");
+    assert.equal(write("\\\x1b[6n"), "\x1b[24;1R");
+    assert.equal(write("\x1b" + tag + "ignore\x18\x1b[6n"), "\x1b[24;1R");
+  }
+});
+
 test("Vt100Screen preserves exact screen lines across 1-byte and 8 KiB chunk boundaries for UTF-8, CJK wrap, CSI, SGR, alt-screen, and >8 KiB OSC discard", () => {
   const encoder = new TextEncoder();
   const payload =
@@ -630,6 +643,37 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   snap = controller.store.getSnapshot();
   assert.equal(snap.terminalTabs[1].hasControl, true);
   assert.equal(snap.terminalTabs[1].notice, null);
+
+  // Query the first shell while the second has focus.
+  let cursor = 0;
+  let streamEpoch = 1;
+  const query = (data, writerEpoch = 1, reset = false) => {
+    const chunk = new TextEncoder().encode(data);
+    if (reset) { streamEpoch++; cursor = 0; }
+    return streams.get("pty-1").handlers.onItem({
+      target:"sess_multi",
+      body:{
+        terminal:{id:"pty-1", controller:"att-pty-1", controller_epoch:writerEpoch},
+        attachment:"att-pty-1", stream_epoch:streamEpoch, reset, cursor, next_cursor:cursor += chunk.length,
+      },
+    }, new Uint8Array(), chunk);
+  };
+  const n = writes().length;
+  await query("x\x1b[6n\n\r\x1b[6n");
+  assert.equal(writes().length, n + 1);
+  const reply = writes().at(-1).payload.input.operation;
+  assert.deepEqual([reply.terminal, reply.attachment, reply.epoch, reply.sequence], ["pty-1", "att-pty-1", 1, 1]);
+  assert.equal(new TextDecoder().decode(Uint8Array.from(reply.bytes)), "\x1b[1;2R\x1b[2;1R");
+  await query("\x1b[6n", 1, true);
+  const transfer = controller.takeoverTerminal(snap.terminalTabs[0].key);
+  await query("\x1b[6n");
+  assert(await transfer);
+  await query("\x1b[6n");
+  inputReply = () => ({});
+  await query("\x1b[6n", epoch);
+  await query("\x1b[6n", epoch);
+  assert.equal(writes().length, n + 2, "only the current writer can answer a live query");
+  assert.equal(controller.store.getSnapshot().terminalTabs[0].hasControl, false);
 
   await controller.closeTerminalTab(tab2Key);
   assert.equal(controller.store.getSnapshot().terminalTabs.length, 1);

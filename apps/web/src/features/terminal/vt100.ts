@@ -1,13 +1,12 @@
-// Pure TypeScript typed-array VT100 terminal screen buffer and rAF-coalesced DOM projector.
+// Pure TypeScript typed-array VT100 terminal screen buffer and coalesced DOM projector.
 // Zero third-party dependencies; bounded to 1..=500 cols, 1..=200 rows, <= 1,000 scrollback lines,
-// and 8 KiB bounded OSC/DCS/APC/PM/SOS discard matching crates/rsi-pty/core/src/filter.rs.
+// and constant-space OSC/DCS/APC/PM/SOS discard.
 
 export const MIN_COLS = 1;
 export const MAX_COLS = 500;
 export const MIN_ROWS = 1;
 export const MAX_ROWS = 200;
 export const DEFAULT_SCROLLBACK = 1000;
-const MAX_STRING_BYTES = 8 * 1024;
 const MAX_CSI_PARAMS = 16;
 
 const SPACE = 0x20;
@@ -33,9 +32,7 @@ const ParseState = {
   CsiParam: 4,
   CsiIgnore: 5,
   OscString: 6,
-  OscEsc: 7,
-  DcsString: 8,
-  DcsEsc: 9,
+  DcsString: 7,
 } as const;
 type ParseStateValue = (typeof ParseState)[keyof typeof ParseState];
 
@@ -164,11 +161,12 @@ export class Vt100Screen {
   // Incremental parser state.
   #state: ParseStateValue = ParseState.Ground;
   #csiPrivate = 0;
+  #reports = "";
   #csiParams = new Int32Array(MAX_CSI_PARAMS);
   #csiParamCount = 0;
   #csiParamHasDigit = false;
   #csiParamVal = 0;
-  #stringBytes = 0;
+  #stringEscape = false;
 
   // Incremental UTF-8 decoder state.
   #utf8Code = 0;
@@ -264,7 +262,7 @@ export class Vt100Screen {
     this.#csiParamCount = 0;
     this.#csiParamHasDigit = false;
     this.#csiParamVal = 0;
-    this.#stringBytes = 0;
+    this.#stringEscape = false;
     this.#utf8Code = 0;
     this.#utf8Need = 0;
     this.#utf8Min = 0;
@@ -345,40 +343,10 @@ export class Vt100Screen {
     this.writeBytes(encoder.encode(text));
   }
 
-  writeBytes(bytes: Uint8Array): void {
+  writeBytes(bytes: Uint8Array): string {
     const len = bytes.length;
     let i = 0;
     while (i < len) {
-      // Bounded fast scan for OSC payload bytes (preserves exact MAX_STRING_BYTES truncation).
-      if (this.#state === ParseState.OscString) {
-        const maxScan = MAX_STRING_BYTES - this.#stringBytes + 1;
-        const scanEnd = i + maxScan < len ? i + maxScan : len;
-        let k = i;
-        while (k < scanEnd) {
-          const ch = bytes[k]!;
-          if (ch === 0x07) {
-            this.#state = ParseState.Ground;
-            i = k + 1;
-            break;
-          }
-          if (ch === 0x1b) {
-            this.#stringBytes += k - i;
-            this.#state = ParseState.OscEsc;
-            i = k + 1;
-            break;
-          }
-          k++;
-        }
-        if (this.#state === ParseState.OscString) {
-          this.#stringBytes += scanEnd - i;
-          i = scanEnd;
-          if (this.#stringBytes > MAX_STRING_BYTES) {
-            this.#state = ParseState.Ground;
-          }
-        }
-        continue;
-      }
-
       // Ultra-fast Ground ASCII printable + CR/LF run loop using O(1) circular row ring.
       if (this.#state === ParseState.Ground && this.#utf8Need === 0) {
         const buf = this.#active();
@@ -572,6 +540,9 @@ export class Vt100Screen {
 
       this.#handleByte(b);
     }
+    const reports = this.#reports;
+    this.#reports = "";
+    return reports;
   }
 
   #handleByte(b: number): void {
@@ -595,10 +566,8 @@ export class Vt100Screen {
           this.#csiParamVal = 0;
         } else if (b === 0x5d) { // ']' OSC
           this.#state = ParseState.OscString;
-          this.#stringBytes = 0;
         } else if (b === 0x50 || b === 0x5f || b === 0x5e || b === 0x58) { // P _ ^ X (DCS/APC/PM/SOS)
           this.#state = ParseState.DcsString;
-          this.#stringBytes = 0;
         } else if (b >= 0x20 && b <= 0x2f) { // charset / intermediate
           this.#state = ParseState.EscapeIntermediate;
         } else if (b === 0x37) { // '7' DECSC
@@ -666,49 +635,12 @@ export class Vt100Screen {
         return;
 
       case ParseState.OscString:
-        if (b === 0x07) {
-          this.#state = ParseState.Ground;
-        } else if (b === 0x1b) {
-          this.#state = ParseState.OscEsc;
-        } else {
-          this.#stringBytes++;
-          if (this.#stringBytes > MAX_STRING_BYTES) {
-            this.#state = ParseState.Ground;
-          }
-        }
-        return;
-
-      case ParseState.OscEsc:
-        if (b === 0x5c) { // '\' ST
-          this.#state = ParseState.Ground;
-        } else if (b === 0x1b) {
-          this.#state = ParseState.OscEsc;
-        } else {
-          this.#state = ParseState.Ground;
-          this.#handleByte(b);
-        }
-        return;
-
       case ParseState.DcsString:
-        if (b === 0x1b) {
-          this.#state = ParseState.DcsEsc;
-        } else {
-          this.#stringBytes++;
-          if (this.#stringBytes > MAX_STRING_BYTES) {
-            this.#state = ParseState.Ground;
-          }
-        }
-        return;
-
-      case ParseState.DcsEsc:
-        if (b === 0x5c) {
+        if (b === 0x18 || b === 0x1a || (this.#stringEscape && b === 0x5c) ||
+            (b === 0x07 && this.#state === ParseState.OscString)) {
           this.#state = ParseState.Ground;
-        } else if (b === 0x1b) {
-          this.#state = ParseState.DcsEsc;
-        } else {
-          this.#state = ParseState.Ground;
-          this.#handleByte(b);
         }
+        this.#stringEscape = b === 0x1b;
         return;
     }
   }
@@ -744,10 +676,6 @@ export class Vt100Screen {
     }
     if (b < 0x20) {
       this.#executeC0(b);
-      return;
-    }
-    if (b >= 0x20 && b <= 0x2f) {
-      // Intermediates ignored before final byte.
       return;
     }
     this.#state = ParseState.CsiIgnore;
@@ -1109,6 +1037,11 @@ export class Vt100Screen {
     if (this.#csiPrivate !== 0) return;
 
     switch (finalByte) {
+      case 0x6e: // n DSR
+        if (this.#csiParamCount === 1 && this.#csiParams[0] === 6) {
+          this.#reports += `\x1b[${this.#row + 1};${this.#col + 1}R`;
+        }
+        return;
       case 0x41: // A CUU
         this.#wrapPending = false;
         this.#row = Math.max(

@@ -3491,9 +3491,7 @@ export class WorkbenchController {
               binding.screen.resize(binding.serverCols, binding.serverRows);
             }
           }
-          if (bytes.length > 0) {
-            binding.screen.writeBytes(bytes);
-          }
+          const reports = bytes.length ? binding.screen.writeBytes(bytes) : "";
           binding.cursor = output.next_cursor;
           binding.streamEpoch = output.stream_epoch;
 
@@ -3520,6 +3518,11 @@ export class WorkbenchController {
             this.#notifyTerminalPaint();
           }
           if (metaChanged) this.#syncTerminalState();
+          if (reports && !output.reset && binding.hasControl &&
+              output.terminal.controller_epoch === binding.epoch &&
+              output.terminal.controller === binding.attachmentId) {
+            return this.#writeTerminalBytes(binding, utf8Encoder.encode(reports)).then(() => {});
+          }
         },
         onError: error => {
           if (this.#terminals.includes(binding)) {
@@ -3530,9 +3533,12 @@ export class WorkbenchController {
     );
   }
 
-  async sendTerminalBytes(rawBytes: Uint8Array): Promise<boolean> {
+  sendTerminalBytes(rawBytes: Uint8Array): Promise<boolean> {
+    return this.#writeTerminalBytes(this.#activeTerminal(), rawBytes);
+  }
+
+  async #writeTerminalBytes(tab: ActiveTerminalBinding | null, rawBytes: Uint8Array): Promise<boolean> {
     if (!rawBytes.length) return true;
-    const tab = this.#activeTerminal();
     if (!tab?.hasControl) return false;
     const epoch = tab.epoch;
     return this.#enqueueTerminalControl(tab, async () => {

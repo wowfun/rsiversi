@@ -218,8 +218,16 @@ and enforce the complete client composition contract:
     codepoints + packed style attributes, `1..=500` cols × `1..=200` rows,
     `<= 1,000` scrollback + visible rows for O(1) full-screen scroll, alternate
     screen buffer, East Asian double-width CJK glyphs, CSI/SGR/DECSTBM, and
-    8 KiB-bounded OSC/DCS discard) with zero-clamp macrotask-coalesced
+    constant-space control string discard) with zero-clamp macrotask-coalesced
     dirty-row DOM projection for high-throughput PTY output.
+  - Ignore application strings (OSC, DCS, APC, PM and SOS) through their
+    terminator or cancellation even when split across writes. No string
+    content becomes visible text or terminal input. The [Host output
+    filter](../../../crates/rsi-pty/README.md) owns the byte limit.
+  - For a standard cursor position query (CSI 6 n), the parser reports the
+    one-based row and column at that byte, before subsequent output moves
+    the cursor. Replies contain only the generated position report. The
+    [terminal controller](runtime.md) owns transmission.
   - The renderer resolves extended indices to the 216-color cube or grayscale
     ramp. It projects RGB values through fixed CSS classes, with no inline
     styles or growing stylesheet. The cursor takes its contrast from the
