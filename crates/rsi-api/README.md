@@ -58,8 +58,10 @@ not started mutation work and must be cancelled when its registration retires.
 Global admission has independent limits of 16 controls, 32 data calls and 64
 subscriptions. Each authenticated device can occupy four control, eight data and
 sixteen subscription slots. Releasing a subscription makes its slot available to
-any authorized caller. All callers obey the global limits. Device counters exist
-only while calls or subscriptions are active. The registry holds at most 2,048 operation registrations,
+any authorized caller. All callers obey the global limits. Only live admissions consume device slots. The registry reuses idle device
+counters and prunes them on new identities once the table has 64 entries.
+Outstanding admissions retain their counters across pruning. The registry
+holds at most 2,048 operation registrations,
 including retired registrations that still own work. There is no waiting queue.
 Input and output each have separate retention pools: 2 MiB for controls and
 64 MiB for each data/subscription lane. Finite

@@ -3,10 +3,12 @@
 An ordinary Meta plugin supplies `ApiRegistrarContract` and `ApiDispatchContract`
 from one registry generation. It owns registration retirement, independent
 control/data/subscription admission, per-device limits and explicit-executor
-mutation jobs. Read-side route lookup uses an immutable copy-on-write `Arc`
-route snapshot coupled with `SeqCst` generation/entry retirement fences and
-lock-free atomic global/per-device lane concurrency counters (with RAII guards
-that release quota without acquiring any lock). Protocols and adapters consume
+mutation jobs. Route lookup and taking a share of a registration occur under
+one read guard. Retirement excludes new admissions under the write guard.
+The registration and each admitted invocation hold the operation name until
+the last share is released. Only removal wakes drain waiters. Delivery retains
+its independent global and device slots. Ordinary completion releases those
+slots and its share without acquiring the route lock. Protocols and adapters consume
 the [family contract](../README.md).
 
 The factory accepts null or an empty object. Embedders can construct `ApiRegistry`

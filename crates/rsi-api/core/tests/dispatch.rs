@@ -629,6 +629,57 @@ async fn retirement_cancels_a_read_even_when_its_waiter_is_retained_unpolled() {
 }
 
 #[tokio::test]
+async fn registration_and_registry_close_wait_for_the_same_last_admission() {
+    let registry = registry();
+    let operation = spec("drain", OperationClass::Control, OperationEffect::Read);
+    let registration = registry.register(operation.clone(), Gate::new()).unwrap();
+    let admit = || {
+        registry
+            .admit(&operation.call(), CallOrigin::Local)
+            .unwrap()
+    };
+    let first = admit();
+    let second = admit();
+    let mut close = Box::pin(registration.close());
+    assert!(close.as_mut().now_or_never().is_none());
+    drop(first);
+    assert!(registry.register(operation.clone(), Gate::new()).is_err());
+    let mut shutdown = Box::pin(registry.close());
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    assert!(close.as_mut().now_or_never().is_none());
+    drop(second);
+    close.await;
+    shutdown.await;
+}
+
+#[tokio::test]
+async fn device_turnover_keeps_outstanding_delivery_quotas() {
+    let registry = registry();
+    let operation = spec("turnover", OperationClass::Control, OperationEffect::Read);
+    let registration = registry.register(operation.clone(), Gate::new()).unwrap();
+    let admit = |id| {
+        registry.admit(
+            &operation.call(),
+            CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
+                id: DeviceId::from_bytes([id; 16]),
+                revoked: tokio_util::sync::CancellationToken::new(),
+            }),
+        )
+    };
+    let mut occupied: Vec<_> = (0..4)
+        .map(|_| admit(1).unwrap().retain_admission())
+        .collect();
+    for id in 2..=130 {
+        drop(admit(id).unwrap());
+    }
+    assert!(matches!(admit(1), Err(ApiError::Capacity)));
+    occupied.pop();
+    drop(admit(1).unwrap());
+    registration.close().await;
+    registry.close().await;
+}
+
+#[tokio::test]
 async fn retired_body_reception_is_fenced_and_old_lease_cannot_remove_replacement() {
     let registry = registry();
     let gate = Gate::new();

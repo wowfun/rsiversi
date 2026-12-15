@@ -83,3 +83,27 @@ fn identities_keep_their_exact_width_and_lowercase_hex_wire_form() {
         assert!(serde_json::from_value::<DeviceId>(serde_json::json!(invalid)).is_err());
     }
 }
+
+#[tokio::test]
+async fn explicit_close_retires_once_before_drain() {
+    use rsi_api_protocol::{ApiRegistration, RegistrationControl};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug, Default)]
+    struct Control(AtomicUsize);
+    #[async_trait::async_trait]
+    impl RegistrationControl for Control {
+        fn retire(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        async fn drain(&self) {
+            assert_eq!(self.0.load(Ordering::Relaxed), 1);
+        }
+    }
+    let control = Arc::new(Control::default());
+    ApiRegistration::new(control.clone()).close().await;
+    assert_eq!(control.0.load(Ordering::Relaxed), 1);
+}

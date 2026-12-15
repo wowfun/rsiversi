@@ -338,8 +338,9 @@ impl ApiRegistration {
     }
     /// Retires immediately, then drains work before the domain's dependencies retire.
     pub async fn close(self) {
-        self.0.retire();
-        self.0.drain().await;
+        let control = self.0.clone();
+        drop(self);
+        control.drain().await;
     }
 }
 impl Drop for ApiRegistration {

@@ -105,8 +105,9 @@ registered descriptor and a trusted caller origin. The invocation exposes its
 request budget and transfers its input owner into execution. Calling `invoke`
 on a mutation schedules owned work before returning a waiter; dropping that
 waiter cannot undo admission. Read invocations and returned streams are cancelled
-by retirement or caller drop. A registration closes new admission immediately
-and can await the drain of work already owned by it.
+by retirement or caller drop. Releasing a registration calls `retire` once.
+Explicit closure also awaits the drain of work already owned by it before
+the operation name is available for reuse.
 
 Infrastructure failure after mutation dispatch cannot prove non-execution. Panic,
 invalid response shape, failed result encoding or a lost result is an unknown
