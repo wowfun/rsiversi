@@ -11,31 +11,23 @@ use std::{
     path::Path,
     sync::{Mutex, OnceLock},
 };
-use windows_sys::Win32::System::{
-    Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole},
-    Threading::{
-        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-        INFINITE, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-        WaitForSingleObject,
+use windows_sys::Win32::{
+    Foundation::{FreeLibrary, HANDLE},
+    System::{
+        Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole},
+        LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW},
+        Threading::{
+            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+            PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+        },
     },
 };
 
-const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryExW(lp_lib_file_name: *const u16, h_file: isize, dw_flags: u32) -> isize;
-    fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> *const core::ffi::c_void;
-}
-
-type CreatePseudoConsoleFn = unsafe extern "system" fn(
-    COORD,
-    windows_sys::Win32::Foundation::HANDLE,
-    windows_sys::Win32::Foundation::HANDLE,
-    u32,
-    *mut isize,
-) -> i32;
+type Export = unsafe extern "system" fn() -> isize;
+type CreatePseudoConsoleFn =
+    unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut isize) -> i32;
 type ResizePseudoConsoleFn = unsafe extern "system" fn(isize, COORD) -> i32;
 type ClosePseudoConsoleFn = unsafe extern "system" fn(isize);
 
@@ -47,56 +39,69 @@ struct ConptyApi {
 
 fn bundled_conpty() -> Option<&'static ConptyApi> {
     static API: OnceLock<Option<ConptyApi>> = OnceLock::new();
-    API.get_or_init(|| {
-        let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-        let conpty_dir = exe_dir.join("conpty");
-        let dll_path = conpty_dir.join("conpty.dll");
-        let host_path = conpty_dir.join("OpenConsole.exe");
-        if !dll_path.is_file() || !host_path.is_file() {
-            return None;
+    API.get_or_init(|| load_conpty(&std::env::current_exe().ok()?.parent()?.join("conpty")))
+        .as_ref()
+}
+
+fn load_conpty(conpty_dir: &Path) -> Option<ConptyApi> {
+    let dll_path = conpty_dir.join("conpty.dll");
+    let host_path = conpty_dir.join("OpenConsole.exe");
+    if !dll_path.is_file() || !host_path.is_file() {
+        return None;
+    }
+    let wide: Vec<_> = dll_path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: The NUL-terminated absolute path selects the bundled DLL and
+    // LOAD_WITH_ALTERED_SEARCH_PATH resolves adjacent dependencies.
+    let module = unsafe {
+        LoadLibraryExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_WITH_ALTERED_SEARCH_PATH,
+        )
+    };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: The module is live and the export names are static C strings.
+    let exports = unsafe {
+        (
+            GetProcAddress(module, c"CreatePseudoConsole".as_ptr().cast()),
+            GetProcAddress(module, c"ResizePseudoConsole".as_ptr().cast()),
+            GetProcAddress(module, c"ClosePseudoConsole".as_ptr().cast()),
+        )
+    };
+    let (Some(create), Some(resize), Some(close)) = exports else {
+        // SAFETY: No export escaped. Release exactly the reference just acquired.
+        unsafe { FreeLibrary(module) };
+        return None;
+    };
+    // SAFETY: The three named exports have the Windows ConPTY signatures.
+    // Keep the successful load reference alive with the process-wide API.
+    Some(unsafe {
+        ConptyApi {
+            create: std::mem::transmute::<Export, CreatePseudoConsoleFn>(create),
+            resize: std::mem::transmute::<Export, ResizePseudoConsoleFn>(resize),
+            close: std::mem::transmute::<Export, ClosePseudoConsoleFn>(close),
         }
-        let wide: Vec<u16> = dll_path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: `wide` is a NUL-terminated UTF-16 absolute path to an existing regular file
-        // co-packaged under `<exe_dir>/conpty/conpty.dll`. `LOAD_WITH_ALTERED_SEARCH_PATH`
-        // resolves adjacent dependencies without searching `cwd` or `PATH`. The loaded module
-        // remains resident for the process lifetime so resolved function pointers stay valid.
-        let module = unsafe { LoadLibraryExW(wide.as_ptr(), 0, LOAD_WITH_ALTERED_SEARCH_PATH) };
-        if module == 0 {
-            return None;
-        }
-        // SAFETY: `module` is a live HMODULE returned by `LoadLibraryExW` and each symbol name is
-        // a static NUL-terminated ASCII C string matching the documented Windows ConPTY ABI.
-        let (create_ptr, resize_ptr, close_ptr) = unsafe {
-            (
-                GetProcAddress(module, b"CreatePseudoConsole\0".as_ptr()),
-                GetProcAddress(module, b"ResizePseudoConsole\0".as_ptr()),
-                GetProcAddress(module, b"ClosePseudoConsole\0".as_ptr()),
-            )
-        };
-        if create_ptr.is_null() || resize_ptr.is_null() || close_ptr.is_null() {
-            return None;
-        }
-        // SAFETY: All three pointers are non-null exports from the verified `conpty.dll` module
-        // matching the exact `stdcall` (`extern "system"`) Windows ConPTY signatures.
-        Some(unsafe {
-            ConptyApi {
-                create: std::mem::transmute::<*const core::ffi::c_void, CreatePseudoConsoleFn>(
-                    create_ptr,
-                ),
-                resize: std::mem::transmute::<*const core::ffi::c_void, ResizePseudoConsoleFn>(
-                    resize_ptr,
-                ),
-                close: std::mem::transmute::<*const core::ffi::c_void, ClosePseudoConsoleFn>(
-                    close_ptr,
-                ),
-            }
-        })
     })
-    .as_ref()
+}
+
+#[cfg(test)]
+#[test]
+fn missing_exports_release_the_bundled_module() {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    let directory = tempfile::tempdir().unwrap();
+    let dll = directory.path().join("conpty.dll");
+    let root = std::env::var_os("SystemRoot").unwrap();
+    std::fs::copy(Path::new(&root).join(r"System32\version.dll"), &dll).unwrap();
+    std::fs::write(directory.path().join("OpenConsole.exe"), []).unwrap();
+    assert!(load_conpty(directory.path()).is_none());
+
+    let path: Vec<_> = dll.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: The absolute path is NUL-terminated and live throughout the
+    // query. We inspect only the presence of the borrowed module handle.
+    assert!(unsafe { GetModuleHandleW(path.as_ptr()) }.is_null());
 }
 
 /// One console handle, serialized against resize and close.

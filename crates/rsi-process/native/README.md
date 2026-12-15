@@ -43,8 +43,10 @@ directory. When both `<exe_dir>/conpty/conpty.dll` and
 running executable, ConPTY loads `conpty.dll` via `LoadLibraryExW`
 (`LOAD_WITH_ALTERED_SEARCH_PATH`) on that verified absolute path (never searching
 `PATH` or `cwd`) and dispatches `CreatePseudoConsole`, `ResizePseudoConsole`, and
-`ClosePseudoConsole` through it; otherwise it falls back to the operating
-system's `CreatePseudoConsole`. It creates the client suspended, assigns the retained Job and resumes
+`ClosePseudoConsole` through it. The process retains the module only when all
+three exports are available. On missing exports it releases its load reference
+before falling back to the system API. Missing files or load failure also select
+the system API. It creates the client suspended, assigns the retained Job and resumes
 the returned primary thread. Non-inherited pipes carry input and output; resize
 and close serialize access to the console handle. The caller drains output while
 closing the console, waits for the client and observes an empty Job before
