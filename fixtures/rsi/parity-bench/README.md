@@ -82,8 +82,9 @@ alternating measurement order after warm-up. Each product supplies nine positive
 finite samples. A missing or invalid sample fails the timing result. This measures matching only.
 Rendering, clipboard interaction and provider calls have separate checks.
 
-The `--shell` workload starts each product in its own fresh home using the
-selected native release binary and Web assets. It samples the resident browser
+The `--shell` workload starts each product in its own fresh
+[fixture home](../product_home.py) using the selected native release binary
+and Web assets. It samples the resident browser
 and host process trees after both shells show their default workspace and
 the New Session button becomes actionable. The actionability check leaves the idle view open. Windows reads
 private working sets from PerfProc. A Windows descendant must have started at

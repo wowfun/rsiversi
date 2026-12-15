@@ -26,6 +26,23 @@ def run_scripted_driver():
 
 
 class DiagnosticsTest(unittest.TestCase):
+    def test_desktop_home_removes_deep_spill_files_beside_the_report(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]), *sys.path]):
+            from product_home import create_product_home, disk_path
+
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory).resolve() / 'report'
+            report.mkdir()
+            owner, home = create_product_home(report.parent)
+            self.assertEqual(home.parent, report.parent)
+            self.assertFalse(str(home).startswith("\\\\?\\"))
+            spill = disk_path(home) / 'cache' / 'rsiversi' / 'spill' / ('a' * 64) / ('b' * 64)
+            spill.mkdir(parents=True)
+            (spill / ('c' * 120)).write_bytes(b'reply')
+            run_cleanup([('product home', owner.cleanup)])
+            self.assertFalse(home.exists())
+            self.assertTrue(report.is_dir())
+
     def test_cleanup_runs_every_phase_and_preserves_a_primary_failure(self):
         for primary in [None, RuntimeError('primary product failure')]:
             calls = []

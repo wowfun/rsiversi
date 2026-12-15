@@ -13,6 +13,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from process_memory import SAMPLES, sample_family
+from product_home import create_product_home, disk_path
 
 
 def family_comparison(runs):
@@ -97,18 +98,11 @@ def measured_disks(reference, binary, assets):
             and len({volume["type"] for volume in volumes.values()}) == 1}
 
 
-def disk_path(path):
-    """Use extended paths for fixture I/O without changing product inputs."""
-    if os.name == "nt" and len(path.drive) == 2:
-        return Path("\\\\?\\" + str(path))
-    return path
-
-
 @contextmanager
 def temporary_home(prefix):
-    parent = Path(tempfile.gettempdir())
-    with tempfile.TemporaryDirectory(dir=disk_path(parent), prefix=prefix) as directory:
-        yield parent / Path(directory).name
+    owner, home = create_product_home(tempfile.gettempdir(), prefix)
+    with owner:
+        yield home
 
 
 def allocation(home, supplied_file=None, *, detailed=False):

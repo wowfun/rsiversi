@@ -7,7 +7,6 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -19,6 +18,7 @@ from native_bridge import prepare_sandbox, seed_windows_clipboard_image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key
+from product_home import create_product_home
 
 BRIDGE_CONTRACT = Path(__file__).resolve().parents[3] / 'crates/rsi/desktop-bridge/wire-contract.json'
 CDP_DRIVER = Path(__file__).resolve().parent / 'windows-cdp-driver.mjs'
@@ -141,8 +141,7 @@ def main():
     env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
     env['RSI_OPENAI_COMPATIBLE_API_KEY'] = 'isolated-desktop-fixture'
 
-    product_home = tempfile.TemporaryDirectory(prefix='rsi-home-', dir=args.report.parent)
-    root = Path(product_home.name).resolve()
+    product_home, root = create_product_home(args.report.parent)
     dirs = {'workspace': (args.report / 'workspace').resolve()}
     for name in ('config', 'data', 'state', 'cache', 'tmp'):
         dirs[name] = root / name

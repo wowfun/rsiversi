@@ -21,6 +21,7 @@ from diagnostics import record_failure, redact_evidence, run_cleanup
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key
+from product_home import create_product_home
 
 BRIDGE_PROTOCOL = json.loads((Path(__file__).resolve().parents[3] / 'crates/rsi/desktop-bridge/wire-contract.json').read_text())
 
@@ -169,9 +170,9 @@ env = {key: value for key, value in os.environ.items() if key in ('PATH', 'DISPL
 env.update(TAURI_WEBVIEW_AUTOMATION='true', RSI_OPENAI_COMPATIBLE_API_KEY='isolated-desktop-fixture')
 if args.system_theme:
     env['GTK_THEME'] = 'Adwaita:dark' if args.system_theme == 'dark' else 'Adwaita'
-product_home = tempfile.TemporaryDirectory(prefix='rsi-home-', dir=args.report.parent)
+product_home, product_root = create_product_home(args.report.parent)
 for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
-    path = Path(product_home.name) / key.lower()
+    path = product_root / key.lower()
     path.mkdir(mode=0o700)
     env[key] = str(path.resolve())
 runtime_directory = tempfile.TemporaryDirectory(prefix='rsi-desktop-')

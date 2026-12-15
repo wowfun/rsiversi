@@ -81,8 +81,11 @@ even if another cleanup fails. Cleanup diagnostics attach to an active primary
 failure; without one, cleanup failures make the run fail after all phases finish.
 The report keeps test workspace artifacts, checks, screenshots and diagnostic
 files. Both drivers put product homes in a temporary sibling of the report on
-the same disk. After stopping the owned processes they remove these homes,
-including the Session database and browser profile, even on a failed run.
+the same disk. The [fixture home](../product_home.py) keeps the path seen by
+the product ordinary and gives Windows cleanup an extended path so deep spill
+and WebView files remain reachable. After stopping the owned processes the
+drivers remove the whole home, including the Session database and browser
+profile, even on a failed run.
 The WebKit runtime uses a private directory under the system temporary root.
 If the driver exits before readiness, startup reports its exit immediately
 and cleans up the companion Host.
