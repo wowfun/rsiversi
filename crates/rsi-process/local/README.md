@@ -7,8 +7,7 @@ the validated program, environment and bounds.
 
 The local provider spawns each process as the leader of a new Unix process
 group, drains stdout and stderr concurrently into exact-capacity byte tails,
-settles stdin delivery while the managed group is live, aborts an incomplete
-writer after that group is gone, and reaps the direct child. A leader that exits while
+and reaps the direct child. A leader that exits while
 descendants remain causes the provider to close the group before publishing a
 terminal outcome. Opaque plan resources are released at settlement before
 publishing that outcome; retained output handles keep capture ownership, not an
@@ -39,7 +38,12 @@ observation makes `wait` return `SettlementTimeout`; the provider releases the
 active slot only after aborting and joining its pipe tasks. This is an honest
 failure, not a claim that the kernel removed an unkillable task.
 
-On Unix and Windows, batch stdout and stderr and duplex stderr drain in
+On Unix and Windows the batch supervisor closes empty stdin immediately.
+It delivers nonempty input alongside group settlement and closes the pipe
+after writing. Settlement drops any unfinished write before publishing the
+outcome. A child may close stdin without consuming all bytes.
+
+Batch stdout and stderr and duplex stderr drain in
 bounded chunks independent of how few bytes the caller retains. The spill
 sink receives each raw chunk before the in-memory tail discards older bytes.
 Each tail keeps its original allocation. A chunk at least as large as the

@@ -106,14 +106,14 @@ async fn activated_with_spill(
 #[tokio::test]
 async fn raw_tail_reads_use_global_offsets_and_report_an_expired_cursor() {
     let (fiber, process) = activated(json!({})).await;
-    let managed = process
-        .spawn(spec(
-            "i=0; while [ $i -lt 65537 ]; do printf x; i=$((i+1)); done",
-            65_536,
-        ))
+    let mut request = spec("exec /bin/cat", 65_536);
+    request.stdin = vec![b'x'; 65_537];
+    let managed = process.spawn(request).await.unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), managed.wait())
         .await
+        .expect("stdin delivery and stdout draining must progress together through EOF")
         .unwrap();
-    assert_eq!(managed.wait().await.unwrap().exit_code, Some(0));
+    assert_eq!(outcome.exit_code, Some(0));
     let complete = managed.stdout().read_from(0).unwrap();
     assert_eq!(complete.bytes.len(), 65_536);
     assert_eq!(complete.oldest_offset, 1);
@@ -295,7 +295,7 @@ async fn outcome_waits_for_blocked_stdin_delivery_to_settle() {
     let managed = process.spawn(request).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), managed.wait())
         .await
-        .expect("group cleanup must unblock and join stdin delivery")
+        .expect("group cleanup must settle blocked stdin delivery")
         .unwrap();
     let child = String::from_utf8(managed.stdout().read_from(0).unwrap().bytes)
         .unwrap()

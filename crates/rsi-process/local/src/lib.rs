@@ -24,10 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Weak};
 #[cfg(unix)]
 use std::time::Duration;
-#[cfg(unix)]
-use tokio::io::AsyncWriteExt as _;
 #[cfg(any(unix, windows))]
-use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 #[cfg(unix)]
 use tokio::sync::Notify;
 
@@ -621,12 +619,7 @@ fn supervise_child(
     stderr: Arc<Tail>,
     input: Vec<u8>,
 ) {
-    let mut stdin_task = child.stdin.take().map(|mut stdin| {
-        runtime.spawn(async move {
-            let _ = stdin.write_all(&input).await;
-            let _ = stdin.shutdown().await;
-        })
-    });
+    let stdin = child.stdin.take();
     let stdout_pipe = child
         .stdout
         .take()
@@ -640,13 +633,7 @@ fn supervise_child(
     let wait_state = Arc::clone(state);
     let drain_grace = state.grace;
     runtime.spawn(async move {
-        let status = reap_group(&mut child, &wait_state).await;
-        if let Some(task) = stdin_task.as_mut() {
-            if !task.is_finished() {
-                task.abort();
-            }
-            let _ = task.await;
-        }
+        let status = settle_with_input(stdin, input, reap_group(&mut child, &wait_state)).await;
         let drain_error = settle_drains(stdout_task, stderr_task, drain_grace).await;
         if drain_error.is_none() {
             // Cache publication has its own bound and cannot consume pipe-drain grace.
@@ -720,6 +707,29 @@ async fn wait_for_group_disappearance(state: &Arc<ChildState>, timeout: Duration
     })
     .await
     .is_ok()
+}
+
+#[cfg(any(unix, windows))]
+async fn settle_with_input<T>(
+    stdin: Option<impl AsyncWrite + Unpin>,
+    input: Vec<u8>,
+    settled: impl Future<Output = T>,
+) -> T {
+    if input.is_empty() {
+        drop(stdin);
+        return settled.await;
+    }
+    let mut stdin = stdin.expect("nonempty batch input has a pipe");
+    let write = async move {
+        let _ = stdin.write_all(&input).await;
+        let _ = stdin.shutdown().await;
+    };
+    tokio::pin!(settled);
+    tokio::select! {
+        biased;
+        outcome = &mut settled => outcome,
+        () = write => settled.await,
+    }
 }
 
 #[cfg(any(unix, windows))]

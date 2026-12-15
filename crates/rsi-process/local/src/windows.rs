@@ -1,5 +1,5 @@
 //! Windows pipe ownership; generic request validation stays with Process.
-use super::{ProcessLocalConfig, drain};
+use super::{ProcessLocalConfig, drain, settle_with_input};
 use rsi_process::{
     ManagedProcess, ProcessControl, ProcessError, ProcessOutcome, ProcessOutput, ProcessSpec,
     Result,
@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::AsyncReadExt as _,
     sync::{Notify, OwnedSemaphorePermit, Semaphore},
 };
 mod duplex;
@@ -190,10 +190,7 @@ impl Service {
     }
     pub(super) async fn spawn(self: &Arc<Self>, spec: ProcessSpec) -> Result<ManagedProcess> {
         let (mut process, child, input_bytes, grace) = self.start(spec, true).await?;
-        let input = process
-            .stdin
-            .take()
-            .expect("successful piped spawn retains stdin");
+        let input = process.stdin.take();
         let out = process
             .stdout
             .take()
@@ -204,17 +201,13 @@ impl Service {
             .expect("successful piped spawn retains stderr");
         let state = child.clone();
         tokio::spawn(async move {
-            let mut input = input;
-            let input_task = tokio::spawn(async move {
-                let _ = input.write_all(&input_bytes).await;
-                let _ = input.shutdown().await;
-            });
             let out_task = tokio::spawn(drain(out, state.stdout.clone()));
             let err_task = tokio::spawn(drain(err, state.stderr.clone()));
-            let status = process.wait().await.map_err(io_error);
-            let settlement = settle_job(&state.job).await;
-            input_task.abort();
-            let _ = input_task.await;
+            let (status, settlement) = settle_with_input(input, input_bytes, async {
+                let status = process.wait().await.map_err(io_error);
+                (status, settle_job(&state.job).await)
+            })
+            .await;
             let pipes = settle_pipes(out_task, err_task, grace).await;
             if pipes.is_ok() {
                 tokio::join!(
@@ -506,6 +499,35 @@ mod tests {
             .unwrap();
     }
     #[tokio::test]
+    async fn batch_stdin_delivers_raw_bytes_and_eof() {
+        let temporary = tempfile::tempdir().unwrap();
+        let service = Service::new(ProcessLocalConfig::default());
+        for input in [b"".as_slice(), b"a\0b\xff"] {
+            let mut request = specification(
+                temporary.path(),
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[Console]::OpenStandardInput().CopyTo([Console]::OpenStandardOutput())",
+                ],
+            );
+            request.process.environment =
+                vec![("SystemRoot".into(), std::env::var_os("SystemRoot").unwrap())];
+            request.stdin = input.to_vec();
+            let child = service.spawn(request).await.unwrap();
+            let outcome = tokio::time::timeout(Duration::from_secs(10), child.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(outcome.exit_code, Some(0));
+            assert_eq!(child.stdout().read_from(0).unwrap().bytes, input);
+        }
+        service.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn native_windows_job_captures_exact_tails_and_releases_active_admission_after_reap() {
         let temporary = tempfile::tempdir().unwrap();
         let service = Service::new(ProcessLocalConfig {
@@ -530,15 +552,18 @@ mod tests {
         assert_eq!(output.bytes.len(), 8);
         assert_eq!(output.next_offset - output.oldest_offset, 8);
         assert!(process.stderr().read_from(0).unwrap().lossy);
-        let second = service
-            .spawn(specification(
-                temporary.path(),
-                r"C:\Windows\System32\cmd.exe",
-                &["/d", "/c", "exit 7"],
-            ))
+        let mut request = specification(
+            temporary.path(),
+            r"C:\Windows\System32\cmd.exe",
+            &["/d", "/c", "exit 7"],
+        );
+        request.stdin = vec![0; rsi_process::MAXIMUM_PROCESS_STDIN_BYTES];
+        let second = service.spawn(request).await.unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(10), second.wait())
             .await
+            .unwrap()
             .unwrap();
-        assert_eq!(second.wait().await.unwrap().exit_code, Some(7));
+        assert_eq!(outcome.exit_code, Some(7));
         service.shutdown().await.unwrap();
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
