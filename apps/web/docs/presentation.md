@@ -207,7 +207,8 @@ where the viewport allows. When contributed actions exceed the available height,
 the menu scrolls within the viewport, including after a resize. A non-focusable
 separator divides hidden launchers from plugin actions visually and in the
 accessibility tree. It remains visible at 1× and disappears when no launcher
-is hidden. The translucent surface keeps the menu text legible over the sidebar. Sidebar
+is hidden. The popup uses the opaque raised surface so workspace names never
+show through its labels, including when the renderer skips background blur. Sidebar
 panel launchers and `More` menu rows keep their full-width 32 and 34 CSS
 pixel rows on both pointer types. Pin and unpin have their own hit area
 at least 44 CSS pixels wide on touchscreens. Neither action overlaps the

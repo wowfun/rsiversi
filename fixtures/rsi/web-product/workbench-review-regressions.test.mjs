@@ -4128,6 +4128,10 @@ async function checkSidebarPanels(context, origin, locale) {
     assert.equal(await menu.getByRole('menuitem').count(), 4);
     const groupLine = menu.getByRole('separator');
     assert.equal(await groupLine.count(), 1, 'hidden launchers form a distinct group');
+    const menuFill = await menu.evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.match(menuFill, /^rgb\(/, 'menu labels must cover workspace text without relying on blur');
+    const labelColor = await schedule.evaluate(el => getComputedStyle(el).color);
+    assert(colorContrast(labelColor, menuFill) >= 4.5, labelColor + ' on ' + menuFill);
     assert((await groupLine.boundingBox()).height >= 1, 'the separator must paint at 1x');
     await pin.press('Home');
     assert.equal(await pin.getAttribute('aria-label'), locale === 'en'

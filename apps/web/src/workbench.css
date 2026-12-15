@@ -126,7 +126,6 @@
   --rsi-shadow-lv2: 0 4px 12px 0 rgba(0, 0, 0, 0.02), 0 2px 8px 0 rgba(0, 0, 0, 0.04);
   --rsi-shadow-lv3: 0 0 1px 0 rgba(0, 0, 0, 0.2), 0 0 4px 0 rgba(0, 0, 0, 0.02), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
   --rsi-elevation-stroke-color: var(--rsi-border-l4);
-  --rsi-menu-backdrop-filter: blur(40px) saturate(150%);
 
   /* Typography delta tokens */
   --rsi-content-font-delta: calc(var(--rsi-font-size, 14px) - 14px);
@@ -1304,9 +1303,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border: 0;
   border-radius: 16px;
   overflow: visible;
-  isolation: isolate;
-  background: transparent;
-  backdrop-filter: none;
+  background: var(--rsi-surface-layer-2);
   --rsi-elevation-stroke-color: var(--rsi-border-l1);
   box-shadow: var(--rsi-elevation-prominent);
   font-size: 13px;
@@ -1319,16 +1316,6 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   min-height: 0;
   padding: 4px;
   overflow-y: auto;
-}
-.rsi-panel-choices:popover-open::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: light-dark(rgba(252, 253, 254, 0.7), rgba(48, 49, 54, 0.64));
-  backdrop-filter: blur(40px) saturate(150%);
-  pointer-events: none;
 }
 :root[data-theme="dark"] .rsi-panel-choices:popover-open {
   --rsi-elevation-stroke-color: var(--rsi-border-l3);
@@ -1350,9 +1337,6 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   margin: 3px 8px;
   border: 0;
   border-top: .5px solid var(--rsi-border-l2);
-}
-@media (prefers-reduced-transparency: reduce) {
-  .rsi-panel-choices:popover-open::before { background: var(--rsi-surface); backdrop-filter: none; }
 }
 @supports not (position-area: bottom) {
   .rsi-panel-choices:popover-open {
