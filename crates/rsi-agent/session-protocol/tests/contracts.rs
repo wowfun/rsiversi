@@ -290,6 +290,8 @@ fn redirected_plugin_children_keep_the_creation_directory_across_nested_delegati
     };
     let child = child_at(&parent, "sibling", vec![1], "/sibling");
     let nested = child_at(&child, "nested", vec![1, 1], "/third");
+    assert_eq!(nested.agent_root_id(), parent.session_id());
+    assert_eq!(nested.agent_path().segments(), [1, 1]);
     let home = child_at(&child, "home", vec![1, 2], "/origin");
     assert_eq!(nested.canonical_cwd(), "/third");
     let fork = |restored| {
@@ -877,9 +879,9 @@ fn escaped_header_respects_its_framing_bound_after_preset_changes() {
             name: "reviewer".into(),
             persona: Some(persona),
             allow: None,
-            deny: Default::default(),
+            deny: std::collections::BTreeSet::new(),
         };
-        DelegationPolicy::freeze(Some(&role), Default::default(), None).unwrap()
+        DelegationPolicy::freeze(Some(&role), std::collections::BTreeSet::new(), None).unwrap()
     };
     let header = header
         .with_delegation_policy(Some(policy("x".into())))
@@ -1725,12 +1727,16 @@ fn model_output_schemas_share_validation_with_stricter_bytes_and_annotations() {
 fn assert_independent_fork(child: &SessionHeader) {
     let mut history = child.history_origin().unwrap().clone();
     history.parent_session_id = child.session_id().clone();
-    history.parent_header_fingerprint = child.fingerprint().to_owned();
+    child
+        .fingerprint()
+        .clone_into(&mut history.parent_header_fingerprint);
     history.point = ForkPoint::through(&TurnId::new("completed-child-turn").unwrap());
     let manual = child
         .forked_independent(SessionId::new("manual-root").unwrap(), 3, history.clone())
         .unwrap();
     assert!(manual.fork_origin().is_none());
+    assert_eq!(manual.agent_root_id(), manual.session_id());
+    assert_eq!(manual.agent_path(), &AgentPath::root());
     assert!(manual.execution_owner().is_none());
     assert!(manual.delegation_policy().is_none());
     assert!(manual.spawn_role().is_none());

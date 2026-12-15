@@ -221,12 +221,7 @@ impl KernelInner {
             .sessions
             .iter()
             .filter_map(|append| append.header.as_ref())
-            .map(|header| {
-                header
-                    .fork_origin()
-                    .map_or(header.session_id(), |origin| &origin.root_session_id)
-                    .clone()
-            })
+            .map(|header| header.agent_root_id().clone())
             .collect::<Vec<_>>();
         let revoked_programs = self.program_guard_revocations(&commit);
         // A reader may subscribe while the Store is committing. Keep only the

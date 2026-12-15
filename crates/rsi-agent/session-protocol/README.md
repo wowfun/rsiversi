@@ -626,6 +626,11 @@ The child's execution coordinates pin that canonical directory for file tools
 and workspace-write. Its sandbox mode, approval requirement and protected
 resource scope still derive from the parent.
 
+A Session Header supplies the root ID and path for Agent routing. A child
+borrows both from its Agent origin. A Session without an Agent origin is
+its own root with an empty path, even when an independent fork inherits
+history. These coordinates do not authorize an action.
+
 Fork lineage records the parent Header fingerprint, tree path, invoking Turn,
 resolved balanced completed-turn interval, and exact terminal Fact/control
 sequences. The [Store contract](../store-protocol/README.md)

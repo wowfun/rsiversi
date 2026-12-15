@@ -28,7 +28,7 @@ pub(super) fn initial_controls(
                     message: input.message,
                     delivery: input.delivery,
                     bound_turn_id: None,
-                    root_session_id: agent_root_and_path(header).0,
+                    root_session_id: header.agent_root_id().clone(),
                     target: MessageTarget::NextStep,
                     wake_required: false,
                 },
@@ -384,12 +384,10 @@ impl AgentKernel {
     async fn flush_prepared(&self, prepared: PreparedFlushBatch) -> SessionId {
         let session_id = prepared.session_id.clone();
         let (batch, baseline) = prepared.into_store_batch();
-        let created_root = batch.header.as_ref().map(|header| {
-            header
-                .fork_origin()
-                .map_or(header.session_id(), |origin| &origin.root_session_id)
-                .clone()
-        });
+        let created_root = batch
+            .header
+            .as_ref()
+            .map(|header| header.agent_root_id().clone());
         let result =
             if !baseline.is_empty() || batch.facts.iter().any(|fact| is_terminal_fact(fact)) {
                 self.flush_control_batch(batch, baseline).await
@@ -836,7 +834,7 @@ impl AgentKernel {
                 if execution_admission::admit(&header, execution.as_ref()).is_err() {
                     continue;
                 }
-                let path = agent_root_and_path(&header).1;
+                let path = header.agent_path().clone();
                 let suffix = message.control_seq;
                 let turn_id = message_turn_id(&message.session_id, suffix);
                 let prepared = tokio::select! {

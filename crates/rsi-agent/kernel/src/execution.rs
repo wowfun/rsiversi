@@ -421,7 +421,7 @@ impl TurnExecution for AgentKernel {
                     let tree_lane = if let Some(lane) = prepared_lane {
                         lane
                     } else {
-                        let root = agent_root_and_path(&state.sessions[&session_id].header).0;
+                        let root = state.sessions[&session_id].header.agent_root_id().clone();
                         let pool = ready::tree_pool(&mut state, &root);
                         let Ok(permit) = Arc::clone(&pool).try_acquire_owned() else {
                             state.claim_queue.pop_front();

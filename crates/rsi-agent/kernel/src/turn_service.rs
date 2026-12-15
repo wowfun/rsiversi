@@ -168,12 +168,11 @@ impl TurnService for AgentKernel {
         } else {
             None
         };
-        let (_, parent_path) = agent_root_and_path(parent);
         let path = {
             let children =
                 list_direct_agent_children(&self.inner.store, parent.session_id()).await?;
             next_child_path(
-                &parent_path,
+                parent.agent_path(),
                 &request.task_name,
                 children
                     .iter()
@@ -494,12 +493,9 @@ impl TurnService for AgentKernel {
         let header = read_validated_header_bounded(&self.inner, session_id)
             .await
             .map_err(turn_store_error)?;
-        let root_session_id = header.fork_origin().map_or_else(
-            || header.session_id().clone(),
-            |origin| origin.root_session_id.clone(),
-        );
+        let root_session_id = header.agent_root_id();
         let mut sessions = vec![root_session_id.clone()];
-        sessions.extend(descendant_session_ids(&self.inner.store, &root_session_id).await?);
+        sessions.extend(descendant_session_ids(&self.inner.store, root_session_id).await?);
         Ok(sessions)
     }
 
@@ -591,9 +587,7 @@ impl TurnService for AgentKernel {
             .ok_or_else(|| TurnError::Invalid("Agent command requires a started Tool".into()))?;
         self.validate_agent_caller(&caller)?;
         let header = caller.header();
-        let root = header
-            .fork_origin()
-            .map_or(header.session_id(), |origin| &origin.root_session_id);
+        let root = header.agent_root_id();
         // Each component may fill an entire request ID. Identifiers exclude NUL.
         let mut id = Sha256::new();
         for part in [
@@ -681,10 +675,7 @@ impl TurnService for AgentKernel {
         }
         let deadline = Instant::now() + timeout;
         let execution = self.admit_agent_read(caller)?;
-        let root = caller
-            .header()
-            .fork_origin()
-            .map_or(caller.session_id(), |origin| &origin.root_session_id);
+        let root = caller.header().agent_root_id();
         let mut watches = vec![
             self.inner.session_changes.session(caller.session_id()),
             self.inner.session_changes.tree(root),
@@ -1416,7 +1407,7 @@ impl AgentKernel {
         }
         let session_id = request.session.session_id().clone();
         let requested_header = request.session.header();
-        let root_session_id = agent_root_and_path(requested_header).0;
+        let root_session_id = requested_header.agent_root_id();
         if let SubmitSession::Resume(prepared) = &request.session {
             self.inner.resume_issuer.inspect(prepared)?;
         }
@@ -1472,7 +1463,7 @@ impl AgentKernel {
                 self.validate_fresh_baseline(prepared).await?;
             }
             if entry.message != request.message
-                || entry.root_session_id != root_session_id
+                || &entry.root_session_id != root_session_id
                 || entry.delivery != request.delivery
             {
                 return Err(TurnError::MessageConflict {
@@ -1596,7 +1587,7 @@ impl AgentKernel {
                 message: request.message.clone(),
                 delivery: request.delivery,
                 bound_turn_id,
-                root_session_id,
+                root_session_id: root_session_id.clone(),
                 target,
                 wake_required: target == MessageTarget::NextTurn,
             },
@@ -2192,20 +2183,21 @@ impl AgentKernel {
         rsi_agent_session_protocol::validate_agent_message_text(&request.message)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let parent_header = request.caller.header();
-        let (root_session_id, parent_path) = agent_root_and_path(parent_header);
+        let root_session_id = parent_header.agent_root_id();
+        let parent_path = parent_header.agent_path();
         let limits = SubagentLimits::read(self.inner.subagents.as_deref())?;
         let admission = &self.inner.submission_admission;
         let parent_session_id = parent_header.session_id();
         // A tighter live cap needs a shared key for spawns from different parents.
         let admission = if limits.max_live < MAXIMUM_DURABLE_AGENT_TREE_NODES - 1
-            && parent_session_id != &root_session_id
+            && parent_session_id != root_session_id
         {
             admission
                 .acquire_until(
                     &mut [
                         &request.child_session_id,
                         parent_session_id,
-                        &root_session_id,
+                        root_session_id,
                     ],
                     &admission.closed,
                 )
@@ -2225,7 +2217,7 @@ impl AgentKernel {
             let tree = self
                 .inner
                 .store
-                .read_agent_subtree_snapshot(&root_session_id)
+                .read_agent_subtree_snapshot(root_session_id)
                 .await
                 .map_err(turn_store_error)?;
             if tree.status(&request.child_session_id).is_some() {
@@ -2233,7 +2225,7 @@ impl AgentKernel {
                     "subagent session identity is already present in this tree".into(),
                 ));
             }
-            limits.child_path(&tree, parent_session_id, &parent_path, &request.task_name)?
+            limits.child_path(&tree, parent_session_id, parent_path, &request.task_name)?
         };
         let parent_directory = self.current_working_directory(parent_header).await?;
         let record = if let Some(rsi_agent_turn_protocol::SpawnRoleSelection::Reference {
@@ -2296,7 +2288,7 @@ impl AgentKernel {
                 effective_turns: boundary.effective_turns,
             }
             .into(),
-            root_session_id,
+            root_session_id: root_session_id.clone(),
             path: path.clone(),
             task_name: request.task_name,
         };

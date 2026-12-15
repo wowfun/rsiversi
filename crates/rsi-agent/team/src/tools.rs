@@ -1,7 +1,7 @@
 use super::{
     MUTATE,
     board::{Board, Status, Task},
-    plugin::{Team, root},
+    plugin::Team,
 };
 use async_trait::async_trait;
 use rsi_agent_session_protocol::ContributionId;
@@ -111,7 +111,7 @@ impl Executor {
         if matches!(self.name, GET | LIST) {
             let view = self
                 .team
-                .remote(root(caller.header()))
+                .remote(caller.header().agent_root_id())
                 .await
                 .map_err(|e| e.to_string())?;
             let board = self

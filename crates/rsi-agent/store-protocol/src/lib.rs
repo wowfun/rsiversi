@@ -109,9 +109,9 @@ pub fn validate_agent_lineage(header: &SessionHeader, parent: &SessionHeader) ->
     let child = header
         .fork_origin()
         .ok_or_else(|| StoreError::Invalid("Agent child requires a parent".into()))?;
-    let ancestor = parent.fork_origin();
-    let root = ancestor.map_or(parent.session_id(), |origin| &origin.root_session_id);
-    if &child.root_session_id != root || child.parent.session_id() != parent.session_id() {
+    if &child.root_session_id != parent.agent_root_id()
+        || child.parent.session_id() != parent.session_id()
+    {
         return Err(StoreError::Invalid(
             "Agent child root differs from its parent's durable root".into(),
         ));
@@ -120,7 +120,7 @@ pub fn validate_agent_lineage(header: &SessionHeader, parent: &SessionHeader) ->
         child.parent,
         rsi_agent_session_protocol::AgentParent::Session { .. }
     ) {
-        let path = ancestor.map_or(&[][..], |origin| origin.path.segments());
+        let path = parent.agent_path().segments();
         if child.path.segments().split_last().map(|(_, prefix)| prefix) != Some(path)
             || header.creation_cwd() != parent.creation_cwd()
         {

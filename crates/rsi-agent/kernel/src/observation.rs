@@ -364,13 +364,6 @@ pub(super) fn completion_message_id(
         .map_err(|error| TurnError::Invariant(error.to_string()))
 }
 
-pub(super) fn agent_root_and_path(header: &SessionHeader) -> (SessionId, AgentPath) {
-    header.fork_origin().map_or_else(
-        || (header.session_id().clone(), AgentPath::root()),
-        |origin| (origin.root_session_id.clone(), origin.path.clone()),
-    )
-}
-
 pub(super) async fn list_direct_agent_children(
     store: &Arc<dyn SessionStore>,
     parent_session_id: &SessionId,

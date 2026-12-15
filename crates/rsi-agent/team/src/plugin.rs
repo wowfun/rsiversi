@@ -13,7 +13,7 @@ use rsi_agent_composition_protocol::{
 };
 use rsi_agent_session_protocol::{
     CommandArguments, ContributionId, DomainIdentity, DomainStateView, ProjectionValue,
-    SessionCommandDescriptor, SessionError, SessionHeader, SessionId,
+    SessionCommandDescriptor, SessionError, SessionId,
 };
 use rsi_agent_turn_protocol::{TurnService, TurnServiceContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -45,12 +45,6 @@ fn current(domains: &[DomainStateView]) -> ContributionResult<&DomainStateView> 
         .iter()
         .find(|v| v.snapshot.identity().id() == DOMAIN)
         .ok_or_else(|| invalid("Team domain is missing"))
-}
-
-pub(super) fn root(header: &SessionHeader) -> &SessionId {
-    header
-        .fork_origin()
-        .map_or(header.session_id(), |origin| &origin.root_session_id)
 }
 
 impl Team {

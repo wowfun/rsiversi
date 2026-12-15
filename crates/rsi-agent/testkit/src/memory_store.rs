@@ -2854,10 +2854,7 @@ fn apply_message_update(
                 .get(session_id)
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?
                 .header;
-            let expected_root = header
-                .fork_origin()
-                .map_or(header.session_id(), |origin| &origin.root_session_id);
-            if root_session_id != expected_root {
+            if root_session_id != header.agent_root_id() {
                 return Err(StoreError::Invalid(
                     "Agent message root differs from its target Session root".into(),
                 ));

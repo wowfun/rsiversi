@@ -196,7 +196,7 @@ impl AgentKernel {
                         message: notice,
                         delivery: MessageDelivery::NextStep,
                         bound_turn_id: None,
-                        root_session_id: agent_root_and_path(header).0,
+                        root_session_id: header.agent_root_id().clone(),
                         target: MessageTarget::NextStep,
                         wake_required: false,
                     },

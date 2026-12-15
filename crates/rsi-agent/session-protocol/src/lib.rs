@@ -2217,16 +2217,13 @@ impl SessionHeader {
                 .clone()
                 .with_model_selection(target.selection)?,
         );
-        let root = self
-            .fork_origin()
-            .map_or(self.session_id(), |origin| &origin.root_session_id);
         child.fork_origin = Some(SessionOrigin::Agent {
             origin: ForkOrigin {
                 parent: AgentParent::Session {
                     parent_session_id: self.data.session_id.clone(),
                     parent_header_fingerprint: self.fingerprint().to_owned(),
                 },
-                root_session_id: root.clone(),
+                root_session_id: self.agent_root_id().clone(),
                 path,
                 task_name,
             },
@@ -2316,6 +2313,18 @@ impl SessionHeader {
             _ => None,
         }
     }
+    /// Root of this Agent tree, including independent Sessions with inherited history.
+    pub fn agent_root_id(&self) -> &SessionId {
+        self.fork_origin()
+            .map_or(self.session_id(), |origin| &origin.root_session_id)
+    }
+
+    /// Path from the Agent root, empty for the root itself.
+    pub fn agent_path(&self) -> &AgentPath {
+        static ROOT: AgentPath = AgentPath::root();
+        self.fork_origin().map_or(&ROOT, |origin| &origin.path)
+    }
+
     /// Historical source selection, without granting Agent control authority.
     pub fn history_origin(&self) -> Option<&HistoryOrigin> {
         match &self.data.fork_origin {

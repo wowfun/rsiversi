@@ -113,12 +113,13 @@ impl LiveRun {
         message_id: &MessageId,
         request: &ProgramAgentRequest,
     ) -> TurnResult<(PreparedFreshSession, SessionId)> {
-        let (root, parent_path) = agent_root_and_path(&self.header);
+        let root = self.header.agent_root_id();
+        let parent_path = self.header.agent_path();
         let tree = self
             .kernel
             .inner
             .store
-            .read_agent_subtree_snapshot(&root)
+            .read_agent_subtree_snapshot(root)
             .await
             .map_err(turn_store_error)?;
         tree.validate().map_err(turn_store_error)?;
@@ -136,7 +137,8 @@ impl LiveRun {
         let segment = (1..=u16::MAX)
             .find(|segment| !used.contains(segment))
             .ok_or(TurnError::Capacity)?;
-        let mut segments = parent_path.segments().to_vec();
+        let mut segments = Vec::with_capacity(parent_path.depth() + 1);
+        segments.extend_from_slice(parent_path.segments());
         segments.push(segment);
         let fork = &self.descriptor.fork;
         let origin = ForkOrigin {
@@ -223,7 +225,7 @@ impl LiveRun {
         .map_err(turn_composition_error)?
         .with_baseline(self.baseline.clone())
         .map_err(turn_composition_error)?;
-        Ok((prepared, root))
+        Ok((prepared, root.clone()))
     }
     pub(super) async fn wait_child(&self, ordinal: u32) -> TurnResult<ProgramAgentResult> {
         let mut watch = self

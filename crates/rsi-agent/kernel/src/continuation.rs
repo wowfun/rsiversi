@@ -221,13 +221,13 @@ impl SessionContinuations for AgentKernel {
         cancellation: CancellationToken,
     ) -> TurnResult<()> {
         let (header, composition) = self.inner.continuation_issuer.inspect(lease)?;
-        let root = agent_root_and_path(header).0;
+        let root = header.agent_root_id();
         loop {
             self.validate_continuation(lease, header, composition, true)?;
             // Subscribe to membership before the subtree read and to every current
             // descendant before the idle recheck. Child completion must wake a parent.
             let mut changes = vec![
-                self.inner.session_changes.tree(&root),
+                self.inner.session_changes.tree(root),
                 self.inner.session_changes.session(lease.session_id()),
             ];
             match self
