@@ -31,21 +31,65 @@ fn markdown_quotes_human_text_in_order_and_preserves_attachment_and_source() {
 }
 
 #[test]
-fn diagnostic_render_credit_covers_backtick_fences_and_selected_format() {
+fn pretty_writes_once() {
+    struct Count(std::cell::Cell<usize>);
+    impl serde::Serialize for Count {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            self.0.set(self.0.get() + 1);
+            s.serialize_str("two`` and four```` plus 🧭")
+        }
+    }
+    let sample = Count(std::cell::Cell::new(0));
+    let pretty = r#""two`` and four```` plus 🧭""#;
+    for (json, expected) in [
+        (true, pretty.to_owned()),
+        (false, format!("`````json\n{pretty}\n`````\n\n")),
+    ] {
+        let budget = rsi_agent_context::ContextBudget::new(expected.len()).unwrap();
+        let mut credit = budget.reserve(0).unwrap();
+        assert_eq!(
+            render_json(&sample, json, Some(&mut credit)).unwrap(),
+            expected
+        );
+        assert_eq!(budget.used(), expected.len());
+    }
+    assert_eq!(sample.0.get(), 2);
+}
+
+#[test]
+fn diagnostic_render_retains_only_the_output_and_never_yields_a_partial_body() {
     let value = json!({"text":"`".repeat(64 * 1024)});
     let pretty = serde_json::to_string_pretty(&value).unwrap();
-    let markdown = render_value(&value, false).unwrap();
-    let fence = 64 * 1024 + 1;
-    assert_eq!(
-        rendered_workspace_weight(&value, false).unwrap(),
-        pretty.len() + fence + markdown.len(),
-        "pretty text, fence and final Markdown coexist"
-    );
-    assert_eq!(
-        rendered_workspace_weight(&value, true).unwrap(),
-        pretty.len(),
-        "JSON uses one pretty string without a fence"
-    );
+    let fence = "`".repeat(64 * 1024 + 1);
+    let markdown = format!("{fence}json\n{pretty}\n{fence}\n\n");
+    let workspace = 4096;
+    for (json, expected) in [(true, pretty), (false, markdown)] {
+        for short in [0, 1] {
+            let budget =
+                rsi_agent_context::ContextBudget::new(workspace + expected.len() - short).unwrap();
+            let diagnostic = diagnostic::Diagnostic {
+                value: value.clone(),
+                credit: Some(budget.reserve(workspace).unwrap()),
+            };
+            let (text, held) = diagnostic.render(json).unwrap();
+            if short == 0 {
+                assert_eq!(text, expected);
+                assert_eq!(budget.used(), text.capacity());
+            } else {
+                assert_eq!(
+                    text,
+                    render_value(
+                        &json!({"availability":"unavailable","reason":"context_capacity"}),
+                        json
+                    )
+                    .unwrap()
+                );
+                assert_eq!(budget.used(), 0);
+            }
+            drop(held);
+            assert_eq!(budget.used(), 0);
+        }
+    }
 }
 
 pub(super) fn header() -> SessionHeader {

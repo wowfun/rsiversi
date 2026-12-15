@@ -545,7 +545,10 @@ operation headroom policies, not proven allocator bounds or fixed fractions of u
 32 MiB materialization limit and configured shared capacity are separate limits.
 Idle folds retain `S`, not `3S`; only the current operation raises its own credit.
 Pre-admission refusal leaves that fold usable, and release of another retained
-owner immediately makes its credit available for retry. Executor claim failure
+owner immediately makes its credit available for retry. A growing buffer can
+ask for spare capacity in the same reservation as its required growth. The pool
+grants up to the preferred growth and leaves both the pool and the credit
+unchanged if the minimum cannot fit. Executor claim failure
 drops its local cursor rather than holding it indefinitely. The pool has no
 automatic eviction, per-Session quota or fairness guarantee. Passing an individual
 Fact/checkpoint size validator does not guarantee admission alongside other

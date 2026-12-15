@@ -97,9 +97,11 @@ reports `semantic_reconstruction_unavailable`. Neither is a historical request.
 
 Evidence resolution uses conservative workspace for recorded text, decoded sections
 and metadata; reconstructed requests separately cover overlapping message/JSON
-copies. Pretty-render admission measures the selected output format: JSON retains
-one output string, while Markdown covers the pretty string, dynamically sized
-backtick fence and complete fenced output while they coexist. The producer retains
-these credits through the yielded document string. Pressure makes the diagnostic
-unavailable without model I/O. Evidence/request workspace factors are policy
-headroom, not proven allocator bounds or measurements of RSS.
+copies. The exporter writes the pretty diagnostic once, admitting output buffer
+growth before allocation. Only Markdown looks for runs of backticks and adds
+a longer fence in the same buffer. A failed reservation discards the partial
+render and reports `context_capacity` before yielding any diagnostic body.
+The producer releases reconstruction workspace when rendering finishes and
+holds credit for the output buffer until the consumer advances past it.
+Evidence and request workspace factors provide policy headroom and cannot
+establish allocator bounds or predict RSS.

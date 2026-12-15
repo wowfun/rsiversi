@@ -180,6 +180,30 @@ pub(super) struct Diagnostic {
     pub value: Value,
     pub credit: Option<rsi_agent_context::ContextCredit>,
 }
+impl Diagnostic {
+    pub(super) fn render(
+        self,
+        json_format: bool,
+    ) -> Result<(String, Option<rsi_agent_context::ContextCredit>)> {
+        let Self { value, mut credit } = self;
+        let rendered = super::render_json(&value, json_format, credit.as_mut());
+        drop(value);
+        let text = match rendered {
+            Err(super::SessionError::Capacity) => {
+                drop(credit);
+                return Ok((
+                    super::render_value(&capacity_unavailable().value, json_format)?,
+                    None,
+                ));
+            }
+            other => other?,
+        };
+        if let Some(credit) = &mut credit {
+            credit.resize(text.capacity()).map_err(context_error)?;
+        }
+        Ok((text, credit))
+    }
+}
 fn capacity_unavailable() -> Diagnostic {
     Diagnostic {
         value: json!({"availability":"unavailable","reason":"context_capacity"}),

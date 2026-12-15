@@ -211,20 +211,13 @@ fn document(cut: Cut, options: ExportOptions) -> TextStream {
                     yield render_value(&value, json_format)?;
                 }
                 ExportInclude::LastProviderRequest => {
-                    let mut diagnostic = match &latest {
+                    let diagnostic = match &latest {
                         Some(latest) => diagnostic::request(&cut, latest).await?,
                         None => diagnostic::Diagnostic { value: json!({"availability":"unavailable","reason":"no_completed_conversation"}), credit: None },
                     };
                     if !options.has(ExportInclude::LastProviderResponse) { latest = None; }
-                    if let Some(credit) = &mut diagnostic.credit {
-                        let bytes = rendered_workspace_weight(&diagnostic.value, json_format)?;
-                        let admitted = credit.bytes().checked_add(bytes);
-                        if admitted.is_none_or(|bytes| credit.resize(bytes).is_err()) {
-                            diagnostic.value = json!({"availability":"unavailable","reason":"context_capacity"});
-                        }
-                    }
-                    yield render_value(&diagnostic.value, json_format)?;
-                    drop(diagnostic);
+                    let (text, _credit) = diagnostic.render(json_format)?;
+                    yield text;
                 }
                 ExportInclude::Messages | ExportInclude::ProviderInputEvidence | ExportInclude::LastProviderResponse => {
                     let mut response = None;
@@ -266,68 +259,95 @@ fn document(cut: Cut, options: ExportOptions) -> TextStream {
         if json_format { yield "\n}\n".into(); }
     })
 }
-fn rendered_workspace_weight(value: &Value, json_format: bool) -> Result<usize> {
-    #[derive(Default)]
-    struct Counter {
-        bytes: usize,
-        ticks: usize,
-        longest: usize,
+struct JsonBuffer<'a> {
+    bytes: Vec<u8>,
+    credit: Option<&'a mut rsi_agent_context::ContextCredit>,
+}
+
+impl JsonBuffer<'_> {
+    fn reserve(&mut self, additional: usize, preferred: usize) -> Result<()> {
+        let space = self.bytes.capacity() - self.bytes.len();
+        if additional > space {
+            let grant = match &mut self.credit {
+                Some(credit) => credit
+                    .grow(additional - space, preferred)
+                    .map_err(|_| SessionError::Capacity)?,
+                None => preferred.max(additional - space),
+            };
+            self.bytes.reserve_exact(space + grant);
+        }
+        Ok(())
     }
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.bytes = self
-                .bytes
-                .checked_add(bytes.len())
-                .ok_or_else(|| std::io::Error::other("diagnostic size overflow"))?;
-            for byte in bytes {
-                if *byte == b'`' {
-                    self.ticks += 1;
-                    self.longest = self.longest.max(self.ticks);
-                } else {
-                    self.ticks = 0;
-                }
+
+    fn fence(&mut self) -> Result<()> {
+        let mut longest = 2;
+        let mut run = 0;
+        for &byte in &self.bytes {
+            if byte == b'`' {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                run = 0;
             }
-            Ok(bytes.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+        let width = longest + 1;
+        let language = b"json\n";
+        let ending = b"\n\n";
+        self.reserve(width * 2 + language.len() + 1 + ending.len(), 0)?;
+        // Build the opener in spare capacity and move it to the front in one pass.
+        self.bytes.resize(self.bytes.len() + width, b'`');
+        self.bytes.extend_from_slice(language);
+        self.bytes.rotate_right(width + language.len());
+        self.bytes.push(b'\n');
+        self.bytes.resize(self.bytes.len() + width, b'`');
+        self.bytes.extend_from_slice(ending);
+        Ok(())
+    }
+}
+
+impl std::io::Write for JsonBuffer<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // Leave room for the closing delimiters after a large string fragment.
+        self.reserve(bytes.len(), self.bytes.capacity().max(bytes.len() + 128))
+            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn render_json(
+    value: &impl serde::Serialize,
+    json_format: bool,
+    credit: Option<&mut rsi_agent_context::ContextCredit>,
+) -> Result<String> {
+    let mut output = JsonBuffer {
+        bytes: Vec::new(),
+        credit,
+    };
+    serde_json::to_writer_pretty(&mut output, value).map_err(|error| {
+        if error.io_error_kind() == Some(std::io::ErrorKind::OutOfMemory) {
+            SessionError::Capacity
+        } else {
+            encoding(error)
         }
+    })?;
+    if !json_format {
+        output.fence()?;
     }
-    let mut counter = Counter::default();
-    serde_json::to_writer_pretty(&mut counter, value).map_err(encoding)?;
-    if json_format {
-        return Ok(counter.bytes);
-    }
-    // fenced() holds pretty JSON and the fence while building a complete output:
-    // two pretty lengths, three fence lengths, "json" and four newlines.
-    let fence = counter.longest.max(2).checked_add(1);
-    counter
-        .bytes
-        .checked_mul(2)
-        .and_then(|bytes| bytes.checked_add(fence?.checked_mul(3)?))
-        .and_then(|bytes| bytes.checked_add(8))
-        .ok_or_else(|| invalid("diagnostic size overflow"))
+    String::from_utf8(output.bytes).map_err(encoding)
 }
 
 fn render_value(value: &Value, json_format: bool) -> Result<String> {
-    let text = serde_json::to_string_pretty(value).map_err(encoding)?;
-    Ok(if json_format {
-        text
+    if json_format {
+        serde_json::to_string_pretty(value).map_err(encoding)
     } else {
-        fenced(&text, "json")
-    })
+        render_json(value, false, None)
+    }
 }
-fn fenced(text: &str, language: &str) -> String {
-    let fence = "`".repeat(
-        text.split(|c| c != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0)
-            .max(2)
-            + 1,
-    );
-    format!("{fence}{language}\n{text}\n{fence}\n\n")
-}
+
 fn invalid(message: &str) -> SessionError {
     SessionError::Invalid(message.into())
 }

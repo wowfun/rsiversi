@@ -48,21 +48,22 @@ impl ContextBudget {
     /// Reserves before allocation; never queues behind a parked claim.
     pub fn reserve(&self, bytes: usize) -> Result<ContextCredit> {
         if bytes != 0 {
-            self.acquire(bytes)?;
+            self.acquire(bytes, bytes)?;
         }
         Ok(ContextCredit {
             budget: self.clone(),
             bytes,
         })
     }
-    fn acquire(&self, bytes: usize) -> Result<()> {
+    fn acquire(&self, minimum: usize, preferred: usize) -> Result<usize> {
+        let mut granted = 0;
         self.0
             .used
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|next| *next <= self.0.maximum)
+                granted = preferred.min(self.0.maximum - used);
+                (granted >= minimum).then_some(used + granted)
             })
-            .map(|_| ())
+            .map(|_| granted)
             .map_err(|_| ContextError::Capacity)
     }
     /// Transfers exact-length checkpoint admission into the actual Store job.
@@ -85,10 +86,18 @@ impl ContextCredit {
     pub fn bytes(&self) -> usize {
         self.bytes
     }
+    /// Admits at least `minimum` additional bytes and up to `preferred` to amortize
+    /// buffer growth. Returns the increase. A refusal leaves the credit unchanged.
+    pub fn grow(&mut self, minimum: usize, preferred: usize) -> Result<usize> {
+        let added = self.budget.acquire(minimum, preferred.max(minimum))?;
+        self.bytes += added;
+        Ok(added)
+    }
     /// Admits growth before allocation, or releases excess credit after replacement.
     pub fn resize(&mut self, bytes: usize) -> Result<()> {
         if bytes > self.bytes {
-            self.budget.acquire(bytes - self.bytes)?;
+            let delta = bytes - self.bytes;
+            self.budget.acquire(delta, delta)?;
         } else if bytes < self.bytes {
             self.budget
                 .0
@@ -180,6 +189,22 @@ mod tests {
         drop(buffers);
         assert_eq!(budget.used(), 1024);
         drop(slice);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn buffer_growth_accepts_available_headroom_and_refuses_short_reservations() {
+        let budget = ContextBudget::new(32).unwrap();
+        let held = budget.reserve(9).unwrap();
+        let mut credit = budget.reserve(3).unwrap();
+        assert_eq!(credit.grow(3, 16).unwrap(), 16);
+        assert!(matches!(credit.grow(5, 16), Err(ContextError::Capacity)));
+        assert_eq!((credit.bytes(), budget.used()), (19, 28));
+        assert_eq!(credit.grow(4, 16).unwrap(), 4);
+        assert_eq!((credit.bytes(), budget.used()), (23, 32));
+        drop(held);
+        assert_eq!(credit.grow(2, usize::MAX).unwrap(), 9);
+        drop(credit);
         assert_eq!(budget.used(), 0);
     }
 
