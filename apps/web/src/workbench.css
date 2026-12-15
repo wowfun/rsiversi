@@ -1675,7 +1675,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body {
   --rsi-column-width: min(calc(100% - 34px - var(--rsi-scrollbar-width)), calc(var(--rsi-reading-width) + 32px));
 }
-.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, .rsi-input-queue, .rsi-interactions) {
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, .rsi-input-queue, .rsi-goal-bar, .rsi-interactions) {
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
@@ -1754,7 +1754,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-new-conversation .rsi-composer { gap: 12px; }
 }
 @media (max-height: 450px) {
-  .rsi-new-conversation .rsi-composer { position: sticky; bottom: 0; }
+  .rsi-new-conversation:not(:has(.rsi-goal-bar)) .rsi-composer { position: sticky; bottom: 0; }
 }
 
 .rsi-entry {
@@ -4697,14 +4697,23 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-queue-dialog textarea { font-size: 16px; }
 }
 
+.rsi-conversation-body:has(.rsi-goal-bar) { overflow-y: auto; }
+.rsi-conversation-body:has(.rsi-goal-bar) .rsi-transcript-area { overflow: clip; }
 .rsi-goal-bar {
   display: flex;
+  flex: none;
+  align-self: center;
+  width: var(--rsi-column-width);
+  margin-bottom: 6px;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 12px;
-  padding: 6px 16px;
-  border-block-start: 1px solid var(--rsi-border);
+  padding: 8px;
+  border: 1px solid var(--rsi-border);
+  border-radius: 14px;
+  background: var(--rsi-surface);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .rsi-goal-summary { flex: 1 1 15em; min-width: 0; }
 .rsi-goal-summary strong { margin-inline-end: 8px; }
@@ -4716,16 +4725,21 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow-wrap: anywhere;
 }
 .rsi-goal-summary small { display: block; color: var(--rsi-text-muted); }
-.rsi-goal-fields { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.rsi-goal-fields label { flex: 1 1 12em; display: grid; gap: 4px; }
-.rsi-goal-fields label:last-child { flex: 0 1 auto; }
+.rsi-goal-fields { flex: 1 1 26em; min-width: 0; display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.rsi-goal-fields label { flex: 1 1 9em; min-width: 0; display: grid; gap: 4px; }
+.rsi-goal-fields label:last-child { flex-basis: 10.5em; max-width: 15em; }
 .rsi-goal-fields textarea, .rsi-goal-fields input {
   width: 100%; min-width: 0; max-height: 20vh; box-sizing: border-box;
   padding: 4px 8px; font: inherit; color: var(--rsi-text); background: var(--rsi-surface);
   border: 1px solid var(--rsi-border); border-radius: 4px;
 }
-.rsi-goal-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.rsi-goal-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+.rsi-goal-actions button { padding-inline: 8px; }
 .rsi-goal-bar [role="status"]:empty { display: none; }
+@media (pointer: coarse) {
+  .rsi-goal-fields :is(textarea, input) { font-size: 16px; }
+  .rsi-goal-bar :is(textarea, input, button) { min-height: 44px; min-width: 44px; }
+}
 .rsi-plan-mode {
   display: flex;
   align-items: center;

@@ -41,10 +41,10 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
   actions.className = "rsi-goal-actions";
   const notice = doc.createElement("div");
   notice.setAttribute("role", "status");
-  function button(run: () => void) {
+  function button(run: () => void, style = "rsi-btn-ghost") {
     const item = doc.createElement("button");
     item.type = "button";
-    item.className = "rsi-btn-ghost";
+    item.className = "rsi-btn " + style;
     item.onclick = run;
     actions.append(item);
     return item;
@@ -61,7 +61,7 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
     const limit = rounds.value && rounds.valueAsNumber !== editor.limit ? {max_rounds:rounds.valueAsNumber} : {};
     void submit(editor.id ? {action:"edit",id:editor.id,objective,...limit} :
       {action:"create", id:"goal_"+randomHex(),objective,constraints:"",...limit}, editor.revision);
-  });
+  }, "rsi-btn-primary");
   const cancel = button(() => {
     editor = undefined;
     notice.textContent = "";
@@ -127,7 +127,7 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
       (rounds.value ? Number.isSafeInteger(limit) && limit > 0 : !editor?.id);
   }
   fields.oninput = () => { save.disabled = !validInput(); };
-  input.onkeydown = event => {
+  fields.onkeydown = event => {
     if (event.isComposing) return;
     if (event.key === "Escape") { event.preventDefault(); cancel.click(); }
     if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); save.click(); }

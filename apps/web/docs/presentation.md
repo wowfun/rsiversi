@@ -1757,6 +1757,10 @@ dock. Creating a Goal authorizes automatic rounds at the Host's configured
 limit unless the user supplies a positive maximum. The editor also lets the
 user raise an exhausted limit without losing charged rounds. A blocked Goal
 shows its reason. The controls use the displayed phase and live activation.
+The dock follows the composer width. When the keyboard reduces the available
+height, users can scroll between the Goal controls and the prompt. Either
+field accepts Enter to submit a valid edit and Escape to cancel, except during
+text composition. Shift+Enter inserts a line break in the objective.
 
 A selected Session command displays its catalog name and invokes its registered
 ID at the catalog revision. Commands accepting files receive the staged file

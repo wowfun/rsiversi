@@ -1181,6 +1181,7 @@ window.__E2E__ = {
       await schedules.locator('[data-action=close-schedules]').tap();
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
+      await checkCompactGoal(touchPage, locale, touchTargets);
       const longToken = 'ghp_' + 'x'.repeat(36);
       await touchPage.evaluate(text => {
         window.__E2E__.controller.store.setState(state => ({
@@ -2275,6 +2276,9 @@ window.__E2E__ = {
     await prompt.fill('/goal');
     await page.getByRole('option',{name:/\/goal\b/}).click();
     const goalInput = goalRegion.getByRole('textbox');
+    const goalBox = await goalRegion.boundingBox();
+    const composeBox = await page.locator('.rsi-composer').boundingBox();
+    assert.deepEqual([goalBox.x,goalBox.width], [composeBox.x,composeBox.width]);
     assert(await goalInput.evaluate(el => el === document.activeElement));
     await goalInput.fill('Prepare the report');
     await goalInput.press('Enter');
@@ -2306,7 +2310,7 @@ window.__E2E__ = {
     await goalOpen({...baseGoal,phase:'paused',objective:'Changed elsewhere'},15);
     assert.equal(await goalInput.inputValue(),'Edited report');
     await page.evaluate(() => {window.__E2E__.unknownGoal=true;});
-    await goalInput.press('Enter');
+    await goalLimit.press('Enter');
     await goalRegion.getByText('Goal receipt unavailable').waitFor();
     const editedGoal = await lastGoal();
     assert.deepEqual(editedGoal.input.expected_revision,{kind:'durable',control_seq:14});
@@ -5740,6 +5744,41 @@ async function checkToolResults(page, locale) {
       window.__E2E__.controller.store.setState(s => ({...s,...previous}));
     }, previous);
   }
+}
+
+async function checkCompactGoal(page, locale, touchTargets) {
+  const prompt = page.locator('textarea[name="prompt"]');
+  await prompt.fill('/goal');
+  await page.getByRole('option',{name:/\/goal\b/}).tap();
+  const goal = page.getByRole('region',{name:locale === 'en' ? 'Goal' : '目标', exact:true});
+  const input = goal.getByRole('textbox');
+  const rounds = goal.getByRole('spinbutton');
+  const start = goal.getByRole('button',{name:locale === 'en' ? 'Start goal' : '启动目标'});
+  assert(await start.isDisabled());
+  await touchTargets(goal.locator('textarea, input, button:visible'), 4);
+  await input.fill('Check the report');
+  await input.press('Shift+Enter');
+  assert.equal(await input.inputValue(), 'Check the report\n');
+  await rounds.fill('3');
+  await rounds.dispatchEvent('keydown', {key:'Enter',isComposing:true});
+  assert(await start.isEnabled());
+  await page.setViewportSize({width:320,height:267});
+  await goal.scrollIntoViewIfNeeded();
+  await touchTargets(goal.locator('textarea, input, button:visible'), 4);
+  const composer = page.locator('.rsi-composer');
+  const box = await goal.boundingBox();
+  const column = await composer.boundingBox();
+  assert.deepEqual([box.x,box.width], [column.x,column.width]);
+  assert(await goal.evaluate(el => el.scrollWidth <= el.clientWidth));
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'goal-touch-'+locale+'.png')});
+  const send = page.locator('[data-action="send-prompt"]');
+  await send.scrollIntoViewIfNeeded();
+  await touchTargets(send, 1);
+  assert.equal(await rounds.inputValue(), '3');
+  await rounds.press('Escape');
+  assert(await goal.isHidden());
+  assert(await prompt.evaluate(el => el === document.activeElement));
+  await page.setViewportSize({width:390,height:844});
 }
 
 async function checkTouchDeliveries(page, locale) {
