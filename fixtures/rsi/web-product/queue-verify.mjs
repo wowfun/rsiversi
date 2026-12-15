@@ -112,7 +112,20 @@ try {
             ...(!hit && {cover:center?.tagName, class:center?.getAttribute('class'), action:center?.getAttribute('data-action')})};
         })};
     });
-    views.push(geometry);
+    const model = page.locator('[data-action=model-options]');
+    assert.ok((await model.getAttribute('aria-label')).includes('fixture-model'));
+    const icon = await model.locator('[data-icon=models]').isVisible();
+    assert.notEqual(icon, await model.locator('span').first().isVisible());
+    const effort = model.locator('.rsi-model-effort');
+    if (await effort.isVisible()) {
+      assert.ok(await effort.evaluate(el => {
+        const line = el.parentElement.getBoundingClientRect();
+        const detail = el.getBoundingClientRect();
+        return detail.top >= line.bottom - 1 ||
+          (detail.bottom <= line.bottom + 1 && el.scrollWidth <= el.clientWidth);
+      }), 'show the full effort or yield space to the model');
+    }
+    views.push({...geometry, modelIcon:icon});
     await page.screenshot({path:join(report,'queue-'+width+'.png')});
     assert.ok(Math.abs(geometry.offset) <= 1 && geometry.overlap <= 1,JSON.stringify(geometry));
     for (const [i,t] of geometry.targets.entries()) {

@@ -236,11 +236,13 @@ conversation stays centered. The docked editor can collapse to one line.
 On narrow touchscreens the attachment and send controls keep the same
 32 pixel circles inside 44 pixel touch targets before and after the first
 message. The model button opens the model, reasoning effort and
-scope controls together. A narrow composer with a Session permission choice
-shows distinct permission and model icons with chevrons, keeping the full
-selection in each accessible name. Read-only, workspace write and full access
-remain visually distinguishable. The model setup action retains its visible
-label. Wide composers show both names.
+scope controls together. It shows the selected model and, when known, its
+reasoning effort. Only show the effort when both labels fit on one line. In a
+narrow composer the permission control uses its mode-specific icon. The
+model control keeps its name when the remaining space can show useful text
+and falls back to its own icon when other actions need that space. The full
+model and effort stay in its accessible name. The model setup action retains
+its visible label. No extra model request is made to populate the caption.
 
 A new conversation centers the workspace and composer in the same column.
 The initial editor keeps room for two lines on desktop. An active conversation

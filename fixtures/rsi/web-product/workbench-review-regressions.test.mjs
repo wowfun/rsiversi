@@ -3401,9 +3401,15 @@ window.__E2E__ = {
     await page.locator('select[data-action="select-model-scope"]').selectOption('turn');
     await modelSearch.press('Enter');
     assert.equal(await candidates.first().getAttribute('aria-selected'), 'true');
-    assert.equal(await page.locator('[data-action="model-options"]').textContent(), 'vendor/chat:v1');
+    const modelButton = page.locator('[data-action="model-options"]');
+    assert.equal(await modelButton.locator('span > span').first().textContent(), 'vendor/chat:v1');
     assert.equal(await page.locator('.rsi-model-menu [role=status]').isHidden(), true);
-    await page.locator('select[data-action="select-effort"]').waitFor({state:'visible'});
+    const effort = page.locator('select[data-action="select-effort"]');
+    await effort.waitFor({state:'visible'});
+    assert.equal(await modelButton.textContent(), 'vendor/chat:v1 · high');
+    await effort.selectOption('low');
+    assert.equal(await modelButton.textContent(), 'vendor/chat:v1 · low');
+    assert.ok((await modelButton.getAttribute('aria-label')).endsWith('vendor/chat:v1 · low'));
     await page.locator('select[data-action="select-model-scope"]').selectOption('session');
     assert.equal(await page.locator('.rsi-model-menu [role=status]').innerText(), 'offline');
     await page.locator('.rsi-model-candidate[data-deployment="lab"][data-model="vendor/chat:v1"]').click();

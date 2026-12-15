@@ -2106,7 +2106,21 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-permission-trigger:not([aria-haspopup]) { cursor: default; }
 .rsi-composer-bar .rsi-composer-group { flex: none; max-width: 100%; }
 .rsi-composer-bar .rsi-composer-group:empty { display: none; }
-.rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; justify-content: flex-end; }
+.rsi-composer-bar > .rsi-composer-group:last-child {
+  flex: 1 0 min-content;
+  flex-wrap: nowrap;
+  column-gap: 0;
+  justify-content: flex-end;
+}
+.rsi-composer-bar > .rsi-composer-group:last-child > button:not(:first-of-type) {
+  margin-inline-start: 6px;
+  flex: none;
+}
+.rsi-composer-space {
+  flex: 1 0 6px;
+  align-self: stretch;
+  cursor: text;
+}
 
 .rsi-composer:has(.rsi-composer-input:focus-visible) {
   outline: 2px solid var(--rsi-accent);
@@ -2322,8 +2336,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   display: flex;
   padding-top: 4px;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  row-gap: 6px;
   flex-wrap: wrap;
 }
 .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger) {
@@ -2351,11 +2364,34 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 @container (max-width: 460px) {
   .rsi-composer-bar .rsi-btn { padding-inline: 8px; }
-  .rsi-composer-bar:has(.rsi-permission-trigger:not([hidden])) :is(.rsi-permission-trigger[aria-haspopup], [data-action="model-options"]) {
+  .rsi-composer-bar .rsi-permission-trigger[aria-haspopup] {
     flex: none;
     & > svg:first-child { display: block; }
     & > span { display: none; }
   }
+  .rsi-composer-bar [data-action="model-options"] {
+    container: model-control / inline-size;
+    flex: 0 1 20ch;
+    min-width: 44px;
+  }
+}
+
+/* Keep only the first line when the whole effort would wrap. */
+.rsi-model-trigger > span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-height: 1lh;
+}
+.rsi-model-trigger > span > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rsi-model-effort { white-space: pre; }
+
+@container model-control (width < 86px) {
+  .rsi-composer-bar .rsi-model-trigger > svg:first-child { display: block; }
+  .rsi-composer-bar .rsi-model-trigger > span { display: none; }
 }
 @media (pointer: coarse) {
   .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger, .rsi-composer-icon, .rsi-btn) {

@@ -353,7 +353,11 @@ export function mountWorkbenchApp(
   modelButton.type = "button";
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
   const modelCaption = doc.createElement("span");
-  modelButton.append(icon(doc, "models"), modelCaption, icon(doc, "chevron-down"));
+  const modelEffort = doc.createElement("span");
+  modelEffort.className = "rsi-model-effort";
+  const modelLabel = doc.createElement("span");
+  modelLabel.append(modelCaption, modelEffort);
+  modelButton.append(icon(doc, "models"), modelLabel, icon(doc, "chevron-down"));
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
   const modelFields = [effortSelect, scopeSelect].map(select => {
@@ -595,7 +599,11 @@ export function mountWorkbenchApp(
     onQuotesChange: () => updateSendButton(),
   });
 
-  rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
+  // Give the gap its own hit area so touch adjustment cannot target the usage row.
+  const composerSpace = doc.createElement("span");
+  composerSpace.className = "rsi-composer-space";
+  composerSpace.onclick = () => promptInput.focus({preventScroll:true});
+  rightComposerActions.append(composerSpace, modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerForm.addEventListener("click", event => {
     if (event.target === composerForm || event.target === composerControls) {
@@ -1811,17 +1819,23 @@ export function mountWorkbenchApp(
       modelButton.popoverTargetElement = null;
       modelButton.dataset.action = "configure-models";
       modelCaption.textContent = modelButton.title = t("composer.model.configure");
+      modelEffort.textContent = "";
       modelButton.removeAttribute("aria-label");
     } else {
       modelButton.popoverTargetElement = modelMenu;
       modelButton.dataset.action = "model-options";
-      modelCaption.textContent = unavailable === null && effectiveSelection ? effectiveSelection.model.model : t("composer.model.choose");
-      modelButton.setAttribute("aria-label", t("composer.model.label") + " · " + modelCaption.textContent);
-      modelButton.title = activeRouteKey || t("composer.model.choose");
+      const selected = unavailable === null ? effectiveSelection?.model : null;
+      const desc = selected ? controller.setup.cachedDescription(activeRouteKey) : undefined;
+      const effort = selected && (effectiveSelection?.reasoning_effort ?? desc?.profile?.reasoning_efforts?.default);
+      const caption = selected?.model ?? t("composer.model.choose");
+      const detail = effort ? " · " + effort : "";
+      modelCaption.textContent = caption;
+      modelEffort.textContent = detail;
+      modelButton.setAttribute("aria-label", t("composer.model.label") + " · " + caption + detail);
+      modelButton.title = (activeRouteKey || caption) + detail;
       if (!open) return;
       modelStatus.textContent = unavailable ?? (empty ? t("composer.model.empty") : "");
       modelStatus.hidden = !modelStatus.textContent;
-      const selected = unavailable === null ? effectiveSelection?.model : null;
       effortModel = selected ? configuredModels.find(route =>
         route.deployment === selected.deployment && route.model === selected.model) : undefined;
       searchableModelPicker.update(
@@ -1833,9 +1847,8 @@ export function mountWorkbenchApp(
       configureModelBtn.textContent = t("composer.model.configure");
       modelFields[0]!.textContent = t("composer.effort.label");
       modelFields[1]!.textContent = t("composer.scope.label");
-      const desc = effortModel ? controller.setup.cachedDescription(activeRouteKey) : null;
       if (effortModel && !desc) void controller.setup.describeModel(effortModel);
-      const supportedEfforts = desc?.profile?.reasoning_efforts?.supported ?? [];
+      const supportedEfforts = effortModel ? desc?.profile?.reasoning_efforts?.supported ?? [] : [];
 
       effortSelect.replaceChildren();
       effortSelect.hidden = supportedEfforts.length === 0;

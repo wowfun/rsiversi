@@ -156,7 +156,10 @@ try {
     assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Workspace Write');
     assert.ok((await model.getAttribute('aria-label')).includes(await model.textContent()));
     await trigger.locator('[data-icon=shield]').waitFor();
-    await model.locator('[data-icon=models]').waitFor();
+    const caption = model.locator('span > span').first();
+    assert.equal(await caption.isVisible(), true, 'Keep the model visible beside the permission icon at ' + width);
+    assert.equal(await model.locator('[data-icon=models]').isVisible(), false);
+    assert.equal(await caption.evaluate(el => el.scrollWidth <= el.clientWidth), true);
     compact.push({width,row});
     await page.screenshot({path:join(report,'composer-' + width + '.png')});
   }
@@ -264,16 +267,23 @@ try {
   const sendBox = await send.boundingBox();
   assert.ok(sendBox.y - input.bottom <= 1 && contextControl.meter.y - sendBox.y - sendBox.height <= 1,
     'no extra rows or padding between touch targets');
-  const gap = await bar.evaluate(row => {
-    const left = row.firstElementChild.getBoundingClientRect();
-    const right = row.lastElementChild.getBoundingClientRect();
-    const form = row.closest('form');
-    const card = form.getBoundingClientRect();
-    return {x:(left.right + right.left)/2, y:card.bottom - 4};
-  });
-  await page.touchscreen.tap(gap.x, gap.y);
-  assert.ok(await prompt.evaluate(node => node === document.activeElement),
-    'tapping the lower card edge between action groups focuses the composer');
+  const gaps = [];
+  for (const width of [320, 390]) {
+    await page.setViewportSize({width,height:844});
+    const gap = await bar.evaluate(row => {
+      const left = row.querySelector('[data-action=permission-options]').getBoundingClientRect().right;
+      const right = row.querySelector('[data-action=model-options]').getBoundingClientRect().left;
+      return {left,right,y:row.closest('form').getBoundingClientRect().bottom - 4};
+    });
+    assert.ok(gap.right - gap.left >= 6, JSON.stringify(gap));
+    for (const x of new Set([gap.left+3, (gap.left+gap.right)/2, gap.right-3])) {
+      await prompt.evaluate(el => el.blur());
+      await page.touchscreen.tap(x, gap.y);
+      assert.ok(await prompt.evaluate(node => node === document.activeElement),
+        'tapping inside the composer gap must focus the editor at ' + x);
+    }
+    gaps.push({width,...gap});
+  }
   await prompt.press('Tab');
   await page.keyboard.press('Shift+Tab');
   assert.ok(await prompt.evaluate(node => node === document.activeElement && node.matches(':focus-visible') &&
@@ -306,7 +316,7 @@ try {
   await writeFile(join(report,'result.json'),JSON.stringify({
     platform:process.platform,engine,browser:browser.version(),compact,contrast:{light,dark},initial,restored:'danger-full-access',
     privateDraftPreserved:true,firstSelection:'read-only',sharedAfterChoice:shared.body.entries.length,
-    newSession:'read-only',contextControl,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
+    newSession:'read-only',contextControl,gaps,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
   },null,2));
 } catch (error) {
   if (page) await page.screenshot({path:join(report,'failed.png')}).catch(() => {});
