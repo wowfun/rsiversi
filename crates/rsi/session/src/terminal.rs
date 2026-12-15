@@ -1,10 +1,11 @@
 //! Session authorization and generation lifetime for independent terminal scopes.
 use super::{Arc, LocalSessionHandle, PathBuf, Result, SessionError, SessionId, StoreError};
 use rsi_pty_protocol::{PtyProvider, PtyScope};
-use rsi_session_protocol::terminal::{Operation, PtyError, Reply, Request};
+use rsi_session_protocol::terminal::{Operation, PtyError, Reply, Request, ShellOption};
 mod creation;
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::{
         Mutex as StdMutex,
         atomic::{AtomicUsize, Ordering},
@@ -256,10 +257,9 @@ impl LocalSessionHandle {
         let location = header.coordinates().location().clone();
         let local = location == rsi_execution::ExecutionLocation::Local;
         let sandbox = terminal_mode(local, header.settings().sandbox())?;
-        let shells = discover_shells(cfg!(windows) && local, local)?;
-        let default_shell = shells
-            .first()
-            .ok_or_else(|| unavailable("no terminal shell is available on this target"))?;
+        let root = windows_root(local)?;
+        let shells: Vec<_> = shell_options(local, root.as_deref())?.collect();
+        let default_shell = &shells[0];
         let bindings = terminals
             .bindings(&self.session_id, self.terminal_owner())
             .await?;
@@ -422,25 +422,23 @@ impl LocalSessionHandle {
         let local = lease.as_ref().is_none_or(|lease| {
             *lease.binding().location() == rsi_execution::ExecutionLocation::Local
         });
-        let windows = cfg!(windows) && local;
         let mode = terminal_mode(local, header.settings().sandbox())?;
-        let shell = manual_shell(windows, local, &workspace, requested_shell)?;
+        let shell = manual_shell(local, &workspace, requested_shell)?;
         let shell_id = shell.id;
         let environment = shell.environment;
         let request = rsi_sandbox::ProcessRequest {
             stdio: rsi_sandbox::ProcessStdio::Pty,
             mode,
-            program: shell.program,
+            program: (),
             arguments: shell.arguments,
             cwd: workspace.clone(),
             workspace,
         };
         if let Some(lease) = lease {
-            let program = if *lease.binding().location() == rsi_execution::ExecutionLocation::Local
-            {
+            let program = if local {
                 lease
                     .resolve_local_program(rsi_execution::ResolvedProgram {
-                        program: request.program.clone(),
+                        program: shell.program,
                         environment,
                     })
                     .await
@@ -449,7 +447,7 @@ impl LocalSessionHandle {
             }
             .map_err(|_| unavailable("terminal shell is unavailable on its target"))?;
             let process = lease
-                .prepare(request.map_program(|_| program))
+                .prepare(request.map_program(|()| program))
                 .await
                 .map_err(|_| {
                     unavailable("the target sandbox cannot provide a controlling terminal")
@@ -463,9 +461,13 @@ impl LocalSessionHandle {
                 }),
             ))
         } else {
-            let process = terminals.sandbox.confine(request).await.map_err(|_| {
-                unavailable("the frozen sandbox cannot provide a controlling terminal")
-            })?;
+            let process = terminals
+                .sandbox
+                .confine(request.map_program(|()| shell.program))
+                .await
+                .map_err(|_| {
+                    unavailable("the frozen sandbox cannot provide a controlling terminal")
+                })?;
             Ok((
                 shell_id,
                 TerminalLaunch::Native(rsi_process::PtyProcessSpec {
@@ -486,176 +488,168 @@ struct ManualShell {
     arguments: Vec<String>,
     environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
-fn normalized_shell_stem(program: &std::path::Path) -> String {
-    let raw = program.to_string_lossy();
-    let name = raw
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
-}
-fn push_shell_option(
-    shells: &mut Vec<rsi_session_protocol::terminal::ShellOption>,
-    seen_stems: &mut std::collections::BTreeSet<String>,
-    id: &str,
-    label: &str,
-    program: PathBuf,
-    arguments: &[&str],
-    is_default: bool,
-) {
-    let stem = normalized_shell_stem(&program);
-    if stem.is_empty() || !seen_stems.insert(stem) {
-        return;
-    }
-    shells.push(rsi_session_protocol::terminal::ShellOption {
+fn shell(id: &str, label: &str, program: PathBuf, args: &[&str], is_default: bool) -> ShellOption {
+    ShellOption {
         id: id.into(),
         label: label.into(),
         program,
-        arguments: arguments.iter().map(|arg| (*arg).into()).collect(),
+        arguments: args.iter().map(|arg| (*arg).into()).collect(),
         is_default,
-    });
+    }
 }
-fn discover_shells(
-    windows: bool,
+
+fn windows_root(local: bool) -> Result<Option<PathBuf>> {
+    if !local || !cfg!(windows) {
+        return Ok(None);
+    }
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| unavailable("Windows SystemRoot is unavailable"))?;
+    Ok(Some(root))
+}
+
+fn unix_program(candidates: &[&str]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .map(Path::new)
+        .find(|path| {
+            let Ok(meta) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            meta.is_file()
+        })
+        .map(Path::to_owned)
+}
+
+fn unix_alternatives() -> impl Iterator<Item = ShellOption> {
+    [
+        (
+            "zsh",
+            "Zsh",
+            &["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh"][..],
+            &["-f", "-i"][..],
+        ),
+        (
+            "fish",
+            "Fish",
+            &["/usr/bin/fish", "/usr/local/bin/fish", "/bin/fish"][..],
+            &["--no-config", "-i"][..],
+        ),
+        (
+            "sh",
+            "POSIX sh",
+            &["/bin/sh", "/usr/bin/sh"][..],
+            &["-i"][..],
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(id, label, candidates, args)| {
+        unix_program(candidates).map(|program| shell(id, label, program, args, false))
+    })
+}
+
+const POWERSHELL_ARGS: &[&str] = &["-NoLogo", "-NoProfile"];
+const BASH_ARGS: &[&str] = &["--noprofile", "--norc", "-i"];
+
+fn program_files() -> impl Iterator<Item = PathBuf> {
+    ["ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+}
+
+fn windows_alternatives(root: &Path) -> impl Iterator<Item = ShellOption> + '_ {
+    use std::iter::once_with;
+    let powershell = once_with(|| {
+        let program = program_files()
+            .map(|base| base.join("PowerShell/7/pwsh.exe"))
+            .find(|path| path.is_file())
+            .or_else(|| {
+                std::env::split_paths(&std::env::var_os("PATH")?)
+                    .filter(|dir| dir.is_absolute())
+                    .map(|dir| dir.join("pwsh.exe"))
+                    .find(|path| path.is_file())
+            })?;
+        Some(shell(
+            "pwsh",
+            "PowerShell 7",
+            program,
+            POWERSHELL_ARGS,
+            false,
+        ))
+    });
+    let cmd = once_with(move || {
+        let path = root.join("System32/cmd.exe");
+        path.is_file()
+            .then(|| shell("cmd", "Command Prompt", path, &[], false))
+    });
+    let git_bash = once_with(|| {
+        let path = program_files()
+            .find_map(|base| {
+                ["Git/bin/bash.exe", "Git/usr/bin/bash.exe"]
+                    .into_iter()
+                    .map(|file| base.join(file))
+                    .find(|path| path.is_file())
+            })
+            .or_else(|| {
+                let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+                    .join("Programs/Git/bin/bash.exe");
+                (path.is_absolute() && path.is_file()).then_some(path)
+            })?;
+        Some(shell("git-bash", "Git Bash", path, BASH_ARGS, false))
+    });
+    powershell.chain(cmd).chain(git_bash).flatten()
+}
+
+// Each executable owns a single candidate list. Only listing consumes all of them.
+fn shell_options(
     local: bool,
-) -> Result<Vec<rsi_session_protocol::terminal::ShellOption>> {
-    let mut shells = Vec::new();
-    let mut seen_stems = std::collections::BTreeSet::new();
-    if windows {
-        let (default_program, _) = windows_shell()?;
-        push_shell_option(
-            &mut shells,
-            &mut seen_stems,
+    root: Option<&Path>,
+) -> Result<impl Iterator<Item = ShellOption> + '_> {
+    let default = if let Some(root) = root {
+        let program = root.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        if !program.is_file() {
+            return Err(unavailable("Windows PowerShell is unavailable"));
+        }
+        shell(
             "powershell",
             "Windows PowerShell",
-            default_program,
-            &["-NoLogo", "-NoProfile"],
+            program,
+            POWERSHELL_ARGS,
             true,
-        );
-        let mut pwsh_candidates = Vec::new();
-        for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(base) = std::env::var_os(env_key).map(PathBuf::from) {
-                pwsh_candidates.push(base.join("PowerShell/7/pwsh.exe"));
-            }
-        }
-        if let Some(path_var) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                pwsh_candidates.push(dir.join("pwsh.exe"));
-            }
-        }
-        if let Some(pwsh) = pwsh_candidates.into_iter().find(|path| path.is_file()) {
-            push_shell_option(
-                &mut shells,
-                &mut seen_stems,
-                "pwsh",
-                "PowerShell 7",
-                pwsh,
-                &["-NoLogo", "-NoProfile"],
-                false,
-            );
-        }
-        if let Some(root) = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-        {
-            let cmd = root.join("System32/cmd.exe");
-            if cmd.is_file() {
-                push_shell_option(
-                    &mut shells,
-                    &mut seen_stems,
-                    "cmd",
-                    "Command Prompt",
-                    cmd,
-                    &[],
-                    false,
-                );
-            }
-        }
-        let mut git_bash_candidates = Vec::new();
-        for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(base) = std::env::var_os(env_key).map(PathBuf::from) {
-                git_bash_candidates.push(base.join("Git/bin/bash.exe"));
-                git_bash_candidates.push(base.join("Git/usr/bin/bash.exe"));
-            }
-        }
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            git_bash_candidates.push(local_app_data.join("Programs/Git/bin/bash.exe"));
-        }
-        if let Some(git_bash) = git_bash_candidates.into_iter().find(|path| path.is_file()) {
-            push_shell_option(
-                &mut shells,
-                &mut seen_stems,
-                "git-bash",
-                "Git Bash",
-                git_bash,
-                &["--noprofile", "--norc", "-i"],
-                false,
-            );
-        }
-        return Ok(shells);
-    }
-    let bash_program = if local && !std::path::Path::new("/bin/bash").is_file() {
-        let fallback = PathBuf::from("/usr/bin/bash");
-        if fallback.is_file() {
-            fallback
+        )
+    } else {
+        let program = if local {
+            unix_program(&["/bin/bash", "/usr/bin/bash"])
+                .ok_or_else(|| unavailable("Bash is unavailable"))?
         } else {
             PathBuf::from("/bin/bash")
-        }
-    } else {
-        PathBuf::from("/bin/bash")
+        };
+        shell("bash", "Bash", program, BASH_ARGS, true)
     };
-    push_shell_option(
-        &mut shells,
-        &mut seen_stems,
-        "bash",
-        "Bash",
-        bash_program,
-        &["--noprofile", "--norc", "-i"],
-        true,
-    );
-    if local {
-        for (id, label, candidates, args) in [
-            (
-                "zsh",
-                "Zsh",
-                &["/bin/zsh", "/usr/bin/zsh", "/usr/local/bin/zsh"][..],
-                &["-f", "-i"][..],
-            ),
-            (
-                "fish",
-                "Fish",
-                &["/usr/bin/fish", "/usr/local/bin/fish", "/bin/fish"][..],
-                &["--no-config", "-i"][..],
-            ),
-            ("sh", "POSIX sh", &["/bin/sh", "/usr/bin/sh"][..], &["-i"][..]),
-        ] {
-            if let Some(program) = candidates
-                .iter()
-                .map(PathBuf::from)
-                .find(|path| path.is_file())
-            {
-                push_shell_option(&mut shells, &mut seen_stems, id, label, program, args, false);
-            }
-        }
-    }
-    Ok(shells)
+    let unix = (local && root.is_none()).then(unix_alternatives);
+    Ok(std::iter::once(default)
+        .chain(unix.into_iter().flatten())
+        .chain(root.into_iter().flat_map(windows_alternatives)))
 }
-fn manual_shell(
-    windows: bool,
-    local: bool,
-    workspace: &std::path::Path,
+
+fn select_shell(
+    mut shells: impl Iterator<Item = ShellOption>,
     selector: Option<&str>,
-) -> Result<ManualShell> {
-    let shells = discover_shells(windows, local)?;
-    let selected = match selector {
-        None => shells
-            .into_iter()
-            .next()
-            .ok_or_else(|| unavailable("no terminal shell is available on this target"))?,
-        Some(requested) => shells
-            .into_iter()
-            .find(|option| {
+    windows: bool,
+) -> Result<ShellOption> {
+    shells
+        .find(|option| {
+            selector.is_none_or(|requested| {
                 option.id.eq_ignore_ascii_case(requested)
                     || option.program.to_str().is_some_and(|path| {
                         if windows {
@@ -665,13 +659,23 @@ fn manual_shell(
                         }
                     })
             })
-            .ok_or_else(|| {
-                PtyError::Invalid("requested terminal shell is not in the authorized catalog".into())
-            })?,
-    };
-    let environment = if windows {
-        windows_shell()?.1
-    } else {
+        })
+        .ok_or_else(|| {
+            PtyError::Invalid("requested terminal shell is not in the authorized catalog".into())
+                .into()
+        })
+}
+
+fn manual_shell(local: bool, workspace: &Path, selector: Option<&str>) -> Result<ManualShell> {
+    let root = windows_root(local)?;
+    let selected = select_shell(
+        shell_options(local, root.as_deref())?,
+        selector,
+        root.is_some(),
+    )?;
+    let environment = if let Some(root) = root {
+        build_windows_terminal_env(&root, |name| std::env::var_os(name))
+    } else if local {
         vec![
             ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
             ("HOME".into(), workspace.as_os_str().into()),
@@ -680,6 +684,8 @@ fn manual_shell(
             ("LANG".into(), "C.UTF-8".into()),
             ("HISTFILE".into(), "/dev/null".into()),
         ]
+    } else {
+        Vec::new()
     };
     Ok(ManualShell {
         id: selected.id,
@@ -698,18 +704,15 @@ fn terminal_mode(local: bool, agent: rsi_sandbox::SandboxMode) -> Result<rsi_san
     if local && cfg!(windows) {
         return Ok(SandboxMode::DangerFullAccess);
     }
-    if local && !cfg!(target_os = "linux")
-        || !matches!(agent, SandboxMode::ReadOnly | SandboxMode::WorkspaceWrite)
-    {
+    if !matches!(agent, SandboxMode::ReadOnly | SandboxMode::WorkspaceWrite) {
         return Err(unavailable(
-            "this target requires Linux Bash with ReadOnly or WorkspaceWrite Bubblewrap",
+            "this target requires ReadOnly or WorkspaceWrite terminal confinement",
         ));
     }
     Ok(agent)
 }
 
-const DEFAULT_WINDOWS_PATHEXT: &str =
-    ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL";
+const DEFAULT_WINDOWS_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL";
 
 fn windows_comspec(root: &std::path::Path) -> std::ffi::OsString {
     if let Some(text) = root.to_str() {
@@ -733,45 +736,29 @@ fn build_windows_terminal_env(
     root: &std::path::Path,
     lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    let mut environment = Vec::with_capacity(WINDOWS_TERMINAL_ENV.len() + 2);
-    let mut seen = std::collections::BTreeSet::new();
-    for name in WINDOWS_TERMINAL_ENV {
-        if let Some(value) = lookup(name).filter(|value| !value.is_empty())
-            && seen.insert(name.to_ascii_uppercase())
-        {
-            environment.push(((*name).into(), value));
-        }
-    }
-    for (name, fallback) in [
-        ("SystemRoot", Some(root.as_os_str().to_os_string())),
-        ("windir", Some(root.as_os_str().to_os_string())),
-        ("ComSpec", Some(windows_comspec(root))),
-        ("PATHEXT", Some(DEFAULT_WINDOWS_PATHEXT.into())),
-        ("SystemDrive", windows_system_drive(root)),
-        ("TERM", Some("xterm-256color".into())),
-    ] {
-        if let Some(value) = fallback
-            && seen.insert(name.to_ascii_uppercase())
-        {
+    let mut environment = Vec::with_capacity(WINDOWS_TERMINAL_ENV.len() + 1);
+    for &name in WINDOWS_TERMINAL_ENV {
+        let value = if name == "SystemRoot" {
+            Some(root.as_os_str().to_owned())
+        } else {
+            lookup(name)
+                .filter(|value| !value.is_empty())
+                .or_else(|| match name {
+                    "windir" => Some(root.as_os_str().to_owned()),
+                    "ComSpec" => Some(windows_comspec(root)),
+                    "PATHEXT" => Some(DEFAULT_WINDOWS_PATHEXT.into()),
+                    "SystemDrive" => windows_system_drive(root),
+                    _ => None,
+                })
+        };
+        if let Some(value) = value {
             environment.push((name.into(), value));
         }
     }
+    environment.push(("TERM".into(), "xterm-256color".into()));
     environment
 }
 
-// Product-owned shell selection: never copy the Host's credential environment.
-fn windows_shell() -> Result<(PathBuf, Vec<(std::ffi::OsString, std::ffi::OsString)>)> {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .ok_or_else(|| unavailable("Windows SystemRoot is unavailable"))?;
-    let program = root.join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    if !program.is_file() {
-        return Err(unavailable("Windows PowerShell is unavailable"));
-    }
-    let environment = build_windows_terminal_env(&root, |name| std::env::var_os(name));
-    Ok((program, environment))
-}
 const WINDOWS_TERMINAL_ENV: &[&str] = &[
     "SystemRoot",
     "SystemDrive",
@@ -802,54 +789,96 @@ mod tests {
 
     mod keyed;
     #[test]
-    fn shell_discovery_deduplicates_stems_and_rejects_unverified_programs() {
-        let mut shells = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        push_shell_option(
-            &mut shells,
-            &mut seen,
-            "powershell",
-            "Windows PowerShell",
-            PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
-            &["-NoLogo"],
-            true,
-        );
-        push_shell_option(
-            &mut shells,
-            &mut seen,
-            "powershell-dup",
-            "Duplicate",
-            PathBuf::from(r"C:\Other\POWERSHELL.EXE"),
-            &[],
-            false,
-        );
-        push_shell_option(
-            &mut shells,
-            &mut seen,
-            "pwsh",
-            "PowerShell 7",
-            PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe"),
-            &["-NoLogo"],
-            false,
-        );
-        assert_eq!(shells.len(), 2);
-        assert_eq!(shells[0].id, "powershell");
-        assert!(shells[0].is_default);
-        assert_eq!(shells[1].id, "pwsh");
-
-        let ssh_shells = discover_shells(false, false).unwrap();
+    fn selecting_a_shell_stops_discovery_and_rejects_unverified_programs() {
+        let path = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        for selector in [
+            None,
+            Some("PowerShell"),
+            Some(path),
+            Some(path.to_ascii_uppercase().as_str()),
+        ] {
+            let default = shell(
+                "powershell",
+                "Windows PowerShell",
+                PathBuf::from(path),
+                POWERSHELL_ARGS,
+                true,
+            );
+            let options = std::iter::once(default)
+                .chain(std::iter::from_fn(|| panic!("unrelated shell probe")));
+            let selected = select_shell(options, selector, true).unwrap();
+            assert_eq!(selected.id, "powershell");
+            assert!(selected.is_default);
+        }
+        let ssh_shells = shell_options(false, None).unwrap().collect::<Vec<_>>();
         assert_eq!(ssh_shells.len(), 1);
         assert_eq!(ssh_shells[0].id, "bash");
         assert!(ssh_shells[0].is_default);
-        let rejected = manual_shell(false, false, std::path::Path::new("/work"), Some("/tmp/evil"));
-        assert!(matches!(rejected, Err(SessionError::Terminal(PtyError::Invalid(_)))));
-        let chosen = manual_shell(false, false, std::path::Path::new("/work"), Some("bash")).unwrap();
+        for path in ["/tmp/evil", "/tmp/bash", "/BIN/BASH"] {
+            let rejected = manual_shell(false, Path::new("/work"), Some(path));
+            assert!(matches!(
+                rejected,
+                Err(SessionError::Terminal(PtyError::Invalid(_)))
+            ));
+        }
+        let chosen = manual_shell(false, Path::new("/work"), Some("bash")).unwrap();
         assert_eq!(chosen.id, "bash");
+        assert!(chosen.environment.is_empty());
+    }
+
+    #[test]
+    fn local_catalog_contains_each_executable_once_in_preference_order() {
+        let root = windows_root(true).unwrap();
+        let shells = shell_options(true, root.as_deref())
+            .unwrap()
+            .collect::<Vec<_>>();
+        let mut seen = std::collections::BTreeSet::new();
+        for (position, option) in shells.iter().enumerate() {
+            assert!(option.program.is_absolute());
+            assert!(option.program.is_file());
+            assert_eq!(option.is_default, position == 0);
+            let stem = option.program.file_stem().unwrap().to_ascii_lowercase();
+            assert!(seen.insert(stem));
+            let selected = manual_shell(true, Path::new("/work"), Some(&option.id)).unwrap();
+            assert_eq!(selected.program, option.program);
+            assert_eq!(selected.arguments, option.arguments);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_discovery_skips_a_non_executable_candidate() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let bash =
+            unix_program(&[file.path().to_str().unwrap(), "/bin/bash", "/usr/bin/bash"]).unwrap();
+        assert_eq!(bash, unix_program(&["/bin/bash", "/usr/bin/bash"]).unwrap());
+    }
+
+    #[test]
+    fn terminal_environment_uses_the_root_that_selected_the_program() {
+        let root = std::path::Path::new(r"C:\Windows");
+        let environment = build_windows_terminal_env(root, |name| {
+            if name == "SystemRoot" {
+                return Some(r"D:\Other".into());
+            }
+            None
+        });
+        let (_, selected) = environment
+            .iter()
+            .find(|(name, _)| name == "SystemRoot")
+            .unwrap();
+        assert_eq!(selected, root.as_os_str());
     }
 
     #[test]
     fn windows_terminal_env_synthesizes_required_console_fallbacks_without_duplicates() {
         let root = std::path::Path::new(r"C:\Windows");
+        let all = build_windows_terminal_env(root, |_| Some("present".into()));
+        let names: std::collections::BTreeSet<_> = all
+            .iter()
+            .map(|(key, _)| key.to_ascii_uppercase())
+            .collect();
+        assert_eq!(names.len(), all.len());
         let empty = build_windows_terminal_env(root, |_| None);
         let lookup_entry = |env: &[(std::ffi::OsString, std::ffi::OsString)], target: &str| {
             env.iter()
@@ -916,7 +945,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_terminal_selects_native_shell_and_only_noncredential_environment() {
-        let (program, environment) = windows_shell().unwrap();
+        let ManualShell {
+            program,
+            environment,
+            ..
+        } = manual_shell(true, Path::new("unused"), None).unwrap();
         assert!(program.is_absolute());
         assert_eq!(program.file_name().unwrap(), "powershell.exe");
         assert!(environment.iter().all(|(name, _)| name == "TERM"

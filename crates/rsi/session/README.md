@@ -367,19 +367,26 @@ materialized only for the public Header response.
 Live terminals are retained by one registry owned by the Session service
 generation. Creation checks the persisted Header and freezes its authorization;
 subsequent operations use the typed live scope without Store reads or Header
-fingerprints. Creation revalidates its canonical workspace and confines an explicit PTY-intent Bash
-plan. Local shells receive fixed PATH, workspace HOME, SHELL, TERM, LANG and
-disabled HISTFILE. SSH shells receive target account HOME and the target's fixed
-program environment. Neither inherits Service credentials or shell startup files.
+fingerprints. Creation revalidates its canonical workspace and requests a
+PTY plan for the selected program. Local Unix shells receive fixed PATH,
+workspace HOME, SHELL, TERM, LANG and disabled HISTFILE. SSH shells receive
+target account HOME and the target's fixed program environment. Neither
+inherits Service credentials or shell startup files.
 On local Windows, manual terminals discover installed PowerShell, `pwsh`, `cmd`,
 and Git Bash shells and launch them with the current user's OS permissions,
 independently of the Agent's saved sandbox mode. On local Linux/Unix, manual
 terminals discover Bash (default) plus installed `zsh`, `fish`, and `sh` under
-the frozen Bubblewrap policy. Only shells present in the target's discovered
-catalog are admitted by `Create`, and `Rename` updates the caller's live binding
-title (1–120 non-control characters).
-They use an explicit unconfined ConPTY plan on Windows and a selected non-secret Windows
-environment; profiles are disabled. The terminal status and catalog expose actual
+the frozen Bubblewrap policy. The sandbox provider decides whether it can
+confine a restricted PTY. Windows uses an explicit unconfined ConPTY plan
+with profiles disabled and an allowlist of non-secret Windows variables.
+
+The catalog and `Create` use the same ordered shell candidates. Each executable
+has one entry using its first installed absolute path. A missing local default
+is unavailable. Selection stops at the first matching ID or exact discovered
+path. Listing shells never constructs a launch environment. A local launch
+builds the environment once, after selection. SSH resolves its program on
+the target without probing local installations. `Rename` updates the
+caller's live binding title (1–120 non-control characters). The terminal status and catalog expose actual
 execution location and sandbox mode, and the UI labels full access as current-user
 permissions. Session
 Agent settings and execution-tool authorization are never changed by terminal
