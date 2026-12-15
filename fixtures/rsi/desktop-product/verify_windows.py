@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -133,20 +134,36 @@ def main():
     provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
     threading.Thread(target=provider.serve_forever, daemon=True).start()
 
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if key.upper() in {
+        'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'LANG',
+        'PROGRAMFILES', 'PROGRAMFILES(X86)',
+    }}
     env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
     env['RSI_OPENAI_COMPATIBLE_API_KEY'] = 'isolated-desktop-fixture'
+
+    product_home = tempfile.TemporaryDirectory(prefix='rsi-home-', dir=args.report.parent)
+    root = Path(product_home.name).resolve()
+    dirs = {'workspace': (args.report / 'workspace').resolve()}
+    for name in ('config', 'data', 'state', 'cache', 'tmp'):
+        dirs[name] = root / name
+    for directory in dirs.values():
+        directory.mkdir()
+
+    home = root / 'home'
+    documents = home / 'Documents'
+    documents.mkdir(parents=True)
+    env.update(HOME=str(home), RSI_PERSONAL_HOME=str(home), TMP=str(dirs['tmp']), TEMP=str(dirs['tmp']))
+    for name, folder in [('APPDATA', 'Roaming'), ('LOCALAPPDATA', 'Local')]:
+        path = home / 'AppData' / folder
+        path.mkdir(parents=True)
+        env[name] = str(path)
+    host_env = dict(env, USERPROFILE=str(home))
     if secret:
-        env['DEEPSEEK_API_KEY'] = secret
-
-    dirs = {}
-    for name in ('config', 'data', 'state', 'cache', 'tmp', 'workspace'):
-        p = (args.report / name).resolve()
-        p.mkdir(parents=True, exist_ok=True)
-        dirs[name] = p
-
+        host_env['DEEPSEEK_API_KEY'] = secret
     if active_workspace:
-        active_workspace.prepare(dirs['workspace'])
+        workspace = documents / 'RSIversi' / 'default-workspace'
+        workspace.mkdir(parents=True)
+        active_workspace.prepare(workspace)
     if args.tasks:
         (dirs['workspace'] / 'card.txt').write_bytes(b'before\n')
 
@@ -165,7 +182,7 @@ def main():
                 "if(!$owner.Equals($id)){$acl.SetOwner($id)};"
                 "[System.IO.Directory]::SetAccessControl($d,$acl)",
             ],
-            env={**os.environ, 'RSI_FIXTURE_DIRECTORY': str(config)},
+            env=dict(env, RSI_FIXTURE_DIRECTORY=str(config)),
             check=True,
         )
     host = config / 'host-profiles/fixture'
@@ -216,7 +233,8 @@ def main():
         (args.report / 'native-artifacts.json').write_text(json.dumps(artifacts, indent=2), encoding='utf-8')
 
         def start_daemon():
-            return subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'], env=env,
+            return subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'],
+                                    env=host_env,
                                     stdout=daemon_log, stderr=subprocess.STDOUT)
 
         daemon = start_daemon()
@@ -268,7 +286,8 @@ def main():
                    if active_workspace else {}),
                 'cdp': f'http://127.0.0.1:{cdp_port}',
                 'report': str(args.report.resolve()),
-                'workspace': str(dirs['workspace'].resolve()),
+                'home': str(home),
+                'workspace': str(dirs['workspace']),
                 'pickedDir': str(picked_dir),
                 'protocol': protocol,
                 'prompt': prompt_text,
@@ -287,7 +306,7 @@ def main():
                 'origin': expected_origin,
             }
             out = subprocess.check_output(
-                ['node', str(CDP_DRIVER)], input=json.dumps(spec), text=True, encoding='utf-8',
+                ['node', str(CDP_DRIVER)], input=json.dumps(spec), env=env, text=True, encoding='utf-8',
                 timeout=420 if secret else 120,
             )
             desktop_proc.wait(timeout=30)
@@ -371,6 +390,7 @@ def main():
                     desktop_proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     desktop_proc.kill()
+                    desktop_proc.wait(timeout=10)
 
         def stop_daemon():
             if daemon and daemon.poll() is None:
@@ -397,6 +417,7 @@ def main():
                 ('daemon stop', stop_daemon),
                 ('daemon wait', wait_daemon),
                 ('daemon log', daemon_log.close),
+                ('product home', product_home.cleanup),
                 ('evidence redaction', lambda: redact_evidence(args.report, secret, failure)),
             ],
             failure,

@@ -1,5 +1,14 @@
 # RSI desktop product fixture
 
+The Windows driver supplies a private [personal home](../../../crates/rsi/core/docs/launch.md)
+and an existing Documents directory to both the Host and the window.
+The first workspace must resolve inside that home before any conversation.
+The Host and its tools use the fixture USERPROFILE. The window omits that
+variable because overriding it can prevent WebView2 from opening its
+automation port. Both receive temporary AppData paths and the WebView
+profile lives under the private state directory.
+The Linux driver uses the fixture's own HOME and XDG directory settings.
+
 Windows workbench checks exercise the application menu by keyboard, retain
 the selected composer text when Edit opens and dismiss the native popup.
 The system clipboard remains untouched by these checks.
@@ -70,6 +79,10 @@ after reopening.
 Teardown attempts every owned process, stream and temporary-directory cleanup
 even if another cleanup fails. Cleanup diagnostics attach to an active primary
 failure; without one, cleanup failures make the run fail after all phases finish.
+The report keeps test workspace artifacts, checks, screenshots and diagnostic
+files. Both drivers put product homes in a temporary sibling of the report on
+the same disk. After stopping the owned processes they remove these homes,
+including the Session database and browser profile, even on a failed run.
 The WebKit runtime uses a private directory under the system temporary root.
 If the driver exits before readiness, startup reports its exit immediately
 and cleans up the companion Host.
@@ -93,8 +106,9 @@ required wire descriptors retain their independent rejection coverage.
 The `rsi` used by the fixture lives beside its Desktop executable.
 By default the fixture does not access real user settings or credentials.
 An explicit `--live-env-file /authorized/file --live-model model-id` enables
-DeepSeek instead: it reads only that key into the isolated child environment,
-checks actual tool-created file bytes and redacts evidence if the key appears.
+DeepSeek. Only the foreground Host receives the key from that file. The
+driver and window launch without it. The fixture checks actual tool-created
+file bytes and redacts evidence if the key appears.
 Live mode requires explicit `DEEPSEEK_CONTEXT_WINDOW_TOKENS`,
 `DEEPSEEK_DEFAULT_OUTPUT_RESERVE_TOKENS` and `DEEPSEEK_MAX_OUTPUT_RESERVE_TOKENS`.
 The fixture writes those limits to the isolated DeepSeek deployment before

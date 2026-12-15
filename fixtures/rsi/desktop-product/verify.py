@@ -167,12 +167,11 @@ provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
 threading.Thread(target=provider.serve_forever, daemon=True).start()
 env = {key: value for key, value in os.environ.items() if key in ('PATH', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'XAUTHORITY', 'FONTCONFIG_FILE')}
 env.update(TAURI_WEBVIEW_AUTOMATION='true', RSI_OPENAI_COMPATIBLE_API_KEY='isolated-desktop-fixture')
-if secret:
-    env['DEEPSEEK_API_KEY'] = secret
 if args.system_theme:
     env['GTK_THEME'] = 'Adwaita:dark' if args.system_theme == 'dark' else 'Adwaita'
+product_home = tempfile.TemporaryDirectory(prefix='rsi-home-', dir=args.report.parent)
 for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
-    path = args.report / key.lower()
+    path = Path(product_home.name) / key.lower()
     path.mkdir(mode=0o700)
     env[key] = str(path.resolve())
 runtime_directory = tempfile.TemporaryDirectory(prefix='rsi-desktop-')
@@ -295,7 +294,8 @@ try:
 
     def start_daemon():
         return subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'],
-                                env=env, stdout=daemon_log, stderr=subprocess.STDOUT)
+                                env=dict(env, DEEPSEEK_API_KEY=secret) if secret else env,
+                                stdout=daemon_log, stderr=subprocess.STDOUT)
 
     def daemon_ready(previous_epoch=None):
         assert daemon.poll() is None, f'paired daemon exited during startup: {daemon.returncode}'
@@ -1057,6 +1057,7 @@ finally:
             ('daemon wait', wait_daemon),
             ('daemon log', lambda: daemon_log.close() if daemon_log else None),
             ('runtime directory', runtime_directory.cleanup),
+            ('product home', product_home.cleanup),
             ('evidence redaction', lambda: redact_evidence(args.report, secret, failure)),
         ],
         failure,

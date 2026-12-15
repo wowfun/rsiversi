@@ -144,7 +144,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.send_response(500); self.end_headers()
         self.wfile.write(b'{"value":{"message":"fixture primary failure"}}')
-print(os.environ['DEEPSEEK_API_KEY'], flush=True)
+assert 'DEEPSEEK_API_KEY' not in os.environ
+print('isolated-redaction-test-secret', flush=True)
 port = int(next(arg.split('=')[1] for arg in sys.argv if arg.startswith('--port=')))
 HTTPServer(('127.0.0.1', port), Handler).serve_forever()
 ''')
@@ -156,6 +157,7 @@ owner=state/'owner.json'
 if sys.argv[-1]=='stop':
     os.kill(json.loads(owner.read_text())['pid'],signal.SIGTERM)
     sys.exit(0)
+assert os.environ['DEEPSEEK_API_KEY'] == 'isolated-redaction-test-secret'
 state.mkdir(parents=True,exist_ok=True)
 owner.write_text(json.dumps({'pid':os.getpid(),'endpoint_id':'fixture','host_epoch':'fixture'}))
 while True: time.sleep(1)
@@ -180,6 +182,8 @@ while True: time.sleep(1)
                 })
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue((directory / 'failure.json').is_file(), result.stderr)
+                self.assertEqual([], list(root.glob('rsi-home-*')))
+                self.assertFalse((directory / 'xdg_state_home').exists())
                 return result, json.loads((directory / 'failure.json').read_text())
 
             result, failure = run(report)

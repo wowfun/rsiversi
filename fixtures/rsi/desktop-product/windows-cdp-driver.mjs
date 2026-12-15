@@ -1,5 +1,5 @@
 import { inspectWorkflowExtension } from '../web-product/service-extensions-browser.mjs';
-import { checkPreviewThemes, protocols, rsiApi } from '../web-product/workbench-browser.mjs';
+import { checkPreviewThemes, fixtureDefaultWorkspace } from '../web-product/workbench-browser.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -68,24 +68,6 @@ async function checkActionCard(page, reopened) {
   }
 }
 async function seedWorkspace(page, corpus, stop) {
-  const workspace = page.locator('[data-action="select-blank-workspace"]');
-  await page.locator('textarea[name="prompt"]').waitFor();
-  await page.waitForFunction(() => !!document.querySelector('[data-action="select-blank-workspace"]')?.value);
-  // Keep the one test workspace used by the paired reference. Its files live
-  // under the fixture report, independent of the Windows account's Documents.
-  const initialWorkspace = await workspace.getAttribute('value');
-  await page.locator('[data-action="add-workspace"]').click();
-  await page.locator('.rsi-workspace-picker input[name="directory"]').fill(opts.workspace);
-  await page.locator('.rsi-workspace-picker button[type="submit"]').click();
-  await page.locator('.rsi-workspace-picker').waitFor({state:'detached'});
-  const added = page.locator('[data-action="select-workspace"]').filter({hasText:/^workspace$/});
-  await added.waitFor();
-  const registered = await added.getAttribute('data-workspace-id');
-  if (!initialWorkspace || !registered || initialWorkspace === registered) throw Error('Expected a separate fixture workspace');
-  const removed = await rsiApi(page, protocols.workspace, 'workspace', 'delete', 6, 'mutation', {id:initialWorkspace});
-  if (removed.status !== 200 || removed.body !== true) throw Error('Unable to retire initial fixture registration');
-  await page.reload();
-  await page.locator('[data-action="select-workspace"][data-workspace-id="'+registered+'"]').click();
   await sendText(page,corpus.seed);
   await page.getByText(corpus.answer,{exact:true}).last().waitFor();
   await stop.waitFor({state:'hidden'});
@@ -122,14 +104,10 @@ const desktopView = page => page.evaluate(() => ({width:innerWidth,height:innerH
 async function measureMemory(page) {
   const corpus = opts.activeCase;
   const stop = page.locator('[data-action="stop-turn"]');
-  let label;
+  const label = (await page.locator('[data-action="select-blank-workspace"]').textContent()).trim();
   if (corpus) {
     await seedWorkspace(page,corpus,stop);
-    label = opts.workspace.split(/[\\/]/).at(-1);
     await heldPreview(page,corpus,stop);
-  } else {
-    await page.waitForFunction(() => !!document.querySelector('[data-action="select-blank-workspace"]')?.value);
-    label = (await page.locator('[data-action="select-blank-workspace"]').textContent()).trim();
   }
   const sampler = fileURLToPath(new URL('../process_memory.py', import.meta.url));
   const samples = JSON.parse(execFileSync(opts.python,
@@ -758,6 +736,9 @@ async function verifySession(page) {
 const browser = await connectWithRetry(cdp);
 try {
   const page = await findWorkbenchPage(browser);
+  if (['first', 'idle', 'active', 'cold-seed'].includes(mode)) {
+    await fixtureDefaultWorkspace(page, opts.home);
+  }
   const summary = mode.startsWith('cold-') ? await coldWorkflow(page) : ['idle', 'active'].includes(mode) ? await measureMemory(page) : await verifySession(page);
   await page.evaluate((proto) => {
     setTimeout(() => {
