@@ -67,8 +67,7 @@ impl AgentKernel {
             return Err(TurnError::ExecutionUnavailable);
         }
         baseline.retain(Arc::new(lease));
-        PreparedFreshSession::new(header, composition)
-            .and_then(|prepared| prepared.with_baseline(baseline))
+        PreparedFreshSession::from_baseline(header, composition, baseline)
             .map_err(turn_composition_error)
     }
     #[allow(clippy::too_many_lines)]

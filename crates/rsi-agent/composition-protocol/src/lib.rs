@@ -510,15 +510,27 @@ impl PreparedFreshSession {
     ///
     /// # Errors
     ///
-    /// Returns [`AgentCompositionError::InvalidInput`] when the Header and pin
-    /// carry different preset identities.
+    /// Rejects mismatched preset identities or invalid initial domain state.
     pub fn new(header: SessionHeader, composition: AgentCompositionPin) -> Result<Self> {
+        let baseline = DomainBaseline::new(composition.domains().clone())?;
+        Self::from_baseline(header, composition, baseline)
+    }
+
+    /// Pairs an existing baseline with its exact pinned generation.
+    ///
+    /// # Errors
+    /// Rejects a different Header preset or a baseline from another catalog.
+    pub fn from_baseline(
+        header: SessionHeader,
+        composition: AgentCompositionPin,
+        baseline: DomainBaseline,
+    ) -> Result<Self> {
         if header.agent_preset_id() != composition.preset_id() {
             return Err(AgentCompositionError::InvalidInput(
                 "fresh Session header and composition preset identities differ".into(),
             ));
         }
-        let baseline = DomainBaseline::new(composition.domains().clone())?;
+        baseline.ensure_catalog(composition.domains())?;
         Ok(Self {
             inner: Box::new(PreparedFreshSessionInner {
                 start_draft: false,

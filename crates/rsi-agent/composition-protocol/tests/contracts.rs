@@ -274,7 +274,10 @@ async fn draft_creation_and_switch_both_use_exact_header_bound_selection() {
 
 #[tokio::test]
 async fn retaining_a_fork_source_preserves_the_prepared_domain_values() {
-    use rsi_agent_composition_protocol::{DomainCatalog, DomainDefinition, DomainReferencePolicy};
+    use rsi_agent_composition_protocol::{
+        DomainBaseline, DomainCatalog, DomainDefinition, DomainError, DomainReferencePolicy,
+        PreparedFreshSession,
+    };
     use rsi_agent_session_protocol::DomainIdentity;
 
     let domain = DomainDefinition::new(
@@ -296,6 +299,18 @@ async fn retaining_a_fork_source_preserves_the_prepared_domain_values() {
     let owner = Arc::new(());
     let retained = Arc::downgrade(&owner);
     prepared.retain_source(owner);
+    let (captured, pin, baseline) = prepared.into_parts();
+    let other = DomainBaseline::new(DomainCatalog::new([domain.registration()]).unwrap()).unwrap();
+    assert!(matches!(
+        PreparedFreshSession::from_baseline(header("alpha"), pin.clone(), other),
+        Err(AgentCompositionError::Domain(DomainError::WrongGeneration))
+    ));
+    assert!(matches!(
+        PreparedFreshSession::from_baseline(header("beta"), pin.clone(), baseline.clone()),
+        Err(AgentCompositionError::InvalidInput(_))
+    ));
+    let prepared =
+        PreparedFreshSession::from_baseline(Arc::unwrap_or_clone(captured), pin, baseline).unwrap();
     let (_, _, baseline) = prepared.into_parts();
     assert_eq!(baseline.commit().unwrap().updates().as_ptr(), values);
     assert!(retained.upgrade().is_some());

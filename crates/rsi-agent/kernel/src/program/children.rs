@@ -26,7 +26,7 @@ impl LiveRun {
             &message_id,
             self.execution.as_ref(),
         )?;
-        let (prepared, root) = self
+        let prepared = self
             .prepare_child(ordinal, &child_id, &message_id, &request)
             .await?;
         let header = prepared.header().clone();
@@ -49,7 +49,7 @@ impl LiveRun {
                     message,
                     delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
                     bound_turn_id: None,
-                    root_session_id: root,
+                    root_session_id: header.agent_root_id().clone(),
                     target: MessageTarget::NextTurn,
                     wake_required: true,
                 },
@@ -112,7 +112,7 @@ impl LiveRun {
         child_id: &SessionId,
         message_id: &MessageId,
         request: &ProgramAgentRequest,
-    ) -> TurnResult<(PreparedFreshSession, SessionId)> {
+    ) -> TurnResult<PreparedFreshSession> {
         let root = self.header.agent_root_id();
         let parent_path = self.header.agent_path();
         if parent_path.depth() >= rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH {
@@ -210,16 +210,12 @@ impl LiveRun {
         {
             return Err(invalid("catalog shadows the reserved output Tool"));
         }
-        let prepared = PreparedFreshSession::new(
-            header.clone(),
-            self.composition
-                .clone()
-                .for_session_preset(header.agent_preset_id()),
-        )
-        .map_err(turn_composition_error)?
-        .with_baseline(self.baseline.clone())
-        .map_err(turn_composition_error)?;
-        Ok((prepared, root.clone()))
+        let composition = self
+            .composition
+            .clone()
+            .for_session_preset(header.agent_preset_id());
+        PreparedFreshSession::from_baseline(header, composition, self.baseline.clone())
+            .map_err(turn_composition_error)
     }
     pub(super) async fn wait_child(&self, ordinal: u32) -> TurnResult<ProgramAgentResult> {
         let mut watch = self

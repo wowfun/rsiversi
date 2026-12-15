@@ -2362,19 +2362,16 @@ impl AgentKernel {
                 "catalog shadows the reserved output Tool".into(),
             ));
         }
-        let mut prepared =
-            PreparedFreshSession::new(child_header, composition).map_err(turn_composition_error)?;
         let baseline = self
             .fork_baseline(
                 parent_header,
-                prepared.composition(),
+                &composition,
                 &request.fork_turns,
                 &boundary,
                 request.cancellation.clone(),
             )
             .await?;
-        prepared = prepared
-            .with_baseline(baseline)
+        let prepared = PreparedFreshSession::from_baseline(child_header, composition, baseline)
             .map_err(turn_composition_error)?;
         self.validate_agent_caller(&request.caller)?;
         let receipt = self
