@@ -232,7 +232,7 @@ async function rawFetchJson(page, path, payload, extraHeaders = {}) {
   );
 }
 
-async function ensureHostEpoch(page) {
+export async function ensureHostEpoch(page) {
   const cached = hostEpochs.get(page);
   if (cached) return cached;
   const desc = await rawFetchJson(

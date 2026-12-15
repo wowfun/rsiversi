@@ -3,6 +3,24 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { fixtureReply, fixtureUsage, reviewedToolReply } from '../web-product/service.mjs';
 
+// The current turn may end with injected context, even after a tool result.
+// A summary instead quotes old prompts as data and never offers tools.
+export function scaleSeed({ messages, tools }) {
+  for (let i = messages.length - 1; i >= 0; --i) {
+    const message = messages[i];
+    if (message.role === 'assistant' && !message.tool_calls?.length) break;
+    if (message.role !== 'user') continue;
+    const parts = typeof message.content === 'string' ? [message] : message.content;
+    for (const part of parts) {
+      const text = part.text ?? part.content;
+      if (text?.startsWith('STREAM_100K_ROUND_')) return text;
+      if (tools?.length && (text?.startsWith('FOLD_SEED_TURN_') || text?.startsWith('History Session ')
+        || text === 'REVOKED_SCOPE_SEED')) return text;
+    }
+  }
+  return '';
+}
+
 export function presentFile(file) {
   return {name:'present', input:{files:[{path:file, description:'Handoff notes'}]}};
 }

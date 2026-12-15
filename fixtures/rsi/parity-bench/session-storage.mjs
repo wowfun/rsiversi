@@ -11,9 +11,10 @@ import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHis
 import { verifyRecovery } from './native-recovery.mjs';
 import { measureBrowserFields } from './browser-storage.mjs';
 import { messagesProvider } from './messages-provider.mjs';
-import { fillReferenceSeed } from './idle-workbench.mjs';
+import { fillReferenceSeed, navigateShell } from './idle-workbench.mjs';
 import { launchShell } from './shell-process.mjs';
-import { measureConversationOpen, measureTrajectorySwitch, verifyChatBoundaries, verifyStoredTurns } from './conversation-open.mjs';
+import { measureConversationOpen, measureTrajectorySwitch, nativeHistory, referenceHistory,
+  verifyChatBoundaries, verifyStoredTurns } from './conversation-open.mjs';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -53,36 +54,6 @@ async function timeConversation(page, row, ready, readPage) {
   await captureConversation(page);
   await verifyChatBoundaries(page, product, prompts);
   return { ...samples, ...await verifyStoredTurns(prompts, readPage) };
-}
-
-async function nativeHistory(page, target, before) {
-  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 12, 'read',
-    { target, input: { before: before ?? null, limit: 128, include_inherited: false } });
-  assert.equal(response.status, 200);
-  assert.equal(response.body.target, target);
-  const { entries, durable_seq: cursor, next_before_seq: next } = response.body.body;
-  return { entries, cursor, next };
-}
-
-function referenceHistory(page, sessionId, beforeSeq, throughSeq) {
-  return page.evaluate(async request => {
-    const method = 'session/events';
-    const response = await fetch('api/' + method, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args: { request } } }),
-    });
-    const { result } = await response.json();
-    if (!result?.ok) throw Error('Cannot read committed session events');
-    const { records, cursor, hasMore } = result.value;
-    const entries = [];
-    for (const { event: { type, data } } of records) {
-      const user = type === 'user/message' && data.source.kind === 'user';
-      if (!user && type !== 'assistant/message') continue;
-      const content = user ? data.content : data.message.content;
-      entries.push({ role: user ? 'user' : 'assistant', text: content.map(part => part.text).join('') });
-    }
-    return { entries, cursor, next: hasMore ? records[0].event.seq : undefined };
-  }, { address: { kind: 'session', sessionId }, beforeSeq, throughSeq, maxMessages: 128 });
 }
 
 async function nativeCorpus(page) {
@@ -184,12 +155,7 @@ async function referenceCorpus(page) {
     const shell = launchShell({ product, home, reference, environment: {
       DEEPSEEK_API_KEY: 'isolated-fixture-secret', DEEPSEEK_BASE_URL: provider.origin } });
     try {
-      const link = await shell.ticket;
-      try {
-        await page.goto(link, { waitUntil: 'domcontentloaded' });
-      } catch (error) {
-        throw new Error(error.message.replaceAll(link, '[launch link]'));
-      }
+      await navigateShell(page, await shell.ticket);
       await page.getByRole('button', { name: 'Continue', exact: true }).click();
       const editor = page.locator('[data-composer-input][contenteditable="true"]');
       const send = page.getByRole('button', { name: 'Send message', exact: true });
@@ -200,24 +166,9 @@ async function referenceCorpus(page) {
       await selected.getByText('New Session', { exact: true }).waitFor();
       if (!measureTiming && !measureBlank) await privateDraft(editor, home);
       for (const prompt of prompts) {
-        if (prompt === prompts[0]) {
-          await fillReferenceSeed(editor, send, prompt);
-          await send.click();
-          // Reference's initial Lexical draft hydration can clear the composer
-          // right between fillReferenceSeed returning and send.click(). Retry
-          // once if zero provider requests were sent and the editor is empty.
-          const deadline = Date.now() + 5_000;
-          while (provider.requests.length === 0 && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 100));
-          }
-          if (provider.requests.length === 0 && (await editor.innerText()).trim() === '') {
-            await fillReferenceSeed(editor, send, prompt);
-            await send.click();
-          }
-        } else {
-          await editor.fill(prompt);
-          await send.click();
-        }
+        if (prompt === prompts[0]) await fillReferenceSeed(editor, send, prompt);
+        else await editor.fill(prompt);
+        await send.click();
         await page.getByText('Reviewed: ' + prompt, { exact: true }).last().waitFor();
       }
       assert.deepEqual(provider.requests.filter(prompt => prompt.startsWith('Storage corpus turn ')), prompts);

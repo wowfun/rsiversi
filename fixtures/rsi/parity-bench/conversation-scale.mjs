@@ -1,20 +1,18 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { loadEarlierTurns } from './conversation-open.mjs';
-import { startService, waitUntil } from '../web-product/service.mjs';
+import { loadEarlierTurns, nativeHistory, referenceHistory, verifyFoldTurns } from './conversation-open.mjs';
+import { startService } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import {
   connectWithLocalLaunch,
-  isSessionSettled,
   launchBrowserOptions,
   protocols,
   fixtureDefaultWorkspace,
   rsiApi,
-  submitSessionPrompt,
   waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 import {
@@ -22,9 +20,11 @@ import {
   launchShell,
   seedReferenceCorpus,
 } from './shell-process.mjs';
+import { seedNativeSessions } from './session-scale-browser.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { scaleSeed } from './messages-provider.mjs';
 import { matchesStreamContent } from './stream-content.mjs';
-import { fillReferenceSeed } from './idle-workbench.mjs';
+import { fillReferenceSeed, navigateShell } from './idle-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 
@@ -84,7 +84,8 @@ function build200TurnCorpus() {
         'All persisted records verified cleanly under strict schema validation with zero extraneous serialization overhead or lock contention during steady-state execution. '.repeat(4),
     ];
     const reply = bodyLines.join('\n');
-    const toolOutput = `stage_${tag}_ok lines=${40 + i} checksum=${(i * 7919) % 65521}`;
+    const line = `stage_${tag}_ok lines=${40 + i} checksum=${(i * 7919) % 65521}`;
+    const toolOutput = `L1: ${line}\n`;
     totalChars += prompt.length + stepReasoning.length + reasoning.length + reply.length + toolOutput.length;
     turns.push({
       index: i,
@@ -92,8 +93,9 @@ function build200TurnCorpus() {
       stepReasoning,
       reasoning,
       reply,
-      toolName: 'read_file',
-      toolArgs: JSON.stringify({ path: `src/stage_${tag}.ts` }),
+      toolName: 'read',
+      toolArgs: JSON.stringify({ file_path: `src/stage_${tag}.ts` }),
+      line,
       toolOutput,
     });
   }
@@ -148,34 +150,17 @@ function build100kStreamPayload(roundIdx) {
 
 /* ---------- Dual-Protocol Local Loopback SSE Server (TCP_NODELAY) ---------- */
 
-async function startScaleModelServer(turnsByPrompt, streamPayloads) {
+async function startScaleModelServer(turns, streamPayloads) {
   const sockets = new Set();
-  let requestCount = 0;
-
-  function extractPromptText(messages) {
-    if (!Array.isArray(messages) || !messages.length) return '';
-    const prevAssistant = messages.findLastIndex(m => m?.role === 'assistant' && !m?.tool_calls?.length);
-    const out = [];
-    for (let i = prevAssistant + 1; i < messages.length; i++) {
-      const msg = messages[i];
-      if (msg?.role !== 'user') continue;
-      if (typeof msg.content === 'string') out.push(msg.content);
-      else if (Array.isArray(msg.content)) {
-        for (const p of msg.content) {
-          if (typeof p?.text === 'string') out.push(p.text);
-        }
-      }
-    }
-    return out.join('\n');
-  }
+  let foldRequests = 0;
+  let messageId = 0;
 
   const server = createServer(async (req, res) => {
     try {
       const bufs = [];
       for await (const chunk of req) bufs.push(chunk);
       const body = JSON.parse(Buffer.concat(bufs).toString('utf8'));
-      const prompt = extractPromptText(body.messages);
-      requestCount++;
+      const prompt = scaleSeed(body);
 
       const streamMatch = /STREAM_100K_ROUND_(\d+)/.exec(prompt);
       const foldMatch = /FOLD_SEED_TURN_(\d{3})/.exec(prompt);
@@ -201,8 +186,23 @@ async function startScaleModelServer(turnsByPrompt, streamPayloads) {
           return;
         }
         if (foldMatch) {
-          const turn = turnsByPrompt.get(Number(foldMatch[1]));
+          foldRequests++;
+          const turn = turns[Number(foldMatch[1]) - 1];
           assert(turn, `missing fold turn ${foldMatch[1]}`);
+          const callId = `call-${turn.index}-1`;
+          const result = body.messages.findLast(m => m.tool_call_id === callId);
+          if (!result) {
+            const call = { index: 0, id: callId, type: 'function', function: { name: turn.toolName, arguments: turn.toolArgs } };
+            res.write('data: ' + JSON.stringify({
+              choices: [{ delta: { role: 'assistant', reasoning_content: turn.stepReasoning }, finish_reason: null }],
+            }) + '\n\n');
+            res.end('data: ' + JSON.stringify({
+              choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }],
+              usage: { prompt_tokens: 120, completion_tokens: 80 },
+            }) + '\n\ndata: [DONE]\n\n');
+            return;
+          }
+          assert.equal(result.content, turn.toolOutput);
           res.write(
             `data: ${JSON.stringify({
               choices: [{ delta: { role: 'assistant', reasoning_content: turn.reasoning }, finish_reason: null }],
@@ -244,7 +244,7 @@ async function startScaleModelServer(turnsByPrompt, streamPayloads) {
         send({
           type: 'message_start',
           message: {
-            id: `msg-scale-${requestCount}`,
+            id: `msg-scale-${++messageId}`,
             type: 'message',
             role: 'assistant',
             model: body.model || 'deepseek-chat',
@@ -289,8 +289,8 @@ async function startScaleModelServer(turnsByPrompt, streamPayloads) {
   await once(server, 'listening');
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
-    get requests() {
-      return requestCount;
+    get foldRequests() {
+      return foldRequests;
     },
     async close() {
       const closed = new Promise(resolve => server.close(resolve));
@@ -300,202 +300,214 @@ async function startScaleModelServer(turnsByPrompt, streamPayloads) {
   };
 }
 
-/* ---------- In-Browser Hit-Testable Timing Helper ---------- */
-
-async function armClickTimer(page, kind, arg) {
-  await page.evaluate(
-    ({ kind, arg }) => {
-      window.__scaleSampleMs = new Promise((resolve, reject) => {
-        const onClick = () => {
-          const start = performance.now();
-          const deadline = start + 120_000;
-          let observer;
-          let rafId = 0;
-          let done = false;
-
-          const finish = () => {
-            if (done) return;
-            done = true;
-            if (observer) observer.disconnect();
-            if (rafId) cancelAnimationFrame(rafId);
-            resolve(performance.now() - start);
-          };
-
-          const findVisibleHitTestable = (selector, scrollerSelector) => {
-            const sc = scrollerSelector ? document.querySelector(scrollerSelector) : null;
-            const scRect = sc ? sc.getBoundingClientRect() : { top: 0, bottom: innerHeight, left: 0, right: innerWidth };
-            const els = document.querySelectorAll(selector);
-            for (const el of els) {
-              if (!el || !el.isConnected) continue;
-              const rect = el.getBoundingClientRect();
-              if (rect.width <= 0 || rect.height <= 0) continue;
-              const top = Math.max(rect.top, scRect.top, 0);
-              const bottom = Math.min(rect.bottom, scRect.bottom, innerHeight);
-              const left = Math.max(rect.left, scRect.left, 0);
-              const right = Math.min(rect.right, scRect.right, innerWidth);
-              if (bottom - top < 2 || right - left < 2) continue;
-              const hit = document.elementFromPoint(left + Math.min(48, (right - left) / 2), (top + bottom) / 2);
-              if (hit && (el.contains(hit) || hit.contains(el))) return true;
-            }
-            return false;
-          };
-
-          const hasVisibleRect = (selector, scrollerSelector) => {
-            const sc = scrollerSelector ? document.querySelector(scrollerSelector) : null;
-            const scRect = sc ? sc.getBoundingClientRect() : { top: 0, bottom: innerHeight, left: 0, right: innerWidth };
-            for (const el of document.querySelectorAll(selector)) {
-              if (!el || !el.isConnected) continue;
-              const rect = el.getBoundingClientRect();
-              if (rect.width <= 0 || rect.height <= 0) continue;
-              if (rect.bottom > scRect.top && rect.top < scRect.bottom) return true;
-            }
-            return false;
-          };
-
-          const checkReady = () => {
-            if (done) return true;
-            let ready = false;
-            if (kind === 'native-fold') {
-              const btn = document.querySelector(`.rsi-fold-mode-btn[data-fold-mode="${arg}"][aria-pressed="true"]`);
-              if (btn) {
-                if (arg === 'compact') {
-                  const previews = document.querySelectorAll('.rsi-turn-fold-preview').length;
-                  const openDetails = document.querySelectorAll('details.rsi-reasoning').length;
-                  ready = previews === 0 && openDetails === 0 && findVisibleHitTestable('.rsi-turn-fold-toggle', '.rsi-transcript');
-                } else if (arg === 'standard') {
-                  ready = findVisibleHitTestable('.rsi-turn-fold-preview', '.rsi-transcript');
-                } else if (arg === 'verbose') {
-                  const folds = document.querySelectorAll('.rsi-turn-fold').length;
-                  ready = folds === 0 && findVisibleHitTestable('details.rsi-reasoning[open]', '.rsi-transcript');
-                }
-              }
-            } else if (kind === 'ref-fold') {
-              const dialog = document.querySelector('[role="dialog"][data-shortcut-modal="settings"]')
-                || document.querySelector('[role="dialog"]');
-              const titleEl = dialog
-                ? Array.from(dialog.querySelectorAll('div')).find(
-                    el => el.children.length === 0 && (el.textContent || '').trim() === 'Work details',
-                  )
-                : null;
-              const trigger = titleEl?.parentElement?.parentElement?.querySelector('button[aria-haspopup="menu"]') ?? null;
-              const targetLabel = arg[0].toUpperCase() + arg.slice(1);
-              if (trigger && (trigger.textContent || '').trim() === targetLabel) {
-                if (arg === 'compact') {
-                  const collapsibleTurn = document.querySelectorAll('button[data-turn-process]:not([disabled])').length;
-                  const hiddenMembers = document.querySelectorAll('[data-turn-process-hidden][hidden]').length;
-                  const hiddenGroups = document.querySelectorAll('[data-step-process][hidden]').length;
-                  const thinkPreview = document.querySelectorAll('[data-variant="think"][data-preview]').length;
-                  ready = collapsibleTurn >= 199 && hiddenMembers >= 199 && hiddenGroups >= 199 && thinkPreview === 0
-                    && hasVisibleRect('button[data-turn-process]:not([disabled])', '[data-conversation-scroll]');
-                } else if (arg === 'standard') {
-                  const collapsibleTurn = document.querySelectorAll('button[data-turn-process]:not([disabled])').length;
-                  const hiddenMembers = document.querySelectorAll('[data-turn-process-hidden][hidden]').length;
-                  const hiddenGroups = document.querySelectorAll('[data-step-process][hidden]').length;
-                  const thinkPreview = document.querySelectorAll('[data-variant="think"][data-preview]').length;
-                  ready = collapsibleTurn >= 199 && hiddenMembers >= 199 && hiddenGroups >= 199 && thinkPreview >= 199
-                    && hasVisibleRect('button[data-turn-process]:not([disabled])', '[data-conversation-scroll]');
-                } else if (arg === 'verbose') {
-                  const collapsibleTurn = document.querySelectorAll('button[data-turn-process]:not([disabled])').length;
-                  const disabledTurn = document.querySelectorAll('button[data-turn-process][disabled]').length;
-                  const hiddenMembers = document.querySelectorAll('[data-turn-process-hidden]').length;
-                  let hasLaidOutReasoning = false;
-                  for (const el of document.querySelectorAll('[data-chat-group-part="reasoning"]:not([hidden])')) {
-                    const r = el.getBoundingClientRect();
-                    if (r.width > 0 && r.height > 0) {
-                      hasLaidOutReasoning = true;
-                      break;
-                    }
-                  }
-                  ready = collapsibleTurn === 0 && disabledTurn >= 199 && hiddenMembers === 0 && hasLaidOutReasoning;
-                }
-              }
-            } else if (kind === 'native-stream') {
-              const stopBtn = document.querySelector('[data-action="stop-turn"]');
-              const stopped = !stopBtn || stopBtn.hidden || stopBtn.offsetParent === null;
-              if (stopped) {
-                const assistants = document.querySelectorAll('.rsi-entry-assistant .rsi-entry-body');
-                const last = assistants[assistants.length - 1];
-                if (last && (last.textContent || '').includes(arg)) {
-                  const rect = last.getBoundingClientRect();
-                  ready = rect.width > 0 && rect.height > 0;
-                }
-              }
-            } else if (kind === 'ref-stream') {
-              const stopBtn = Array.from(document.querySelectorAll('button')).find(
-                b => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'Stop generating',
-              );
-              const streamingEls = document.querySelectorAll('[data-chat-flow] [data-streaming]').length;
-              if (!stopBtn && streamingEls === 0) {
-                const steps = document.querySelectorAll('[data-chat-flow-kind="assistant-step"]');
-                const last = steps[steps.length - 1];
-                if (last && (last.textContent || '').includes(arg)) {
-                  const rect = last.getBoundingClientRect();
-                  ready = rect.width > 0 && rect.height > 0;
-                }
-              }
-            }
-
-            if (ready) {
-              finish();
-              return true;
-            }
-            if (performance.now() >= deadline) {
-              done = true;
-              if (observer) observer.disconnect();
-              if (rafId) cancelAnimationFrame(rafId);
-              const assistants = document.querySelectorAll('.rsi-entry-assistant .rsi-entry-body');
-              const lastA = assistants[assistants.length - 1];
-              const stopEl = document.querySelector('[data-action="stop-turn"]');
-              const errEl = document.querySelector('.rsi-error-banner');
-              const diag = {
-                folds: document.querySelectorAll('.rsi-turn-fold').length,
-                previews: document.querySelectorAll('.rsi-turn-fold-preview').length,
-                details: document.querySelectorAll('details.rsi-reasoning').length,
-                openDetails: document.querySelectorAll('details.rsi-reasoning[open]').length,
-                assistantCount: assistants.length,
-                lastAssistantLen: lastA ? (lastA.textContent || '').length : 0,
-                lastAssistantTail: lastA ? (lastA.textContent || '').slice(-120) : '',
-                stopHidden: !stopEl || stopEl.hidden || stopEl.offsetParent === null,
-                errorText: errEl && !errEl.hidden ? (errEl.textContent || '').slice(0, 200) : '',
-                refTurnProcess: document.querySelectorAll('button[data-turn-process]').length,
-                refExpanded: document.querySelectorAll('[data-group-expanded-mode]').length,
-              };
-              reject(new Error(`Timed out waiting for ${kind} (${arg}): ${JSON.stringify(diag)}`));
-              return true;
-            }
-            return false;
-          };
-
-          const poll = () => {
-            if (checkReady()) return;
-            rafId = requestAnimationFrame(poll);
-          };
-
-          observer = new MutationObserver(() => {
-            if (!done) queueMicrotask(checkReady);
-          });
-          observer.observe(document.body, {
-            subtree: true,
-            childList: true,
-            characterData: true,
-            attributes: true,
-          });
-          queueMicrotask(() => {
-            if (!checkReady()) rafId = requestAnimationFrame(poll);
-          });
-        };
-        document.addEventListener('click', onClick, { capture: true, once: true });
-      });
-    },
-    { kind, arg },
-  );
+async function checkFoldBoundaries(page, turns) {
+  const native = product === 'native';
+  const pane = page.locator(native ? '.rsi-transcript' : '[data-conversation-scroll]');
+  if (native) {
+    assert.equal(Number(await page.locator('.rsi-turn-rail').getAttribute('data-turn-count')), turns.length);
+  } else {
+    const ids = await pane.locator('button[data-turn-process][data-turn-process-tool-calls="1"]')
+      .evaluateAll(rows => rows.map(row => Number(row.dataset.turnProcess)));
+    assert.deepEqual(ids, turns.map(turn => turn.index));
+  }
+  for (const turn of [turns.at(-1), turns[0]]) {
+    await pane.evaluate((el, first) => { el.scrollTop = first ? 0 : el.scrollHeight; }, turn.index === 1);
+    const row = native ? `[data-turn-number="${turn.index}"]` : `[data-chat-turn="${turn.index}"]`;
+    await pane.locator(row).filter({ hasText: turn.prompt }).first().waitFor();
+    const toggle = pane.locator(native ? `.rsi-turn-fold${row} > button` : `button[data-turn-process="${turn.index}"]`);
+    await toggle.click();
+    const group = pane.locator(`[data-step-process]${row} button[aria-expanded]`).first();
+    if (!native) await group.click();
+    const detail = pane.locator(native ? `${row} summary` : `${row}[data-chat-flow-kind]`);
+    for (const token of [turn.stepReasoning, JSON.parse(turn.toolArgs).file_path, turn.reasoning]) {
+      await detail.filter({ hasText: token.split(':')[0] }).first().click({ trial: true });
+    }
+    if (!native) await group.click();
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  }
 }
 
-/* ---------- Native Runner ---------- */
+async function settleFold(page) {
+  await page.locator(product === 'native' ? '.rsi-transcript' : '[data-conversation-scroll]').evaluate(async pane => {
+    pane.scrollTop = 0;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+}
+
+async function armFoldTimer(control, mode) {
+  await control.evaluate((button, { mode, native }) => {
+    const pane = document.querySelector(native ? '.rsi-transcript' : '[data-conversation-scroll]');
+    function laidOut() {
+      const selector = native
+        ? mode === 'verbose' ? '[data-turn-number="1"] .rsi-reasoning summary'
+          : mode === 'standard' ? '[data-turn-number="1"] .rsi-turn-fold-preview'
+          : '.rsi-turn-fold[data-turn-number="1"]:not(:has(.rsi-turn-fold-preview)) > button'
+        : mode === 'verbose' ? '[data-chat-turn="1"] [data-chat-group-part="reasoning"]'
+          : 'button[data-turn-process="1"]:enabled[aria-expanded="false"]';
+      const row = pane.querySelector(selector);
+      if (!row) return false;
+      if (!native && mode !== 'verbose') {
+        const preview = pane.querySelector('[data-chat-turn="1"] [data-variant="think"][data-preview]');
+        if (Boolean(preview) !== (mode === 'standard')) return false;
+      }
+      const rect = row.getBoundingClientRect();
+      const view = pane.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.bottom > view.top && rect.top < view.bottom;
+    }
+    window.__scaleSampleMs = new Promise((resolve, reject) => {
+      document.addEventListener('click', () => {
+        const start = performance.now();
+        function measure() {
+          const selected = native ? button.getAttribute('aria-pressed') === 'true' : button.innerText.trim().toLowerCase() === mode;
+          if (selected && laidOut()) {
+            const rect = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            if (button.contains(hit)) {
+              resolve(performance.now() - start);
+              return;
+            }
+          }
+          if (performance.now() - start >= 30_000) reject(Error('Fold mode did not appear: ' + mode));
+          else requestAnimationFrame(measure);
+        }
+        requestAnimationFrame(measure);
+      }, { capture: true, once: true });
+    });
+  }, { mode, native: product === 'native' });
+}
+
+async function verifyMode(page, mode) {
+  await page.waitForFunction(({ native, mode, turns }) => {
+    const count = selector => document.querySelectorAll(selector).length;
+    const verbose = mode === 'verbose';
+    const standard = mode === 'standard';
+    if (native) {
+      const folded = count('.rsi-turn-fold');
+      if (verbose) return folded === 0 && count('details.rsi-reasoning') > 0 && count('.rsi-tool-result') > 0;
+      return folded > 0 && count('details.rsi-reasoning') === 0
+        && count('.rsi-turn-fold-preview') === (standard ? folded : 0);
+    }
+    if (verbose) return count('button[data-turn-process]:disabled') === turns
+      && count('[data-turn-process-hidden]') === 0 && count('[data-step-process][hidden]') === 0;
+    return count('button[data-turn-process]:enabled[aria-expanded="false"]') === turns
+      && count('[data-step-process][hidden]') === turns && count('[data-turn-process-hidden][hidden]') === turns * 3
+      && count('[data-variant="think"][data-preview]') === (standard ? turns * 2 : 0);
+  }, { native: product === 'native', mode, turns: FOLD_TURNS });
+}
+
+async function measureFolding(page) {
+  const native = product === 'native';
+  const panel = page.locator('[data-action="toggle-session-panel"]');
+  const settings = page.getByRole('dialog', { name: /^Settings$/ });
+  if (native) {
+    if (await panel.getAttribute('aria-expanded') !== 'true') await panel.click();
+    await page.locator('[data-action="session-details"]').click();
+  }
+  const samples = { fold_compact: [], fold_standard: [], fold_verbose: [], stream_100k: [] };
+  async function select(mode, sample = false) {
+    const label = mode[0].toUpperCase() + mode.slice(1);
+    const control = native ? page.locator(`[data-fold-mode="${mode}"]`) : await openReferenceWorkDetailsMenu(page);
+    const action = native ? control : page.getByRole('menuitem', { name: label, exact: true });
+    if (sample) await armFoldTimer(control, mode);
+    await action.click();
+    if (sample) samples['fold_' + mode].push(await page.evaluate(() => window.__scaleSampleMs));
+    await settleFold(page);
+    await verifyMode(page, mode);
+  }
+
+  await select('standard');
+  let lifecycle4Ceremony;
+  if (ceremonyOnly) {
+    await readBrowserCalls(page);
+    for (const mode of ['verbose', 'standard', 'compact']) await select(mode, true);
+    lifecycle4Ceremony = await readBrowserCalls(page);
+  } else {
+    for (let r = 0; r < ROUNDS; r++) {
+      // Time both ways out of Verbose. Preparation and verification are untimed.
+      await select('verbose', true);
+      await select('standard', true);
+      await select('verbose');
+      await select('compact', true);
+      await select('standard');
+    }
+    for (const values of Object.values(samples)) values.splice(0, WARMUP);
+  }
+
+  if (native) {
+    await panel.click();
+    assert.equal(await panel.getAttribute('aria-expanded'), 'false');
+  } else {
+    await settings.getByRole('button', { name: 'Close', exact: true }).click();
+    await settings.waitFor({ state: 'hidden' });
+  }
+  const first = page.locator(native ? '.rsi-turn-fold[data-turn-number="1"] > button' : 'button[data-turn-process="1"]');
+  await first.click({ trial: true });
+  if (!ceremonyOnly && captureScreenshots) await page.screenshot({ path: join(report, 'fold-200.png') });
+  return { samples, lifecycle4Ceremony };
+}
+
+async function measureStreaming(page, payloads, folding, verified, corpusChars) {
+  const native = product === 'native';
+  const editor = page.locator(native ? 'textarea[name="prompt"]' : '[data-composer-input][contenteditable="true"]');
+  const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button', { name: 'Send message', exact: true });
+  const stop = native ? '[data-action="stop-turn"]' : 'button[aria-label="Stop generating"]';
+  const answer = native ? '.rsi-entry-assistant .rsi-entry-body' : '[data-chat-flow-kind="assistant-step"]:not([hidden])';
+  const reply = page.locator(answer).last();
+  const fill = text => native ? editor.fill(text) : fillReferenceSeed(editor, send, text);
+
+  await fill('STREAM_ATTACH_WARMUP');
+  await send.click();
+  await reply.filter({ hasText: 'Ack:' }).waitFor();
+  await page.locator(stop).waitFor({ state: 'hidden' });
+
+  let lifecycle3;
+  for (const [round, payload] of payloads.entries()) {
+    await fill(`STREAM_100K_ROUND_${round}`);
+    if (ceremonyOnly) await readBrowserCalls(page);
+    await send.evaluate((button, { stop, answer, marker, native }) => {
+      window.__scaleSampleMs = new Promise((resolve, reject) => {
+        button.addEventListener('click', () => {
+          const start = performance.now();
+          function measure() {
+            const running = document.querySelector(stop)?.getClientRects().length
+              || (!native && document.querySelector('[data-chat-flow] [data-streaming]'));
+            if (!running) {
+              const replies = document.querySelectorAll(answer);
+              const last = replies[replies.length - 1];
+              if (last?.textContent.includes(marker) && last.getClientRects().length) {
+                resolve(performance.now() - start);
+                return;
+              }
+            }
+            if (performance.now() - start >= 120_000) reject(Error('Stream did not settle'));
+            else requestAnimationFrame(measure);
+          }
+          requestAnimationFrame(measure);
+        }, { capture: true, once: true });
+      });
+    }, { stop, answer, marker: payload.endMarker, native });
+    await send.click();
+    const elapsed = await page.evaluate(() => window.__scaleSampleMs);
+    if (ceremonyOnly) lifecycle3 = await readBrowserCalls(page);
+    assert(await matchesStreamContent(reply, payload.fullText), 'incomplete stream at round ' + round);
+    if (round >= WARMUP) folding.samples.stream_100k.push(elapsed);
+  }
+  if (!ceremonyOnly && captureScreenshots) await page.screenshot({ path: join(report, 'stream-100k.png') });
+  await page.close();
+  const evidence = { product, ...verified, turns: FOLD_TURNS, corpus_chars: corpusChars, stream_chars: 100_000 };
+  if (ceremonyOnly) {
+    return { ...evidence, browser_calls: { lifecycle_3: lifecycle3, lifecycle_4: folding.lifecycle4Ceremony } };
+  }
+  return {
+    ...evidence,
+    samples_ms: folding.samples,
+    work_equivalent: { fold_compact: true, fold_standard: true, fold_verbose: true, stream_100k: true },
+  };
+}
 
 async function runNative(corpus, streamPayloads) {
-  const turnsByNum = new Map(corpus.turns.map(t => [t.index, t]));
-  const modelServer = await startScaleModelServer(turnsByNum, streamPayloads);
+  const modelServer = await startScaleModelServer(corpus.turns, streamPayloads);
   const service = await startService({
     binary,
     assets,
@@ -542,6 +554,10 @@ default = "low"
 
     await connectWithLocalLaunch(page, service.launchUrl);
     const workspace = await fixtureDefaultWorkspace(page, service.home);
+    await mkdir(join(workspace.coordinates.path, 'src'));
+    for (const turn of corpus.turns) {
+      await writeFile(join(workspace.coordinates.path, JSON.parse(turn.toolArgs).file_path), turn.line);
+    }
 
     // Seed deterministic 200-turn (>= 500k) session via Native session API.
     const foldSessionId = 'conv-fold-200';
@@ -550,105 +566,11 @@ default = "low"
       fresh: foldSessionId,
       agent_preset_id: null,
     });
-    assert.equal(created.status, 200, `failed creating fold session: ${created.rawText}`);
+    assert.equal(created.status, 200);
 
-    // Seed all 200 distinct turns sequentially inside a single CDP evaluate call, waiting on each
-    // turn's exact message_id claim and matching turn_terminal fact so adjacent prompts never merge.
-    await page.evaluate(
-      async ({ sessionId, prompts, apiProto, sessionProto }) => {
-        const descRes = await fetch(
-          `/api/v2/${apiProto.name}/${apiProto.version}/connection/describe/1/read`,
-          {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-              'content-type': 'application/json',
-              'x-rsi-wire-version': '2',
-              'x-rsi-csrf': '1',
-            },
-            body: JSON.stringify({ wire_version: 2 }),
-          },
-        );
-        const descText = await descRes.text();
-        if (descRes.status !== 200) {
-          throw new Error(`connection/describe failed (${descRes.status}): ${descText}`);
-        }
-        const hostEpoch = JSON.parse(descText)?.host_epoch;
-        if (!hostEpoch) throw new Error('missing host_epoch in connection/describe');
-
-        const callSession = async (operation, version, effect, payload) => {
-          const res = await fetch(
-            `/api/v2/${sessionProto.name}/${sessionProto.version}/session/${operation}/${version}/${effect}`,
-            {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: {
-                'content-type': 'application/json',
-                'x-rsi-wire-version': '2',
-                'x-rsi-csrf': '1',
-                'x-rsi-host-epoch': hostEpoch,
-              },
-              body: JSON.stringify(payload),
-            },
-          );
-          const text = await res.text();
-          if (res.status !== 200) {
-            throw new Error(`session/${operation} failed (${res.status}): ${text}`);
-          }
-          return text ? JSON.parse(text) : null;
-        };
-
-        const seenTerminals = new Set();
-        for (let i = 0; i < prompts.length; i++) {
-          const msgId = `msg_fold_seed_${i + 1}`;
-          await callSession('submit', 8, 'mutation', {
-            target: sessionId,
-            input: {
-              origin: 'user',
-              delivery: 'next_turn',
-              message_id: msgId,
-              content: [{ kind: 'text', text: prompts[i] }],
-              model: null,
-              reasoning_effort: null,
-              sandbox: null,
-            },
-          });
-          const deadline = performance.now() + 30_000;
-          let settled = false;
-          while (performance.now() < deadline) {
-            const hist = await callSession('history', 11, 'read', {
-              target: sessionId,
-              input: { before: null, limit: 16 },
-            });
-            const facts = Array.isArray(hist?.body?.facts) ? hist.body.facts : [];
-            let newTerminal = null;
-            for (const f of facts) {
-              const t = f?.type ?? f?.body?.type;
-              const turnId = f?.turn_id ?? f?.body?.turn_id;
-              if (t === 'turn_terminal' && turnId && !seenTerminals.has(turnId)) {
-                newTerminal = turnId;
-                break;
-              }
-            }
-            if (newTerminal) {
-              seenTerminals.add(newTerminal);
-              settled = true;
-              break;
-            }
-            await new Promise(r => setTimeout(r, 6));
-          }
-          if (!settled) {
-            throw new Error(`Timed out settling fold turn ${i + 1} (${msgId})`);
-          }
-        }
-      },
-      {
-        sessionId: foldSessionId,
-        prompts: corpus.turns.map(t => t.prompt),
-        apiProto: protocols.api,
-        sessionProto: protocols.session,
-      },
-    );
+    await seedNativeSessions(page, corpus.turns.map(({ prompt }) => ({ id: foldSessionId, prompt })));
+    assert.equal(modelServer.foldRequests, FOLD_TURNS * 2);
+    const verified = await verifyFoldTurns(corpus.turns, before => nativeHistory(page, foldSessionId, before));
 
     await page.reload();
     await waitForWorkbench(page);
@@ -656,115 +578,9 @@ default = "low"
     await page.locator('.rsi-entry-assistant').last().waitFor({ state: 'visible' });
 
     await loadEarlierTurns(page, product);
-    // Verify Turn 1 & Turn 200 boundaries are loaded in the 200-turn transcript.
-    const turnCount = Number(await page.locator('.rsi-turn-rail').getAttribute('data-turn-count'));
-    assert.equal(turnCount, FOLD_TURNS, `expected ${FOLD_TURNS} native turns, got ${turnCount}`);
-    await page.evaluate(() => {
-      const sc = document.querySelector('.rsi-transcript');
-      if (sc) sc.scrollTop = 0;
-    });
-    await page.locator('.rsi-transcript').filter({ hasText: 'FOLD_TURN_001_BOUNDARY' }).waitFor({ state: 'visible' });
-    await page.evaluate(() => {
-      const sc = document.querySelector('.rsi-transcript');
-      if (sc) sc.scrollTop = sc.scrollHeight;
-    });
-    await page.locator('.rsi-transcript').filter({ hasText: 'FOLD_TURN_200_BOUNDARY' }).waitFor({ state: 'visible' });
-    // Anchor viewport to Turn 1 (scrollTop = 0) so Turn 1's fold row & reasoning disclosure sit in the upper viewport across all 3 modes.
-    await page.evaluate(() => {
-      const sc = document.querySelector('.rsi-transcript');
-      if (sc) {
-        sc.scrollTop = 0;
-        sc.dispatchEvent(new Event('scroll'));
-      }
-    });
-    await page.locator('.rsi-transcript').filter({ hasText: 'FOLD_TURN_001_BOUNDARY' }).waitFor({ state: 'visible' });
+    await checkFoldBoundaries(page, corpus.turns);
+    const folding = await measureFolding(page);
 
-    const panelToggle = page.locator('[data-action="toggle-session-panel"]');
-    if (await panelToggle.getAttribute('aria-expanded') !== 'true') await panelToggle.click();
-    const details = page.locator('[data-action="session-details"]');
-    await details.click();
-    assert.equal(await details.getAttribute('aria-expanded'), 'true');
-    const foldMode = mode => page.locator(`[data-fold-mode="${mode}"]`);
-    await foldMode('standard').click();
-    await page.locator('.rsi-turn-fold-preview').first().waitFor({ state: 'visible' });
-
-    const samples = { fold_compact: [], fold_standard: [], fold_verbose: [], stream_100k: [] };
-    const workEq = { fold_compact: false, fold_standard: false, fold_verbose: false, stream_100k: false };
-    let lifecycle4Ceremony = null;
-
-    const settleNativeFrames = async () => {
-      await page.evaluate(async () => {
-        const sc = document.querySelector('.rsi-transcript');
-        if (sc) {
-          sc.scrollTop = 0;
-          sc.dispatchEvent(new Event('scroll'));
-        }
-        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      });
-    };
-
-    if (ceremonyOnly) {
-      await settleNativeFrames();
-      await readBrowserCalls(page);
-      for (const mode of ['verbose', 'standard', 'compact']) {
-        await armClickTimer(page, 'native-fold', mode);
-        await foldMode(mode).click();
-        await page.evaluate(() => window.__scaleSampleMs);
-      }
-      lifecycle4Ceremony = await readBrowserCalls(page);
-    } else {
-      let compactOk = true;
-      let standardOk = true;
-      let verboseOk = true;
-      for (let r = 0; r < ROUNDS; r++) {
-        // 1. standard -> verbose (unfold all 200 turns)
-        await armClickTimer(page, 'native-fold', 'verbose');
-        await foldMode('verbose').click();
-        const tVerbose = await page.evaluate(() => window.__scaleSampleMs);
-        verboseOk &&= (await page.locator('.rsi-turn-fold').count()) === 0
-          && (await page.locator('details.rsi-reasoning[open]').count()) > 0;
-        await settleNativeFrames();
-
-        // 2. verbose -> standard (fold all 200 turns into Standard with previews)
-        await armClickTimer(page, 'native-fold', 'standard');
-        await foldMode('standard').click();
-        const tStandard = await page.evaluate(() => window.__scaleSampleMs);
-        standardOk &&= (await page.locator('.rsi-turn-fold-preview').count()) > 0;
-
-        // Untimed setup: restore verbose + settle 2 frames before measuring verbose -> compact.
-        await foldMode('verbose').click();
-        await page.locator('details.rsi-reasoning[open]').first().waitFor({ state: 'visible' });
-        await settleNativeFrames();
-
-        // 3. verbose -> compact (fold all 200 turns into Compact)
-        await armClickTimer(page, 'native-fold', 'compact');
-        await foldMode('compact').click();
-        const tCompact = await page.evaluate(() => window.__scaleSampleMs);
-        compactOk &&= (await page.locator('.rsi-turn-fold-preview').count()) === 0
-          && (await page.locator('details.rsi-reasoning').count()) === 0
-          && (await page.locator('.rsi-turn-fold-toggle').count()) > 0;
-
-        // Untimed reset to standard + settle 2 frames before next cycle.
-        await foldMode('standard').click();
-        await page.locator('.rsi-turn-fold-preview').first().waitFor({ state: 'visible' });
-        await settleNativeFrames();
-
-        if (r >= WARMUP) {
-          samples.fold_compact.push(tCompact);
-          samples.fold_standard.push(tStandard);
-          samples.fold_verbose.push(tVerbose);
-        }
-      }
-      workEq.fold_compact = compactOk && turnCount === FOLD_TURNS;
-      workEq.fold_standard = standardOk && turnCount === FOLD_TURNS;
-      workEq.fold_verbose = verboseOk && turnCount === FOLD_TURNS;
-      if (captureScreenshots) {
-        await page.screenshot({ path: join(report, 'fold-200.png') });
-      }
-    }
-
-    await panelToggle.click();
-    assert.equal(await panelToggle.getAttribute('aria-expanded'), 'false');
     const streamSessionId = 'conv-stream-100k';
     const streamCreated = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
       workspace_id: workspace.id,
@@ -776,62 +592,7 @@ default = "low"
     await waitForWorkbench(page);
     await page.locator(`[data-session-id="${streamSessionId}"]`).click();
     await page.locator(`[data-session-id="${streamSessionId}"].is-active`).waitFor({ state: 'visible' });
-    const editor = page.locator('textarea[name="prompt"]');
-    await editor.waitFor({ state: 'visible' });
-    // Warm up and attach conv-stream-100k outside timing/ceremony so steady-state live streaming is measured.
-    await editor.fill('STREAM_ATTACH_WARMUP');
-    await page.locator('[data-action="send-prompt"]').click();
-    await page.locator('.rsi-entry-assistant').filter({ hasText: 'Ack:' }).first().waitFor({ state: 'visible' });
-    await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
-
-    let lifecycle3Ceremony = null;
-    if (ceremonyOnly) {
-      const payload = streamPayloads[0];
-      await editor.fill('STREAM_100K_ROUND_0');
-      await readBrowserCalls(page);
-      await armClickTimer(page, 'native-stream', payload.endMarker);
-      await page.locator('[data-action="send-prompt"]').click();
-      await page.evaluate(() => window.__scaleSampleMs);
-      lifecycle3Ceremony = await readBrowserCalls(page);
-    } else {
-      let streamOk = true;
-      for (let r = 0; r < ROUNDS; r++) {
-        const payload = streamPayloads[r];
-        await editor.fill(`STREAM_100K_ROUND_${r}`);
-        await armClickTimer(page, 'native-stream', payload.endMarker);
-        await page.locator('[data-action="send-prompt"]').click();
-        const tStream = await page.evaluate(() => window.__scaleSampleMs);
-
-        const reply = page.locator('.rsi-entry-assistant .rsi-entry-body').last();
-        if (!await matchesStreamContent(reply, payload.fullText)) streamOk = false;
-        if (r >= WARMUP) {
-          samples.stream_100k.push(tStream);
-        }
-      }
-      workEq.stream_100k = streamOk;
-      if (captureScreenshots) {
-        await page.screenshot({ path: join(report, 'stream-100k.png') });
-      }
-    }
-
-    await page.close();
-    if (ceremonyOnly) {
-      return {
-        product,
-        browser_calls: {
-          lifecycle_3: lifecycle3Ceremony,
-          lifecycle_4: lifecycle4Ceremony,
-        },
-      };
-    }
-    return {
-      product,
-      turns: FOLD_TURNS,
-      corpus_chars: corpus.totalChars,
-      stream_chars: 100_000,
-      samples_ms: samples,
-      work_equivalent: workEq,
-    };
+    return await measureStreaming(page, streamPayloads, folding, verified, corpus.totalChars);
   } catch (err) {
     failure = err;
     throw err;
@@ -863,7 +624,7 @@ async function dismissReferenceIntro(page) {
 
 async function openReferenceWorkDetailsMenu(page) {
   const modal = page.getByRole('dialog', { name: /^Settings$/ });
-  if (!(await modal.isVisible().catch(() => false))) {
+  if (!await modal.isVisible()) {
     await page.getByRole('button', { name: 'Account menu', exact: true }).click();
     await page.getByRole('menuitem', { name: /^Settings\b/ }).click();
     await modal.waitFor({ state: 'visible' });
@@ -873,19 +634,10 @@ async function openReferenceWorkDetailsMenu(page) {
     await generalNav.first().click();
   }
   await modal.getByText('Work details', { exact: true }).waitFor({ state: 'visible' });
-  const triggerHandle = await page.evaluateHandle(() => {
-    const dialog = document.querySelector('[role="dialog"][data-shortcut-modal="settings"]')
-      || document.querySelector('[role="dialog"]');
-    if (!dialog) return null;
-    const titleEl = Array.from(dialog.querySelectorAll('div')).find(
-      el => el.children.length === 0 && (el.textContent || '').trim() === 'Work details',
-    );
-    return titleEl?.parentElement?.parentElement?.querySelector('button[aria-haspopup="menu"]') ?? null;
-  });
-  const trigger = triggerHandle.asElement();
-  assert(trigger, 'missing Work details selector button in Reference Settings');
+  const trigger = modal.getByText('Work details', { exact: true }).locator('../..').locator('button[aria-haspopup="menu"]');
   await trigger.click();
   await page.getByRole('menuitem', { name: 'Compact', exact: true }).waitFor({ state: 'visible' });
+  return trigger;
 }
 
 async function runReference(corpus, streamPayloads) {
@@ -915,8 +667,7 @@ async function runReference(corpus, streamPayloads) {
     writeProjectionCache: true,
   });
 
-  const turnsByNum = new Map(corpus.turns.map(t => [t.index, t]));
-  const modelServer = await startScaleModelServer(turnsByNum, streamPayloads);
+  const modelServer = await startScaleModelServer(corpus.turns, streamPayloads);
   const shell = launchShell({
     product,
     home,
@@ -939,7 +690,7 @@ async function runReference(corpus, streamPayloads) {
     if (ceremonyOnly) await observeBrowserOperations(page);
     page.setDefaultTimeout(120_000);
 
-    await page.goto(link, { waitUntil: 'domcontentloaded' });
+    await navigateShell(page, link);
     await dismissReferenceIntro(page);
 
     // Open the 200-turn seeded session.
@@ -949,217 +700,14 @@ async function runReference(corpus, streamPayloads) {
     await page.locator('[data-conversation-scroll] [data-chat-flow] [data-chat-flow-kind="assistant-step"]:not([hidden])').first().waitFor({ state: 'visible' });
 
     await loadEarlierTurns(page, product);
-    // Verify Turn 1 & Turn 200 boundary sentinels in loaded 200-turn transcript.
-    await page.evaluate(() => {
-      const sc = document.querySelector('[data-conversation-scroll]');
-      if (sc) sc.scrollTop = 0;
-    });
-    await page.locator('[data-chat-flow]').filter({ hasText: 'FOLD_TURN_001_BOUNDARY' }).waitFor({ state: 'visible' });
-    await page.evaluate(() => {
-      const sc = document.querySelector('[data-conversation-scroll]');
-      if (sc) sc.scrollTop = sc.scrollHeight;
-    });
-    await page.locator('[data-chat-flow]').filter({ hasText: 'FOLD_TURN_200_BOUNDARY' }).waitFor({ state: 'visible' });
-    // Anchor viewport to Turn 1 (scrollTop = 0) matching Native so Turn 1's process/reasoning rows sit inside the viewport across all 3 modes.
-    await page.evaluate(() => {
-      const sc = document.querySelector('[data-conversation-scroll]');
-      if (sc) {
-        sc.scrollTop = 0;
-        sc.dispatchEvent(new Event('scroll'));
-      }
-    });
-    await page.locator('[data-chat-flow]').filter({ hasText: 'FOLD_TURN_001_BOUNDARY' }).waitFor({ state: 'visible' });
-
-    const mountedTurns = await page.locator('button[data-turn-process]').count();
-    assert(mountedTurns >= FOLD_TURNS - 1, `expected ~200 reference turns mounted, got ${mountedTurns}`);
-
-    const samples = { fold_compact: [], fold_standard: [], fold_verbose: [], stream_100k: [] };
-    const workEq = { fold_compact: false, fold_standard: false, fold_verbose: false, stream_100k: false };
-    let lifecycle4Ceremony = null;
-
-    const settleRefFrames = async () => {
-      await page.waitForTimeout(350);
-      await page.evaluate(async () => {
-        const sc = document.querySelector('[data-conversation-scroll]');
-        if (sc) {
-          sc.scrollTop = 0;
-          sc.dispatchEvent(new Event('scroll'));
-        }
-        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      });
-    };
-
-    // Initialize Reference to Standard via the UI menu outside timing/ceremony (matching Native).
-    await openReferenceWorkDetailsMenu(page);
-    await page.getByRole('menuitem', { name: 'Standard', exact: true }).click();
-    await page.waitForFunction(
-      () => document.querySelectorAll('[data-variant="think"][data-preview]').length >= 199
-        && document.querySelectorAll('[data-turn-process-hidden][hidden]').length >= 199
-        && document.querySelectorAll('[data-step-process][hidden]').length >= 199,
-    );
-    await settleRefFrames();
-
-    if (ceremonyOnly) {
-      await openReferenceWorkDetailsMenu(page);
-      await settleRefFrames();
-      await readBrowserCalls(page);
-      for (const [mode, label] of [['verbose', 'Verbose'], ['standard', 'Standard'], ['compact', 'Compact']]) {
-        if ((await page.getByRole('menuitem', { name: label, exact: true }).count()) === 0) {
-          await openReferenceWorkDetailsMenu(page);
-        }
-        await armClickTimer(page, 'ref-fold', mode);
-        await page.getByRole('menuitem', { name: label, exact: true }).click();
-        await page.evaluate(() => window.__scaleSampleMs);
-      }
-      lifecycle4Ceremony = await readBrowserCalls(page);
-      const settingsDialog = page.getByRole('dialog', { name: /^Settings$/ });
-      await settingsDialog.getByRole('button', { name: 'Close', exact: true }).click();
-      await settingsDialog.waitFor({ state: 'hidden' });
-    } else {
-      let compactOk = true;
-      let standardOk = true;
-      let verboseOk = true;
-      for (let r = 0; r < ROUNDS; r++) {
-        // 1. standard -> verbose (unfold all 200 turns)
-        await openReferenceWorkDetailsMenu(page);
-        await armClickTimer(page, 'ref-fold', 'verbose');
-        await page.getByRole('menuitem', { name: 'Verbose', exact: true }).click();
-        const tVerbose = await page.evaluate(() => window.__scaleSampleMs);
-        verboseOk &&= await page.evaluate(
-          minTurns =>
-            document.querySelectorAll('button[data-turn-process]:not([disabled])').length === 0 &&
-            document.querySelectorAll('button[data-turn-process][disabled]').length >= minTurns &&
-            document.querySelectorAll('[data-turn-process-hidden]').length === 0 &&
-            document.querySelectorAll('[data-chat-group-part="reasoning"]:not([hidden])').length > 0,
-          FOLD_TURNS - 1,
-        );
-        await settleRefFrames();
-
-        // 2. verbose -> standard (fold all 200 turns into Standard)
-        await openReferenceWorkDetailsMenu(page);
-        await armClickTimer(page, 'ref-fold', 'standard');
-        await page.getByRole('menuitem', { name: 'Standard', exact: true }).click();
-        const tStandard = await page.evaluate(() => window.__scaleSampleMs);
-        standardOk &&= await page.evaluate(
-          minTurns =>
-            document.querySelectorAll('[data-variant="think"][data-preview]').length >= minTurns &&
-            document.querySelectorAll('[data-turn-process-hidden][hidden]').length >= minTurns &&
-            document.querySelectorAll('[data-step-process][hidden]').length >= minTurns &&
-            document.querySelectorAll('button[data-turn-process]:not([disabled])').length >= minTurns,
-          FOLD_TURNS - 1,
-        );
-        await settleRefFrames();
-
-        // Untimed setup: restore verbose + settle frames before measuring verbose -> compact.
-        await openReferenceWorkDetailsMenu(page);
-        await page.getByRole('menuitem', { name: 'Verbose', exact: true }).click();
-        await page.waitForFunction(
-          () => document.querySelectorAll('button[data-turn-process][disabled]').length >= 199
-            && document.querySelectorAll('[data-turn-process-hidden]').length === 0,
-        );
-        await settleRefFrames();
-
-        // 3. verbose -> compact (fold all 200 turns into Compact)
-        await openReferenceWorkDetailsMenu(page);
-        await armClickTimer(page, 'ref-fold', 'compact');
-        await page.getByRole('menuitem', { name: 'Compact', exact: true }).click();
-        const tCompact = await page.evaluate(() => window.__scaleSampleMs);
-        compactOk &&= await page.evaluate(
-          minTurns =>
-            document.querySelectorAll('[data-variant="think"][data-preview]').length === 0 &&
-            document.querySelectorAll('[data-turn-process-hidden][hidden]').length >= minTurns &&
-            document.querySelectorAll('[data-step-process][hidden]').length >= minTurns &&
-            document.querySelectorAll('button[data-turn-process]:not([disabled])').length >= minTurns,
-          FOLD_TURNS - 1,
-        );
-        await settleRefFrames();
-
-        // Untimed reset to standard + settle 2 frames before next cycle.
-        await openReferenceWorkDetailsMenu(page);
-        await page.getByRole('menuitem', { name: 'Standard', exact: true }).click();
-        await page.waitForFunction(
-          () => document.querySelectorAll('[data-variant="think"][data-preview]').length >= 199
-            && document.querySelectorAll('[data-turn-process-hidden][hidden]').length >= 199
-            && document.querySelectorAll('[data-step-process][hidden]').length >= 199,
-        );
-        await settleRefFrames();
-
-        if (r >= WARMUP) {
-          samples.fold_compact.push(tCompact);
-          samples.fold_standard.push(tStandard);
-          samples.fold_verbose.push(tVerbose);
-        }
-      }
-      const settingsDialog = page.getByRole('dialog', { name: /^Settings$/ });
-      await settingsDialog.getByRole('button', { name: 'Close', exact: true }).click();
-      await settingsDialog.waitFor({ state: 'hidden' });
-      workEq.fold_compact = compactOk;
-      workEq.fold_standard = standardOk;
-      workEq.fold_verbose = verboseOk;
-      if (captureScreenshots) {
-        await page.screenshot({ path: join(report, 'fold-200.png') });
-      }
-    }
+    const verified = await verifyFoldTurns(corpus.turns,
+      (before, cursor) => referenceHistory(page, 'conv-fold-200', before, cursor));
+    await checkFoldBoundaries(page, corpus.turns);
+    const folding = await measureFolding(page);
 
     // Workload B: fresh session for 100k live streaming Delta.
     await page.getByRole('button', { name: /^New (session|chat)\b/i }).first().click();
-    const composer = page.locator('[data-composer-input][contenteditable="true"]');
-    await composer.waitFor({ state: 'visible' });
-    const sendBtn = page.getByRole('button', { name: 'Send message', exact: true });
-    // Warm up and attach Reference's fresh session outside timing/ceremony matching Native.
-    await fillReferenceSeed(composer, sendBtn, 'STREAM_ATTACH_WARMUP');
-    await sendBtn.click();
-    await page.locator('[data-chat-flow-kind="assistant-step"]:not([hidden])').filter({ hasText: 'Ack:' }).first().waitFor({ state: 'visible' });
-    await page.getByRole('button', { name: 'Stop generating', exact: true }).waitFor({ state: 'hidden' });
-
-    let lifecycle3Ceremony = null;
-    if (ceremonyOnly) {
-      const payload = streamPayloads[0];
-      await fillReferenceSeed(composer, sendBtn, 'STREAM_100K_ROUND_0');
-      await readBrowserCalls(page);
-      await armClickTimer(page, 'ref-stream', payload.endMarker);
-      await sendBtn.click();
-      await page.evaluate(() => window.__scaleSampleMs);
-      lifecycle3Ceremony = await readBrowserCalls(page);
-    } else {
-      let streamOk = true;
-      for (let r = 0; r < ROUNDS; r++) {
-        const payload = streamPayloads[r];
-        await fillReferenceSeed(composer, sendBtn, `STREAM_100K_ROUND_${r}`);
-        await armClickTimer(page, 'ref-stream', payload.endMarker);
-        await sendBtn.click();
-        const tStream = await page.evaluate(() => window.__scaleSampleMs);
-
-        const reply = page.locator('[data-chat-flow-kind="assistant-step"]:not([hidden])').last();
-        if (!await matchesStreamContent(reply, payload.fullText)) streamOk = false;
-        if (r >= WARMUP) {
-          samples.stream_100k.push(tStream);
-        }
-      }
-      workEq.stream_100k = streamOk;
-      if (captureScreenshots) {
-        await page.screenshot({ path: join(report, 'stream-100k.png') });
-      }
-    }
-
-    await page.close();
-    if (ceremonyOnly) {
-      return {
-        product,
-        browser_calls: {
-          lifecycle_3: lifecycle3Ceremony,
-          lifecycle_4: lifecycle4Ceremony,
-        },
-      };
-    }
-    return {
-      product,
-      turns: FOLD_TURNS,
-      corpus_chars: corpus.totalChars,
-      stream_chars: 100_000,
-      samples_ms: samples,
-      work_equivalent: workEq,
-    };
+    return await measureStreaming(page, streamPayloads, folding, verified, corpus.totalChars);
   } catch (err) {
     failure = err;
     throw err;
@@ -1174,7 +722,7 @@ async function runReference(corpus, streamPayloads) {
 }
 
 const corpus = build200TurnCorpus();
-const streamPayloads = Array.from({ length: ROUNDS }, (_, r) => build100kStreamPayload(r));
+const streamPayloads = Array.from({ length: ceremonyOnly ? 1 : ROUNDS }, (_, r) => build100kStreamPayload(r));
 const output = product === 'native'
   ? await runNative(corpus, streamPayloads)
   : await runReference(corpus, streamPayloads);

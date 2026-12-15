@@ -9,14 +9,12 @@ import { startService, waitUntil } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import {
   connectWithLocalLaunch,
-  isSessionSettled,
   launchBrowserOptions,
   protocols,
   fixtureDefaultWorkspace,
   registerWorkspace,
   workspaceKey,
   rsiApi,
-  submitSessionPrompt,
   waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 import {
@@ -25,7 +23,9 @@ import {
   referenceSelection,
   seedReferenceCorpus,
 } from './shell-process.mjs';
-import { hydrateNativeDirectory, measureSearch, openNewestSession, resetHistoryIndex, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
+import { navigateShell } from './idle-workbench.mjs';
+import { scaleSeed } from './messages-provider.mjs';
+import { seedNativeSessions, hydrateNativeDirectory, measureSearch, openNewestSession, resetHistoryIndex, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -104,20 +104,7 @@ async function startFastSeedModelServer(ftsRowsByNum) {
       const bufs = [];
       for await (const chunk of req) bufs.push(chunk);
       const body = JSON.parse(Buffer.concat(bufs).toString('utf8'));
-      const messages = Array.isArray(body.messages) ? body.messages : [];
-      const prevAssistant = messages.findLastIndex(m => m?.role === 'assistant' && !m?.tool_calls?.length);
-      const promptParts = [];
-      for (let i = prevAssistant + 1; i < messages.length; i++) {
-        const msg = messages[i];
-        if (msg?.role !== 'user') continue;
-        if (typeof msg.content === 'string') promptParts.push(msg.content);
-        else if (Array.isArray(msg.content)) {
-          for (const p of msg.content) {
-            if (typeof p?.text === 'string') promptParts.push(p.text);
-          }
-        }
-      }
-      const prompt = promptParts.join('\n');
+      const prompt = scaleSeed(body);
 
       if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
         res.writeHead(404).end();
@@ -235,120 +222,6 @@ async function armFlatListTimer(page, mode, newestKey, oldestKey) {
   }, {mode, newestKey, oldestKey, steps: SCROLL_STEPS});
 }
 
-async function seedNativeSessionsInPage(page, workspaceId, specs, concurrency = 6) {
-  if (!specs.length) return;
-  await page.evaluate(
-    async ({ workspaceId, specs, concurrency, apiProto, sessionProto }) => {
-      const descRes = await fetch(
-        `/api/v2/${apiProto.name}/${apiProto.version}/connection/describe/1/read`,
-        {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'content-type': 'application/json',
-            'x-rsi-wire-version': '2',
-            'x-rsi-csrf': '1',
-          },
-          body: JSON.stringify({ wire_version: 2 }),
-        },
-      );
-      const descText = await descRes.text();
-      if (descRes.status !== 200) {
-        throw new Error(`connection/describe failed (${descRes.status}): ${descText}`);
-      }
-      const hostEpoch = JSON.parse(descText)?.host_epoch;
-      if (!hostEpoch) throw new Error('missing host_epoch in connection/describe');
-
-      const callSession = async (operation, version, effect, payload) => {
-        const res = await fetch(
-          `/api/v2/${sessionProto.name}/${sessionProto.version}/session/${operation}/${version}/${effect}`,
-          {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: {
-              'content-type': 'application/json',
-              'x-rsi-wire-version': '2',
-              'x-rsi-csrf': '1',
-              'x-rsi-host-epoch': hostEpoch,
-            },
-            body: JSON.stringify(payload),
-          },
-        );
-        const text = await res.text();
-        if (res.status !== 200) {
-          throw new Error(`session/${operation} failed (${res.status}): ${text}`);
-        }
-        return text ? JSON.parse(text) : null;
-      };
-
-      const runWave = async (items, fn) => {
-        let idx = 0;
-        const n = Math.min(concurrency, items.length);
-        await Promise.all(
-          Array.from({ length: n }, async () => {
-            while (true) {
-              const cur = idx++;
-              if (cur >= items.length) return;
-              await fn(items[cur]);
-            }
-          }),
-        );
-      };
-
-      const waveSize = concurrency === 1 ? 1 : 96;
-      let msgSeq = 0;
-      for (let start = 0; start < specs.length; start += waveSize) {
-        const wave = specs.slice(start, start + waveSize);
-        // Phase A: create + submit all sessions in this wave so AgentKernel executes & write-behind flushes concurrently.
-        await runWave(wave, async item => {
-          await callSession('create', 12, 'mutation', {
-            workspace_id: workspaceId,
-            session_id: item.id,
-            agent_preset_id: null,
-          });
-          const msgId = `msg_seed_${Date.now()}_${++msgSeq}_${item.id}`;
-          await callSession('submit', 8, 'mutation', {
-            target: item.id,
-            input: {
-              origin: 'user',
-              delivery: 'steer',
-              message_id: msgId,
-              content: [{ kind: 'text', text: item.prompt }],
-              model: null,
-              reasoning_effort: null,
-              sandbox: null,
-            },
-          });
-        });
-        // Phase B: verify every session in this wave has settled durably before starting the next wave.
-        await runWave(wave, async item => {
-          const deadline = performance.now() + 60_000;
-          while (performance.now() < deadline) {
-            const hist = await callSession('history', 11, 'read', {
-              target: item.id,
-              input: { before: null, limit: 16 },
-            });
-            const facts = Array.isArray(hist?.body?.facts) ? hist.body.facts : [];
-            let claimed = false;
-            let terminal = false;
-            for (const f of facts) {
-              const t = f?.type ?? f?.body?.type;
-              if (t === 'input_message_claimed') claimed = true;
-              if (t === 'turn_terminal') terminal = true;
-            }
-            if (claimed && terminal) return;
-            await new Promise(r => setTimeout(r, 8));
-          }
-          throw new Error(`Timed out settling seeded session ${item.id}`);
-        });
-      }
-    },
-    { workspaceId, specs, concurrency, apiProto: protocols.api, sessionProto: protocols.session },
-  );
-}
-
-/* ---------- Native Runner (Part 1: 3,000 List, Part 2: 1,000 FTS5 + 3 Invariants) ---------- */
-
 async function runNativeList3000() {
   const listReport = join(report, 'list3000');
   await mkdir(listReport, { recursive: true });
@@ -402,7 +275,7 @@ max_output_reserve_tokens = 16384
       id: `conv-${pad5(i + 1)}`,
       prompt: `Session Corpus ${pad5(i + 1)}`,
     }));
-    await seedNativeSessionsInPage(page, workspace.id, specs, 1);
+    await seedNativeSessions(page, specs, workspace.id);
 
     await page.reload();
     await waitForWorkbench(page);
@@ -579,8 +452,8 @@ ${winAcpEnv}`,
 
     // Seed 1,000 real settled sessions with body-only search tokens (96-session waves, concurrency <= 6).
     const specs = ftsRows.map(({id, prompt}) => ({id, prompt}));
-    await seedNativeSessionsInPage(page, workspace.id, specs.slice(0, -5));
-    await seedNativeSessionsInPage(page, workspace.id, specs.slice(-5), 1);
+    await seedNativeSessions(page, specs.slice(0, -5), workspace.id, 6);
+    await seedNativeSessions(page, specs.slice(-5), workspace.id);
 
     await page.reload();
     await waitForWorkbench(page);
@@ -702,8 +575,7 @@ ${winAcpEnv}`,
         ).status,
         200,
       );
-      await submitSessionPrompt(page, revSessionId, 'REVOKED_SCOPE_SEED');
-      await waitUntil(() => isSessionSettled(page, revSessionId), 'settle revoked session', 30_000);
+      await seedNativeSessions(page, [{ id: revSessionId, prompt: 'REVOKED_SCOPE_SEED' }]);
       let revCont = null;
       for (let i = 0; i < 16; i++) {
         const d = await rsiApi(page, protocols.history, 'history', 'discover', 2, 'mutation', {
@@ -855,7 +727,7 @@ async function openReferenceDirectory(browser, link, sessions) {
   const page = await context.newPage();
   if (ceremonyOnly) await observeBrowserOperations(page);
   page.setDefaultTimeout(120_000);
-  await page.goto(link, { waitUntil: 'domcontentloaded' });
+  await navigateShell(page, link);
   await page.locator('[data-composer-input][contenteditable="true"]').waitFor();
   const newest = sessions.at(-1);
   const newestKey = await openNewestSession(page, product, sessions, newest.reply ?? newest.turns[0].reply);

@@ -1,4 +1,42 @@
 import assert from 'node:assert/strict';
+import { ensureHostEpoch, protocols } from '../web-product/workbench-browser.mjs';
+
+// One browser call for the batch. Either append to an existing conversation
+// or create a fresh session per row in the supplied workspace.
+export async function seedNativeSessions(page, specs, workspace, concurrency = 1) {
+  const { name, version } = protocols.session;
+  const epoch = await ensureHostEpoch(page);
+  await page.evaluate(async ({ url, epoch, specs, workspace, concurrency }) => {
+    const headers = {
+      'content-type': 'application/json', 'x-rsi-wire-version': '2', 'x-rsi-csrf': '1', 'x-rsi-host-epoch': epoch,
+    };
+    const call = async (route, payload) => {
+      const response = await fetch(url + route, { method: 'POST', headers, body: JSON.stringify(payload) });
+      if (response.status !== 200) throw Error(`session/${route} failed (${response.status})`);
+      return response;
+    };
+    const entries = specs.entries();
+    async function seed() {
+      for (const [index, { id: target, prompt }] of entries) {
+        if (workspace) {
+          await call('create/12/mutation', { workspace_id: workspace, session_id: target, agent_preset_id: null });
+        }
+        const message_id = `msg_seed_${target}_${index + 1}`;
+        await call('submit/8/mutation', { target, input: {
+          origin: 'user', delivery: workspace ? 'steer' : 'next_turn', message_id,
+          content: [{ kind: 'text', text: prompt }], model: null, reasoning_effort: null, sandbox: null,
+        } });
+        await call('wait-idle/1/read', { target, input: null });
+        const response = await call('history/11/read', { target, input: { before: null, limit: 1 } });
+        const last = (await response.json()).body.facts.at(-1);
+        if (last?.type !== 'turn_terminal' || last.outcome.status !== 'completed') {
+          throw Error('Seed did not complete: ' + message_id);
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: concurrency }, seed));
+  }, { url: `/api/v2/${name}/${version}/session/`, epoch, specs, workspace, concurrency });
+}
 
 export async function openNewestSession(page, mode, sessions, reply) {
   const keys = sessions.slice(-5).reverse().map(({id}) => 'session:' + id);

@@ -259,7 +259,9 @@ reference's allocated home total.
 
 Use `--conversation-open --binary PATH --assets DIRECTORY` to open a saved
 240-turn conversation. Both products receive the same prompts and replies
-through their ordinary composers and local streaming providers. Each sample
+through their ordinary composers and local streaming providers. Restore a
+discarded draft only before sending. Submit each prompt once, even when the
+provider takes time to receive a request. Each sample
 starts from a blank conversation in a reloaded workbench. The browser measures
 from the sidebar row's click event to the first animation frame in which the
 last answer's text intersects the viewport. The Host and browser process stay
@@ -411,23 +413,44 @@ work-equivalence assertions, and must independently meet the 10× feature target
 A separate instrumented pass observes the workspace directory tree and
 file-read interaction (Lifecycle 6).
 
+During native scale setup, submit each turn once and call
+[Session wait-idle](../../../crates/rsi/session-api/README.md) before reading
+its terminal outcome. Idle alone cannot prove success. Use one worker for a
+shared conversation or any run where submission order determines recency.
+Independent search seeds may run concurrently before the last five.
+
 Use `--conversation-scale --binary PATH --assets DIRECTORY` to measure large
 conversation process folding and high-volume live streaming across four
 independently gated sub-modes (`fold_compact`, `fold_standard`, `fold_verbose`,
 and `stream_100k`) in both products. The folding workload uses a deterministic
-200-turn, `>= 500,000`-character corpus with reasoning and tool steps, loads all
-200 turns before timing and asserts boundary Turn 1 / Turn 200 content. As
-with saved Chat history, wait for the loaded range to advance after each
-earlier-history action. An in-progress button label cannot prove exhaustion.
-Open
-the native session panel and its folder details or the reference Settings
-through the visible controls before timing. Verify target disclosure equivalence
-and time each mode switch (`Compact`, `Standard`, `Verbose`) through settled
-DOM layout and hit-test verification. Close the controls before switching to
-the clean streaming session. The streaming
+200-turn, `>= 500,000`-character corpus. Each turn contains the same prompt,
+first reasoning, file read, result, second reasoning and final answer. Count
+the characters of the verified contents only. Match the current user request
+when choosing the response. A summary request quoting earlier prompts gets
+text, never a new read. Keep these setup calls separate from the two model
+calls per seeded turn. When the scan splits a tool call and its result,
+follow the [Session pairing rule](../../../crates/rsi/session-protocol/README.md)
+using the exact turn and effect. An unpaired result fails verification.
+Before timing, check all 200
+turns in order and expand the first and last process entries to check their
+reasoning and tool evidence. A boundary marker in a prompt alone is
+insufficient. As with saved Chat history, wait for the loaded range to advance
+after each earlier-history action. An in-progress button label cannot prove
+exhaustion.
+
+Open the native session panel or reference Settings through the visible
+controls. Time each mode switch (`Compact`, `Standard`, `Verbose`) from click
+until the selected control is hit-testable and the first turn has laid out
+the new mode in the viewport. The reference modal covers the transcript, so
+check transcript actions with the controls closed, outside timing. Check all
+mounted process rows separately from timing. Verbose shows the process
+steps and leaves individual reasoning disclosures under user control. Close
+the controls before switching to the clean streaming session. The streaming
 workload streams deterministic `100,000`-character structured Markdown replies
-over loopback HTTP SSE (`TCP_NODELAY`) and times send-to-settled completion with
-a post-timing comparison of the current reply. All visible Markdown text must
+over loopback HTTP SSE (`TCP_NODELAY`). Both timers sample at animation frames.
+Streaming ends when the final marker is laid out, the stop control is gone
+and the response has left its streaming state. Check the current reply after
+timing and after each instrumented run. All visible Markdown text must
 match the source in order after normalizing layout whitespace, and the current
 reply must contain exactly one code block with the complete original code.
 Timers retain the observed duration, including zero when an operation resolves

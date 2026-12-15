@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixtureUsage, reviewedToolReply } from '../web-product/service.mjs';
-import { messagesProvider } from './messages-provider.mjs';
+import { messagesProvider, scaleSeed } from './messages-provider.mjs';
 
 test('a visual turn completes only after its offered tool returns successfully', async t => {
   const seed = 'send the notes';
@@ -41,4 +41,19 @@ test('a visual turn completes only after its offered tool returns successfully',
   assert.equal(last[2].delta.text, reviewedToolReply);
   assert.equal(last.at(-2).delta.stop_reason, 'end_turn');
   assert.deepEqual(provider.requests, [held, seed, 'auxiliary', 'auxiliary', 'tool-result']);
+});
+
+test('scale seeding ignores quoted prompts and injected context after a read', () => {
+  const seed = 'FOLD_SEED_TURN_007: stage';
+  const search = 'History Session 0040 — FTS_SEED_0040: inspect';
+  const input = {role:'user',content:seed};
+  const context = {role:'user',content:'workspace'};
+  const tools = [{type:'function',function:{name:'read'}}];
+  for (const text of [seed, search, 'REVOKED_SCOPE_SEED']) {
+    assert.equal(scaleSeed({messages:[{role:'user',content:text}, context], tools}), text);
+  }
+  assert.equal(scaleSeed({messages:[input, {role:'assistant',tool_calls:[{}]}, {role:'tool'}, context], tools}), seed);
+  assert.equal(scaleSeed({messages:[input, {role:'user', content:'Summarize the transcript'}]}), '');
+  assert.equal(scaleSeed({messages:[input, {role:'assistant',content:'done'}, context], tools}), '');
+  assert.equal(scaleSeed({messages:[{role:'user', content:[{type:'text',text:'STREAM_100K_ROUND_3'}]}]}), 'STREAM_100K_ROUND_3');
 });

@@ -1,8 +1,45 @@
 import assert from 'node:assert/strict';
 import { fixtureReply } from '../web-product/service.mjs';
+import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 
-export async function verifyStoredTurns(prompts, readPage) {
-  let remaining = prompts.length * 2;
+export async function nativeHistory(page, target, before) {
+  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 12, 'read',
+    { target, input: { before: before ?? null, limit: 128, include_inherited: false } });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.target, target);
+  const { entries, durable_seq: cursor, next_before_seq: next, unmatched_tool_intents: intents } = response.body.body;
+  return { entries, cursor, next, intents };
+}
+
+export function referenceHistory(page, sessionId, beforeSeq, throughSeq) {
+  return page.evaluate(async request => {
+    const method = 'session/events';
+    const response = await fetch('api/' + method, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args: { request } } }),
+    });
+    const { result } = await response.json();
+    if (!result?.ok) throw Error('Cannot read committed session events');
+    const { records, cursor, hasMore } = result.value;
+    const entries = [];
+    for (const { event: { type, data } } of records) {
+      if (type === 'user/message' && data.source.kind === 'user') {
+        entries.push({ role: 'user', text: data.content.map(part => part.text).join('') });
+      } else if (type === 'assistant/message') {
+        const { content } = data.message;
+        const text = kind => content.filter(part => part.type === kind).map(part => part.text).join('');
+        entries.push({ role: 'assistant', text: text('text'), reasoning: text('reasoning'),
+          call: content.find(part => part.type === 'tool-call') });
+      } else if (type === 'tool/result') {
+        const { toolCallId, isError, content } = data.message;
+        entries.push({ role: 'tool', callId: toolCallId, tool_result: { is_error: isError, content } });
+      }
+    }
+    return { entries, cursor, next: hasMore ? records[0].event.seq : undefined };
+  }, { address: { kind: 'session', sessionId }, beforeSeq, throughSeq, maxMessages: 128 });
+}
+
+async function verifyEntries(remaining, readPage, check) {
   let before;
   let cursor;
   do {
@@ -10,19 +47,65 @@ export async function verifyStoredTurns(prompts, readPage) {
     cursor ??= page.cursor;
     assert(Number.isSafeInteger(cursor) && page.cursor === cursor, 'history cursor changed');
     for (let i = page.entries.length - 1; i >= 0; i--) {
-      const { role, text } = page.entries[i];
-      const index = --remaining;
-      const prompt = prompts[Math.floor(index / 2)];
-      const reply = index % 2 === 1;
-      assert(index >= 0 && role === (reply ? 'assistant' : 'user') && text === (reply ? fixtureReply(prompt) : prompt),
-        'unexpected conversation message at position ' + index);
+      assert(remaining > 0, 'unexpected conversation message');
+      check(--remaining, page.entries[i]);
     }
     if (page.next == null) break;
     assert(page.next < (before ?? cursor + 1), 'history cursor did not move backwards');
     before = page.next;
   } while (true);
   assert.equal(remaining, 0, 'incomplete conversation');
+  return cursor;
+}
+
+export async function verifyStoredTurns(prompts, readPage) {
+  const cursor = await verifyEntries(prompts.length * 2, readPage, (index, { role, text }) => {
+    const prompt = prompts[Math.floor(index / 2)];
+    const reply = index % 2 === 1;
+    assert(role === (reply ? 'assistant' : 'user') && text === (reply ? fixtureReply(prompt) : prompt),
+      'unexpected conversation message at position ' + index);
+  });
   return { verified_turns: prompts.length, durable_seq: cursor };
+}
+
+export async function verifyFoldTurns(turns, readPage) {
+  // Results precede calls when walking backwards, including across page breaks.
+  let callId;
+  let unpaired;
+  async function read(before, cursor) {
+    const page = await readPage(before, cursor);
+    if (unpaired && page.intents?.some(intent => intent.turn_id === unpaired.turn_id
+      && intent.effect_id === unpaired.effect_id && intent.name === unpaired.name)) unpaired = undefined;
+    return page;
+  }
+  const cursor = await verifyEntries(turns.length * 4, read, (index, entry) => {
+    assert(!unpaired, 'missing matching read intent');
+    const turn = turns[Math.floor(index / 4)];
+    const { role, text, reasoning, call, tool_result: result } = entry;
+    switch (index % 4) {
+      case 3:
+        assert(role === 'assistant' && text === turn.reply && reasoning === turn.reasoning && !call, 'wrong final answer');
+        break;
+      case 2:
+        assert(role === 'tool' && result.is_error === false, 'expected a successful read');
+        assert.deepEqual(result.content, [{ type: 'text', text: turn.toolOutput }]);
+        callId = entry.callId;
+        if (callId == null) {
+          if (entry.intent_seq == null) {
+            unpaired = { turn_id: entry.turn_id, effect_id: entry.effect_id, name: turn.toolName };
+          } else assert.equal(entry.tool_name, turn.toolName);
+          assert.equal(result.value.path, JSON.parse(turn.toolArgs).file_path);
+        }
+        break;
+      case 1:
+        assert(role === 'assistant' && !text && reasoning === turn.stepReasoning, 'wrong reasoning before read');
+        if (callId != null) assert.deepEqual(call, { type: 'tool-call', id: callId, name: turn.toolName, arguments: turn.toolArgs });
+        break;
+      case 0:
+        assert(role === 'user' && text === turn.prompt, 'wrong fold prompt');
+    }
+  });
+  return { verified_turns: turns.length, verified_reads: turns.length, durable_seq: cursor };
 }
 
 async function assertSelected(row) {

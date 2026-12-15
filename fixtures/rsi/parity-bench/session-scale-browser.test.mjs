@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
 import {referenceSelection} from './shell-process.mjs';
-import {hydrateNativeDirectory, measureSearch, openNewestSession, openSearchMatch, resetHistoryIndex, verifyFlatListOrder} from './session-scale-browser.mjs';
+import {seedNativeSessions, hydrateNativeDirectory, measureSearch, openNewestSession, openSearchMatch, resetHistoryIndex, verifyFlatListOrder} from './session-scale-browser.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 
@@ -196,4 +196,31 @@ test('search timing requires the right identity, a body match and an actionable 
     await page.locator('[data-history="messages"] > div:empty').evaluateAll(rows => rows.forEach(row => row.remove()));
     await openSearchMatch(page, mode, item);
   }
+});
+
+test('native scale setup waits once per seed and verifies its outcome before continuing', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const calls = [];
+  await page.route('https://example.test/**', route => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({contentType:'text/html',body:'<main></main>'});
+    const operation = request.url().split('/').at(-3);
+    if (operation === 'describe') return route.fulfill({json:{wire_version:2, host_epoch:'a'.repeat(32)}});
+    const { target, input, session_id } = request.postDataJSON();
+    calls.push([operation, target ?? session_id]);
+    if (operation === 'wait-idle') assert.equal(input, null);
+    const outcome = { status: target === 'bad' ? 'failed' : 'completed' };
+    const facts = [{ type:'turn_terminal', turn_id:target, outcome }];
+    return route.fulfill({json:{target, body: operation === 'history' ? {facts} : null}});
+  });
+  await page.goto('https://example.test/');
+  const rows = ['first', 'bad', 'later'].map(id => ({id, prompt:'seed ' + id}));
+  await assert.rejects(seedNativeSessions(page, rows, 'workspace'), /bad/);
+  assert.deepEqual(calls, ['first','bad'].flatMap(id =>
+    ['create','submit','wait-idle','history'].map(operation => [operation,id])));
+  calls.length = 0;
+  await seedNativeSessions(page, rows.slice(0,1));
+  assert.deepEqual(calls, ['submit','wait-idle','history'].map(operation => [operation,'first']));
 });

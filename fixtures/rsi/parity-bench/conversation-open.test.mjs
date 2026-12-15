@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixtureReply } from '../web-product/service.mjs';
-import { verifyStoredTurns } from './conversation-open.mjs';
+import { verifyFoldTurns, verifyStoredTurns } from './conversation-open.mjs';
 
 const prompts = ['first', 'last'];
 const [first, reply, last, answer] = prompts.flatMap(text => [
@@ -32,4 +32,47 @@ test('wrong, duplicated or missing committed messages and invalid cursors fail v
     const pages = [{ cursor: 15, entries: [last, answer], next: 12 }, { entries: [first, reply], ...second }];
     await assert.rejects(verifyStoredTurns(prompts, async () => pages.shift()), /cursor/);
   }
+});
+
+test('folding needs every committed step on both products, including split pages', async () => {
+  const turns = ['first', 'middle', 'last'].map((prompt, i) => ({
+    prompt, stepReasoning:'inspect ' + i, reasoning:'summary ' + i, reply:'reply ' + i,
+    toolName:'read', toolArgs:JSON.stringify({file_path:i + '.ts'}), toolOutput:'L1: ' + i + '\n',
+  }));
+  const entries = turns.flatMap((turn, i) => [
+    {role:'user', text:turn.prompt},
+    {role:'assistant', reasoning:turn.stepReasoning, text:''},
+    {role:'tool', tool_name:'read', intent_seq:i*4+2, tool_result:{value:{path:i + '.ts'}, is_error:false,
+      content:[{type:'text',text:turn.toolOutput}]}},
+    {role:'assistant', reasoning:turn.reasoning, text:turn.reply},
+  ]);
+  async function check(rows, intents = []) {
+    const pages = [{cursor:48, entries:rows.slice(6), next:25}, {cursor:48, entries:[], next:22, intents},
+      {cursor:48, entries:rows.slice(0,6)}];
+    return verifyFoldTurns(turns, async () => pages.shift());
+  }
+  assert.equal((await check(entries)).verified_turns, turns.length);
+  const split = entries.with(6, {...entries[6], turn_id:'t2', effect_id:'e', tool_name:'tool', intent_seq:undefined});
+  const intent = {turn_id:'t2', effect_id:'e', name:'read'};
+  assert.equal((await check(split, [intent])).verified_reads, turns.length);
+  for (const wrong of [[], [{...intent,turn_id:'t1'}], [{...intent,effect_id:'unrelated'}], [{...intent,name:'write'}]]) {
+    await assert.rejects(check(split, wrong));
+  }
+  const reference = entries.map((entry, i) => {
+    const index = Math.floor(i / 4);
+    if (i % 4 === 1) return {...entry, call:{type:'tool-call', id:'call-'+index, name:'read', arguments:turns[index].toolArgs}};
+    if (i % 4 === 2) return {role:'tool', callId:'call-'+index, tool_result:{...entry.tool_result, value:undefined}};
+    return entry;
+  });
+  assert.equal((await check(reference)).verified_turns, turns.length);
+  for (const changed of [
+    entries.filter(({role}) => role !== 'tool'),
+    entries.with(1, {...entries[1],reasoning:''}),
+    entries.with(5, entries[1]),
+    entries.with(6, entries[2]),
+    entries.with(7, {...entries[7],text:turns[1].reply.slice(1)}),
+    reference.with(5, {...reference[5],call:reference[1].call}),
+    reference.with(6, {...reference[6],callId:'unrelated'}),
+    reference.with(6, {...reference[6],tool_result:{...reference[6].tool_result,is_error:true}}),
+  ]) await assert.rejects(check(changed));
 });
