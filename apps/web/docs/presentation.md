@@ -160,8 +160,9 @@ main panel and bottom row are inert. Drawers, Settings and the shortcut dialog u
 dimming.
 On a blank conversation the workspace tools control stays at the trailing
 edge of the conversation header, including when navigation is in the sidebar
-or the window menu. Header actions on touch screens have at least 44 × 44
-CSS pixels of hit area.
+or the window menu. The blank header centers its controls in a 40 CSS pixel
+row that grows to fit the controls without adding vertical padding. Header
+actions on touch screens have at least 44 × 44 CSS pixels of hit area.
 
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
@@ -216,8 +217,11 @@ field keeps its accessible name across workspace and Session changes. Its
 hint names the task or chat context, command shortcut and file or Session
 mention. Without a workspace the hint prompts selection first. Changing
 the hint preserves the draft. It fits a single line at 320 pixels with
-the default type size and has
-a contrast ratio of at least 4.5 to 1 in each built-in theme.
+the default type size and has a contrast ratio of at least 4.5 to 1 in
+each built-in theme. The blank composer reserves two lines before it grows,
+including on touchscreens. When touch targets grow, the header and blank
+composer share the extra space so the card keeps its height and the empty
+conversation stays centered. The docked editor can collapse to one line.
 On narrow touchscreens the attachment and send controls keep the same
 32 pixel circles inside 44 pixel touch targets before and after the first
 message. The model button opens the model, reasoning effort and
@@ -1164,12 +1168,11 @@ the model menu is open.
 The model and permission menus open above their buttons when space allows.
 Workspace and Agent preset choices prefer the space below their buttons,
 4 px from the trigger when the card fits, including after a short window
-returns to full height. At 384 px high or less the blank composer pickers
-use the window directly to keep the search box, choices and footer usable.
+returns to full height. At 384 px high or less all four pickers use the
+window directly. Each menu keeps a 12 CSS pixel inset from the window
+edges and Desktop menu bar, scrolling internally when space is tight.
 Broken presets keep their diagnostics visible in a disabled row.
-Each menu follows its trigger and keeps a 12 CSS pixel window inset. In a
-short or narrow viewport the card can span the available area below the
-Desktop menu bar and scroll internally. Resizing leaves the current picker
+Resizing leaves the current picker
 open and Escape returns focus to its trigger. Home, End and arrow keys
 bring permission, workspace and preset choices back into view after a
 resize, even when the target already had focus. The workspace search box

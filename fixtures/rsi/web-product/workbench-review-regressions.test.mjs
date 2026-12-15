@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
-import { chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
+import { emulateTheme, chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
 import { checkServiceExtensions } from './service-extensions-browser.mjs';
 import { checkTurnOutline } from './turn-outline-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
@@ -1240,6 +1240,8 @@ window.__E2E__ = {
       const initialHeight = (await prompt.boundingBox()).height;
       await prompt.fill('A');
       assert.equal((await prompt.boundingBox()).height, initialHeight, 'the hint must not displace the first line');
+      await prompt.fill('A\nB');
+      assert.equal((await prompt.boundingBox()).height, initialHeight, 'blank composer reserves two lines');
       await prompt.fill(Array(6).fill('行 Draft').join('\n'));
       assert((await prompt.boundingBox()).height > initialHeight * 2);
       await prompt.fill(Array(40).fill('行 Draft').join('\n'));
@@ -1262,6 +1264,12 @@ window.__E2E__ = {
       const sizes = await touchPage.locator('.rsi-topbar > button').evaluateAll(buttons =>
         buttons.map(button => [button.offsetWidth, button.offsetHeight]));
       assert(sizes.every(([width,height]) => width >= 44 && height >= 44), JSON.stringify(sizes));
+      assert.equal((await touchPage.locator('.rsi-topbar').boundingBox()).height,
+        Math.max(...sizes.map(([,height]) => height)));
+      assert(await blankTools.evaluate(el => {
+        const {x,y,width,height} = el.getBoundingClientRect();
+        return [y+1,y+height-1].every(top => el.contains(document.elementFromPoint(x+width/2,top)));
+      }));
       await blankTools.tap();
       await touchPage.locator('.rsi-inspector-choices:popover-open button').first().waitFor();
     } finally { await touch.close(); }
@@ -1278,7 +1286,7 @@ window.__E2E__ = {
             await shot.setViewportSize({ width, height });
             await shot.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
             for (const colorScheme of ['light', 'dark']) {
-              await shot.emulateMedia({ colorScheme });
+              await emulateTheme(shot, colorScheme);
               await shot.evaluate(() => document.fonts.ready);
               await shot.screenshot({ path: join(process.env.RSI_WEB_REPORT, `shell-${locale}-${width}-${scale}x-${colorScheme}.png`) });
               await shot.keyboard.press('Control+Alt+k');
@@ -2757,8 +2765,7 @@ window.__E2E__ = {
       ['rgb(255, 0, 0)', 'rgb(0, 0, 0)'], inverse,
     ]);
     for (const colorScheme of ["dark", "light"]) {
-      await page.emulateMedia({colorScheme});
-      await page.locator('html[data-theme="' + colorScheme + '"]').waitFor();
+      await emulateTheme(page, colorScheme);
       const colors = await page.locator(".rsi-term-row:nth-child(2) > span").evaluateAll(spans =>
         spans.map(el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]));
       assert.equal(colors.length, 16);
@@ -3732,7 +3739,7 @@ window.__E2E__ = {
     const tools = page.getByRole('button', {name: locale === 'en' ? 'Workspace tools' : '工作区工具', exact:true});
     await tools.waitFor({timeout:3000});
     const header = page.locator('.rsi-topbar');
-    assert((await header.boundingBox()).height <= 56);
+    assert.equal((await header.boundingBox()).height, 40);
     assert.equal(await header.locator('.rsi-seg-btn:visible').count(), 0);
     await tools.focus();
     await page.keyboard.press('Enter');
@@ -6846,10 +6853,10 @@ async function checkModelMenuPlacement(page, locale, mode) {
   await trigger.press('Enter');
   const menu = page.locator('.rsi-model-menu:popover-open');
   await menu.waitFor();
-  for (const [width, height] of [[390,844], [320,390], [900,606], [390,844]]) {
+  for (const [width, height] of [[390,844], [320,260], [320,384], [320,385], [320,390], [900,606], [390,844]]) {
     await page.setViewportSize({width,height});
     const edges = await menu.evaluate(async element => {
-      await new Promise(requestAnimationFrame);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const bar = document.querySelector('.rsi-window-bar');
       const {left, top, right, bottom, width, height} = element.getBoundingClientRect();
       return {
@@ -6860,7 +6867,7 @@ async function checkModelMenuPlacement(page, locale, mode) {
     });
     assert(edges.fits && edges.reachable && edges.gap.every(edge => edge >= 11.5),
       JSON.stringify({locale,mode,width,height,...edges}));
-    if (width === 320 && process.env.RSI_WEB_REPORT) {
+    if (height === 260 && process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'model-menu-'+mode+'-'+locale+'.png')});
     }
   }
@@ -6933,14 +6940,12 @@ async function checkWindowsMenus(context, origin, locale) {
     assert.deepEqual(await page.evaluate(() => [document.activeElement.name, ...window.__WindowsMenuTest.selection]),
       ['prompt',2,6]);
     await application.click();
-    await page.emulateMedia({colorScheme:'dark'});
-    await page.locator('html[data-theme=dark]').waitFor();
+    await emulateTheme(page, 'dark');
     const rect = await menu.boundingBox(), trigger = await application.boundingBox();
     assert(Math.abs(rect.x - trigger.x) <= 1 && rect.x + rect.width <= 390);
     assert(rect.y >= trigger.y + trigger.height && rect.y < 44 && rect.height > 120);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'application-menu-dark-'+locale+'.png')});
-    await page.emulateMedia({colorScheme:'light'});
-    await page.locator('html[data-theme=light]').waitFor();
+    await emulateTheme(page, 'light');
     await page.setViewportSize({width:1440,height:900});
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'application-menu-'+locale+'.png')});
     await menu.getByRole('menuitem',{name:en?'Settings':'设置',exact:true}).click();

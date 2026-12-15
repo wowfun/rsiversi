@@ -1263,7 +1263,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-topbar:has([data-action="workspace-tools"]) {
   display: flex;
   min-height: 40px;
-  padding: 4px 12px;
+  padding: 0 12px;
   border: 0;
 }
 .rsi-topbar:has([data-action="workspace-tools"]) > button,
@@ -1746,6 +1746,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font: 500 12px/18px var(--rsi-code-font);
 }
 @media (pointer: coarse) {
+  /* Balance the extra four pixels of touch header height. */
+  .rsi-new-conversation .rsi-conversation-body { padding-block-end: 36px; }
   .rsi-new-conversation .rsi-empty-state { --rsi-workspace-gap: 0px; }
   .rsi-blank-choices > button { padding-inline: 4px; gap: 3px; }
 }
@@ -1755,9 +1757,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   /* Composite the overlapping translucent shadows together on the blank canvas. */
   will-change: transform;
 }
+.rsi-new-conversation .rsi-composer-input { min-height: 52px; }
 @media (pointer: fine) {
   .rsi-new-conversation .rsi-composer { gap: 12px; }
-  .rsi-new-conversation .rsi-composer-input { min-height: 52px; }
 }
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-composer { position: sticky; bottom: 0; }
@@ -2142,26 +2144,26 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     align-self: safe end;
     max-height: calc(100% - var(--menu-top) - 6px);
   }
-  .rsi-model-menu, .rsi-permission-menu {
-    inset: auto;
-    align-self: safe end;
-    min-height: min(152px, 100dvh - var(--menu-top) - 12px);
-    max-height: min(360px, 100% - var(--menu-top) - 8px);
-    position-try-fallbacks: flip-inline, --composer-window, flip-block, --composer-window flip-block, --composer-viewport;
-  }
-  .rsi-model-menu {
-    position-anchor: --model-trigger;
-    position-area: top span-left;
-    margin: var(--menu-top) 0 8px 12px;
-    justify-self: safe end;
-  }
-  .rsi-permission-menu {
-    position-anchor: --permission-trigger;
-    position-area: top span-right;
-    margin: var(--menu-top) 12px 8px 0;
-    justify-self: safe start;
-  }
   @media (height > 384px) {
+    .rsi-model-menu, .rsi-permission-menu {
+      inset: auto;
+      align-self: safe end;
+      min-height: min(152px, 100dvh - var(--menu-top) - 12px);
+      max-height: min(360px, 100% - var(--menu-top) - 8px);
+      position-try-fallbacks: flip-inline, --composer-window, flip-block, --composer-window flip-block, --composer-viewport;
+    }
+    .rsi-model-menu {
+      position-anchor: --model-trigger;
+      position-area: top span-left;
+      margin: var(--menu-top) 0 8px 12px;
+      justify-self: safe end;
+    }
+    .rsi-permission-menu {
+      position-anchor: --permission-trigger;
+      position-area: top span-right;
+      margin: var(--menu-top) 12px 8px 0;
+      justify-self: safe start;
+    }
     .rsi-preset-menu, .rsi-workspace-menu {
       inset: auto;
       position-area: bottom span-all;
@@ -2357,11 +2359,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     min-height: 44px;
   }
   .rsi-composer-input { min-height: 44px; }
+  .rsi-composer-bar { padding-top: 0; }
+  .rsi-composer { padding-block-end: 4px; }
   .rsi-pane-main:not(.rsi-new-conversation) .rsi-composer {
-    padding-block: 4px;
+    padding-block-start: 4px;
     gap: 4px;
     & .rsi-composer-input { padding-top: 8px; }
-    & .rsi-composer-bar { padding-top: 0; }
   }
 }
 
