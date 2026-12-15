@@ -1661,8 +1661,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.rsi-preset-menu:popover-open { display: grid; gap: 2px; max-height: 50dvh; overflow-y: auto; }
+.rsi-preset-menu:popover-open { display: grid; align-content: start; gap: 2px; padding: 6px; }
 .rsi-preset-menu button { text-align: start; overflow-wrap: anywhere; }
+.rsi-preset-menu button:focus-visible { outline-offset: -2px; }
+.rsi-preset-menu button:disabled { color: var(--rsi-text-muted); cursor: default; }
+.rsi-preset-menu small { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--rsi-text-muted); }
 .rsi-preset-menu [aria-pressed="true"] { background: var(--rsi-surface-muted); }
 .rsi-conversation-body {
   position: relative;
@@ -2108,10 +2111,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-model-trigger { anchor-name: --model-trigger; max-width: 24ch; }
 :is(.rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu) {
   position: fixed;
-  inset: auto auto 20vh max(12px, calc(50vw - 160px));
-  margin: 0;
-  width: min(320px, calc(100vw - 24px));
-  max-height: min(76dvh, 100%);
+  width: min(320px, 100vw - 24px);
   overflow-y: auto;
   color: var(--rsi-text);
   background: var(--rsi-surface);
@@ -2120,11 +2120,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   padding: 16px;
   box-shadow: 0 8px 24px #0002;
 }
-.rsi-model-menu, .rsi-permission-menu, .rsi-stat-popup:popover-open {
+.rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu, .rsi-stat-popup:popover-open {
   --menu-top: calc(12px + var(--rsi-window-bar-height, 0px));
   inset: var(--menu-top) 12px 12px;
   margin: auto;
-  max-height: min(360px, 100dvh - var(--menu-top) - 12px);
+  --menu-height: min(360px, 100dvh - var(--menu-top) - 12px);
+  max-height: var(--menu-height);
 }
 @supports (position-area: top) {
   .rsi-stat-popup:popover-open {
@@ -2160,14 +2161,18 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     margin: var(--menu-top) 12px 8px 0;
     justify-self: safe start;
   }
-  .rsi-preset-menu, .rsi-workspace-menu {
-    inset: auto;
-    position-area: bottom span-right;
-    position-try-fallbacks: flip-inline, flip-block;
-    margin: 4px 0;
+  @media (height > 384px) {
+    .rsi-preset-menu, .rsi-workspace-menu {
+      inset: auto;
+      position-area: bottom span-all;
+      align-self: safe start;
+      justify-self: anchor-center;
+      margin: 4px 12px 12px;
+      max-height: min(360px, 100% - 16px);
+    }
+    .rsi-preset-menu { position-anchor: --agent-preset; }
+    .rsi-workspace-menu { position-anchor: --workspace-chip; }
   }
-  .rsi-preset-menu { position-anchor: --agent-preset; }
-  .rsi-workspace-menu { position-anchor: --workspace-chip; }
 }
 @position-try --composer-window {
   position-area: top span-all;
@@ -2179,15 +2184,13 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   margin: var(--menu-top) 12px 12px;
   align-self: safe start;
   justify-self: safe center;
-  max-height: min(360px, 100dvh - var(--menu-top) - 12px);
+  max-height: var(--menu-height);
 }
 .rsi-workspace-menu:popover-open {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 6px;
-  width: min(320px, 100vw - 36px);
-  max-height: min(360px, 65dvh);
 }
 .rsi-workspace-choices {
   max-height: 216px;
@@ -2219,7 +2222,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-workspace-menu > button { flex: none; border-top: 1px solid var(--rsi-border); border-radius: 0 0 8px 8px; }
 .rsi-workspace-menu [role="status"] { color: var(--rsi-text-muted); padding: 10px; }
 @media (pointer: coarse) {
-  .rsi-blank-choices > button, .rsi-workspace-menu :is(.rsi-search-field,button) { min-height: 44px; font-size: 16px; }
+  .rsi-blank-choices > button, .rsi-preset-menu button, .rsi-workspace-menu :is(.rsi-search-field,button) {
+    min-height: 44px;
+    font-size: 16px;
+  }
   .rsi-workspace-choices { max-height: 264px; }
 }
 .rsi-model-menu label { display: grid; gap: 2px; }

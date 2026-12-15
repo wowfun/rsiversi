@@ -230,10 +230,14 @@ can use a shorter composer until the input grows.
 The blank composer paints its rounded edge, shadows and contents as one surface.
 Its keyboard focus ring and menus remain visible beyond that edge.
 Devices with configuration access can choose an Agent preset beside the
-workspace picker. Opening the picker reads the current Host catalog. The
-workspace's private draft holds the choice until creation, including across
+workspace picker. Opening the preset picker reads the current Host catalog.
+Each available description appears below its preset name and is available
+to assistive technologies. Touch targets are at least 44 px high. The up and
+down arrows, Home and End move between available choices and skip broken
+presets. Escape returns focus to the trigger.
+The workspace's private draft holds the choice until creation, including across
 workspace switches. The default choice lets the Host resolve its current
-default at creation. Broken entries show the Host diagnostic. A staged choice
+default at creation. A staged choice
 can be cleared if catalog access changes. A fork inherits its source preset.
 Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision
@@ -1152,13 +1156,19 @@ The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
 the model menu is open.
 
-The model and permission menus follow their triggers as the composer
-moves. Each prefers the space above its button and keeps a 12 CSS pixel
-window inset. In a short or narrow viewport the card can span the available
-area below the Desktop menu bar and scroll internally. Resizing leaves the
-current picker open and Escape returns focus to its trigger. In the
-permission menu, Home, End and arrow keys bring the chosen row back
-into view after a resize, even if it already had focus.
+The model and permission menus open above their buttons when space allows.
+Workspace and Agent preset choices prefer the space below their buttons,
+4 px from the trigger when the card fits, including after a short window
+returns to full height. At 384 px high or less the blank composer pickers
+use the window directly to keep the search box, choices and footer usable.
+Broken presets keep their diagnostics visible in a disabled row.
+Each menu follows its trigger and keeps a 12 CSS pixel window inset. In a
+short or narrow viewport the card can span the available area below the
+Desktop menu bar and scroll internally. Resizing leaves the current picker
+open and Escape returns focus to its trigger. Home, End and arrow keys
+bring permission, workspace and preset choices back into view after a
+resize, even when the target already had focus. The workspace search box
+keeps Home and End for editing text.
 
 Opening Models reads the provider deployments and requests credential status
 once for the distinct provider and slot pairs on the page. An empty list

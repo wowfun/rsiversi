@@ -2,6 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import { matchesTitle, type WorkspaceLabel } from "../models/navigation.ts";
 import type { WorkbenchController, WorkspaceItem } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
+import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 
 export function workspaceSwitcher(doc: Document, controller: WorkbenchController,
   labels: (workspaces: WorkspaceItem[]) => ReadonlyMap<string, WorkspaceLabel>, addWorkspace: () => void) {
@@ -53,6 +54,7 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
       addWorkspace();
     };
     const rows: {item:HTMLButtonElement; title:string; path:string}[] = [];
+    const visible: HTMLButtonElement[] = [];
     let selectedItem: HTMLButtonElement | undefined;
     for (const [id, row] of labels(workspaces)) {
       const item = doc.createElement("button");
@@ -78,9 +80,10 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
         if (!selected) controller.selectWorkspace(id, "blank");
       };
       list.append(item);
+      visible.push(item);
       rows.push({item, title:row.title.toLowerCase(), path:item.title.toLowerCase()});
     }
-    let visible = rows.map(row => row.item);
+    visible.push(add);
     const search = rows.length > 1 ? doc.createElement("input") : null;
     if (search) {
       search.setAttribute("role", "searchbox");
@@ -94,12 +97,13 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
       list.append(empty);
       search.oninput = () => {
         const query = search.value.trim().toLowerCase();
-        visible = [];
+        visible.length = 0;
         for (const {item,title,path} of rows) {
           item.hidden = !matchesTitle(title,query) && !path.includes(query);
           if (!item.hidden) visible.push(item);
         }
         empty.hidden = visible.length > 0;
+        visible.push(add);
         list.scrollTop = 0;
       };
       const field = doc.createElement("label");
@@ -110,20 +114,16 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
     if (!search?.autofocus) (selectedItem ?? visible[0]!).autofocus = true;
     menu.append(list,add);
     menu.onkeydown = event => {
-      if (event.isComposing || event.keyCode === 229) return;
-      if (event.target === search && event.key === "Enter") {
-        event.preventDefault();
-        visible[0]?.click();
-        return;
+      if (event.target === search) {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (visible[0] !== add) visible[0]!.click();
+          return;
+        }
+        if (event.key === "Home" || event.key === "End") return;
       }
-      if (event.target === search && (event.key === "Home" || event.key === "End")) return;
-      if (!["ArrowDown","ArrowUp","Home","End"].includes(event.key)) return;
-      event.preventDefault();
-      const end = visible.length;
-      const index = event.target === add ? end : visible.findIndex(item => item === event.target);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? end
-        : event.key === "ArrowDown" ? (index + 1) % (end + 1) : index <= 0 ? end : index - 1;
-      (visible[next] ?? add).focus();
+      moveMenuFocus(event, visible);
     };
   };
   return {button, menu, sync};

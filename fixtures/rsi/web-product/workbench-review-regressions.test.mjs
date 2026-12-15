@@ -1202,6 +1202,35 @@ window.__E2E__ = {
       if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'workspace-touch-'+locale+'.png')});
       await touchTarget.tap();
       await touchMenu.waitFor({state:'hidden'});
+      const presetButton = touchPage.locator('.rsi-preset-trigger');
+      await presetButton.tap();
+      const presets = touchPage.locator('.rsi-preset-menu:popover-open');
+      const notes = presets.getByRole('button', {name:'Notebook',exact:true});
+      await notes.waitFor();
+      assert(await notes.evaluate(el => el.innerText.includes('For taking notes')));
+      assert(await presets.locator('button:enabled').evaluateAll(rows => rows.every(row => row.offsetHeight >= 44)));
+      for (const picker of [presets,touchMenu]) {
+        if (picker === touchMenu) await workspace.tap();
+        for (const [width,height] of [[390,844],[320,260],[640,360],[390,844]]) {
+          await touchPage.setViewportSize({width,height});
+          assert(await picker.evaluate(el => {
+            const {top,left,right,bottom} = el.getBoundingClientRect();
+            return Math.min(top,left,innerWidth-right,innerHeight-bottom) >= 11.99 && el.clientWidth >= el.scrollWidth;
+          }), 'Blank composer picker fits the resized viewport at ' + width);
+          if (height === 844) {
+            const anchor = await (picker === presets ? presetButton : workspace).boundingBox();
+            const gap = (await picker.boundingBox()).y - anchor.y - anchor.height;
+            assert(Math.abs(gap - 4) < 0.1, 'Blank picker gap ' + gap);
+          }
+          await touchPage.keyboard.press('End');
+          assert(await picker.locator('button:enabled').last().evaluate(el => {
+            const {x,y,width,height} = el.getBoundingClientRect();
+            return el === document.activeElement && el.contains(document.elementFromPoint(x+width/2,y+height/2));
+          }), 'End reaches the last available choice at ' + width);
+        }
+        await touchPage.keyboard.press('Escape');
+        assert(await (picker === presets ? presetButton : workspace).evaluate(el => el === document.activeElement));
+      }
       await touchPage.setViewportSize({width:320,height:844});
       const initialHeight = (await prompt.boundingBox()).height;
       await prompt.fill('A');
@@ -3601,7 +3630,12 @@ window.__E2E__ = {
     await preset.press('Enter');
     const notesPreset = page.getByRole('button', {name:'Notebook',exact:true});
     await notesPreset.waitFor();
+    assert.equal(await notesPreset.getAttribute('aria-description'), 'For taking notes');
     assert(await page.getByRole('button',{name:/broken · Invalid preset source/}).isDisabled());
+    await page.keyboard.press('ArrowUp');
+    assert(await notesPreset.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Home');
+    assert(await page.locator('[data-preset=""]').evaluate(el => el === document.activeElement));
     assert.equal(await page.locator('[data-preset=""]').getAttribute('aria-pressed'), 'true');
     await notesPreset.click();
     assert.equal(await preset.textContent(), 'Notebook');

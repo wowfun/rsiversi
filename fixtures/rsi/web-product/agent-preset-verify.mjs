@@ -39,9 +39,13 @@ try {
     await picker.click({timeout:5000});
     const row = page.locator('button[data-preset="notes"]');
     await row.waitFor();
+    assert.equal(await row.locator('small').innerText(), 'Session notes');
+    assert.equal(await row.getAttribute('aria-description'), 'Session notes');
+    await page.keyboard.press('End');
+    assert(await row.evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(report,locale+'-catalog.png')});
     assert(await row.evaluate(el => {const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
-    await row.click();
+    await page.keyboard.press('Enter');
     assert.equal(await picker.textContent(), 'Notebook');
     assert(await picker.evaluate(el => el===document.activeElement));
     if (width === 390) await page.locator('[data-action="toggle-navigation"]:visible').click();

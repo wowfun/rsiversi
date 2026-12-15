@@ -1,4 +1,5 @@
 import { icon } from "../../primitives/icon.ts";
+import { moveMenuFocus } from "../../primitives/menu-navigation.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import type { ProjectedPermission, SessionObservations } from "../../models/session-observations.ts";
 import type { CommandRevisionWire, WorkbenchModelState } from "../../models/session-store.ts";
@@ -161,15 +162,7 @@ export function createPermissionPresets(
       dismiss();
       return;
     }
-    const index = rows.findIndex(({option}) => doc.activeElement === option);
-    const target = event.key === "ArrowDown" ? (index + 1) % rows.length
-      : event.key === "ArrowUp" ? (index + rows.length - 1) % rows.length
-      : event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : -1;
-    if (target < 0) return;
-    event.preventDefault();
-    const {option} = rows[target]!;
-    option.focus({preventScroll:true});
-    option.scrollIntoView({block:"nearest"});
+    moveMenuFocus(event);
   };
 
   return {

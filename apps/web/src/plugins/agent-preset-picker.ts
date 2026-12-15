@@ -1,4 +1,5 @@
 import { icon } from "../primitives/icon.ts";
+import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { t } from "../kernel/i18n.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import type { AgentPresetRow } from "../models/setup-store.ts";
@@ -14,6 +15,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   menu.className = "rsi-preset-menu";
   menu.popover = "auto";
   menu.setAttribute("role", "group");
+  menu.onkeydown = moveMenuFocus;
   button.popoverTargetElement = menu;
   let read: AbortController | undefined;
 
@@ -43,7 +45,11 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
         item.disabled = true;
         item.append(" · " + row.broken);
       } else if (row?.description) {
-        item.title = row.description;
+        item.setAttribute("aria-label", item.textContent);
+        item.setAttribute("aria-description", row.description);
+        const detail = doc.createElement("small");
+        detail.textContent = row.description;
+        item.append(detail);
       }
       item.addEventListener("click", () => {
         draft.preset = row ? {id: row.id, name: row.name} : null;
