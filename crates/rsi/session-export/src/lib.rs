@@ -23,9 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 type TextStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
 const FACT_PAGE_COUNT: usize = 32;
-type FactStream = Pin<Box<dyn Stream<Item = Result<SessionFact>> + Send>>;
+type FactStream<'a> = Pin<Box<dyn Stream<Item = Result<SessionFact>> + Send + 'a>>;
 
-#[derive(Clone)]
 struct Interval {
     id: SessionId,
     after: u64,
@@ -105,7 +104,7 @@ pub async fn export(
             through,
         });
     }
-    stream(
+    Ok(stream(
         Cut {
             context_budget,
             store,
@@ -117,9 +116,9 @@ pub async fn export(
         },
         options,
         stopped,
-    )
+    ))
 }
-fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> Result<ExportStream> {
+fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> ExportStream {
     let header = &cut.header;
     let start = ExportEvent::Start {
         session_id: header.session_id().clone(),
@@ -128,7 +127,6 @@ fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> Resul
         filename: default_filename(header.session_id(), options.format),
         options: options.clone(),
     };
-    let cut = Arc::new(cut);
     let source = async_stream::try_stream! {
         yield start;
         let mut source = document(cut, options);
@@ -148,8 +146,8 @@ fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> Resul
         }
         yield ExportEvent::Complete { bytes: offset.to_string() };
     };
-    let mut source = Box::pin(source);
-    Ok(Box::pin(async_stream::try_stream! {
+    Box::pin(async_stream::try_stream! {
+        tokio::pin!(source);
         loop {
             let item = tokio::select! { biased;
                 () = stopped.cancelled() => Some(Err(SessionError::Backend("Session export stopped".into()))),
@@ -158,14 +156,18 @@ fn stream(cut: Cut, options: ExportOptions, stopped: CancellationToken) -> Resul
             let Some(item) = item else { break; };
             yield item?;
         }
-    }))
+    })
 }
 
-fn facts(store: Arc<dyn SessionStore>, interval: Interval) -> FactStream {
+fn page_limit(count: u64) -> usize {
+    usize::try_from(count.min(FACT_PAGE_COUNT as u64)).expect("bounded page")
+}
+
+fn facts<'a>(store: &'a dyn SessionStore, interval: &'a Interval) -> FactStream<'a> {
     Box::pin(async_stream::try_stream! {
         let mut after = interval.after;
         while after < interval.through {
-            let limit = usize::try_from((interval.through - after).min(FACT_PAGE_COUNT as u64)).expect("bounded page");
+            let limit = page_limit(interval.through - after);
             let page = store.read_facts(&interval.id, after, limit, rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES).await.map_err(store_error)?;
             if page.facts.is_empty() { Err(invalid("export history made no progress"))?; }
             for fact in page.facts {
@@ -178,13 +180,11 @@ fn facts(store: Arc<dyn SessionStore>, interval: Interval) -> FactStream {
 }
 
 #[allow(clippy::too_many_lines)] // One demand-driven stream owns section framing and backpressure.
-fn document(cut: Arc<Cut>, options: ExportOptions) -> TextStream {
+fn document(cut: Cut, options: ExportOptions) -> TextStream {
     Box::pin(async_stream::try_stream! {
         let json_format = options.format == ExportFormat::Json;
         let reasoning = options.has(ExportInclude::Reasoning);
-        let latest = if options.has(ExportInclude::LastProviderRequest) || options.has(ExportInclude::LastProviderResponse) {
-            diagnostic::latest(&cut).await?
-        } else { None };
+        let mut latest = None;
         if json_format { yield "{\n".into(); }
         let mut first_section = true;
         for (section, name) in [
@@ -194,6 +194,10 @@ fn document(cut: Arc<Cut>, options: ExportOptions) -> TextStream {
             (ExportInclude::LastProviderResponse, "last_provider_response"),
         ] {
             if !options.has(section) { continue; }
+            if section == ExportInclude::LastProviderRequest ||
+                (section == ExportInclude::LastProviderResponse && !options.has(ExportInclude::LastProviderRequest)) {
+                latest = diagnostic::latest(&cut).await?;
+            }
             if json_format {
                 yield format!("{}  {name:?}: ", if first_section { "" } else { ",\n" });
             } else { yield format!("# {}\n\n", name.replace('_', " ")); }
@@ -211,6 +215,7 @@ fn document(cut: Arc<Cut>, options: ExportOptions) -> TextStream {
                         Some(latest) => diagnostic::request(&cut, latest).await?,
                         None => diagnostic::Diagnostic { value: json!({"availability":"unavailable","reason":"no_completed_conversation"}), credit: None },
                     };
+                    if !options.has(ExportInclude::LastProviderResponse) { latest = None; }
                     if let Some(credit) = &mut diagnostic.credit {
                         let bytes = rendered_workspace_weight(&diagnostic.value, json_format)?;
                         let admitted = credit.bytes().checked_add(bytes);
@@ -222,27 +227,25 @@ fn document(cut: Arc<Cut>, options: ExportOptions) -> TextStream {
                     drop(diagnostic);
                 }
                 ExportInclude::Messages | ExportInclude::ProviderInputEvidence | ExportInclude::LastProviderResponse => {
-                    if section == ExportInclude::LastProviderResponse {
-                        let Some(latest) = &latest else {
+                    let mut response = None;
+                    let intervals = if section == ExportInclude::LastProviderResponse {
+                        let Some(last) = latest.take() else {
                             yield render_value(&json!({"availability":"unavailable","reason":"no_completed_conversation"}), json_format)?;
                             continue;
                         };
-                        let metadata = json!({"raw":false,"reconstructed":true,"session_id":latest.id,"effect_id":latest.effect,"intent_seq":latest.intent.to_string(),"completed_seq":latest.end.to_string()});
+                        let metadata = json!({"raw":false,"reconstructed":true,"session_id":last.interval.id,"effect_id":last.effect,"intent_seq":last.intent.to_string(),"completed_seq":last.response.seq().to_string()});
                         if json_format {
                             let mut text = serde_json::to_string(&metadata).map_err(encoding)?;
                             text.pop();
                             yield format!("{text},\"events\":");
                         } else { yield render_value(&metadata, false)?; }
-                    }
+                        response = Some(last.response);
+                        std::slice::from_ref(last.interval)
+                    } else { cut.intervals.as_slice() };
                     if json_format { yield "[\n".into(); }
                     let mut first = true;
-                    let intervals = if section == ExportInclude::LastProviderResponse {
-                        let last = latest.as_ref().expect("checked latest");
-                        vec![Interval { id:last.id.clone(), after:last.intent, through:last.end }]
-                    } else { cut.intervals.clone() };
                     for interval in intervals {
-                        let effect = (section == ExportInclude::LastProviderResponse).then(|| latest.as_ref().expect("selected attempt").effect.clone());
-                        let mut records = projection::records(cut.store.clone(), interval, section, reasoning, effect);
+                        let mut records = projection::records(cut.store.as_ref(), interval, section, reasoning, response.take());
                         let mut markdown = projection::Markdown::default();
                         while let Some(record) = records.next().await {
                             let record = record?;

@@ -42,8 +42,10 @@ older referenced Fact within the same immutable interval and Turn. It keeps
 the last such reread for reuse. Entries are rendered one at
 a time, including when the final list repeats a large original message.
 
-Request and response diagnostics select the same latest completed Conversation
-effect within the accepted watermark. Request evidence resolves exact section
+At the first requested diagnostic, one backwards scan selects the latest
+completed Conversation effect within the accepted watermark. It supplies the
+intent and settled response directly. Only semantic reconstruction needs
+earlier Fact pages. Request evidence resolves exact section
 references and verifies their digests. Semantic message reconstruction uses the
 current pure Context projection, recorded options and recorded language profile,
 is always approximate and

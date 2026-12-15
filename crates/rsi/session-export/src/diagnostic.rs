@@ -11,6 +11,7 @@ use rsi_agent_session_protocol::{
 use rsi_agent_store_protocol::EvidenceOriginal;
 use rsi_ai_protocol::{
     LanguageEvent, LanguageRequestOptions, Message, MessageContent, MessageRole,
+    PreparedCallSnapshot,
 };
 
 // Policy headroom for resolved section text, decoded JSON and metadata copies;
@@ -20,14 +21,16 @@ const DIAGNOSTIC_METADATA_HEADROOM: usize = 16 * 1024;
 // Normalized messages and overlapping original/replacement/final request JSON.
 const REQUEST_WORKSPACE_FACTOR: usize = 4;
 
-pub(super) struct Latest {
-    pub id: SessionId,
+pub(super) struct Latest<'a> {
+    pub interval: &'a Interval,
     pub effect: EffectId,
     pub intent: u64,
-    pub end: u64,
+    pub response: SessionFact,
+    snapshot: PreparedCallSnapshot,
+    evidence: RequestEvidence,
 }
 
-pub(super) async fn latest(cut: &Cut) -> Result<Option<Latest>> {
+pub(super) async fn latest(cut: &Cut) -> Result<Option<Latest<'_>>> {
     for interval in cut.intervals.iter().rev() {
         let mut before = interval
             .through
@@ -40,52 +43,49 @@ pub(super) async fn latest(cut: &Cut) -> Result<Option<Latest>> {
                 .read_facts_before(
                     &interval.id,
                     before,
-                    32,
+                    super::page_limit(before - 1 - interval.after),
                     rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
                 )
                 .await
                 .map_err(store_error)?;
-            if page.facts.is_empty() {
-                return Err(invalid("export diagnostic history is incomplete"));
-            }
-            for fact in page
+            before = page
                 .facts
-                .iter()
-                .rev()
-                .take_while(|fact| fact.seq() > interval.after)
-            {
-                before = fact.seq();
-                match fact.body() {
-                    SessionFactBody::ModelAttemptSettled {
+                .first()
+                .ok_or_else(|| invalid("export diagnostic history is incomplete"))?
+                .seq();
+            for fact in page.facts.into_iter().rev() {
+                let Some((wanted, _)) = &completed else {
+                    if let SessionFactBody::ModelAttemptSettled {
                         effect_id,
                         attempt,
                         purpose: ModelEventPurpose::Conversation,
                         ..
-                    } if completed.is_none()
-                        && matches!(attempt.terminal(), LanguageEvent::Finished { .. }) =>
+                    } = fact.body()
+                        && matches!(attempt.terminal(), LanguageEvent::Finished { .. })
                     {
-                        completed = Some((effect_id.clone(), fact.seq()));
+                        completed = Some((effect_id.clone(), fact));
                     }
-                    SessionFactBody::ModelIntent { effect_id, .. }
-                        if completed.as_ref().is_some_and(|(id, _)| id == effect_id) =>
-                    {
-                        let (effect, end) = completed.expect("matched completion");
-                        return Ok(Some(Latest {
-                            id: interval.id.clone(),
-                            effect,
-                            intent: fact.seq(),
-                            end,
-                        }));
-                    }
-                    _ => {}
+                    continue;
+                };
+                let intent = fact.seq();
+                if let SessionFactBody::ModelIntent {
+                    effect_id,
+                    snapshot,
+                    evidence,
+                    ..
+                } = fact.into_body()
+                    && *wanted == effect_id
+                {
+                    let (_, response) = completed.expect("matched completion");
+                    return Ok(Some(Latest {
+                        interval,
+                        effect: effect_id,
+                        intent,
+                        response,
+                        snapshot,
+                        evidence,
+                    }));
                 }
-            }
-            if page
-                .facts
-                .first()
-                .is_some_and(|fact| fact.seq() <= interval.after)
-            {
-                break;
             }
         }
         if completed.is_some() {
@@ -186,28 +186,9 @@ fn capacity_unavailable() -> Diagnostic {
         credit: None,
     }
 }
-pub(super) async fn request(cut: &Cut, latest: &Latest) -> Result<Diagnostic> {
-    let mut page = cut
-        .store
-        .read_facts(
-            &latest.id,
-            latest.intent - 1,
-            1,
-            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-        )
-        .await
-        .map_err(store_error)?;
-    let fact = page
-        .facts
-        .pop()
-        .filter(|f| f.seq() == latest.intent)
-        .ok_or_else(|| invalid("export request intent missing"))?;
-    let SessionFactBody::ModelIntent {
-        evidence, snapshot, ..
-    } = fact.body()
-    else {
-        return Err(invalid("export request source changed"));
-    };
+pub(super) async fn request(cut: &Cut, latest: &Latest<'_>) -> Result<Diagnostic> {
+    let evidence = &latest.evidence;
+    let snapshot = &latest.snapshot;
     let evidence_bytes = evidence
         .parts()
         .try_fold(0usize, |sum, (_, part)| sum.checked_add(part.bytes()))
@@ -219,8 +200,8 @@ pub(super) async fn request(cut: &Cut, latest: &Latest) -> Result<Diagnostic> {
     let Ok(mut credit) = cut.context_budget.reserve(initial) else {
         return Ok(capacity_unavailable());
     };
-    let evidence = resolve(cut.store.as_ref(), &latest.id, evidence).await?;
-    let mut result = json!({"raw":false,"reconstructed":true,"approximate":true,"session_id":latest.id,"intent_seq":latest.intent.to_string(),"effect_id":latest.effect,"snapshot":snapshot,
+    let evidence = resolve(cut.store.as_ref(), &latest.interval.id, evidence).await?;
+    let mut result = json!({"raw":false,"reconstructed":true,"approximate":true,"session_id":latest.interval.id,"intent_seq":latest.intent.to_string(),"effect_id":latest.effect,"snapshot":snapshot,
         "reconstructor":DefaultContextBuilder::default().identity(),"projection_limits":ContextLimits::default(),
         "warnings":["Reconstructed with the current default context builder; historical custom builders, context limits and provider transformations are not recorded. Default-context pruning and omission can differ from historical input. Recorded system/developer messages are placed before the reconstructed conversation; historical interleaving may differ.","Media are immutable references, not original provider payload bytes."],"evidence":evidence});
     if result["evidence"]["availability"] != "available" {
@@ -269,26 +250,23 @@ fn context_error(error: rsi_agent_context::ContextError) -> super::SessionError 
 )]
 async fn reconstruct(
     cut: &Cut,
-    latest: &Latest,
+    latest: &Latest<'_>,
     model: &rsi_ai_protocol::ModelRef,
     evidence: &Value,
     credit: &mut rsi_agent_context::ContextCredit,
 ) -> Result<Value> {
-    if latest.id != *cut.header.session_id()
-        && cut
-            .intervals
-            .iter()
-            .find(|interval| interval.id == latest.id)
-            .is_none_or(|interval| interval.after != 0)
-    {
+    if latest.interval.after != 0 {
         return Err(invalid(
             "inherited request requires history before the selected parent interval",
         ));
     }
-    let header = if latest.id == *cut.header.session_id() {
+    let header = if latest.interval.id == *cut.header.session_id() {
         (*cut.header).clone()
     } else {
-        cut.store.header(&latest.id).await.map_err(store_error)?
+        cut.store
+            .header(&latest.interval.id)
+            .await
+            .map_err(store_error)?
     };
     let builder = DefaultContextBuilder::default();
     let mut cursor = builder
@@ -302,7 +280,7 @@ async fn reconstruct(
         .map_err(context_error)?;
     // Only the exported Session's authenticated inherited chain may be consulted.
     if header.history_origin().is_some() {
-        if latest.id != *cut.header.session_id() {
+        if latest.interval.id != *cut.header.session_id() {
             return Err(invalid(
                 "inherited request requires an ancestor outside the selected export",
             ));
@@ -314,14 +292,12 @@ async fn reconstruct(
             cursor
                 .ingest(ContextPage::ForkSource(source_header))
                 .map_err(context_error)?;
-            let mut source = facts(
-                cut.store.clone(),
-                Interval {
-                    id: origin.parent_session_id.clone(),
-                    after: origin.resolved_after_seq,
-                    through: origin.resolved_terminal_seq,
-                },
-            );
+            let interval = Interval {
+                id: origin.parent_session_id.clone(),
+                after: origin.resolved_after_seq,
+                through: origin.resolved_terminal_seq,
+            };
+            let mut source = facts(cut.store.as_ref(), &interval);
             while let Some(fact) = source.next().await {
                 cursor
                     .ingest(ContextPage::ForkSeed(&[Arc::new(fact?)]))
@@ -332,14 +308,12 @@ async fn reconstruct(
             .ingest(ContextPage::FinishSeed)
             .map_err(context_error)?;
     }
-    let mut source = facts(
-        cut.store.clone(),
-        Interval {
-            id: latest.id.clone(),
-            after: 0,
-            through: latest.intent - 1,
-        },
-    );
+    let interval = Interval {
+        id: latest.interval.id.clone(),
+        after: 0,
+        through: latest.intent - 1,
+    };
+    let mut source = facts(cut.store.as_ref(), &interval);
     while let Some(fact) = source.next().await {
         cursor
             .ingest(ContextPage::Canonical(&[Arc::new(fact?)]))

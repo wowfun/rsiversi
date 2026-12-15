@@ -477,10 +477,32 @@ async fn empty_history_and_missing_evidence_have_explicit_availability() {
                 },
             ),
             answer("one", "done"),
+            intent("partial", evidence()),
         ],
     )
     .await;
-    let text = collect(store, header, options("lpr", ExportFormat::Json)).await;
+    store.take_fact_read_cursors();
+    let text = collect(
+        store.clone(),
+        header.clone(),
+        options("lpr,last-provider-response", ExportFormat::Json),
+    )
+    .await;
+    let response = collect(
+        store.clone(),
+        header,
+        options("last-provider-response", ExportFormat::Json),
+    )
+    .await;
+    let only: Value = serde_json::from_str(&response).unwrap();
+    assert!(only.get("last_provider_request").is_none());
+    assert_eq!(only["last_provider_response"]["effect_id"], "one");
+    assert!(response.contains("done"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["last_provider_response"],
+        only["last_provider_response"]
+    );
+    assert_eq!(store.take_fact_read_cursors(), Vec::<u64>::new());
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         value["last_provider_request"]["availability"],
@@ -1593,12 +1615,7 @@ async fn reconstruction_capacity_is_reported_after_initial_diagnostic_admission(
         }],
         _leases: vec![],
     };
-    let latest = diagnostic::Latest {
-        id: header.session_id().clone(),
-        effect: EffectId::new("completed").unwrap(),
-        intent: 2,
-        end: 3,
-    };
+    let latest = diagnostic::latest(&cut).await.unwrap().unwrap();
     let result = diagnostic::request(&cut, &latest).await.unwrap();
     assert!(
         result.credit.is_some(),

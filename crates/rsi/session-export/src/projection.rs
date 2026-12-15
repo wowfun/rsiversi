@@ -3,34 +3,35 @@ use rsi_agent_session_protocol::{EffectId, SessionFactBody};
 use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
 use std::collections::BTreeSet;
 
-pub(super) fn records(
-    store: std::sync::Arc<dyn super::SessionStore>,
-    interval: super::Interval,
+pub(super) fn records<'a>(
+    store: &'a dyn super::SessionStore,
+    interval: &'a super::Interval,
     section: super::ExportInclude,
     reasoning: bool,
-    effect: Option<EffectId>,
-) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Value>> + Send>> {
+    response: Option<SessionFact>,
+) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Value>> + Send + 'a>> {
     use futures_util::StreamExt;
     Box::pin(async_stream::try_stream! {
-        let id = interval.id.clone();
+        let id = &interval.id;
         let mut claims = super::input::Claims::new(interval.after);
-        let mut source = super::facts(store.clone(), interval);
+        let mut source: super::FactStream<'_> = match response {
+            Some(fact) => Box::pin(futures_util::stream::iter([Ok(fact)])),
+            None => super::facts(store, interval),
+        };
         let mut projection = Projection::default();
         while let Some(fact) = source.next().await {
             let fact = fact?;
             if section == super::ExportInclude::ProviderInputEvidence {
-                if let Some(record) = super::diagnostic::evidence_record(&*store, &id, &fact).await? { yield record; }
+                if let Some(record) = super::diagnostic::evidence_record(store, id, &fact).await? { yield record; }
                 continue;
             }
             match fact.body() {
                 SessionFactBody::ModelAttemptSettled { effect_id, attempt, purpose: rsi_agent_session_protocol::ModelEventPurpose::Conversation, .. } => {
-                    if effect.as_ref().is_some_and(|wanted|wanted != effect_id) { continue; }
                     for (index, item) in attempt.events().enumerate() {
                         let (elapsed, event) = item.map_err(encoding)?;
-                        if let Some(row) = projection.event(&id, &fact, effect_id, &event, reasoning, (index, elapsed))? { yield row; }
+                        if let Some(row) = projection.event(id, &fact, effect_id, &event, reasoning, (index, elapsed))? { yield row; }
                     }
                 }
-                _ if effect.is_some() => {}
                 SessionFactBody::ImportedExchange { asked_at_ms,question,reply,.. } => {
                     let seq=fact.seq().to_string();
                     yield json!({"session_id":id,"seq":seq,"role":"user","imported":"question","timestamp_ms":asked_at_ms,"text":question});
@@ -51,12 +52,12 @@ pub(super) fn records(
                 SessionFactBody::StepInputsPrepared { decision, .. } => {
                     let mut offset = 0;
                     for (index, input) in decision.messages().unwrap_or_default().iter().enumerate() {
-                        if let Some(row) = claims.record(&*store, &id, &fact, input, index, &mut offset).await? { yield row; }
+                        if let Some(row) = claims.record(store, id, &fact, input, index, &mut offset).await? { yield row; }
                     }
                     claims = super::input::Claims::new(fact.seq());
                 }
                 SessionFactBody::TurnTerminal { .. } => claims = super::input::Claims::new(fact.seq()),
-                _ => if let Some(row) = projection.record(&id, &fact)? { yield row; },
+                _ => if let Some(row) = projection.record(id, &fact)? { yield row; },
             }
         }
     })
