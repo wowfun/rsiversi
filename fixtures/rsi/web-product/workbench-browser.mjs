@@ -400,6 +400,12 @@ export async function chooseDefaultPreset(page, id) {
   await page.locator('.rsi-preset-roster[aria-busy]').waitFor({state:'detached'});
 }
 
+export async function openWorkspaceSession(page, workspace, sessionId) {
+  const group = page.locator(`[data-action="toggle-workspace"][data-workspace-id="${workspace.id}"]`);
+  if (await group.getAttribute('aria-expanded') === 'false') await group.click();
+  await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
+}
+
 export async function selectBlankWorkspace(page, id) {
   const button = page.locator('[data-action="select-blank-workspace"]');
   await button.click();

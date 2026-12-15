@@ -113,7 +113,10 @@ itself negotiates the service connection.
   report its collapsed state after the viewport changes.
 - `composer-modes-verify.mjs` exercises the owner composer against an isolated
   native Host. It enters and leaves Plan mode in a draft, then checks the
-  published mode across reload and exits at the observed revision. Its receipt
+  published mode across reload and exits at the observed revision. Reopening
+  a saved conversation expands its registered workspace in the sidebar when
+  collapsed and selects the original Session ID, including from the mobile
+  navigation drawer. Its receipt
   records the model request count and the draft and published transitions.
   It also starts a Goal, pauses an admitted automatic turn, reloads its state,
   edits the objective and clears the Goal from the composer. An unavailable

@@ -7,7 +7,7 @@ import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 import { checkPreviewThemes, chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
-  isSessionSettled, launchBrowserOptions, protocols, rsiApi, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
+  isSessionSettled, launchBrowserOptions, openWorkspaceSession, protocols, rsiApi, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
@@ -60,9 +60,7 @@ try {
   await waitUntil(() => isSessionSettled(page, sessionId), 'published session');
   await page.reload();
   await waitForWorkbench(page);
-  const group = page.locator('[data-action="toggle-workspace"][data-workspace-id="' + workspace.id + '"]');
-  if (await group.getAttribute('aria-expanded') === 'false') await group.click();
-  await page.locator('.rsi-session-item[data-session-id="' + sessionId + '"]').click();
+  await openWorkspaceSession(page, workspace, sessionId);
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   const nav = page.locator('#rsi-file-navigator');
   const dormantFrames = await page.locator('.rsi-file-viewer iframe').count();

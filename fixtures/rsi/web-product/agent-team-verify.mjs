@@ -8,6 +8,7 @@ import {liveFixture} from './live-fixture.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
+  openWorkspaceSession,
   emulateTheme,
   connectWithLocalLaunch, fixtureDefaultWorkspace, isSessionSettled, launchBrowserOptions,
   readSessionHistory,
@@ -73,11 +74,6 @@ try {
     await page.keyboard.press('Enter');
     await waitUntil(() => toggle.evaluate(el => !el.disabled && el === document.activeElement),
       'Team switch receives focus after the details toggle');
-  };
-  const select = async () => {
-    const group = page.locator(`[data-action="toggle-workspace"][data-workspace-id="${workspace.id}"]`);
-    if (await group.getAttribute('aria-expanded') === 'false') await group.click();
-    await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
   };
   await page.locator('[data-action="new-session"]').click();
   await open();
@@ -155,7 +151,7 @@ try {
   assert.equal(await detail.count(), 0);
   await service.restart();
   await connectWithLocalLaunch(page,service.launchUrl);
-  await select();
+  await openWorkspaceSession(page, workspace, sessionId);
   await section.getByText(subject,{exact:true}).waitFor();
   await page.setViewportSize({width:390,height:844});
   await emulateTheme(page, 'dark');

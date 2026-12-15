@@ -7,7 +7,7 @@ import { liveFixture } from './live-fixture.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
 import { recordTaskFailure } from './task-checks.mjs';
-import { connectWithLocalLaunch, createWorkspaceSession, isSessionSettled, launchBrowserOptions,
+import { connectWithLocalLaunch, createWorkspaceSession, isSessionSettled, launchBrowserOptions, openWorkspaceSession,
   protocols, rsiApi, submitSessionPrompt } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -59,9 +59,7 @@ try {
   assert.deepEqual(declared.files.map(file => file.path_hex),paths);
   await service.restart(async () => { await writeFile(notes, 'Edited after shutdown.'); });
   await connectWithLocalLaunch(page, service.launchUrl);
-  const group = page.locator('[data-action="toggle-workspace"][data-workspace-id="' + workspace.id + '"]');
-  if (await group.getAttribute('aria-expanded') === 'false') await group.click();
-  await page.locator('.rsi-session-item[data-session-id="' + sessionId + '"]').click();
+  await openWorkspaceSession(page, workspace, sessionId);
   assert.deepEqual(await history(),declared);
   const processRow = page.locator('[data-action="toggle-turn-fold"]');
   const label = await processRow.getAttribute('aria-label');

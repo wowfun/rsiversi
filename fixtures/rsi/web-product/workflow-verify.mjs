@@ -6,6 +6,7 @@ import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
 import { configureProgram, nativePrograms } from './program-fixture.mjs';
 import {
+  openWorkspaceSession,
   chooseConversationAction,
   connectWithLocalLaunch,
   createWorkspaceSession,
@@ -85,10 +86,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const restored = await latestRun();
     assert.equal(restored?.run_id, completed.run_id);
     assert.deepEqual(restored.outcome, completed.outcome);
-    const toggle = page.locator(`[data-action="toggle-workspace"][data-workspace-id="${workspace.id}"]`);
-    await toggle.waitFor();
-    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-    await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
+    await openWorkspaceSession(page, workspace, sessionId);
     const serviceView = await inspectWorkflowExtension(page, 'Completed · Collect evidence · 2/2 children settled');
     assert.equal(serviceView.id, restored.run_id);
     assert(serviceView.script.startsWith("await workflow.phase('Collect evidence'"));

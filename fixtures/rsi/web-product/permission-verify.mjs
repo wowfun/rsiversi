@@ -6,6 +6,7 @@ import {browserNames} from './task-checks.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
+  openWorkspaceSession,
   emulateTheme,
   colorContrast, connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols,
   fixtureDefaultWorkspace, rsiApi, waitForWorkbench,
@@ -232,9 +233,7 @@ try {
   await selected(page,'read-only');
   await service.restart();
   await connectWithLocalLaunch(page,service.launchUrl);
-  const group = page.locator(`[data-action=toggle-workspace][data-workspace-id="${workspace.id}"]`);
-  if (await group.getAttribute('aria-expanded') === 'false') await group.click();
-  await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
+  await openWorkspaceSession(page, workspace, sessionId);
   await selected(page,'danger-full-access');
   await page.setViewportSize({width:390,height:844});
   await trigger.locator('[data-icon=shield-alert]').waitFor();

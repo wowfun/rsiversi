@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithLocalLaunch, launchBrowserOptions, registerWorkspace, selectBlankWorkspace, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithLocalLaunch, launchBrowserOptions, openWorkspaceSession, registerWorkspace, selectBlankWorkspace, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to a report directory');
@@ -61,7 +61,7 @@ try {
   stage = 'published session reload';
   await page.reload();
   await waitForWorkbench(page);
-  await page.locator(`.rsi-session-item[data-session-id="${id}"]`).click();
+  await openWorkspaceSession(page, workspace, id);
   await leave.waitFor();
   await page.setViewportSize({width:390,height:844});
   await leave.focus();
@@ -91,7 +91,7 @@ try {
   await page.setViewportSize({width:1440,height:900});
   await page.reload();
   await waitForWorkbench(page);
-  await page.locator(`.rsi-session-item[data-session-id="${id}"]`).click();
+  await openWorkspaceSession(page, workspace, id);
   await goal.getByText('Paused goal',{exact:true}).waitFor();
   stage = 'edit goal and clear';
   await goal.getByRole('button',{name:'Edit goal'}).click();
@@ -118,7 +118,7 @@ try {
       await page.reload();
       await waitForWorkbench(page);
       await page.locator('[data-action=toggle-navigation][aria-expanded=false]:visible').first().click();
-      await page.locator(`.rsi-session-item[data-session-id="${id}"]`).click();
+      await openWorkspaceSession(page, workspace, id);
     }
     await explanation.waitFor();
     await explanation.scrollIntoViewIfNeeded();

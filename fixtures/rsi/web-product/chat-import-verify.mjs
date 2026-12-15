@@ -8,7 +8,7 @@ import { cleanupAll } from "./cleanup.mjs";
 import { closePaired, paired } from "./paired-env.mjs";
 import { startService, waitUntil } from "./service.mjs";
 import { browserNames } from "./task-checks.mjs";
-import { connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols, readSessionHistory, registerWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench } from "./workbench-browser.mjs";
+import { connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, openWorkspaceSession, protocols, readSessionHistory, registerWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench } from "./workbench-browser.mjs";
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, "Provide a fresh RSI_WEB_REPORT directory");
@@ -158,9 +158,7 @@ async function check(name, engine) {
     assert.deepEqual(short.map(e => e.imported), ["question", "answer", "question", "unfinished"]);
     assert.equal(short[1].text, priorAnswer);
     assert.equal((await history(saved[2]))[1].text.length, 60000);
-    const group = page.locator('[data-action="toggle-workspace"][data-workspace-id="' + workspace.id + '"]');
-    if (await group.getAttribute("aria-expanded") === "false") await group.click();
-    await page.locator('.rsi-session-item[data-session-id="' + saved[0] + '"]').click();
+    await openWorkspaceSession(page, workspace, saved[0]);
     await page.getByText("The original reply did not finish.", { exact: true }).waitFor();
     assert.equal(await page.locator(".rsi-imported-source").count(), 2);
     await page.screenshot({ path: join(directory, "history.png") });
