@@ -837,11 +837,11 @@ recency updates.
 
 Prepared operations keep validation available independently of eviction.
 At most 256 distinct Sessions are pinned at once. Preparations of one Session
-share one permit. At capacity a new identity receives `ValidationBusy` without
-waiting on a nested reader's own pins. A shared lease keeps the permit alive
-without retaining the Store or its writer lease. Active I/O retains the Store
-until the work completes. Lookups examine only the selected pin. New pins
-sweep dead weak entries before insertion.
+share the same handle. A live handle keeps its Session pinned without retaining
+the Store or its writer lease. Active I/O retains the Store until work completes.
+Lookups examine only the selected pin. At capacity, a new identity first
+reclaims expired handles. If all entries are live the Store returns
+`ValidationBusy` without waiting on a nested reader's own pins.
 
 Indexed scalar text uses one borrowed-value boundary;
 large JSON bodies retain their SQL projection and aggregate page admission.

@@ -313,7 +313,6 @@ struct StoreInner {
     cold_validation: cold_validation::ColdValidation,
     #[cfg(any(test, feature = "test-support"))]
     validation_vm_steps: Arc<AtomicU64>,
-    pin_admission: Arc<Semaphore>,
     #[cfg(test)]
     pin_entries_examined: AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
@@ -623,7 +622,7 @@ struct ValidatedSessionCache {
     recent: VecDeque<SessionId>,
     reused: VecDeque<SessionId>,
     ghost: VecDeque<SessionId>,
-    pins: BTreeMap<SessionId, std::sync::Weak<tokio::sync::OwnedSemaphorePermit>>,
+    pins: BTreeMap<SessionId, std::sync::Weak<()>>,
 }
 
 impl ValidatedSessionCache {
@@ -747,7 +746,6 @@ impl SqliteStore {
                 cold_validation: cold_validation::ColdValidation::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 validation_vm_steps: Arc::new(AtomicU64::new(0)),
-                pin_admission: Arc::new(Semaphore::new(VALIDATED_SESSION_CACHE_CAPACITY)),
                 #[cfg(test)]
                 pin_entries_examined: AtomicU64::new(0),
                 #[cfg(any(test, feature = "test-support"))]

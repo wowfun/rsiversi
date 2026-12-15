@@ -91,6 +91,17 @@ fn trace_readers(store: &SqliteStore, mask: TraceEventCodes, trace: Option<fn(Tr
 }
 
 impl SqliteStore {
+    fn active_pin_count(&self) -> usize {
+        self.inner
+            .validated_sessions
+            .lock()
+            .unwrap()
+            .pins
+            .values()
+            .filter(|pin| pin.strong_count() > 0)
+            .count()
+    }
+
     fn test_catalog(&self) -> &DatabaseConnections {
         self.inner.database().expect("fixture catalog")
     }
@@ -3012,7 +3023,7 @@ async fn mixed_archive_scans_preserve_hot_validation_proofs_and_allow_writes() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn nested_preparation_refuses_saturated_pins_without_waiting_for_held_leases() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
@@ -3020,15 +3031,11 @@ async fn nested_preparation_refuses_saturated_pins_without_waiting_for_held_leas
     for index in 0..4 {
         ids.push(seed_session(&store, &format!("nested-pin-{index}")).await);
     }
-    // Other operations retain all but two slots. Each partial reconstruction
-    // takes one remaining slot before it asks for its next ancestor's proof.
-    let occupied = store
-        .inner
-        .pin_admission
-        .clone()
-        .acquire_many_owned(u32::try_from(VALIDATED_SESSION_CACHE_CAPACITY - 2).unwrap())
-        .await
-        .unwrap();
+    let mut occupied = Vec::new();
+    for index in 0..VALIDATED_SESSION_CACHE_CAPACITY - 2 {
+        let id = seed_session(&store, &format!("other-pin-{index}")).await;
+        occupied.push(store.prepare_session(&id).await.unwrap());
+    }
     let first = store.prepare_session(&ids[0]).await.unwrap();
     let second = store.prepare_session(&ids[1]).await.unwrap();
     let (next_first, next_second) = tokio::time::timeout(Duration::from_secs(2), async {
@@ -3048,7 +3055,7 @@ async fn nested_preparation_refuses_saturated_pins_without_waiting_for_held_leas
 }
 
 #[tokio::test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
@@ -3060,9 +3067,9 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
     for id in &ids[..256] {
         leases.push(store.prepare_session(id).await.unwrap());
     }
-    assert_eq!(store.inner.pin_admission.available_permits(), 0);
+    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
     let duplicate = store.prepare_session(&ids[0]).await.unwrap();
-    assert_eq!(store.inner.pin_admission.available_permits(), 0);
+    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
     drop(duplicate);
     let before = store.inner.validation_runs.load(Ordering::Relaxed);
     for index in 0..512 {
@@ -3104,7 +3111,7 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
         );
         (first.unwrap(), second.unwrap())
     };
-    assert_eq!(store.inner.pin_admission.available_permits(), 0);
+    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
     let page = store
         .read_fact_suffix(&ids[256], 1, MAXIMUM_SESSION_FACT_BYTES)
         .await
@@ -3112,11 +3119,14 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
     assert_eq!(page.through_seq, 2);
     assert_eq!(page.facts[0].seq(), 2);
     drop(first);
-    assert_eq!(store.inner.pin_admission.available_permits(), 0);
+    assert_eq!(store.active_pin_count(), VALIDATED_SESSION_CACHE_CAPACITY);
     drop(second);
-    assert_eq!(store.inner.pin_admission.available_permits(), 1);
+    assert_eq!(
+        store.active_pin_count(),
+        VALIDATED_SESSION_CACHE_CAPACITY - 1
+    );
     drop(leases);
-    // Inserting a new pin prunes every dead Weak, including unrelated slots.
+    // The registry was full. The next admission must reclaim its expired entries.
     let lease = store.prepare_session(&ids[0]).await.unwrap();
     assert_eq!(store.inner.validated_sessions.lock().unwrap().pins.len(), 1);
     drop(store);
@@ -3150,7 +3160,7 @@ async fn watermarks_are_one_cold_metadata_read_without_payload_replay() {
 }
 
 #[tokio::test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn prepared_proof_reuse_examines_one_pin_regardless_of_unrelated_leases() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

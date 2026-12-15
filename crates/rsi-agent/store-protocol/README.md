@@ -544,7 +544,8 @@ next-Turn route without materializing its payload.
 
 `prepare_session` returns an opaque `SessionValidationLease` that keeps the
 selected Session's successful mechanical validation available through ordinary
-cache eviction. It grants no execution authority or snapshot isolation. Trusted
+cache eviction. The lease holds the adapter's shared handle directly. It
+grants no execution authority or snapshot isolation. Trusted
 Store mutations preserve that proof within the same Store ownership lifetime.
 `read_watermarks` reads one simultaneous pair of durable Fact/control cursors
 without validating history or decoding payloads. Consumers use those cursors for

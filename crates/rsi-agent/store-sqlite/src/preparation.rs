@@ -28,13 +28,13 @@ impl SqliteStore {
         if let Some(pin) = pins.get(id).and_then(std::sync::Weak::upgrade) {
             return Ok(SessionValidationLease::new(pin));
         }
-        // Nested captures retain earlier ancestors. Waiting here can make every
-        // partial capture wait for capacity owned by another partial capture.
-        let slot = Arc::clone(&self.inner.pin_admission)
-            .try_acquire_owned()
-            .map_err(|_| StoreError::ValidationBusy)?;
-        pins.retain(|_, proof| proof.strong_count() > 0);
-        let pin = Arc::new(slot);
+        if pins.len() == VALIDATED_SESSION_CACHE_CAPACITY {
+            pins.retain(|_, pin| pin.strong_count() > 0);
+            if pins.len() == VALIDATED_SESSION_CACHE_CAPACITY {
+                return Err(StoreError::ValidationBusy);
+            }
+        }
+        let pin = Arc::new(());
         pins.insert(id.clone(), Arc::downgrade(&pin));
         Ok(SessionValidationLease::new(pin))
     }

@@ -483,10 +483,7 @@ async fn paused_warm_fork_resolution_leaves_foreground_free_and_survives_waiter_
     assert_eq!(store.inner.fork_boundaries.0.lock().unwrap().len(), 1);
     foreground.expect("historical fork held the foreground reader");
     assert_eq!(store.inner.fork_resolutions.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        store.inner.pin_admission.available_permits(),
-        VALIDATED_SESSION_CACHE_CAPACITY
-    );
+    assert_eq!(store.active_pin_count(), 0);
 }
 
 #[tokio::test]
@@ -639,10 +636,7 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
             .unwrap();
     }
     assert_eq!(store.inner.fork_boundaries.0.lock().unwrap().len(), 256);
-    assert_eq!(
-        store.inner.pin_admission.available_permits(),
-        VALIDATED_SESSION_CACHE_CAPACITY
-    );
+    assert_eq!(store.active_pin_count(), 0);
     let before = store.inner.fork_resolutions.load(Ordering::Relaxed);
     store
         .resolve_fork_boundary(

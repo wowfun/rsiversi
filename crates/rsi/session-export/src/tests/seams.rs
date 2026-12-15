@@ -443,10 +443,10 @@ impl SessionStore for PausedStore {
     async fn prepare_session(&self, session_id: &SessionId) -> StoreResult<SessionValidationLease> {
         let lease = self.inner.prepare_session(session_id).await?;
         self.leases.fetch_add(1, Ordering::SeqCst);
-        Ok(SessionValidationLease::new((
+        Ok(SessionValidationLease::new(Arc::new((
             lease,
             Released(self.leases.clone()),
-        )))
+        ))))
     }
     async fn read_watermarks(&self, session_id: &SessionId) -> StoreResult<StoreSessionWatermarks> {
         self.inner.read_watermarks(session_id).await

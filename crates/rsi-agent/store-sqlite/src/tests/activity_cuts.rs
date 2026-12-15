@@ -159,10 +159,7 @@ async fn admitted_cut_survives_eviction_without_pinning_or_republishing() {
     let selected = ids.clone();
     let capture = tokio::spawn(async move { worker.session_activity_cuts(&selected).await });
     started.await.unwrap();
-    assert_eq!(
-        store.inner.pin_admission.available_permits(),
-        VALIDATED_SESSION_CACHE_CAPACITY
-    );
+    assert_eq!(store.active_pin_count(), 0);
     for index in 0..300 {
         seed_session(&store, &format!("churn-{index}")).await;
     }

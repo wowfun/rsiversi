@@ -2232,14 +2232,14 @@ impl CasObjectRef {
 /// Keeps a successful session validation available through a dependent operation.
 /// Dropping the caller must not release this lease while dispatched work still uses it.
 pub struct SessionValidationLease {
-    _keepalive: Box<dyn Send + Sync>,
+    _keepalive: Arc<dyn Send + Sync>,
 }
 
 impl SessionValidationLease {
-    /// Retains an adapter-owned proof and its admission without exposing either.
-    pub fn new(keepalive: impl Send + Sync + 'static) -> Self {
+    /// Retains the shared validation handle without exposing the adapter type.
+    pub fn new(keepalive: Arc<impl Send + Sync + 'static>) -> Self {
         Self {
-            _keepalive: Box::new(keepalive),
+            _keepalive: keepalive,
         }
     }
 }
