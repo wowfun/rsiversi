@@ -59,16 +59,22 @@ impl Execution {
         Ok(Self::new(Arc::new(browser::Browser::new()?)))
     }
 
+    /// Submits owned work without allocating a result channel.
+    pub fn spawn_detached(&self, future: impl Future<Output = ()> + Send + 'static) {
+        self.0.spawn(Box::pin(future));
+    }
+
     /// Schedules work and returns a waiter whose Drop does not cancel that work.
+    #[must_use = "use spawn_detached for work without a result waiter"]
     pub fn spawn<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Task<T> {
         let (sender, receiver) = oneshot::channel();
-        self.0.spawn(Box::pin(async move {
+        self.spawn_detached(async move {
             let result = future.await;
             let _ = sender.send(result);
-        }));
+        });
         Task(receiver)
     }
 

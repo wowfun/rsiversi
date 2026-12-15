@@ -73,7 +73,7 @@ impl Shell {
             shell.drive(program, permit, sender).await;
         });
         drop(admission);
-        drop(self.parent.runtime().execution().spawn(work));
+        self.parent.runtime().execution().spawn_detached(work);
         Box::pin(async move { receiver.await.map_err(|_| ApplicationError::TaskStopped)? })
     }
 

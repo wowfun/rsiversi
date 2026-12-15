@@ -104,7 +104,7 @@ impl Drop for Owner {
         }
         self.stop.cancel();
         let profile = self.profile.clone();
-        self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             profile.shutdown().await;
         });
     }

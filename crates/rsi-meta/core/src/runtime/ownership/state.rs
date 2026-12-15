@@ -70,7 +70,7 @@ impl RegistrationOwnership {
         match &self.effect {
             RegistrationEffect::RegistryDynamic(effect) => {
                 if let Some(effect) = effect.upgrade() {
-                    executor.spawn(async move {
+                    executor.spawn_detached(async move {
                         effect.dispose().await;
                     });
                 }
@@ -139,7 +139,7 @@ impl RegistrationOwnership {
             }
             RegistrationEffect::Dynamic(_) => {
                 let ownership = self.clone();
-                executor.spawn(async move {
+                executor.spawn_detached(async move {
                     ownership.dispose().await;
                 });
             }

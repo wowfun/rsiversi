@@ -395,7 +395,7 @@ impl LocalSessionHandle {
         let worker_stopped = stopped.clone();
         let worker_protected = protected.clone();
         let worker_revoked = revoked.clone();
-        drop(self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             let _activity = activity;
             let mut stream = Box::pin(stream);
             let cancelled = async {
@@ -428,7 +428,7 @@ impl LocalSessionHandle {
                     break;
                 }
             }
-        }));
+        });
         Box::pin(async_stream::stream! {
             let _dropped = dropped;
             let access_revoked = || protected.as_ref().is_some_and(CancellationToken::is_cancelled)

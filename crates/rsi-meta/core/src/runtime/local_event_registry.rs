@@ -203,7 +203,7 @@ impl Runtime {
             let Some(claim) = once_ownership.begin_once_claim() else {
                 return false;
             };
-            once_executor.spawn(async move {
+            once_executor.spawn_detached(async move {
                 claim.finish().await;
             });
             true

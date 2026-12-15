@@ -58,13 +58,13 @@ impl<F: Future<Output = ()> + Send + 'static> hyper::rt::Executor<F> for Connect
     fn execute(&self, future: F) {
         let retired = self.retired.clone();
         let revoked = self.revoked.clone();
-        drop(self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             tokio::select! {
                 biased;
                 () = retired.cancelled() => {},
                 () = revoked.cancelled() => {},
                 () = future => {},
             }
-        }));
+        });
     }
 }

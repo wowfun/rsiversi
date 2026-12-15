@@ -47,7 +47,6 @@ impl Runtime {
         let caller_owner = handle.holder.owner.ok_or(MetaError::StaleCapability)?;
         let capability_use = handle.entry.acquire_use()?;
         let caller_fiber = self.owner_fiber(caller_owner)?;
-        let executor = caller_fiber.executor.clone();
         let caller_admission =
             Self::validate_capability_holder(handle, caller_owner, &caller_fiber)?;
         let caller_lease = caller_admission
@@ -163,7 +162,9 @@ impl Runtime {
             provider_lease: lease,
             runtime,
         };
-        executor.spawn(driver.run(endpoint, invocation));
+        caller_fiber
+            .executor
+            .spawn_detached(driver.run(endpoint, invocation));
         Ok(CapabilityCall {
             context: handle.holder.clone(),
             requests: Some(requests_tx),

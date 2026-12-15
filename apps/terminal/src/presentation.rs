@@ -305,9 +305,9 @@ impl Drop for Owner {
     fn drop(&mut self) {
         if !self.closed {
             let profile = self.profile.clone();
-            drop(self.execution.spawn(async move {
+            self.execution.spawn_detached(async move {
                 profile.shutdown().await;
-            }));
+            });
         }
     }
 }

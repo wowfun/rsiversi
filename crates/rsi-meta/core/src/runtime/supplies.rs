@@ -152,7 +152,7 @@ impl SupplyDisposal {
         };
         let runtime = Runtime { inner };
         let disposal = Arc::clone(self);
-        self.executor.spawn(async move {
+        self.executor.spawn_detached(async move {
             let outcome = contain_panic_result(
                 std::panic::AssertUnwindSafe(runtime.withdraw_supply(
                     disposal.owner,

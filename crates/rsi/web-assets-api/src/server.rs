@@ -275,7 +275,7 @@ impl State {
         };
         let state = self.clone();
         let token = self.tasks.token();
-        self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             let (_slot, _token) = (slot, token);
             let revoked = match context.origin {
                 CallOrigin::Local => CancellationToken::new(),
@@ -440,7 +440,7 @@ impl State {
         };
         let state = self.clone();
         let token = self.tasks.token();
-        self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             let (_slot, _token) = (slot, token);
             let revoked = match context.origin {
                 CallOrigin::Local => CancellationToken::new(),

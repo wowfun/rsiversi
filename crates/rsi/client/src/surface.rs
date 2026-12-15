@@ -59,26 +59,28 @@ impl SessionController {
             return;
         }
         let controller = self.clone();
-        self.execution.spawn(self.tasks.track_future(async move {
-            let observe = async {
-                let mut stream =
-                    crate::read::resume_capacity_read(Err(error), &controller.execution, || {
-                        controller.handle.observe_goal()
-                    })
+        self.execution
+            .spawn_detached(self.tasks.track_future(async move {
+                let observe = async {
+                    let mut stream = crate::read::resume_capacity_read(
+                        Err(error),
+                        &controller.execution,
+                        || controller.handle.observe_goal(),
+                    )
                     .await?;
-                while let Some(value) = stream.next().await {
-                    controller.publish_goal(Some(Ok(value?)));
+                    while let Some(value) = stream.next().await {
+                        controller.publish_goal(Some(Ok(value?)));
+                    }
+                    Err::<(), _>(SessionError::Backend("Goal observation ended".into()))
+                };
+                tokio::select! {
+                    biased;
+                    () = controller.stop.cancelled() => {},
+                    result = observe => if let Err(error) = result {
+                        controller.publish_goal(Some(Err(error)));
+                    },
                 }
-                Err::<(), _>(SessionError::Backend("Goal observation ended".into()))
-            };
-            tokio::select! {
-                biased;
-                () = controller.stop.cancelled() => {},
-                result = observe => if let Err(error) = result {
-                    controller.publish_goal(Some(Err(error)));
-                },
-            }
-        }));
+            }));
     }
 
     async fn receive_surface(

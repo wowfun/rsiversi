@@ -892,7 +892,7 @@ impl ApplicationUpstream {
                 .insert("upgrade", HeaderValue::from_static("websocket"));
             let retired = self.retired.clone();
             let revoked = device.revoked;
-            drop(state.execution.spawn(async move {
+            state.execution.spawn_detached(async move {
                 let _slot = slot;
                 tokio::select! {
                     biased;
@@ -913,7 +913,7 @@ impl ApplicationUpstream {
                         }
                     } => {}
                 }
-            }));
+            });
             return Ok(response);
         }
         let (mut parts, body) = incoming.into_parts();
@@ -1011,7 +1011,7 @@ impl ApplicationUpstream {
             let client = client_upgrade.ok_or(ApiError::Unauthorized)?;
             let retired = self.retired.clone();
             let revoked = device.revoked;
-            drop(state.execution.spawn(async move {
+            state.execution.spawn_detached(async move {
                 let _slot=slot;
                 tokio::select! {
                     biased; ()=retired.cancelled()=>{}, ()=revoked.cancelled()=>{},
@@ -1021,7 +1021,7 @@ impl ApplicationUpstream {
                         Ok::<_,hyper::Error>(())
                     }=>{}
                 }
-            }));
+            });
             response
                 .headers_mut()
                 .insert("connection", HeaderValue::from_static("upgrade"));

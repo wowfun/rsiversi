@@ -269,7 +269,7 @@ impl NativeAddonBuildService for Service {
                 drop(permit);
                 let _ = sender.send(result);
             });
-            drop(self.execution.spawn(work));
+            self.execution.spawn_detached(work);
             (receiver, stop)
         };
         let cancel_on_drop = stop.drop_guard();

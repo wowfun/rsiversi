@@ -170,7 +170,7 @@ impl Runtime {
             .expect("one cleanup run per registered Fiber fits the Fiber limit");
         let runtime = self.clone();
         let executor = fiber.executor.clone();
-        executor.spawn(async move {
+        executor.spawn_detached(async move {
             let cleanup = contain_panic_result(
                 std::panic::AssertUnwindSafe(runtime.with_reconciliation_slot(
                     runtime.run_claimed_cleanup(Arc::clone(&fiber), claimed),
@@ -529,9 +529,8 @@ impl Runtime {
             // quiescence instead of allowing callbacks to start after teardown.
             self.inner.terminal_cancellation.cancel();
             let roots = self.shutdown_membership_snapshot();
-            let executor = self.inner.execution.clone();
             let runtime = self.clone();
-            executor.spawn(async move {
+            self.inner.execution.spawn_detached(async move {
                 let result = contain_panic_result(
                     std::panic::AssertUnwindSafe(runtime.shutdown_inner(roots))
                         .catch_unwind()

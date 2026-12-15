@@ -224,8 +224,8 @@ impl WorkbenchDocumentHandler {
             return;
         }
         let handler = Arc::clone(self);
-        let exec = self.context.runtime().execution().clone();
-        drop(exec.spawn(async move {
+        let execution = self.context.runtime().execution();
+        execution.spawn_detached(async move {
             let notify = handler.graph.lease_released();
             loop {
                 if !handler.dirty_refresh.load(Ordering::Acquire) {
@@ -257,7 +257,7 @@ impl WorkbenchDocumentHandler {
                     () = notified => {}
                 }
             }
-        }));
+        });
     }
 
     pub(crate) fn references_module_package(&self, package: &str) -> bool {

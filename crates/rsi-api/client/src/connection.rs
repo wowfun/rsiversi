@@ -248,13 +248,13 @@ impl ApiClient for ClientConnection {
         let inner = self.inner.clone();
         let mutation = operation.effect == OperationEffect::Mutation;
         let (mut sender, receiver) = oneshot::channel();
-        drop(self.inner.execution.spawn(async move {
+        self.inner.execution.spawn_detached(async move {
             let exchange = inner.exchange(&operation, input, Some(&epoch), admission);
             let result = if mutation { exchange.await } else {
                 tokio::select! { biased; () = sender.closed() => return, result = exchange => result }
             };
             let _ = sender.send(result.map(|(_, output)| output));
-        }));
+        });
         receiver.await.unwrap_or_else(|_| {
             Err(ApiError::after_dispatch(
                 ApiError::Backend("API client task stopped without a result".into()),
@@ -367,11 +367,11 @@ impl Connection {
                     self.retiring.clone(),
                     None,
                 );
-                drop(self.execution.spawn(async move {
+                self.execution.spawn_detached(async move {
                     let _permit = permit;
                     let _work = work;
                     driver.await;
-                }));
+                });
                 Ok((epoch, ApiOutput::Stream(stream)))
             }
             ApiOutput::Reply(reply) if operation.class != OperationClass::Subscription => {

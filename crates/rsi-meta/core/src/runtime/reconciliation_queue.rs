@@ -709,7 +709,7 @@ impl Runtime {
             .try_reserve(1)
             .expect("one scheduler-running flag owns the single worker reservation");
         let runtime = self.clone();
-        executor.spawn(async move { runtime.run_reconciliation_worker(usage).await });
+        executor.spawn_detached(async move { runtime.run_reconciliation_worker(usage).await });
     }
 
     async fn run_reconciliation_worker(&self, mut worker_usage: ResourceReservation) {

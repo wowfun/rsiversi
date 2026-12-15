@@ -926,11 +926,10 @@ impl PluginFactory for NavigationFeatureFactory {
             .context()
             .provide_local::<NavigationFeatureContract>(feature.clone())?;
         let background = feature.clone();
-        drop(
-            feature
+        feature
                 .work
                 .execution
-                .spawn(feature.work.tasks.track_future(async move {
+                .spawn_detached(feature.work.tasks.track_future(async move {
                 let work = async {
                     let mut polling = PollDelay::default();
                     let mut pending = false;
@@ -951,8 +950,7 @@ impl PluginFactory for NavigationFeatureFactory {
                     }
                 };
                 tokio::select! { biased; () = background.stop.cancelled() => {}, () = work => {}, () = background.follow_attention() => {} }
-            })),
-        );
+            }));
         plan.defer(
             "drain navigation feature",
             Box::new(move || {

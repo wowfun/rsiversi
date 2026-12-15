@@ -237,7 +237,7 @@ impl EffectRecord {
         );
         let record = Arc::clone(self);
         let runtime = runtime.clone();
-        executor.spawn(async move {
+        executor.spawn_detached(async move {
             let outcome = std::panic::AssertUnwindSafe(record.run_driver(&runtime))
                 .catch_unwind()
                 .await;

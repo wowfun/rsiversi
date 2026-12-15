@@ -25,6 +25,21 @@ async fn dropping_task_waiter_does_not_cancel_owned_work() {
     );
 }
 
+#[test]
+fn detached_work_runs_on_the_captured_backend_without_an_ambient_runtime() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let (complete, completed) = tokio::sync::oneshot::channel();
+    Execution::native(runtime.handle().clone()).spawn_detached(async move {
+        released.await.unwrap();
+        complete.send(19).unwrap();
+    });
+    release.send(()).unwrap();
+    assert_eq!(runtime.block_on(completed).unwrap(), 19);
+}
+
 #[tokio::test]
 async fn dropping_preparation_waiter_keeps_the_job_owned() {
     let execution = Execution::native(tokio::runtime::Handle::current());

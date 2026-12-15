@@ -69,7 +69,7 @@ impl State {
         };
         let state = self.clone();
         let token = self.tasks.token();
-        self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             let (_slot, _token): (OwnedSemaphorePermit, _) = (slot, token);
             let mut bindings = Vec::new();
             let revoked = match &context.origin { CallOrigin::Local => CancellationToken::new(), CallOrigin::Device(device) => device.revoked.clone() };

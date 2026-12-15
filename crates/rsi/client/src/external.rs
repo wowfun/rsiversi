@@ -154,7 +154,7 @@ impl ExternalController {
         owner.refresh(true).await?;
         let polling = owner.clone();
         let mut wake = owner.changes();
-        drop(owner.execution.spawn(owner.tasks.track_future(async move {
+        owner.execution.spawn_detached(owner.tasks.track_future(async move {
             let mut delay=Duration::from_millis(500);
             loop {
                 tokio::select! {biased;()=polling.stop.cancelled()=>break,result=wake.changed()=>{if result.is_err(){break;}},()=polling.execution.sleep(delay)=>{}}
@@ -165,7 +165,7 @@ impl ExternalController {
                 delay=if changed||active {Duration::from_millis(500)}else{(delay*2).min(Duration::from_secs(8))};
                 wake.borrow_and_update();
             }
-        })));
+        }));
         Ok(owner)
     }
     fn publish(&self, state: &mut State) {

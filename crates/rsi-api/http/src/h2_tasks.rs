@@ -80,12 +80,12 @@ impl<F: Future<Output = ()> + Send + 'static> hyper::rt::Executor<F> for Tasks {
             state.active += 1;
         }
         let lease = Lease(self.0.clone());
-        drop(self.0.execution.spawn(async move {
+        self.0.execution.spawn_detached(async move {
             tokio::select! { biased;
                 () = lease.0.stopped.cancelled() => {},
                 () = future => {},
             }
-        }));
+        });
     }
 }
 

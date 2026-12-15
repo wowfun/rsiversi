@@ -374,7 +374,7 @@ impl LocalSessionService {
         let operation_id = request.operation_id.clone();
         // Actual work owns all guards even when the response waiter disappears.
         let (send, receive) = tokio::sync::oneshot::channel();
-        drop(self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             let result = service.run_purge(request).await;
             service.active_purge.lock().expect("active purge").take();
             drop(permit);
@@ -384,7 +384,7 @@ impl LocalSessionService {
                 Err(error) => Err(error),
             };
             let _ = send.send(result);
-        }));
+        });
         await_purge(receive, operation_id).await?
     }
     #[expect(

@@ -94,7 +94,7 @@ impl ApplicationRun for Runner {
             let _ = send.send(runner.serve().await);
         });
         drop(started);
-        drop(self.execution.spawn(work));
+        self.execution.spawn_detached(work);
         Box::pin(async move { receive.await.map_err(|_| ApplicationError::TaskStopped) })
     }
 }

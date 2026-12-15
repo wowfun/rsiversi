@@ -3,7 +3,13 @@
 This library supplies explicit execution authority for owned asynchronous tasks,
 synchronous preparation jobs and monotonic deadlines. An Execution retains its
 platform backend; it does not create another composition or lifetime graph.
-Dropping a returned task waiter never cancels the submitted job. Backend lifetime
+Use `spawn` when the caller consumes a task result. Dropping the waiter never
+cancels the submitted job. Use `spawn_detached` for work with a separate
+completion path or no result. It submits a unit future directly to the same
+backend without a waiter. The caller still owns any cancellation, drain and
+error reporting required by its domain.
+
+Backend lifetime
 is an embedder responsibility: stopping the platform before owned work finishes
 cannot establish successful cleanup. Deadline expiry drops only the supplied
 waiter, and an already-expired deadline wins before a ready result can publish.

@@ -168,22 +168,20 @@ impl Drafts {
         let weak = Arc::downgrade(&drafts);
         let stopped = drafts.stopped.clone();
         let clock = execution;
-        drop(
-            drafts
-                .execution
-                .spawn(drafts.tasks.track_future(async move {
-                    loop {
-                        tokio::select! {
-                            biased;
-                            () = stopped.cancelled() => break,
-                            () = clock.sleep(SWEEP) => {
-                                let Some(drafts) = weak.upgrade() else { break };
-                                drafts.prune();
-                            }
+        drafts
+            .execution
+            .spawn_detached(drafts.tasks.track_future(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = stopped.cancelled() => break,
+                        () = clock.sleep(SWEEP) => {
+                            let Some(drafts) = weak.upgrade() else { break };
+                            drafts.prune();
                         }
                     }
-                })),
-        );
+                }
+            }));
         drafts
     }
 
@@ -386,7 +384,7 @@ impl Drafts {
                 drafts: Arc::downgrade(self),
                 entry: Arc::downgrade(&entry),
             };
-            drop(self.execution.spawn(self.tasks.track_future(async move {
+            self.execution.spawn_detached(self.tasks.track_future(async move {
                 let result = tokio::select! {
                     biased;
                     () = drafts.stopped.cancelled() => Err(SessionError::ShuttingDown),
@@ -405,7 +403,7 @@ impl Drafts {
                 } else if matches!(entry.request, DraftRequest::Shared(_)) || entry.is_catalog_draft() {
                     drafts.membership.send_replace(());
                 }
-            })));
+            }));
         } else {
             drop(entry);
         }

@@ -216,15 +216,16 @@ impl Drop for Owner {
         let profile = self.profile.clone();
         let failed = self.failed.clone();
         let slot = self.slot.take();
-        self.execution.spawn(self.tasks.track_future(async move {
-            let _slot = slot;
-            let result = std::panic::AssertUnwindSafe(profile.shutdown())
-                .catch_unwind()
-                .await;
-            if !matches!(result,Ok(report) if report.is_clean()) {
-                failed.store(true, Ordering::Release);
-            }
-        }));
+        self.execution
+            .spawn_detached(self.tasks.track_future(async move {
+                let _slot = slot;
+                let result = std::panic::AssertUnwindSafe(profile.shutdown())
+                    .catch_unwind()
+                    .await;
+                if !matches!(result,Ok(report) if report.is_clean()) {
+                    failed.store(true, Ordering::Release);
+                }
+            }));
     }
 }
 #[derive(Debug)]
@@ -360,8 +361,8 @@ impl UiTargetBinder for Binding {
         let binder = self.0.clone();
         let token = binder.tasks.token();
         let (sender, receiver) = oneshot::channel();
-        let execution = binder.parent.runtime().execution().clone();
-        execution.spawn(async move {
+        let execution = self.0.parent.runtime().execution();
+        execution.spawn_detached(async move {
             let _token = token;
             let result = binder.start(id, origin, feed, stop, slot).await;
             if let Err(Ok(binding)) = sender.send(result) {

@@ -640,7 +640,7 @@ impl Ui {
             }
             state.finished.cancel();
         };
-        drop(self.execution.spawn(work));
+        self.execution.spawn_detached(work);
         Ok(lease)
     }
     /// Current logical resource admission, including escaped immutable byte readers.

@@ -171,9 +171,9 @@ pub(crate) async fn prepare_h2(
     let (mut pending, header_value) = prepare_mux(state, &mut request, &delivery).await?;
     pending.delivery = Some(delivery);
     let owner = state.clone();
-    drop(state.execution.spawn(async move {
+    state.execution.spawn_detached(async move {
         pending.run(owner, stop).await;
-    }));
+    });
     let mut response = Response::new(full(Bytes::new()));
     *response.status_mut() = StatusCode::OK;
     response

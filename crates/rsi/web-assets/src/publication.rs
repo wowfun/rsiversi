@@ -356,7 +356,7 @@ impl WebAssetControl {
         let (send, receive) = oneshot::channel();
         let owner = self.clone();
         drop(state);
-        drop(self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             let _token = token;
             let result = owner.read(config).await.and_then(|bundle| {
                 let mut state = owner.state.lock().expect("Web assets poisoned");
@@ -376,7 +376,7 @@ impl WebAssetControl {
                 }
             }
             let _ = send.send(result);
-        }));
+        });
         Ok(StageTicket(receive))
     }
     pub(super) async fn close(&self) {
@@ -572,7 +572,7 @@ impl WebAssetControl {
     fn start_watch(self: &Arc<Self>, config: Config, stamp: Vec<(u64, std::time::SystemTime)>) {
         let owner = self.clone();
         let token = self.tasks.token();
-        self.execution.spawn(async move {
+        self.execution.spawn_detached(async move {
             let _token = token;
             let mut previous = Some(stamp);
             loop {

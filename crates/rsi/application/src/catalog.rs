@@ -50,7 +50,7 @@ impl CatalogFollower {
             diagnostic: diagnostic.clone(),
             refresh_initial,
         };
-        drop(execution.spawn(tasks.track_future(worker.run())));
+        execution.spawn_detached(tasks.track_future(worker.run()));
         tasks.close();
         Self {
             stop,

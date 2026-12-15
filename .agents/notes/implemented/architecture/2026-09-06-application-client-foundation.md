@@ -19,7 +19,13 @@ products own no device, Workspace or Session policy.
 
 One Runtime owns each composition. Its explicit Execution dependency supplies
 scheduling, clocks and preparation; native and browser adapters retain the same
-safe Rust contracts. Browser JS resources stay in bounded Worker-local owners,
+safe Rust contracts. A driver that already publishes completion submits its
+unit future directly through [Execution](../../../../crates/rsi-meta/execution/README.md).
+A second result channel whose receiver is immediately discarded adds allocation
+and synchronization to every call. Keeping that choice at submission preserves
+the same ownership and panic boundary for both kinds of work.
+
+Browser JS resources stay in bounded Worker-local owners,
 with safe table identities and channels. Native files and immutable browser
 bundles feed the same Profile compiler and Rhai evaluator. The
 [Meta contract](../../../../crates/rsi-meta/README.md) owns that lifecycle.

@@ -231,7 +231,7 @@ impl ApiHandler for ObserveHandler {
             stop: stop.clone(),
         };
         let token = self.state.tasks.token();
-        self.state.execution.spawn(async move {
+        self.state.execution.spawn_detached(async move {
             let (_slot, _token) = (slot, token);
             let revoked = match context.origin {
                 CallOrigin::Local => CancellationToken::new(),

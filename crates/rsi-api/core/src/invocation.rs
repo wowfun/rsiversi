@@ -54,10 +54,16 @@ impl ApiInvocation for Invocation {
         }
         let (sender, receiver) = oneshot::channel();
         let mutation = self.spec().effect == OperationEffect::Mutation;
-        let execution = self.execution.clone();
+        let Self {
+            execution,
+            owner,
+            output,
+            ..
+        } = *self;
         // Owned before the caller can discard an unpolled result waiter. Read jobs
         // additionally observe receiver closure; mutation jobs intentionally do not.
-        drop(execution.spawn(AssertUnwindSafe(self.run(input, sender)).catch_unwind()));
+        let work = Self::run(owner, output, input, sender);
+        execution.spawn_detached(AssertUnwindSafe(work).catch_unwind().map(drop));
         Box::pin(async move {
             receiver.await.unwrap_or_else(|_| {
                 Err(
@@ -70,8 +76,12 @@ impl ApiInvocation for Invocation {
 }
 
 impl Invocation {
-    async fn run(self, input: RetainedBytes, mut sender: oneshot::Sender<Result<ApiOutput>>) {
-        let Self { owner, output, .. } = self;
+    async fn run(
+        owner: CallOwner,
+        output: ApiResponseCapacity,
+        input: RetainedBytes,
+        mut sender: oneshot::Sender<Result<ApiOutput>>,
+    ) {
         let entry = &owner.entry;
         let revoked = match owner.origin() {
             CallOrigin::Local => None,

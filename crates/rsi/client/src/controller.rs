@@ -219,12 +219,13 @@ impl SessionController {
         failed: Option<(crate::ObservationKind, crate::ObservationFailure)>,
     ) {
         let controller = self.clone();
-        drop(self.execution.spawn(self.tasks.track_future(async move {
-            tokio::select! { biased;
-                () = controller.stop.cancelled() => {},
-                () = controller.follow_surface(view, failed) => {},
-            }
-        })));
+        self.execution
+            .spawn_detached(self.tasks.track_future(async move {
+                tokio::select! { biased;
+                    () = controller.stop.cancelled() => {},
+                    () = controller.follow_surface(view, failed) => {},
+                }
+            }));
     }
 
     fn retire(&self) {
