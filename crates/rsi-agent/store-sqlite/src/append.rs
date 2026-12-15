@@ -12,10 +12,9 @@ use super::{
     AtomicAgentCommit, AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES,
     MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget,
     OptionalExtension, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId,
-    StepId, StoreActivationPhase, StoreAgentMessage, StoreAgentMessageState,
-    StoreAgentSubtreeSnapshot, StoreError, StoreFactTurnRole, StoreSessionWatermarks, Transaction,
-    TurnId, encode_json, optional_text, params, read_session_header_row, sql_error, sqlite_u64,
-    validate_message_claim_fact,
+    StepId, StoreActivationPhase, StoreAgentMessage, StoreAgentMessageState, StoreError,
+    StoreFactTurnRole, StoreSessionWatermarks, Transaction, TurnId, encode_json, optional_text,
+    params, read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery};
 use std::borrow::Cow;
@@ -91,7 +90,7 @@ pub(super) fn validate_sqlite_activation_guards(
 pub(super) fn validate_sqlite_quiescence_guard(
     transaction: &Transaction<'_>,
     root: Option<&rsi_agent_store_protocol::AgentQuiescenceGuard>,
-) -> Result<Option<StoreAgentSubtreeSnapshot>> {
+) -> Result<()> {
     if let Some(root) = root {
         let snapshot = super::session_store::read_agent_subtree(transaction, &root.session_id)?;
         if !root.activation_owned_only && snapshot.session.has_active_program {
@@ -115,9 +114,8 @@ pub(super) fn validate_sqlite_quiescence_guard(
                 });
             }
         }
-        return Ok(Some(snapshot));
     }
-    Ok(None)
+    Ok(())
 }
 
 fn validate_and_record_compaction_fact(

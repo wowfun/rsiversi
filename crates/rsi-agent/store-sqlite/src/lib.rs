@@ -313,8 +313,6 @@ struct StoreInner {
     cold_validation: cold_validation::ColdValidation,
     #[cfg(any(test, feature = "test-support"))]
     validation_vm_steps: Arc<AtomicU64>,
-    #[cfg(test)]
-    pin_entries_examined: AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     validation_runs: Arc<AtomicU64>,
     validation_queue_ns: AtomicU64,
@@ -616,9 +614,24 @@ struct ValidatedSessionCache {
     reused: VecDeque<SessionId>,
     ghost: VecDeque<SessionId>,
     pins: BTreeMap<SessionId, std::sync::Weak<()>>,
+    #[cfg(test)]
+    pin_entries_examined: usize,
 }
 
 impl ValidatedSessionCache {
+    fn has_proof(&mut self, id: &SessionId) -> bool {
+        if let Some(pin) = self.pins.get(id) {
+            #[cfg(test)]
+            {
+                self.pin_entries_examined += 1;
+            }
+            if pin.strong_count() > 0 {
+                return true;
+            }
+        }
+        self.touch(id)
+    }
+
     fn len(&self) -> usize {
         self.recent.len() + self.reused.len()
     }
@@ -739,8 +752,6 @@ impl SqliteStore {
                 cold_validation: cold_validation::ColdValidation::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 validation_vm_steps: Arc::new(AtomicU64::new(0)),
-                #[cfg(test)]
-                pin_entries_examined: AtomicU64::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 validation_runs: Arc::new(AtomicU64::new(0)),
                 validation_queue_ns: AtomicU64::new(0),
@@ -986,9 +997,9 @@ impl SqliteStore {
                     .transaction_with_behavior(TransactionBehavior::Deferred)
                     .map_err(sql_error)?;
                 let snapshot = session_store::read_agent_subtree(&transaction, &candidate)?;
-                if !session_store::subtree_session_ids(&snapshot)
-                    .all(|id| owner.touch_validated_session(id))
-                {
+                if !owner.validated_sessions.lock().is_ok_and(|mut cache| {
+                    session_store::subtree_session_ids(&snapshot).all(|id| cache.has_proof(id))
+                }) {
                     return Ok(Err(operation));
                 }
                 let result = operation(&transaction, snapshot)?;

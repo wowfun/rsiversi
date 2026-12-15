@@ -780,7 +780,6 @@ impl SessionStore for SqliteStore {
         let mut commit = commit;
         let mut proofs = BTreeSet::new();
         loop {
-            let known = proofs.clone();
             let owner = Arc::clone(&self.inner);
             let attempt = self
                 .with_writer(move |connection| {
@@ -789,6 +788,16 @@ impl SessionStore for SqliteStore {
                         .transaction_with_behavior(TransactionBehavior::Immediate)
                         .map_err(sql_error)?;
                     validate_sqlite_activation_guards(&transaction, &commit)?;
+                    if let Some(guard) = &commit.quiescent_descendants_of {
+                        let missing = owner.missing_subtree_proofs(
+                            &transaction,
+                            &guard.session_id,
+                            &proofs,
+                        )?;
+                        if !missing.is_empty() {
+                            return Ok(Err((commit, proofs, missing)));
+                        }
+                    }
                     let mut to_promote = Vec::new();
                     for append in &commit.sessions {
                         if let Some(header) = &append.header
@@ -800,26 +809,6 @@ impl SessionStore for SqliteStore {
                         to_promote.push(append.session_id.clone());
                     }
                     let promoted = owner.promote_blanks_in_tx(&transaction, &to_promote)?;
-                    if let Some(guard) = &commit.quiescent_descendants_of {
-                        let root = &guard.session_id;
-                        let exists = transaction
-                            .query_row(
-                                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1 AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1))",
-                                [root.as_str()],
-                                |row| row.get::<_, bool>(0),
-                            )
-                            .map_err(sql_error)?;
-                        if exists {
-                            let snapshot = read_agent_subtree(&transaction, root)?;
-                            let missing: Vec<_> = subtree_session_ids(&snapshot)
-                                .filter(|id| !known.contains(*id) && !owner.touch_validated_session(id))
-                                .cloned()
-                                .collect();
-                            if !missing.is_empty() {
-                                return Ok(Err((commit, missing)));
-                            }
-                        }
-                    }
                     let graph =
                         rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
                     let mut sessions = Vec::with_capacity(commit.sessions.len());
@@ -836,22 +825,18 @@ impl SessionStore for SqliteStore {
                         connection: &transaction,
                     })?;
                     let quiescence_target = commit.quiescent_descendants_of.as_ref().filter(|g| {
-                        let exists_in_sql: bool = transaction
-                            .query_row(
-                                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)",
-                                [g.session_id.as_str()],
-                                |row| row.get(0),
-                            )
-                            .unwrap_or(true);
-                        exists_in_sql || !owner.blanks.contains(&g.session_id)
+                        promoted.contains(&g.session_id) || !owner.blanks.contains(&g.session_id)
                     });
-                    let subtree = validate_sqlite_quiescence_guard(&transaction, quiescence_target)?;
-                    let promoted_any = owner.blanks.commit(transaction, &promoted).map_err(sql_error)?;
+                    validate_sqlite_quiescence_guard(&transaction, quiescence_target)?;
+                    let promoted_any = owner
+                        .blanks
+                        .commit(transaction, &promoted)
+                        .map_err(sql_error)?;
                     journal.commit();
-                    if let Some(subtree) = &subtree {
-                        owner.mark_subtree_validated(subtree);
-                    }
                     if let Ok(mut cache) = owner.validated_sessions.lock() {
+                        for id in proofs {
+                            cache.insert(id);
+                        }
                         for watermark in &sessions {
                             cache.insert(watermark.session_id.clone());
                         }
@@ -866,12 +851,20 @@ impl SessionStore for SqliteStore {
                     }
                     return Ok(result);
                 }
-                Err((original, missing)) => {
+                Err((original, mut known, missing)) => {
                     commit = original;
-                    for session_id in missing {
-                        self.ensure_session_validated(&session_id).await?;
-                        proofs.insert(session_id);
-                    }
+                    let owner = Arc::clone(&self.inner);
+                    proofs = self
+                        .with_validation(move |transaction| {
+                            for id in missing {
+                                if !owner.touch_validated_session(&id) {
+                                    owner.validate_selected(transaction, &id)?;
+                                }
+                                known.insert(id);
+                            }
+                            Ok(known)
+                        })
+                        .await?;
                     assert!(
                         proofs.len() <= MAXIMUM_DURABLE_AGENT_TREE_NODES,
                         "immutable subtree proof set cannot exceed the validated tree bound"
@@ -3455,13 +3448,9 @@ pub(super) fn subtree_session_ids(
     )
 }
 
-#[allow(clippy::too_many_lines)]
-pub(super) fn read_agent_subtree(
-    connection: &Connection,
-    root: &SessionId,
-) -> Result<StoreAgentSubtreeSnapshot> {
-    let mut statement = connection
-        .prepare_cached(
+macro_rules! subtree_query {
+    ($projection:literal) => {
+        concat!(
             "WITH RECURSIVE subtree(session_id) AS (
                SELECT session_id FROM sessions
                WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
@@ -3472,8 +3461,65 @@ pub(super) fn read_agent_subtree(
                WHERE substr(child.record_key, 1, 3) = 'an:'
                  AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(child.record_key, 4))
                LIMIT ?2
-             )
-             SELECT CASE WHEN length(CAST(subtree.session_id AS BLOB)) <= ?4 THEN subtree.session_id END,
+             ) ",
+            $projection
+        )
+    };
+}
+
+fn subtree_member_id(row: &rusqlite::Row<'_>) -> Result<SessionId> {
+    let id = super::text::borrowed_text(
+        row,
+        0,
+        rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
+    )
+    .map_err(sql_error)?;
+    SessionId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+impl StoreInner {
+    fn missing_subtree_proofs(
+        &self,
+        connection: &Connection,
+        root: &SessionId,
+        known: &BTreeSet<SessionId>,
+    ) -> Result<Vec<SessionId>> {
+        let mut statement = connection
+            .prepare_cached(subtree_query!(
+                "SELECT session.session_id
+                 FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id"
+            ))
+            .map_err(sql_error)?;
+        let mut rows = statement
+            .query(params![
+                root.as_str(),
+                with_lookahead(MAXIMUM_DURABLE_AGENT_TREE_NODES)
+            ])
+            .map_err(sql_error)?;
+        let mut members = Vec::new();
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            if members.len() == MAXIMUM_DURABLE_AGENT_TREE_NODES {
+                return Err(StoreError::Corrupt(
+                    "Agent subtree exceeds its node bound".into(),
+                ));
+            }
+            members.push(subtree_member_id(row)?);
+        }
+        let mut cache = self.validated_sessions.lock().ok();
+        members
+            .retain(|id| !known.contains(id) && !cache.as_mut().is_some_and(|c| c.has_proof(id)));
+        Ok(members)
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn read_agent_subtree(
+    connection: &Connection,
+    root: &SessionId,
+) -> Result<StoreAgentSubtreeSnapshot> {
+    let mut statement = connection
+        .prepare_cached(
+            subtree_query!("SELECT session.session_id,
                CASE WHEN length(CAST(json_extract(node.payload, '$.p') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.p') END,
                CASE WHEN length(CAST(json_extract(node.payload, '$.path') AS BLOB)) <= ?3 THEN json_extract(node.payload, '$.path') END,
                CASE WHEN length(CAST(json_extract(node.payload, '$.t') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.t') END,
@@ -3490,14 +3536,13 @@ pub(super) fn read_agent_subtree(
                CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.p'), 0) != 0 END
              FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
              LEFT JOIN store_records node ON node.record_key = 'an:' || subtree.session_id
-             ORDER BY subtree.session_id",
+             ORDER BY subtree.session_id"),
         )
         .map_err(sql_error)?;
     let mut rows = statement
         .query(params![
             root.as_str(),
-            i64::try_from(MAXIMUM_DURABLE_AGENT_TREE_NODES + 1)
-                .expect("tree bound fits SQLite INTEGER"),
+            with_lookahead(MAXIMUM_DURABLE_AGENT_TREE_NODES),
             i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH * 6 + 2)
                 .expect("path bound fits SQLite INTEGER"),
             i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
@@ -3525,14 +3570,7 @@ pub(super) fn read_agent_subtree(
                 "last settlement sequence",
                 row.get(9).map_err(sql_error)?,
             )?,
-            session_id: SessionId::new(
-                row.get::<_, Option<String>>(0)
-                    .map_err(sql_error)?
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("indexed Agent identity exceeds its byte bound".into())
-                    })?,
-            )
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            session_id: subtree_member_id(row)?,
             durable_control_seq: decode_u64("Agent control tail", row.get(4).map_err(sql_error)?)?,
             has_open_turn: row.get(5).map_err(sql_error)?,
             has_active_activation: row.get(6).map_err(sql_error)?,

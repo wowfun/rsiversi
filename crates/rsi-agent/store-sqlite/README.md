@@ -660,11 +660,17 @@ every previously unvalidated member. A foreground subtree snapshot with a
 missing proof is discarded and collected again on the validation connection;
 validation and the returned activity flags share that new snapshot. After
 commit the validation cache reads member identities from the returned tree.
-A guarded writer transaction discovers missing proofs before applying writes, releases
-the writer, validates those members, and retries the original compare-and-append
-request. Its operation-local proof set is bounded by the tree limit, and each
-validation retry adds a distinct immutable member. The final activity check
-runs inside the write transaction, including children created by that commit.
+A guarded writer uses the same bounded subtree membership query as the
+activity snapshot. Before writing, it reads only member identities and checks
+them against validation leases, cached proofs and proofs held by this commit.
+On a miss it releases the writer and validates the missing members in one
+private validation snapshot. It carries those proofs across retries without
+evicting other members from the shared cache. The retry checks membership
+again. Each retry adds a distinct immutable member, up to the tree limit.
+The full activity check runs once after the appends in the writer transaction,
+including children created by this commit. Only after commit does the writer
+publish newly obtained proofs and the identities it appended. It does not
+reinsert every already validated member.
 Successful typed writes preserve the proof; external writes
 while this Store holds its exclusive lease are outside that ownership contract.
 Proofs obtained after applying a transaction enter the cache only after commit,

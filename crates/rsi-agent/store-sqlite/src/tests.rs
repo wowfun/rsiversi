@@ -651,7 +651,6 @@ fn integrity_check_reports_the_actual_bounded_sqlite_failure() {
         "{error}"
     );
 }
-
 #[path = "tests/settlement.rs"]
 #[cfg(any(unix, windows))]
 mod settlement;
@@ -2730,6 +2729,55 @@ fn test_child_header(parent: &SessionHeader, id: &str) -> SessionHeader {
 }
 
 #[tokio::test]
+#[cfg(any(unix, windows))]
+async fn a_guard_reads_activity_once_and_does_not_publish_proofs_on_rollback() {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Profile(statement, _) = event
+            && statement.sql().contains("WITH RECURSIVE subtree")
+            && statement.sql().contains("'ot:'")
+        {
+            READS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let parent = test_header("guard-parent");
+    seed_session(&store, parent.session_id().as_str()).await;
+    let other = seed_session(&store, "guard-writer").await;
+    let child = test_child_header(&parent, "guard-child");
+    let child_id = child.session_id().clone();
+    store
+        .append(AppendBatch {
+            session_id: child_id.clone(),
+            expected_seq: 0,
+            header: Some(child),
+            facts: vec![test_fact(1).into()],
+        })
+        .await
+        .unwrap();
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    store
+        .with_writer(|db| {
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_PROFILE, Some(trace))
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut commit = settlement::commit(vec![settlement::append(&other, 0)]);
+    commit.quiescent_descendants_of = Some(parent.session_id().clone().into());
+    assert!(matches!(
+        store.commit_agent(commit).await,
+        Err(StoreError::SessionNotQuiescent { session }) if session == child_id.as_str()
+    ));
+    assert_eq!(READS.load(Ordering::Relaxed), 1);
+    assert!(!store.inner.touch_validated_session(&child_id));
+    assert!(store.inner.touch_validated_session(&other));
+}
+
+#[tokio::test]
 #[cfg(unix)]
 async fn cold_subtree_inspection_and_quiescence_use_the_validation_lane() {
     for operation in ["subtree", "inspection", "quiescence"] {
@@ -3170,7 +3218,12 @@ async fn prepared_proof_reuse_examines_one_pin_regardless_of_unrelated_leases() 
         leases.push(store.prepare_session(&id).await.unwrap());
     }
     let id = SessionId::new("pin-work-0").unwrap();
-    store.inner.pin_entries_examined.store(0, Ordering::Relaxed);
+    store
+        .inner
+        .validated_sessions
+        .lock()
+        .unwrap()
+        .pin_entries_examined = 0;
     for _ in 0..16 {
         store.validate_session(&id).await.unwrap();
         assert_eq!(
@@ -3188,7 +3241,15 @@ async fn prepared_proof_reuse_examines_one_pin_regardless_of_unrelated_leases() 
             1
         );
     }
-    assert_eq!(store.inner.pin_entries_examined.load(Ordering::Relaxed), 16);
+    assert_eq!(
+        store
+            .inner
+            .validated_sessions
+            .lock()
+            .unwrap()
+            .pin_entries_examined,
+        16
+    );
 }
 
 #[tokio::test]

@@ -5,14 +5,9 @@ use rsi_agent_store_protocol::SessionValidationLease;
 
 impl StoreInner {
     pub(super) fn touch_validated_session(&self, id: &SessionId) -> bool {
-        let Ok(mut cache) = self.validated_sessions.lock() else {
-            return false;
-        };
-        cache.pins.get(id).is_some_and(|pin| {
-            #[cfg(test)]
-            self.pin_entries_examined.fetch_add(1, Ordering::Relaxed);
-            pin.strong_count() > 0
-        }) || cache.touch(id)
+        self.validated_sessions
+            .lock()
+            .is_ok_and(|mut cache| cache.has_proof(id))
     }
 }
 

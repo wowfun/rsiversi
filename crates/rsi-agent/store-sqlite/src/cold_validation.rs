@@ -234,7 +234,6 @@ where
 }
 
 impl SqliteStore {
-    #[cfg(test)]
     pub(super) async fn with_validation<T, F>(&self, operation: F) -> Result<T>
     where
         T: Send + 'static,
