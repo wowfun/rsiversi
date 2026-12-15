@@ -138,55 +138,43 @@ impl SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreFactWindow> {
         validate_window_limits(limit, maximum_bytes)?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_window(after_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return blank_window(after_seq);
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
         let root = self.inner.root.clone();
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let window = fact_window_in_tx(
-                    &root,
-                    &transaction,
-                    &session_id,
-                    after_seq,
-                    WindowLimits {
-                        facts: limit,
-                        original_bytes: maximum_bytes,
-                        available_bytes: maximum_bytes,
-                    },
-                    false,
-                    None,
-                    #[cfg(any(test, feature = "test-support"))]
-                    materializations.as_ref(),
-                )?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(StoreFactWindow {
-                    after_seq,
-                    through_seq: window.through_seq,
-                    durable_seq: window.durable_seq,
-                    facts: window.facts,
-                    omitted: window.omitted,
-                    encoded_bytes: window.encoded_bytes,
-                })
+        self.with_reader(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let window = fact_window_in_tx(
+                &root,
+                &transaction,
+                &session_id,
+                after_seq,
+                WindowLimits {
+                    facts: limit,
+                    original_bytes: maximum_bytes,
+                    available_bytes: maximum_bytes,
+                },
+                false,
+                None,
+                #[cfg(any(test, feature = "test-support"))]
+                materializations.as_ref(),
+            )?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(StoreFactWindow {
+                after_seq,
+                through_seq: window.through_seq,
+                durable_seq: window.durable_seq,
+                facts: window.facts,
+                omitted: window.omitted,
+                encoded_bytes: window.encoded_bytes,
             })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_window(after_seq)
-            }
-            other => other,
-        }
+        })
+        .await
     }
 
     pub(super) async fn history_fact_windows(

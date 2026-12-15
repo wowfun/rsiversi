@@ -261,19 +261,16 @@ impl SqliteStore {
     }
 
     pub(super) async fn ensure_session_validated(&self, id: &SessionId) -> Result<()> {
+        if self.is_blank(id)? {
+            return Ok(());
+        }
+        self.ensure_catalog_validated(id).await
+    }
+
+    pub(super) async fn ensure_catalog_validated(&self, id: &SessionId) -> Result<()> {
         if self.inner.touch_validated_session(id) {
             self.inner.cold_validation.hit();
             return Ok(());
-        }
-        if self.inner.blanks.contains(id) {
-            let mut cache = self.inner.validated_sessions.lock().map_err(|_| {
-                StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
-            })?;
-            cache.insert(id.clone());
-            return Ok(());
-        }
-        if self.inner.connections.get().is_none() {
-            return Err(StoreError::NotFound(id.to_string()));
         }
         let caller = self.inner.cold_validation.caller()?;
         let (flight, job) = {

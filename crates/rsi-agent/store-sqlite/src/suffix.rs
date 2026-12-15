@@ -15,26 +15,19 @@ impl SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreFactSuffix> {
         validate_suffix_limits(limit, maximum_bytes)?;
-        let blank_suffix = || StoreFactSuffix {
-            through_seq: 0,
-            facts: Vec::new(),
-            encoded_bytes: 0,
-            byte_limited: false,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_suffix())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(StoreFactSuffix {
+                through_seq: 0,
+                facts: Vec::new(),
+                encoded_bytes: 0,
+                byte_limited: false,
+            });
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
         let root = self.inner.root.clone();
         #[cfg(any(test, feature = "test-support"))]
         let materializations = self.inner.fact_materializations.clone();
-        let result = self
-            .with_reader_named(super::StoreOperation::FactSuffix, move |connection| {
+        self.with_reader_named(super::StoreOperation::FactSuffix, move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -96,12 +89,6 @@ impl SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(suffix)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_suffix())
-            }
-            other => other,
-        }
+        .await
     }
 }

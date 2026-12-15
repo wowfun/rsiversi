@@ -153,53 +153,42 @@ impl SqliteStore {
         session: &SessionId,
         read: impl FnOnce(&Connection, &SessionId) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(T::default())
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
+        if self.is_blank(session)? {
+            return Ok(T::default());
         }
+        self.ensure_catalog_validated(session).await?;
         let id = session.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection.transaction().map_err(sql_error)?;
-                let result = read(&transaction, &id)?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(result)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(session) => Ok(T::default()),
-            other => other,
+        self.with_reader(move |connection| {
+            let transaction = connection.transaction().map_err(sql_error)?;
+            let result = read(&transaction, &id)?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(result)
+        })
+        .await
+    }
+
+    fn can_have_records(&self, id: &SessionId) -> bool {
+        self.inner.connections.get().is_some() && !self.inner.blanks.contains(id)
+    }
+
+    fn blank_header(&self, id: &SessionId) -> Result<Option<SessionHeader>> {
+        let header = self.inner.blanks.get(id);
+        if header.is_none() && self.inner.connections.get().is_none() {
+            return Err(StoreError::NotFound(id.to_string()));
         }
+        Ok(header)
     }
 
     async fn read_summary_row(&self, session_id: &SessionId) -> Result<StoreRecentSession> {
-        if self.inner.connections.get().is_none() {
-            return self
-                .inner
-                .blanks
-                .summary(session_id)
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()));
+        if let Some(header) = self.blank_header(session_id)? {
+            return Ok(super::blanks::blank_summary(header));
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
-        let result = self
-            .with_reader_named(StoreOperation::Header, move |connection| {
-                let mut statement = validation::live_headers(connection)?;
-                validation::read_selected_header(&mut statement, &session_id)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) => self
-                .inner
-                .blanks
-                .summary(&lookup_id)
-                .ok_or_else(|| StoreError::NotFound(lookup_id.to_string())),
-            other => other,
-        }
+        self.with_reader_named(StoreOperation::Header, move |connection| {
+            let mut statement = validation::live_headers(connection)?;
+            validation::read_selected_header(&mut statement, &session_id)
+        })
+        .await
     }
 }
 
@@ -207,27 +196,35 @@ fn live_watermarks(
     connection: &Connection,
     session_id: SessionId,
 ) -> Result<StoreSessionWatermarks> {
-    let raw = connection
-        .query_row(
-            "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END FROM sessions
-             WHERE session_id = ?1
-               AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
-            params![
-                session_id.as_str(),
-                i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
-                    .expect("bounded session meta")
-            ],
-            |row| optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES),
-        )
-        .optional()
-        .map_err(sql_error)?
-        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-    let meta = catalog_records::SessionCatalogMeta::decode(raw.as_deref())?;
+    let meta = catalog_records::read_live_session_meta(connection, &session_id)?;
     Ok(StoreSessionWatermarks {
         session_id,
         durable_fact_seq: meta.fs,
         durable_control_seq: meta.cs,
     })
+}
+
+const BLANK_DOMAIN_WATERMARKS: rsi_agent_store_protocol::StoreDomainWatermarks =
+    rsi_agent_store_protocol::StoreDomainWatermarks {
+        fact_seq: 0,
+        control_seq: 0,
+        domain_seq: 0,
+    };
+
+fn blank_tree(id: &SessionId) -> StoreAgentSubtreeSnapshot {
+    StoreAgentSubtreeSnapshot {
+        session: StoreAgentSessionStatus {
+            session_id: id.clone(),
+            durable_control_seq: 0,
+            last_settled_control_seq: 0,
+            inbox_paused: false,
+            has_open_turn: false,
+            has_active_activation: false,
+            has_waking_message: false,
+            has_active_program: false,
+        },
+        descendants: Vec::new(),
+    }
 }
 
 const EMPTY_FORK: StoreForkBoundary = StoreForkBoundary {
@@ -428,47 +425,34 @@ impl SessionStore for SqliteStore {
         id: &SessionId,
         message: std::num::NonZeroU64,
     ) -> Result<rsi_agent_store_protocol::StoreMessageFeedback> {
-        let blank_feedback = |id: &SessionId| rsi_agent_store_protocol::StoreMessageFeedback {
-            watermarks: StoreSessionWatermarks {
-                session_id: id.clone(),
-                durable_fact_seq: 0,
-                durable_control_seq: 0,
-            },
-            current: None,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(id) {
-                Ok(blank_feedback(id))
-            } else {
-                Err(StoreError::NotFound(id.to_string()))
-            };
+        if self.is_blank(id)? {
+            return Ok(rsi_agent_store_protocol::StoreMessageFeedback {
+                watermarks: StoreSessionWatermarks {
+                    session_id: id.clone(),
+                    durable_fact_seq: 0,
+                    durable_control_seq: 0,
+                },
+                current: None,
+            });
         }
-        let lookup_id = id.clone();
         let id = id.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
-                let tx = connection.transaction().map_err(sql_error)?;
-                let watermarks = live_watermarks(&tx, id)?;
-                let current = super::feedback::read(
-                    &root,
-                    &tx,
-                    &watermarks.session_id,
-                    message,
-                    watermarks.durable_control_seq,
-                )?;
-                Ok(rsi_agent_store_protocol::StoreMessageFeedback {
-                    watermarks,
-                    current,
-                })
+        self.with_reader(move |connection| {
+            let tx = connection.transaction().map_err(sql_error)?;
+            let watermarks = live_watermarks(&tx, id)?;
+            let current = super::feedback::read(
+                &root,
+                &tx,
+                &watermarks.session_id,
+                message,
+                watermarks.durable_control_seq,
+            )?;
+            Ok(rsi_agent_store_protocol::StoreMessageFeedback {
+                watermarks,
+                current,
             })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_feedback(&lookup_id))
-            }
-            other => other,
-        }
+        })
+        .await
     }
 
     async fn manual_compaction_fact(
@@ -476,7 +460,7 @@ impl SessionStore for SqliteStore {
         session: &SessionId,
         command: &rsi_agent_session_protocol::DomainRequestId,
     ) -> Result<Option<SessionFact>> {
-        if self.inner.connections.get().is_none() {
+        if !self.can_have_records(session) {
             return Ok(None);
         }
         let id = session.clone();
@@ -511,31 +495,21 @@ impl SessionStore for SqliteStore {
         use rsi_agent_session_protocol::ModelEventPurpose;
         let is_compaction = matches!(purpose, ModelEventPurpose::ContextCompaction);
         let _ = sqlite_u64("intent cursor", before)?;
-        self.ensure_session_validated(session_id).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(None);
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let tx = connection.transaction().map_err(sql_error)?;
-                let state = session_log::load_live_session_log_state(&tx, &id)?;
-                let upper = before.saturating_sub(1).min(state.durable_seq);
-                if upper == 0 {
-                    return Ok(None);
-                }
-                previous_intent_seq(&tx, &id, &state.index, upper, is_compaction)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
-            other => other,
-        }
+        self.with_reader(move |connection| {
+            let tx = connection.transaction().map_err(sql_error)?;
+            let state = session_log::load_live_session_log_state(&tx, &id)?;
+            let upper = before.saturating_sub(1).min(state.durable_seq);
+            if upper == 0 {
+                return Ok(None);
+            }
+            previous_intent_seq(&tx, &id, &state.index, upper, is_compaction)
+        })
+        .await
     }
 
     fn maintenance(&self) -> Option<&dyn rsi_agent_store_protocol::StoreMaintenance> {
@@ -548,10 +522,10 @@ impl SessionStore for SqliteStore {
         turn_id: &TurnId,
         effect_id: &rsi_agent_session_protocol::EffectId,
     ) -> Result<bool> {
-        self.ensure_session_validated(session_id).await?;
-        if self.inner.connections.get().is_none() {
+        if self.is_blank(session_id)? {
             return Ok(false);
         }
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         let effect_id = effect_id.clone();
@@ -657,30 +631,20 @@ impl SessionStore for SqliteStore {
         session: &SessionId,
         turn: &TurnId,
     ) -> Result<Option<rsi_agent_session_protocol::ProgramRunId>> {
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
+        if self.is_blank(session)? {
+            return Ok(None);
         }
-        let lookup_id = session.clone();
+        self.ensure_catalog_validated(session).await?;
         let (session, turn) = (session.clone(), turn.clone());
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection.transaction().map_err(sql_error)?;
-                let state = session_log::load_live_session_log_state(&transaction, &session)?;
-                Ok(find_program(&transaction, &session, &state.index, |head| {
-                    head.creator_turn_id == turn
-                })?
-                .map(|entry| entry.head.run_id.clone()))
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
-            other => other,
-        }
+        self.with_reader(move |connection| {
+            let transaction = connection.transaction().map_err(sql_error)?;
+            let state = session_log::load_live_session_log_state(&transaction, &session)?;
+            Ok(find_program(&transaction, &session, &state.index, |head| {
+                head.creator_turn_id == turn
+            })?
+            .map(|entry| entry.head.run_id.clone()))
+        })
+        .await
     }
 
     async fn read_program_records(
@@ -746,31 +710,18 @@ impl SessionStore for SqliteStore {
     }
 
     async fn read_watermarks(&self, session_id: &SessionId) -> Result<StoreSessionWatermarks> {
-        let blank_watermarks = |id: &SessionId| StoreSessionWatermarks {
-            session_id: id.clone(),
-            durable_fact_seq: 0,
-            durable_control_seq: 0,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_watermarks(session_id))
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(StoreSessionWatermarks {
+                session_id: session_id.clone(),
+                durable_fact_seq: 0,
+                durable_control_seq: 0,
+            });
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
-        let result = self
-            .with_reader_named(StoreOperation::Watermarks, move |connection| {
-                live_watermarks(connection, session_id)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_watermarks(&lookup_id))
-            }
-            other => other,
-        }
+        self.with_reader_named(StoreOperation::Watermarks, move |connection| {
+            live_watermarks(connection, session_id)
+        })
+        .await
     }
 
     async fn append(&self, batch: AppendBatch) -> Result<AppendCommit> {
@@ -1000,31 +951,14 @@ impl SessionStore for SqliteStore {
         &self,
         session_id: &SessionId,
     ) -> Result<rsi_agent_store_protocol::StoreDomainWatermarks> {
-        let blank_wm = || rsi_agent_store_protocol::StoreDomainWatermarks {
-            fact_seq: 0,
-            control_seq: 0,
-            domain_seq: 0,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_wm())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(BLANK_DOMAIN_WATERMARKS);
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
-        let result = self
-            .with_reader_named(StoreOperation::Watermarks, move |connection| {
-                super::domain::read_watermarks(connection, &session_id)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_wm())
-            }
-            other => other,
-        }
+        self.with_reader_named(StoreOperation::Watermarks, move |connection| {
+            super::domain::read_watermarks(connection, &session_id)
+        })
+        .await
     }
 
     async fn read_executable_generation(
@@ -1034,85 +968,44 @@ impl SessionStore for SqliteStore {
         rsi_agent_store_protocol::StoreDomainWatermarks,
         Option<rsi_agent_store_protocol::StoreGenerationSelection>,
     )> {
-        self.ensure_session_validated(session_id).await?;
-        let blank_gen = || {
-            (
-                rsi_agent_store_protocol::StoreDomainWatermarks {
-                    fact_seq: 0,
-                    control_seq: 0,
-                    domain_seq: 0,
-                },
-                None,
-            )
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_gen())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok((BLANK_DOMAIN_WATERMARKS, None));
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader_named(StoreOperation::DomainStates, move |connection| {
-                let tx = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let generation = domain::read_executable_generation(&root, &tx, &id)?;
-                tx.commit().map_err(sql_error)?;
-                Ok(generation)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_gen())
-            }
-            other => other,
-        }
+        self.with_reader_named(StoreOperation::DomainStates, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let generation = domain::read_executable_generation(&root, &tx, &id)?;
+            tx.commit().map_err(sql_error)?;
+            Ok(generation)
+        })
+        .await
     }
 
     async fn read_domain_admission(
         &self,
         session_id: &SessionId,
     ) -> Result<rsi_agent_store_protocol::StoreDomainAdmissionSnapshot> {
-        self.ensure_session_validated(session_id).await?;
-        let blank_admission = || {
-            rsi_agent_store_protocol::StoreDomainAdmissionSnapshot::new(
-                rsi_agent_store_protocol::StoreDomainWatermarks {
-                    fact_seq: 0,
-                    control_seq: 0,
-                    domain_seq: 0,
-                },
+        if self.is_blank(session_id)? {
+            return rsi_agent_store_protocol::StoreDomainAdmissionSnapshot::new(
+                BLANK_DOMAIN_WATERMARKS,
                 Vec::new(),
-            )
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_admission()
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            );
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
-        let result = self
-            .with_reader_named(StoreOperation::Watermarks, move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let page = domain::read_admission(&transaction, &session_id)?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(page)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_admission()
-            }
-            other => other,
-        }
+        self.with_reader_named(StoreOperation::Watermarks, move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let page = domain::read_admission(&transaction, &session_id)?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(page)
+        })
+        .await
     }
 
     async fn read_domain_states(
@@ -1121,56 +1014,41 @@ impl SessionStore for SqliteStore {
         at_control_seq: Option<u64>,
         domain: Option<&str>,
     ) -> Result<rsi_agent_store_protocol::StoreDomainStatePage> {
-        self.ensure_session_validated(session_id).await?;
-        let blank_states = |at: Option<u64>| -> Result<rsi_agent_store_protocol::StoreDomainStatePage> {
-            let selected = at.unwrap_or(0);
+        if self.is_blank(session_id)? {
+            let selected = at_control_seq.unwrap_or(0);
             if selected > 0 {
                 return Err(StoreError::Invalid(
                     "domain horizon exceeds current control tail".into(),
                 ));
             }
-            Ok(rsi_agent_store_protocol::StoreDomainStatePage {
+            return Ok(rsi_agent_store_protocol::StoreDomainStatePage {
                 durable_fact_seq: 0,
                 durable_control_seq: 0,
                 selected_control_seq: 0,
                 domain_control_seq: 0,
                 generation: None,
                 states: Vec::new(),
-            })
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_states(at_control_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            });
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let domain = domain.map(str::to_owned);
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader_named(StoreOperation::DomainStates, move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let states = super::domain::read_states(
-                    &root,
-                    &transaction,
-                    &session_id,
-                    at_control_seq,
-                    domain.as_deref(),
-                )?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(states)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_states(at_control_seq)
-            }
-            other => other,
-        }
+        self.with_reader_named(StoreOperation::DomainStates, move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let states = super::domain::read_states(
+                &root,
+                &transaction,
+                &session_id,
+                at_control_seq,
+                domain.as_deref(),
+            )?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(states)
+        })
+        .await
     }
 
     async fn read_domain_request(
@@ -1178,34 +1056,24 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         request_id: &rsi_agent_session_protocol::DomainRequestId,
     ) -> Result<Option<AgentControlRecord>> {
-        self.ensure_session_validated(session_id).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(None);
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let request_id = request_id.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                reference_index::available(&transaction, &session_id)?;
-                let record =
-                    super::domain::read_request(&root, &transaction, &session_id, &request_id)?;
-                transaction.commit().map_err(sql_error)?;
-                Ok(record)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
-            other => other,
-        }
+        self.with_reader(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            reference_index::available(&transaction, &session_id)?;
+            let record =
+                super::domain::read_request(&root, &transaction, &session_id, &request_id)?;
+            transaction.commit().map_err(sql_error)?;
+            Ok(record)
+        })
+        .await
     }
 
     async fn read_queue_slot(
@@ -1261,34 +1129,21 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         turn_id: &TurnId,
     ) -> Result<rsi_agent_store_protocol::StoreTurnDomainUsage> {
-        self.ensure_session_validated(session_id).await?;
-        let blank_usage = || rsi_agent_store_protocol::StoreTurnDomainUsage {
-            durable_fact_seq: 0,
-            durable_control_seq: 0,
-            records: 0,
-            bytes: 0,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_usage())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(rsi_agent_store_protocol::StoreTurnDomainUsage {
+                durable_fact_seq: 0,
+                durable_control_seq: 0,
+                records: 0,
+                bytes: 0,
+            });
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
-        let result = self
-            .with_reader(move |connection| {
-                super::domain::read_turn_usage(connection, &session_id, &turn_id)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_usage())
-            }
-            other => other,
-        }
+        self.with_reader(move |connection| {
+            super::domain::read_turn_usage(connection, &session_id, &turn_id)
+        })
+        .await
     }
 
     async fn read_facts(
@@ -1299,33 +1154,25 @@ impl SessionStore for SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreFactPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
-        let blank_page = |after_seq: u64| -> Result<StoreFactPage> {
+        if self.is_blank(session_id)? {
             if after_seq > 0 {
                 return Err(StoreError::Invalid(
                     "Fact cursor exceeds the durable tail".into(),
                 ));
             }
-            Ok(StoreFactPage {
+            return Ok(StoreFactPage {
                 after_seq: 0,
                 facts: Vec::new(),
                 durable_seq: 0,
-            })
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_page(after_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            });
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
         let owner = Arc::clone(&self.inner);
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
         #[cfg(feature = "test-support")]
         let barrier = Arc::clone(&self.inner.fact_page_barrier);
-        let page = match self
+        let page = self
             .with_reader_named(StoreOperation::FactPage, move |connection| {
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -1401,13 +1248,7 @@ impl SessionStore for SqliteStore {
                 transaction.commit().map_err(sql_error)?;
                 Ok(page)
             })
-            .await
-        {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_page(after_seq)?
-            }
-            other => other?,
-        };
+            .await?;
         #[cfg(feature = "test-support")]
         let pause = barrier.lock().unwrap().take();
         #[cfg(feature = "test-support")]
@@ -1433,32 +1274,23 @@ impl SessionStore for SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreControlPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
-        let blank_controls = |after_seq: u64| -> Result<StoreControlPage> {
+        if self.is_blank(session_id)? {
             if after_seq > 0 {
                 return Err(StoreError::Invalid(
                     "control cursor exceeds the durable tail".into(),
                 ));
             }
-            Ok(StoreControlPage {
+            return Ok(StoreControlPage {
                 after_seq: 0,
                 records: Vec::new(),
                 fact_cursors: Vec::new(),
                 durable_fact_seq: 0,
                 durable_seq: 0,
-            })
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_controls(after_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            });
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
+        self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1545,13 +1377,7 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_controls(after_seq)
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn read_facts_before(
@@ -1562,7 +1388,7 @@ impl SessionStore for SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreBackwardFactPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
-        let blank_backward = |exclusive_before_seq: u64| -> Result<StoreBackwardFactPage> {
+        if self.is_blank(session_id)? {
             let before_seq = if exclusive_before_seq == 0 {
                 1
             } else {
@@ -1573,28 +1399,19 @@ impl SessionStore for SqliteStore {
                     "backward Fact cursor exceeds one past the durable tail".into(),
                 ));
             }
-            Ok(StoreBackwardFactPage {
+            return Ok(StoreBackwardFactPage {
                 durable_control_seq: 0,
                 before_seq,
                 facts: Vec::new(),
                 durable_seq: 0,
                 has_more: false,
-            })
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_backward(exclusive_before_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            });
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
-        let result = self
-            .with_reader_named(StoreOperation::FactPage, move |connection| {
+        self.with_reader_named(StoreOperation::FactPage, move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1675,13 +1492,7 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_backward(exclusive_before_seq)
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn read_conversation_facts_before(
@@ -1692,7 +1503,7 @@ impl SessionStore for SqliteStore {
         maximum_bytes: usize,
     ) -> Result<rsi_agent_store_protocol::StoreConversationFactWindow> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
-        let blank_conv = |exclusive_before_seq: u64| -> Result<rsi_agent_store_protocol::StoreConversationFactWindow> {
+        if self.is_blank(session_id)? {
             let before_seq = if exclusive_before_seq == 0 {
                 1
             } else {
@@ -1703,7 +1514,7 @@ impl SessionStore for SqliteStore {
                     "backward Fact cursor exceeds one past the durable tail".into(),
                 ));
             }
-            Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+            return Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
                 latest_has_open_turn: (exclusive_before_seq == 0).then_some(false),
                 pending: Vec::new(),
                 inbox_paused: false,
@@ -1713,22 +1524,13 @@ impl SessionStore for SqliteStore {
                 has_more: false,
                 first_scanned_seq: None,
                 facts: Vec::new(),
-            })
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_conv(exclusive_before_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            });
         }
-        let lookup_id = session_id.clone();
         let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
-        let result = self
-            .with_reader_named(StoreOperation::FactPage, move |connection| {
+        self.with_reader_named(StoreOperation::FactPage, move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1808,7 +1610,12 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
                 latest_has_open_turn: (exclusive_before_seq == 0).then(|| {
-                    state.index.turns.iter().rev().any(|turn| turn.terminal_seq.is_none())
+                    state
+                        .index
+                        .turns
+                        .iter()
+                        .rev()
+                        .any(|turn| turn.terminal_seq.is_none())
                 }),
                 pending,
                 inbox_paused: exclusive_before_seq == 0 && state.meta.p,
@@ -1820,13 +1627,7 @@ impl SessionStore for SqliteStore {
                 facts,
             })
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_conv(exclusive_before_seq)
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn read_turn_facts(
@@ -1838,35 +1639,24 @@ impl SessionStore for SqliteStore {
         maximum_bytes: usize,
     ) -> Result<StoreTurnFactPage> {
         rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
-        self.ensure_session_validated(session_id).await?;
-        let blank_turn_err = |session_id: &SessionId, turn_id: &TurnId, after_seq: u64| {
+        if self.is_blank(session_id)? {
             if after_seq > 0 {
-                Err(StoreError::Invalid(
+                return Err(StoreError::Invalid(
                     "turn Fact cursor exceeds the durable tail".into(),
-                ))
-            } else {
-                Err(StoreError::TurnNotFound {
-                    session: session_id.to_string(),
-                    turn: turn_id.to_string(),
-                })
+                ));
             }
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_turn_err(session_id, turn_id, after_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            return Err(StoreError::TurnNotFound {
+                session: session_id.to_string(),
+                turn: turn_id.to_string(),
+            });
         }
-        let lookup_id = session_id.clone();
-        let lookup_turn = turn_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         let root = Arc::clone(&self.inner.root);
         #[cfg(any(test, feature = "test-support"))]
         let materializations = Arc::clone(&self.inner.fact_materializations);
-        let result = self
-            .with_reader_named(StoreOperation::FactPage, move |connection| {
+        self.with_reader_named(StoreOperation::FactPage, move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -1951,13 +1741,7 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_turn_err(&lookup_id, &lookup_turn, after_seq)
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn read_turn_boundary(
@@ -1965,24 +1749,17 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         turn_id: &TurnId,
     ) -> Result<StoreTurnBoundary> {
-        self.ensure_session_validated(session_id).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Err(StoreError::TurnNotFound {
-                    session: session_id.to_string(),
-                    turn: turn_id.to_string(),
-                })
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Err(StoreError::TurnNotFound {
+                session: session_id.to_string(),
+                turn: turn_id.to_string(),
+            });
         }
-        let lookup_id = session_id.clone();
-        let lookup_turn = turn_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let turn_id = turn_id.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
+        self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -2020,16 +1797,7 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(boundary)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Err(StoreError::TurnNotFound {
-                    session: lookup_id.to_string(),
-                    turn: lookup_turn.to_string(),
-                })
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn resolve_fork_boundary(
@@ -2041,17 +1809,13 @@ impl SessionStore for SqliteStore {
         selection
             .validate()
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
-        self.ensure_session_validated(session_id).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Err(StoreError::TurnNotFound {
-                    session: session_id.to_string(),
-                    turn: point.turn_id().to_string(),
-                })
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Err(StoreError::TurnNotFound {
+                session: session_id.to_string(),
+                turn: point.turn_id().to_string(),
+            });
         }
+        self.ensure_catalog_validated(session_id).await?;
         let historical = selection != ForkTurnSelection::None;
         if historical
             && let Some(hit) = self
@@ -2067,7 +1831,7 @@ impl SessionStore for SqliteStore {
             point: point.clone(),
             selection,
         };
-        let result = if historical {
+        if historical {
             let owner = self.inner.clone();
             self.with_validation_publish(
                 move |transaction| {
@@ -2107,15 +1871,6 @@ impl SessionStore for SqliteStore {
                 Ok(boundary)
             })
             .await
-        };
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(session_id) => {
-                Err(StoreError::TurnNotFound {
-                    session: session_id.to_string(),
-                    turn: point.turn_id().to_string(),
-                })
-            }
-            other => other,
         }
     }
 
@@ -2126,62 +1881,52 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<StoreOpenTurnPage> {
         validate_read_limit(limit)?;
-        self.ensure_session_validated(session_id).await?;
-        let blank_open = |after_accepted_seq: u64| -> Result<StoreOpenTurnPage> {
+        if self.is_blank(session_id)? {
             if after_accepted_seq > 0 {
                 return Err(StoreError::Invalid(
                     "open-turn cursor exceeds the durable tail".into(),
                 ));
             }
-            Ok(StoreOpenTurnPage {
+            return Ok(StoreOpenTurnPage {
                 after_accepted_seq: 0,
                 turns: Vec::new(),
                 durable_seq: 0,
                 durable_control_seq: 0,
                 has_more: false,
-            })
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                blank_open(after_accepted_seq)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+            });
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let watermarks = live_watermarks(&transaction, session_id.clone())?;
-                let durable_seq = watermarks.durable_fact_seq;
-                let durable_control_seq = watermarks.durable_control_seq;
-                if after_accepted_seq > durable_seq {
-                    return Err(StoreError::Invalid(
-                        "open-turn cursor exceeds the durable tail".into(),
-                    ));
-                }
-                let sqlite_limit = with_lookahead(limit);
-                let page = {
-                    let ot_after = catalog_records::ot_key(session_id.as_str(), after_accepted_seq);
-                    let (_, ot_upper) = catalog_records::session_prefix_bounds(
-                        catalog_records::OT_PREFIX,
-                        session_id.as_str(),
-                    );
-                    let mut statement = transaction
-                        .prepare(
-                            "SELECT payload, record_key FROM store_records
+        self.with_reader(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let watermarks = live_watermarks(&transaction, session_id.clone())?;
+            let durable_seq = watermarks.durable_fact_seq;
+            let durable_control_seq = watermarks.durable_control_seq;
+            if after_accepted_seq > durable_seq {
+                return Err(StoreError::Invalid(
+                    "open-turn cursor exceeds the durable tail".into(),
+                ));
+            }
+            let sqlite_limit = with_lookahead(limit);
+            let page = {
+                let ot_after = catalog_records::ot_key(session_id.as_str(), after_accepted_seq);
+                let (_, ot_upper) = catalog_records::session_prefix_bounds(
+                    catalog_records::OT_PREFIX,
+                    session_id.as_str(),
+                );
+                let mut statement = transaction
+                    .prepare(
+                        "SELECT payload, record_key FROM store_records
                          WHERE record_key > ?1 AND record_key < ?2
                          ORDER BY record_key LIMIT ?3",
                     )
                     .map_err(sql_error)?;
                 let rows = statement
-                    .query_map(
-                        params![ot_after, ot_upper, sqlite_limit],
-                        |row| Ok((bounded_text(row, 0, 256)?, bounded_text(row, 1, 520)?)),
-                    )
+                    .query_map(params![ot_after, ot_upper, sqlite_limit], |row| {
+                        Ok((bounded_text(row, 0, 256)?, bounded_text(row, 1, 520)?))
+                    })
                     .map_err(sql_error)?;
                 let mut turns = Vec::with_capacity(limit + 1);
                 for row in rows {
@@ -2213,13 +1958,7 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(page)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                blank_open(after_accepted_seq)
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn list_sessions(
@@ -2686,7 +2425,7 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<StoreReadyMessagePage> {
         validate_session_read_limit(limit)?;
-        if self.inner.connections.get().is_none() {
+        if !self.can_have_records(root_session_id) {
             return Ok(StoreReadyMessagePage {
                 messages: Vec::new(),
                 has_more: false,
@@ -2747,27 +2486,20 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         include_pending: bool,
     ) -> Result<rsi_agent_store_protocol::StoreInboxControlState> {
-        self.ensure_session_validated(session_id).await?;
-        let blank_inbox = || rsi_agent_store_protocol::StoreInboxControlState {
-            durable_fact_seq: 0,
-            durable_control_seq: 0,
-            inbox_paused: false,
-            has_open_turn: false,
-            has_active_activation: false,
-            has_waking_message: false,
-            pending_message_ids: Vec::new(),
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_inbox())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(rsi_agent_store_protocol::StoreInboxControlState {
+                durable_fact_seq: 0,
+                durable_control_seq: 0,
+                inbox_paused: false,
+                has_open_turn: false,
+                has_active_activation: false,
+                has_waking_message: false,
+                pending_message_ids: Vec::new(),
+            });
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
-        let result = self
-            .with_reader(move |connection| {
+        self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -2850,13 +2582,7 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(state)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_inbox())
-            }
-            other => other,
-        }
+            .await
     }
 
     async fn inspect_session(
@@ -2864,95 +2590,64 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
     ) -> Result<rsi_agent_store_protocol::StoreSessionInspection> {
         use rsi_agent_store_protocol::StoreSessionInspection;
-        let blank_inspection = |header: SessionHeader| {
-            let id = header.session_id().clone();
-            StoreSessionInspection {
+        if let Some(header) = self.blank_header(session_id)? {
+            return Ok(StoreSessionInspection {
                 header,
                 durable_fact_seq: 0,
                 durable_control_seq: 0,
                 pending: Vec::new(),
                 active_turn_id: None,
                 activation_phase: None,
-                tree: StoreAgentSubtreeSnapshot {
-                    session: StoreAgentSessionStatus {
-                        session_id: id,
-                        durable_control_seq: 0,
-                        last_settled_control_seq: 0,
-                        inbox_paused: false,
-                        has_open_turn: false,
-                        has_active_activation: false,
-                        has_waking_message: false,
-                        has_active_program: false,
-                    },
-                    descendants: Vec::new(),
-                },
-            }
-        };
-        if self.inner.connections.get().is_none() {
-            return self
-                .inner
-                .blanks
-                .get(session_id)
-                .map(blank_inspection)
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()));
+                tree: blank_tree(session_id),
+            });
         }
-        let result = self
-            .with_subtree_reader(
-                session_id,
-                |transaction, tree| {
-                    let id = &tree.session.session_id;
-                    let row = validation::read_session_summary(transaction, id)?;
-                    let pending = read_pending_metadata(transaction, id)?;
-                    let active_turn_id = if tree.session.has_open_turn {
-                        let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
-                            catalog_records::OT_PREFIX,
-                            id.as_str(),
-                        );
-                        transaction
-                            .prepare_cached(
-                                "SELECT payload FROM store_records
+        self.with_subtree_reader(
+            session_id,
+            |transaction, tree| {
+                let id = &tree.session.session_id;
+                let row = validation::read_session_summary(transaction, id)?;
+                let pending = read_pending_metadata(transaction, id)?;
+                let active_turn_id = if tree.session.has_open_turn {
+                    let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
+                        catalog_records::OT_PREFIX,
+                        id.as_str(),
+                    );
+                    transaction
+                        .prepare_cached(
+                            "SELECT payload FROM store_records
                                  WHERE record_key >= ?1 AND record_key < ?2
                                  ORDER BY record_key LIMIT 1",
-                            )
-                            .map_err(sql_error)?
-                            .query_row(params![ot_lo, ot_hi], |row| bounded_text(row, 0, 256))
-                            .optional()
-                            .map_err(sql_error)?
-                            .map(TurnId::new)
-                            .transpose()
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?
-                    } else {
-                        None
-                    };
-                    let activation_phase = if tree.session.has_active_activation {
-                        catalog_records::read_active_activation(transaction, id)?.map(|rec| rec.ph)
-                    } else {
-                        None
-                    };
-                    let inspection = StoreSessionInspection {
-                        header: row.header,
-                        durable_fact_seq: row.durable_fact_seq,
-                        durable_control_seq: row.durable_control_seq,
-                        pending,
-                        active_turn_id,
-                        activation_phase,
-                        tree,
-                    };
-                    inspection.validate()?;
-                    Ok(inspection)
-                },
-                |inspection| &inspection.tree,
-            )
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) => self
-                .inner
-                .blanks
-                .get(session_id)
-                .map(blank_inspection)
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string())),
-            other => other,
-        }
+                        )
+                        .map_err(sql_error)?
+                        .query_row(params![ot_lo, ot_hi], |row| bounded_text(row, 0, 256))
+                        .optional()
+                        .map_err(sql_error)?
+                        .map(TurnId::new)
+                        .transpose()
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?
+                } else {
+                    None
+                };
+                let activation_phase = if tree.session.has_active_activation {
+                    catalog_records::read_active_activation(transaction, id)?.map(|rec| rec.ph)
+                } else {
+                    None
+                };
+                let inspection = StoreSessionInspection {
+                    header: row.header,
+                    durable_fact_seq: row.durable_fact_seq,
+                    durable_control_seq: row.durable_control_seq,
+                    pending,
+                    active_turn_id,
+                    activation_phase,
+                    tree,
+                };
+                inspection.validate()?;
+                Ok(inspection)
+            },
+            |inspection| &inspection.tree,
+        )
+        .await
     }
 
     async fn agent_message_exists(&self, session: &SessionId, message: &MessageId) -> Result<bool> {
@@ -3120,7 +2815,7 @@ impl SessionStore for SqliteStore {
         limit: usize,
     ) -> Result<StoreAgentChildPage> {
         validate_session_read_limit(limit)?;
-        if self.inner.connections.get().is_none() {
+        if !self.can_have_records(parent_session_id) {
             return Ok(StoreAgentChildPage {
                 after: after.cloned(),
                 children: Vec::new(),
@@ -3181,65 +2876,32 @@ impl SessionStore for SqliteStore {
         &self,
         parent_session_id: &SessionId,
     ) -> Result<StoreAgentSubtreeSnapshot> {
-        let blank_tree = |id: &SessionId| StoreAgentSubtreeSnapshot {
-            session: StoreAgentSessionStatus {
-                session_id: id.clone(),
-                durable_control_seq: 0,
-                last_settled_control_seq: 0,
-                inbox_paused: false,
-                has_open_turn: false,
-                has_active_activation: false,
-                has_waking_message: false,
-                has_active_program: false,
-            },
-            descendants: Vec::new(),
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(parent_session_id) {
-                Ok(blank_tree(parent_session_id))
-            } else {
-                Err(StoreError::NotFound(parent_session_id.to_string()))
-            };
+        if self.is_blank(parent_session_id)? {
+            return Ok(blank_tree(parent_session_id));
         }
-        let result = self
-            .with_subtree_reader(parent_session_id, |_, snapshot| Ok(snapshot), |tree| tree)
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(parent_session_id) => {
-                Ok(blank_tree(parent_session_id))
-            }
-            other => other,
-        }
+        self.with_subtree_reader(parent_session_id, |_, snapshot| Ok(snapshot), |tree| tree)
+            .await
     }
 
     async fn active_activation(
         &self,
         session_id: &SessionId,
     ) -> Result<Option<StoreActiveActivation>> {
-        self.ensure_session_validated(session_id).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(None);
         }
+        self.ensure_catalog_validated(session_id).await?;
         let id = session_id.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection.transaction().map_err(sql_error)?;
-                reference_index::available(&transaction, &id)?;
-                Ok(catalog_records::read_active_activation(&transaction, &id)?.map(Into::into))
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(session_id) => Ok(None),
-            other => other,
-        }
+        self.with_reader(move |connection| {
+            let transaction = connection.transaction().map_err(sql_error)?;
+            reference_index::available(&transaction, &id)?;
+            Ok(catalog_records::read_active_activation(&transaction, &id)?.map(Into::into))
+        })
+        .await
     }
 
     async fn completion_reservation_count(&self, parent_session_id: &SessionId) -> Result<usize> {
-        if self.inner.connections.get().is_none() {
+        if !self.can_have_records(parent_session_id) {
             return Ok(0);
         }
         let parent_session_id = parent_session_id.clone();
@@ -3353,19 +3015,13 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         reservation: rsi_api_protocol::ByteAdmission,
     ) -> Result<Option<StoredContextCheckpoint>> {
-        self.ensure_session_validated(session_id).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
+        if self.is_blank(session_id)? {
+            return Ok(None);
         }
-        let lookup_id = session_id.clone();
+        self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         let owner = Arc::clone(&self.inner);
-        let result = self
-            .with_reader(move |connection| {
+        self.with_reader(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
@@ -3451,11 +3107,7 @@ impl SessionStore for SqliteStore {
             transaction.commit().map_err(sql_error)?;
             Ok(checkpoint)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
-            other => other,
-        }
+            .await
     }
 
     async fn write_context_checkpoint(&self, write: WriteContextCheckpoint) -> Result<()> {

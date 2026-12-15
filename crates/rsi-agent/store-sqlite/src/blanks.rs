@@ -224,6 +224,18 @@ fn matches_scope(
     true
 }
 
+impl super::SqliteStore {
+    pub(super) fn is_blank(&self, id: &SessionId) -> Result<bool> {
+        if self.inner.blanks.contains(id) {
+            Ok(true)
+        } else if self.inner.connections.get().is_some() {
+            Ok(false)
+        } else {
+            Err(StoreError::NotFound(id.to_string()))
+        }
+    }
+}
+
 impl BlankStore {
     pub(super) fn disabled() -> Self {
         Self {
@@ -346,10 +358,6 @@ impl BlankStore {
                 )
             })
             .transpose()
-    }
-
-    pub(super) fn summary(&self, id: &SessionId) -> Option<StoreRecentSession> {
-        self.get(id).map(blank_summary)
     }
 
     pub(super) fn activity_row(&self, id: &SessionId) -> Option<StoreActivityRow> {
@@ -900,7 +908,10 @@ mod tests {
         let s1 = reopened.session_summary(&id1).await.unwrap();
         assert!(s1.is_blank());
         assert_eq!(s1.header, h1_preset2);
-        assert!(matches!(reopened.header(&id1).await, Err(StoreError::NotFound(_))));
+        assert!(matches!(
+            reopened.header(&id1).await,
+            Err(StoreError::NotFound(_))
+        ));
 
         let activity = reopened
             .list_session_activity(&ExecutionLocations::all(), ActivityScope::All, None, 10)
@@ -983,6 +994,71 @@ mod tests {
         assert_eq!(reopened.header(&id1).await.unwrap(), h1_preset2);
         assert!(reopened.inner.blanks.get(&id1).is_none());
         assert!(reopened.inner.blanks.get(&id2).is_some());
+
+        // The compact Session has no dependency on the readers serving the catalog.
+        let readers = reopened
+            .inner
+            .reader_admission
+            .acquire_many(2)
+            .await
+            .unwrap();
+        let reads = async {
+            assert_eq!(reopened.session_summary(&id2).await.unwrap().header, h2);
+            assert!(matches!(
+                reopened.header(&id2).await,
+                Err(StoreError::NotFound(_))
+            ));
+            assert_eq!(reopened.inspect_session(&id2).await.unwrap().header, h2);
+            assert_eq!(
+                reopened
+                    .read_watermarks(&id2)
+                    .await
+                    .unwrap()
+                    .durable_fact_seq,
+                0
+            );
+            assert!(
+                reopened
+                    .read_facts(&id2, 0, 1, 4096)
+                    .await
+                    .unwrap()
+                    .facts
+                    .is_empty()
+            );
+            assert!(matches!(
+                reopened.read_controls(&id2, 1, 1, 4096).await,
+                Err(StoreError::Invalid(_))
+            ));
+            assert_eq!(reopened.queue_mutation_count(&id2).await.unwrap(), 0);
+            assert!(
+                reopened
+                    .list_agent_children(&id2, None, 1)
+                    .await
+                    .unwrap()
+                    .children
+                    .is_empty()
+            );
+        };
+        assert!(
+            std::pin::pin!(reads)
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                .is_ready()
+        );
+        drop(readers);
+        assert_eq!(
+            reopened
+                .read_watermarks(&id1)
+                .await
+                .unwrap()
+                .durable_fact_seq,
+            1
+        );
+        let unknown = SessionId::new("no-such-blank").unwrap();
+        assert!(matches!(
+            reopened.read_watermarks(&unknown).await,
+            Err(StoreError::NotFound(_))
+        ));
         assert!(
             !records
                 .lock()

@@ -146,84 +146,73 @@ impl SqliteStore {
         run: &ProgramRunId,
         after: u64,
     ) -> Result<Option<StoreProgramRecords>> {
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
+        if self.is_blank(session)? {
+            return Ok(None);
         }
-        let lookup_id = session.clone();
+        self.ensure_catalog_validated(session).await?;
         let session = session.clone();
         let run = run.clone();
         let root = self.inner.root.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let state = session_log::load_live_session_log_state(&transaction, &session)?;
-                let Some(entry) = find_program(&transaction, &session, &state.index, |head| {
-                    head.run_id == run
-                })?
-                else {
-                    return Ok(None);
-                };
-                validate_head(&entry.head)?;
-                let selected: Vec<(u64, u64)> = entry
-                    .records
-                    .iter()
-                    .copied()
-                    .filter(|&(seq, _)| seq > after)
-                    .take(MAXIMUM_PROGRAM_RECORDS as usize + 1)
-                    .collect();
-                let seqs: Vec<u64> = selected.iter().map(|&(seq, _)| seq).collect();
-                let mut cache = PagedIndexCache::default();
-                let controls = session_log::read_controls_admitted(
-                    &root,
-                    &transaction,
-                    &session,
-                    &state,
-                    &mut cache,
-                    &seqs,
-                    MAXIMUM_SESSION_FACT_BYTES,
-                )?;
-                let mut records = Vec::with_capacity(controls.len());
-                let mut bytes = 0_u64;
-                for ((expected_seq, indexed_len), (record, _)) in selected.into_iter().zip(controls)
+        self.with_reader(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let state = session_log::load_live_session_log_state(&transaction, &session)?;
+            let Some(entry) = find_program(&transaction, &session, &state.index, |head| {
+                head.run_id == run
+            })?
+            else {
+                return Ok(None);
+            };
+            validate_head(&entry.head)?;
+            let selected: Vec<(u64, u64)> = entry
+                .records
+                .iter()
+                .copied()
+                .filter(|&(seq, _)| seq > after)
+                .take(MAXIMUM_PROGRAM_RECORDS as usize + 1)
+                .collect();
+            let seqs: Vec<u64> = selected.iter().map(|&(seq, _)| seq).collect();
+            let mut cache = PagedIndexCache::default();
+            let controls = session_log::read_controls_admitted(
+                &root,
+                &transaction,
+                &session,
+                &state,
+                &mut cache,
+                &seqs,
+                MAXIMUM_SESSION_FACT_BYTES,
+            )?;
+            let mut records = Vec::with_capacity(controls.len());
+            let mut bytes = 0_u64;
+            for ((expected_seq, indexed_len), (record, _)) in selected.into_iter().zip(controls) {
+                let length = record.encoded_len() as u64;
+                bytes = bytes
+                    .checked_add(length)
+                    .ok_or_else(|| StoreError::Corrupt("program byte overflow".into()))?;
+                if bytes > MAXIMUM_PROGRAM_RECORD_BYTES
+                    || records.len() >= MAXIMUM_PROGRAM_RECORDS as usize
                 {
-                    let length = record.encoded_len() as u64;
-                    bytes = bytes
-                        .checked_add(length)
-                        .ok_or_else(|| StoreError::Corrupt("program byte overflow".into()))?;
-                    if bytes > MAXIMUM_PROGRAM_RECORD_BYTES
-                        || records.len() >= MAXIMUM_PROGRAM_RECORDS as usize
-                    {
-                        return Err(StoreError::Corrupt("program records exceed bounds".into()));
-                    }
-                    if record.seq() != expected_seq || length != indexed_len {
-                        return Err(StoreError::Corrupt(
-                            "program control coordinates differ".into(),
-                        ));
-                    }
-                    records.push(record);
+                    return Err(StoreError::Corrupt("program records exceed bounds".into()));
                 }
-                let page = StoreProgramRecords {
-                    head: entry.head.clone(),
-                    records,
-                };
-                if after == 0 {
-                    page.validate(&session, &run)?;
+                if record.seq() != expected_seq || length != indexed_len {
+                    return Err(StoreError::Corrupt(
+                        "program control coordinates differ".into(),
+                    ));
                 }
-                transaction.commit().map_err(sql_error)?;
-                Ok(Some(page))
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
-            other => other,
-        }
+                records.push(record);
+            }
+            let page = StoreProgramRecords {
+                head: entry.head.clone(),
+                records,
+            };
+            if after == 0 {
+                page.validate(&session, &run)?;
+            }
+            transaction.commit().map_err(sql_error)?;
+            Ok(Some(page))
+        })
+        .await
     }
 
     pub(super) async fn active_programs(
@@ -292,76 +281,61 @@ impl SqliteStore {
                 "invalid program history cursor or limit".into(),
             ));
         }
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(rsi_agent_store_protocol::StoreProgramHistoryPage {
-                    runs: Vec::new(),
-                    has_more: false,
-                })
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
+        if self.is_blank(session)? {
+            return Ok(rsi_agent_store_protocol::StoreProgramHistoryPage {
+                runs: Vec::new(),
+                has_more: false,
+            });
         }
-        let lookup_id = session.clone();
+        self.ensure_catalog_validated(session).await?;
         let session = session.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let tx = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let state = session_log::load_live_session_log_state(&tx, &session)?;
-                verify_active_program(&tx, &session, &state.index.program_runs)?;
-                let mut runs = Vec::new();
-                let mut has_more = false;
-                visit_program_runs_reverse(&tx, &session, &state.index, |entry| {
-                    let accepted = entry.head.first_control_seq;
-                    if entry.records.first().map(|&(seq, _)| seq) != Some(accepted)
-                        || accepted > state.control_seq
-                    {
-                        return Err(StoreError::Corrupt(
-                            "program head acceptance sequence disagrees with records".into(),
-                        ));
-                    }
-                    if accepted > seed || before.is_some_and(|cursor| accepted >= cursor) {
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                    validate_head(&entry.head)?;
-                    if u32::try_from(entry.records.len()).ok() != Some(entry.head.record_count)
-                        || entry.records.last().map(|&(seq, _)| seq)
-                            != Some(entry.head.last_control_seq)
-                        || entry
-                            .records
-                            .iter()
-                            .try_fold(0_u64, |sum, &(_, len)| sum.checked_add(len))
-                            != Some(entry.head.encoded_bytes)
-                        || (!entry.head.terminal
-                            && unfinished(&state.index.program_runs) != Some(&entry.head))
-                    {
-                        return Err(StoreError::Corrupt(
-                            "program head warm correlation disagrees with indexed state".into(),
-                        ));
-                    }
-                    if runs.len() == limit {
-                        has_more = true;
-                        return Ok(ControlFlow::Break(()));
-                    }
-                    runs.push(entry.head.clone());
-                    Ok(ControlFlow::Continue(()))
-                })?;
-                tx.commit().map_err(sql_error)?;
-                Ok(rsi_agent_store_protocol::StoreProgramHistoryPage { runs, has_more })
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(rsi_agent_store_protocol::StoreProgramHistoryPage {
-                    runs: Vec::new(),
-                    has_more: false,
-                })
-            }
-            other => other,
-        }
+        self.with_reader(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(sql_error)?;
+            let state = session_log::load_live_session_log_state(&tx, &session)?;
+            verify_active_program(&tx, &session, &state.index.program_runs)?;
+            let mut runs = Vec::new();
+            let mut has_more = false;
+            visit_program_runs_reverse(&tx, &session, &state.index, |entry| {
+                let accepted = entry.head.first_control_seq;
+                if entry.records.first().map(|&(seq, _)| seq) != Some(accepted)
+                    || accepted > state.control_seq
+                {
+                    return Err(StoreError::Corrupt(
+                        "program head acceptance sequence disagrees with records".into(),
+                    ));
+                }
+                if accepted > seed || before.is_some_and(|cursor| accepted >= cursor) {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                validate_head(&entry.head)?;
+                if u32::try_from(entry.records.len()).ok() != Some(entry.head.record_count)
+                    || entry.records.last().map(|&(seq, _)| seq)
+                        != Some(entry.head.last_control_seq)
+                    || entry
+                        .records
+                        .iter()
+                        .try_fold(0_u64, |sum, &(_, len)| sum.checked_add(len))
+                        != Some(entry.head.encoded_bytes)
+                    || (!entry.head.terminal
+                        && unfinished(&state.index.program_runs) != Some(&entry.head))
+                {
+                    return Err(StoreError::Corrupt(
+                        "program head warm correlation disagrees with indexed state".into(),
+                    ));
+                }
+                if runs.len() == limit {
+                    has_more = true;
+                    return Ok(ControlFlow::Break(()));
+                }
+                runs.push(entry.head.clone());
+                Ok(ControlFlow::Continue(()))
+            })?;
+            tx.commit().map_err(sql_error)?;
+            Ok(rsi_agent_store_protocol::StoreProgramHistoryPage { runs, has_more })
+        })
+        .await
     }
 }
 

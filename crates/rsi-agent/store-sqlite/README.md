@@ -78,9 +78,11 @@ preset and frozen settings before reuse. Two conflicting occupied keys fail
 the write as corrupt without changing existing identities. Eligibility reads
 the validated Header directly. Lineage, protection, execution ownership,
 delegation or an initial output contract exclude a Header from compact storage.
-All read, summary,
-activity and listing operations merge those blank stubs seamlessly without
-creating `sessions.sqlite3`. The first durable Fact/control append, checkpoint
+Reads include compact Sessions without creating `sessions.sqlite3`. A single
+Session read checks for a compact entry before entering the catalog reader
+queue. A hit supplies the pre-promotion result, including cursor and limit
+errors. A miss observes any previously completed promotion in SQLite. The
+first durable Fact/control append, checkpoint
 write, or maintenance operation touching a blank Session atomically inserts its
 Header into `sessions.sqlite3` within the same writer transaction before pruning
 the stub; on crash recovery `sessions.sqlite3` and `session_tombstones` are
