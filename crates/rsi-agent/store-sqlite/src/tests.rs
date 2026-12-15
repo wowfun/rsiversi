@@ -1109,10 +1109,10 @@ async fn control_projection_replay_enforces_the_individual_control_bound() {
 async fn poisoned_proof_cache_does_not_override_a_committed_write() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let cache = store.inner.validated_sessions.clone();
+    let owner = store.inner.clone();
     assert!(
         std::thread::spawn(move || {
-            let _guard = cache.lock().unwrap();
+            let _guard = owner.validated_sessions.lock().unwrap();
             panic!("injected validation-cache poison");
         })
         .join()
@@ -1196,14 +1196,18 @@ fn validation_cache_ghosts_are_admission_hints_not_proofs() {
 }
 
 #[test]
-fn cache_insertion_returns_the_retained_proof_and_reuses_it_on_hits() {
+fn repeated_validation_retains_one_entry_without_displacing_a_neighbor() {
     let id = SessionId::new("retained-proof").unwrap();
+    let neighbor = SessionId::new("neighbor").unwrap();
     let mut cache = ValidatedSessionCache::default();
-    let first = cache.insert(id.clone());
-    assert!(Arc::ptr_eq(&first, &cache.proofs[&id]));
-    let second = cache.insert(id.clone());
-    assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(cache.len(), 1);
+    cache.insert(neighbor.clone());
+    for _ in 0..=VALIDATED_SESSION_CACHE_CAPACITY {
+        cache.insert(id.clone());
+    }
+    assert_eq!(cache.len(), 2);
+    assert!(cache.touch(&neighbor));
+    assert!(cache.touch(&id));
+    assert!(cache.ghost.is_empty());
 }
 
 #[test]
@@ -2348,7 +2352,7 @@ async fn last_waiter_cancellation_preserves_reusable_validation_proof() {
         .unwrap()
         .unwrap();
     drain_cold_validation(&store).await;
-    assert!(store.touch_validated_session(&id));
+    assert!(store.inner.touch_validated_session(&id));
     let _proof = store.prepare_session(&id).await.unwrap();
     store
         .read_facts(
@@ -2401,7 +2405,7 @@ async fn one_cancelled_waiter_preserves_shared_work_for_another() {
     assert!(first.await.unwrap_err().is_cancelled());
     release.send(()).unwrap();
     second.await.unwrap().unwrap();
-    assert!(store.touch_validated_session(&id));
+    assert!(store.inner.touch_validated_session(&id));
     assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 1);
 }
 
@@ -2429,7 +2433,7 @@ async fn queued_reusable_validation_survives_last_waiter_cancellation() {
     drop(first);
     drop(permit);
     drain_cold_validation(&store).await;
-    assert!(store.touch_validated_session(&id));
+    assert!(store.inner.touch_validated_session(&id));
     assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 1);
 }
 
@@ -2868,7 +2872,7 @@ async fn quiescence_checks_children_created_by_the_same_commit_without_caching_r
         store.header(&child_id).await,
         Err(StoreError::NotFound(_))
     ));
-    assert!(!store.touch_validated_session(&child_id));
+    assert!(!store.inner.touch_validated_session(&child_id));
     assert_eq!(
         store
             .read_facts(
@@ -3114,7 +3118,7 @@ async fn prepared_proofs_survive_churn_and_share_saturated_pin_capacity() {
     drop(leases);
     // Inserting a new pin prunes every dead Weak, including unrelated slots.
     let lease = store.prepare_session(&ids[0]).await.unwrap();
-    assert_eq!(store.inner.pins.lock().unwrap().len(), 1);
+    assert_eq!(store.inner.validated_sessions.lock().unwrap().pins.len(), 1);
     drop(store);
     let reopened = SqliteStore::open(root.path()).unwrap();
     drop(lease);
@@ -3231,7 +3235,7 @@ async fn cold_control_replay_rejects_an_out_of_range_fact_anchor_before_read_or_
         store.prepare_session(&id).await,
         Err(StoreError::Corrupt(message)) if message.contains("control Fact anchors")
     ));
-    assert!(!store.touch_validated_session(&id));
+    assert!(!store.inner.touch_validated_session(&id));
     assert!(matches!(
         store
             .commit_agent(settlement::commit(vec![settlement::append(&id, 2)]))
@@ -3718,7 +3722,7 @@ async fn report_cold_history_cancellation_and_small_session_progress() {
             decoded.saturating_sub(before) <= 128,
             "cancellation failed to stop between bounded controls"
         );
-        assert!(!store.touch_validated_session(&id));
+        assert!(!store.inner.touch_validated_session(&id));
         assert_eq!(store.inner.validation_admission.available_permits(), 1);
         let started = std::time::Instant::now();
         tokio::time::timeout(Duration::from_secs(2), store.validate_session(&small))

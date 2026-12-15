@@ -145,7 +145,7 @@ async fn cuts_keep_per_item_corruption_separate_from_valid_sessions() {
 }
 
 #[tokio::test]
-async fn admitted_cut_keeps_proofs_after_cache_eviction_without_owning_pin_slots() {
+async fn admitted_cut_survives_eviction_without_pinning_or_republishing() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut ids = Vec::new();
@@ -159,15 +159,6 @@ async fn admitted_cut_keeps_proofs_after_cache_eviction_without_owning_pin_slots
     let selected = ids.clone();
     let capture = tokio::spawn(async move { worker.session_activity_cuts(&selected).await });
     started.await.unwrap();
-    let proofs = {
-        let mut cache = store.inner.validated_sessions.lock().unwrap();
-        let proofs = ids
-            .iter()
-            .map(|id| Arc::downgrade(cache.proofs.get(id).unwrap()))
-            .collect::<Vec<_>>();
-        *cache = ValidatedSessionCache::default();
-        proofs
-    };
     assert_eq!(
         store.inner.pin_admission.available_permits(),
         VALIDATED_SESSION_CACHE_CAPACITY
@@ -175,7 +166,10 @@ async fn admitted_cut_keeps_proofs_after_cache_eviction_without_owning_pin_slots
     for index in 0..300 {
         seed_session(&store, &format!("churn-{index}")).await;
     }
-    assert!(proofs.iter().all(|proof| proof.strong_count() > 0));
+    {
+        let mut cache = store.inner.validated_sessions.lock().unwrap();
+        assert!(ids.iter().all(|id| !cache.touch(id)));
+    }
     let validations = store.inner.validation_runs.load(Ordering::Relaxed);
     release.send(()).unwrap();
     let cuts = capture.await.unwrap().unwrap();
@@ -185,7 +179,12 @@ async fn admitted_cut_keeps_proofs_after_cache_eviction_without_owning_pin_slots
         store.inner.validation_runs.load(Ordering::Relaxed),
         validations
     );
-    assert!(proofs.iter().all(|proof| proof.upgrade().is_none()));
+    store.validate_session(&ids[0]).await.unwrap();
+    assert_eq!(
+        store.inner.validation_runs.load(Ordering::Relaxed),
+        validations + 1,
+        "finishing the cut must not republish evicted validation"
+    );
 }
 
 #[cfg(feature = "test-support")]

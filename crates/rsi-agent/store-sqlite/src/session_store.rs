@@ -776,7 +776,7 @@ impl SessionStore for SqliteStore {
     async fn append(&self, batch: AppendBatch) -> Result<AppendCommit> {
         batch.validate()?;
         let session_id = batch.session_id.clone();
-        if !self.touch_validated_session(&session_id)
+        if !self.inner.touch_validated_session(&session_id)
             && (batch.header.is_none() || self.session_exists(&session_id).await?)
         {
             self.ensure_session_validated(&session_id).await?;
@@ -809,7 +809,7 @@ impl SessionStore for SqliteStore {
     async fn commit_agent(&self, commit: AtomicAgentCommit) -> Result<AtomicAgentCommitResult> {
         commit.validate()?;
         for append in &commit.sessions {
-            if !self.touch_validated_session(&append.session_id)
+            if !self.inner.touch_validated_session(&append.session_id)
                 && (append.header.is_none() || self.session_exists(&append.session_id).await?)
             {
                 self.ensure_session_validated(&append.session_id).await?;
@@ -3792,10 +3792,6 @@ impl StoreInner {
         #[cfg(any(test, feature = "test-support"))]
         let _observer = validation::ControlObserver::enter(self.control_decodes.clone());
         validation::validate_session_state(&self.root, connection, session_id)
-    }
-
-    pub(super) fn touch_validated_session(&self, session_id: &SessionId) -> bool {
-        self.session_proof(session_id).is_some()
     }
 
     pub(super) fn read_validated_agent_subtree(

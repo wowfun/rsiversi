@@ -99,13 +99,10 @@ impl SqliteStore {
                 })
                 .collect());
         }
-        // Keep the proofs alive through the reader job, independently of LRU eviction.
-        // Acquiring multiple bounded pin leases here could wait on our own permits.
-        let mut proofs = Vec::with_capacity(sessions.len());
-        for session in sessions {
-            proofs.push(self.session_proof(session).await);
+        let mut selected = Vec::with_capacity(sessions.len());
+        for id in sessions {
+            selected.push((id.clone(), self.ensure_session_validated(id).await));
         }
-        let sessions = sessions.to_vec();
         let owner = std::sync::Arc::clone(&self.inner);
         #[cfg(test)]
         let pause = self.inner.activity_cut_pause.lock().unwrap().take();
@@ -116,7 +113,7 @@ impl SqliteStore {
                 let _ = release.recv();
             }
             let sql = selected_activity_sql(
-                sessions.len(),
+                selected.len(),
                 &format!(
                     "CASE WHEN sessions.session_id IS NOT NULL AND octet_length(sessions.meta_json) <= {MAXIMUM_SESSION_META_BYTES} THEN sessions.meta_json END,
                      sessions.session_id IS NOT NULL,
@@ -126,20 +123,20 @@ impl SqliteStore {
             let mut statement = connection.prepare(&sql).map_err(sql_error)?;
             let mut rows = statement
                 .query(rusqlite::params_from_iter(
-                    sessions.iter().map(SessionId::as_str),
+                    selected.iter().map(|(id, _)| id.as_str()),
                 ))
                 .map_err(sql_error)?;
-            let mut result = Vec::with_capacity(sessions.len());
-            for (session, proof) in sessions.into_iter().zip(&proofs) {
+            let mut result = Vec::with_capacity(selected.len());
+            for (session, validation) in selected {
                 let row = rows
                     .next()
                     .map_err(sql_error)?
                     .ok_or_else(|| StoreError::Corrupt("missing activity cut slot".into()))?;
                 let present = row.get::<_, bool>(1).map_err(sql_error)?;
                 let has_open_turn = row.get::<_, bool>(2).map_err(sql_error)?;
-                result.push(match proof {
-                    Err(error) => Err(error.clone()),
-                    Ok(_) if !present => {
+                result.push(match validation {
+                    Err(error) => Err(error),
+                    Ok(()) if !present => {
                         if owner.blanks.contains(&session) {
                             Ok(rsi_agent_store_protocol::StoreActivityCut {
                                 session_id: session,
@@ -150,7 +147,7 @@ impl SqliteStore {
                             Err(StoreError::NotFound(session.to_string()))
                         }
                     }
-                    Ok(_) => {
+                    Ok(()) => {
                         let meta_raw = optional_borrowed_text(row, 0, MAXIMUM_SESSION_META_BYTES)
                             .map_err(sql_error)?;
                         SessionCatalogMeta::decode(meta_raw).map(|meta| {

@@ -2,54 +2,29 @@
 
 use super::*;
 use rsi_agent_store_protocol::SessionValidationLease;
-use tokio::sync::OwnedSemaphorePermit;
-
-#[derive(Debug)]
-pub(super) struct ValidatedSessionProof;
-
-pub(super) struct PinnedProof {
-    proof: Arc<ValidatedSessionProof>,
-    _slot: OwnedSemaphorePermit,
-}
 
 impl StoreInner {
-    fn pinned(&self, id: &SessionId) -> Option<Arc<PinnedProof>> {
-        let mut pins = self
-            .pins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pin = pins.get(id).and_then(|proof| {
+    pub(super) fn touch_validated_session(&self, id: &SessionId) -> bool {
+        let Ok(mut cache) = self.validated_sessions.lock() else {
+            return false;
+        };
+        cache.pins.get(id).is_some_and(|pin| {
             #[cfg(test)]
             self.pin_entries_examined.fetch_add(1, Ordering::Relaxed);
-            proof.upgrade()
-        });
-        if pin.is_none() {
-            pins.remove(id);
-        }
-        pin
-    }
-
-    pub(super) fn session_proof(&self, id: &SessionId) -> Option<Arc<ValidatedSessionProof>> {
-        if let Some(pin) = self.pinned(id) {
-            return Some(Arc::clone(&pin.proof));
-        }
-        let mut cache = self.validated_sessions.lock().ok()?;
-        if !cache.touch(id) {
-            return None;
-        }
-        cache.proofs.get(id).cloned()
+            pin.strong_count() > 0
+        }) || cache.touch(id)
     }
 }
 
 impl SqliteStore {
     pub(super) async fn pin_session(&self, id: &SessionId) -> Result<SessionValidationLease> {
-        let proof = self.session_proof(id).await?;
+        self.ensure_session_validated(id).await?;
         self.ensure_not_retired(id).await?;
-        let mut pins = self
-            .inner
-            .pins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache =
+            self.inner.validated_sessions.lock().map_err(|_| {
+                StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
+            })?;
+        let pins = &mut cache.pins;
         if let Some(pin) = pins.get(id).and_then(std::sync::Weak::upgrade) {
             return Ok(SessionValidationLease::new(pin));
         }
@@ -59,7 +34,7 @@ impl SqliteStore {
             .try_acquire_owned()
             .map_err(|_| StoreError::ValidationBusy)?;
         pins.retain(|_, proof| proof.strong_count() > 0);
-        let pin = Arc::new(PinnedProof { proof, _slot: slot });
+        let pin = Arc::new(slot);
         pins.insert(id.clone(), Arc::downgrade(&pin));
         Ok(SessionValidationLease::new(pin))
     }

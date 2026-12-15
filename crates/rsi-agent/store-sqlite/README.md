@@ -330,8 +330,8 @@ samples reopen the Store and validate the Session; they do not flush OS caches.
 An activity-cut batch obtains up to 64 canonical-history proofs sequentially
 before its single snapshot query. Warm proofs reuse the cache; a fully cold batch
 can require 64 validation jobs, with latency dependent on each Session's history.
-The batch retains those proofs through the query independently of cache eviction,
-without acquiring multiple bounded pin leases that could exhaust its own permits.
+The batch retains each validation result with its Session ID through the query.
+It neither takes pin slots nor repopulates the cache after eviction.
 
 Session maintenance persists operation receipts and retirement tombstones outside
 Session-owned rows. An outgoing reference stores its source position, target
@@ -830,18 +830,20 @@ Checkpoint reads reassert the stored header fingerprint against the immutable
 session header and reject a checkpoint cursor beyond the current durable tail.
 Context checks the cursor and validates the projection in the checkpoint bytes.
 
-Prepared operations retain real validation proofs independently of the evictable
-cache. At most 256 distinct Sessions are pinned at once; concurrent preparations
-of one Session share a pin. A new distinct pin at capacity refuses with
-`ValidationBusy` instead of waiting while a nested reader retains earlier pins.
-Sharing an existing pin remains available at capacity. A pin retains its validation
-proof and admission permit, independently of the Store owner. Active I/O retains
-the Store separately until that work completes.
-Only successful validation or committed typed writes establish proofs.
-Cache insertion returns its retained proof, reusing an existing proof on a hit.
-Pin lookups examine only the selected identity. Insertion sweeps dead
-weak entries before adding a pin, keeping the registry bounded without a sweep
-on each read or append. Indexed scalar text uses one borrowed-value boundary;
+Only successful validation or committed typed writes establish a Session proof.
+Within a Store generation a resident cache key or live pin records this fact.
+A ghost key is only an admission hint. The same lock protects pin lookup and
+recency updates.
+
+Prepared operations keep validation available independently of eviction.
+At most 256 distinct Sessions are pinned at once. Preparations of one Session
+share one permit. At capacity a new identity receives `ValidationBusy` without
+waiting on a nested reader's own pins. A shared lease keeps the permit alive
+without retaining the Store or its writer lease. Active I/O retains the Store
+until the work completes. Lookups examine only the selected pin. New pins
+sweep dead weak entries before insertion.
+
+Indexed scalar text uses one borrowed-value boundary;
 large JSON bodies retain their SQL projection and aggregate page admission.
 Indexed text is checked as a borrowed SQLite value before owned allocation:
 storage type, UTF-8 and owning protocol byte bounds fail as corruption. Existing

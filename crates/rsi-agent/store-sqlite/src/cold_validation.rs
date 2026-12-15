@@ -5,7 +5,6 @@ use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio_util::sync::CancellationToken;
 
 const CAPACITY: usize = 256;
-type Proof = Arc<preparation::ValidatedSessionProof>;
 
 pub(super) struct ColdValidation {
     callers: Arc<Semaphore>,
@@ -51,7 +50,7 @@ impl ColdValidation {
 pub(super) struct Flight {
     #[cfg(test)]
     pub(super) state: Mutex<FlightState>,
-    result: watch::Sender<Option<Result<Proof>>>,
+    result: watch::Sender<Option<Result<()>>>,
 }
 #[cfg(test)]
 pub(super) struct FlightState {
@@ -62,7 +61,7 @@ struct FlightCompletion {
     selected: SessionId,
     flight: Arc<Flight>,
     _job: Arc<OwnedSemaphorePermit>,
-    result: Mutex<Option<Result<Proof>>>,
+    result: Mutex<Option<Result<()>>>,
 }
 impl Drop for FlightCompletion {
     fn drop(&mut self) {
@@ -261,16 +260,17 @@ impl SqliteStore {
         read_job(self.inner.clone(), stop.0.clone(), job, operation, publish).await
     }
 
-    pub(super) async fn session_proof(&self, id: &SessionId) -> Result<Proof> {
-        if let Some(proof) = self.inner.session_proof(id) {
+    pub(super) async fn ensure_session_validated(&self, id: &SessionId) -> Result<()> {
+        if self.inner.touch_validated_session(id) {
             self.inner.cold_validation.hit();
-            return Ok(proof);
+            return Ok(());
         }
         if self.inner.blanks.contains(id) {
             let mut cache = self.inner.validated_sessions.lock().map_err(|_| {
                 StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
             })?;
-            return Ok(cache.insert(id.clone()));
+            cache.insert(id.clone());
+            return Ok(());
         }
         if self.inner.connections.get().is_none() {
             return Err(StoreError::NotFound(id.to_string()));
@@ -283,9 +283,9 @@ impl SqliteStore {
                 .flights
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(proof) = self.inner.session_proof(id) {
+            if self.inner.touch_validated_session(id) {
                 self.inner.cold_validation.hit();
-                return Ok(proof);
+                return Ok(());
             }
             if let Some(flight) = flights.get(id) {
                 self.inner.cold_validation.shared();
@@ -339,7 +339,7 @@ impl SqliteStore {
                     job.clone(),
                     move |transaction| {
                         let _completion = operation_owner;
-                        if reading.session_proof(&candidate).is_none() {
+                        if !reading.touch_validated_session(&candidate) {
                             reading.validate_selected(transaction, &candidate)?;
                         }
                         Ok(candidate)
@@ -349,7 +349,8 @@ impl SqliteStore {
                         let mut cache = publishing.validated_sessions.lock().map_err(|_| {
                             StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
                         })?;
-                        Ok(cache.insert(candidate))
+                        cache.insert(candidate);
+                        Ok(())
                     },
                 )
                 .await;
@@ -408,7 +409,7 @@ mod tests {
             _job: Arc::new(store.inner.cold_validation.job().unwrap()),
             result: Mutex::new(None),
         });
-        let mut waiter = Box::pin(store.session_proof(&id));
+        let mut waiter = Box::pin(store.ensure_session_validated(&id));
         std::future::poll_fn(|cx| {
             assert!(waiter.as_mut().poll(cx).is_pending());
             Poll::Ready(())
@@ -438,7 +439,7 @@ mod tests {
             store.inner.cold_validation.jobs.available_permits(),
             CAPACITY
         );
-        store.session_proof(&id).await.unwrap();
+        store.ensure_session_validated(&id).await.unwrap();
     }
 
     #[tokio::test]
@@ -459,7 +460,7 @@ mod tests {
             .is_err()
         );
         assert!(matches!(
-            store.session_proof(&id).await,
+            store.ensure_session_validated(&id).await,
             Err(StoreError::Io(_))
         ));
         assert!(
@@ -476,7 +477,7 @@ mod tests {
             CAPACITY
         );
         assert!(matches!(
-            store.session_proof(&id).await,
+            store.ensure_session_validated(&id).await,
             Err(StoreError::Io(_))
         ));
     }
@@ -526,12 +527,12 @@ mod tests {
         *store.inner.validation_barrier.lock().unwrap() = Some((entered_tx, gate));
         let owner = store.clone();
         let selected = id.clone();
-        let first = tokio::spawn(async move { owner.session_proof(&selected).await });
+        let first = tokio::spawn(async move { owner.ensure_session_validated(&selected).await });
         entered.await.unwrap();
         first.abort();
         assert!(first.await.unwrap_err().is_cancelled());
         for _ in 0..3 {
-            let mut next = Box::pin(store.session_proof(&id));
+            let mut next = Box::pin(store.ensure_session_validated(&id));
             std::future::poll_fn(|cx| {
                 assert!(
                     next.as_mut().poll(cx).is_pending(),
@@ -559,10 +560,10 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(store.inner.session_proof(&id).is_some());
+        assert!(store.inner.touch_validated_session(&id));
         assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 1);
         drop(drained);
-        store.session_proof(&id).await.unwrap();
+        store.ensure_session_validated(&id).await.unwrap();
         assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 1);
     }
 
@@ -581,7 +582,7 @@ mod tests {
             .acquire_owned()
             .await
             .unwrap();
-        let mut first = std::pin::pin!(store.session_proof(&id));
+        let mut first = std::pin::pin!(store.ensure_session_validated(&id));
         std::future::poll_fn(|cx| {
             assert!(first.as_mut().poll(cx).is_pending());
             Poll::Ready(())
@@ -597,7 +598,7 @@ mod tests {
             .try_acquire_many_owned(u32::try_from(CAPACITY - 1).unwrap())
             .unwrap();
         assert_eq!(store.inner.cold_validation.jobs.available_permits(), 0);
-        let mut second = std::pin::pin!(store.session_proof(&id));
+        let mut second = std::pin::pin!(store.ensure_session_validated(&id));
         std::future::poll_fn(|cx| {
             assert!(second.as_mut().poll(cx).is_pending());
             Poll::Ready(())
@@ -606,7 +607,7 @@ mod tests {
         assert_eq!(store.cold_validation_metrics().shared_flights, 1);
         let fresh = SessionId::new("new-flight-at-capacity").unwrap();
         assert!(matches!(
-            store.session_proof(&fresh).await,
+            store.ensure_session_validated(&fresh).await,
             Err(StoreError::ValidationBusy)
         ));
         assert_eq!(store.cold_validation_metrics().admission_refusals, 1);
@@ -621,7 +622,9 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+        first.unwrap();
+        second.unwrap();
+        assert!(store.inner.touch_validated_session(&id));
         assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 1);
         assert_eq!(
             store.inner.cold_validation.callers.available_permits(),

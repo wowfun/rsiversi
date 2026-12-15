@@ -298,7 +298,7 @@ struct StoreInner {
     namespace: rsi_files_native_fs::NamespaceLease,
     writer_admission: Arc<Semaphore>,
     reader_admission: Arc<Semaphore>,
-    validated_sessions: Arc<Mutex<ValidatedSessionCache>>,
+    validated_sessions: Mutex<ValidatedSessionCache>,
     fork_boundaries: ForkBoundaryCache,
     #[cfg(test)]
     fork_resolutions: AtomicU64,
@@ -313,7 +313,6 @@ struct StoreInner {
     cold_validation: cold_validation::ColdValidation,
     #[cfg(any(test, feature = "test-support"))]
     validation_vm_steps: Arc<AtomicU64>,
-    pins: Mutex<BTreeMap<SessionId, std::sync::Weak<preparation::PinnedProof>>>,
     pin_admission: Arc<Semaphore>,
     #[cfg(test)]
     pin_entries_examined: AtomicU64,
@@ -624,7 +623,7 @@ struct ValidatedSessionCache {
     recent: VecDeque<SessionId>,
     reused: VecDeque<SessionId>,
     ghost: VecDeque<SessionId>,
-    proofs: BTreeMap<SessionId, Arc<preparation::ValidatedSessionProof>>,
+    pins: BTreeMap<SessionId, std::sync::Weak<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 impl ValidatedSessionCache {
@@ -646,13 +645,9 @@ impl ValidatedSessionCache {
         }
     }
 
-    fn insert(&mut self, session_id: SessionId) -> Arc<preparation::ValidatedSessionProof> {
+    fn insert(&mut self, session_id: SessionId) {
         if self.touch(&session_id) {
-            return Arc::clone(
-                self.proofs
-                    .get(&session_id)
-                    .expect("cached Session has a proof"),
-            );
+            return;
         }
         let returning = self
             .ghost
@@ -662,7 +657,7 @@ impl ValidatedSessionCache {
             self.ghost.remove(index);
         }
         if self.len() == VALIDATED_SESSION_CACHE_CAPACITY {
-            if self.recent.len() > VALIDATED_SESSION_CACHE_CAPACITY / 4 || self.reused.is_empty() {
+            if self.recent.len() > VALIDATED_SESSION_CACHE_CAPACITY / 4 {
                 let evicted = self
                     .recent
                     .pop_front()
@@ -670,20 +665,16 @@ impl ValidatedSessionCache {
                 if self.ghost.len() == VALIDATED_SESSION_CACHE_CAPACITY {
                     self.ghost.pop_front();
                 }
-                self.proofs.remove(&evicted);
                 self.ghost.push_back(evicted);
-            } else if let Some(evicted) = self.reused.pop_front() {
-                self.proofs.remove(&evicted);
+            } else {
+                self.reused.pop_front();
             }
         }
-        let proof = Arc::new(preparation::ValidatedSessionProof);
-        self.proofs.insert(session_id.clone(), Arc::clone(&proof));
         if returning.is_some() {
             self.reused.push_back(session_id);
         } else {
             self.recent.push_back(session_id);
         }
-        proof
     }
 }
 
@@ -746,7 +737,7 @@ impl SqliteStore {
                 namespace,
                 writer_admission: Arc::new(Semaphore::new(1)),
                 reader_admission: Arc::new(Semaphore::new(2)),
-                validated_sessions: Arc::new(Mutex::new(ValidatedSessionCache::default())),
+                validated_sessions: Mutex::new(ValidatedSessionCache::default()),
                 fork_boundaries: ForkBoundaryCache::default(),
                 #[cfg(test)]
                 fork_resolutions: AtomicU64::new(0),
@@ -756,7 +747,6 @@ impl SqliteStore {
                 cold_validation: cold_validation::ColdValidation::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 validation_vm_steps: Arc::new(AtomicU64::new(0)),
-                pins: Mutex::new(BTreeMap::new()),
                 pin_admission: Arc::new(Semaphore::new(VALIDATED_SESSION_CACHE_CAPACITY)),
                 #[cfg(test)]
                 pin_entries_examined: AtomicU64::new(0),
@@ -985,14 +975,6 @@ impl SqliteStore {
         if let Ok(mut cache) = self.inner.validated_sessions.lock() {
             cache.insert(session_id);
         }
-    }
-
-    fn touch_validated_session(&self, session_id: &SessionId) -> bool {
-        self.inner.touch_validated_session(session_id)
-    }
-
-    async fn ensure_session_validated(&self, session_id: &SessionId) -> Result<()> {
-        self.session_proof(session_id).await.map(|_| ())
     }
 
     async fn with_subtree_reader<T, F>(
