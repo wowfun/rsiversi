@@ -228,12 +228,15 @@ CONNECT) using the closed `rsi-mux-v2` subprotocol (rejecting legacy `rsi-mux-v1
 clients as unauthorized). It enforces exact Host/Origin, same-origin Fetch Metadata
 when present, the HttpOnly (`Secure` under TLS) device cookie, and HostEpoch fencing,
 and preserves `ApiContext { origin, credential_id, retiring }` through
-`admit_with_browser_owner`. Each multiplexed socket reserves 256 KiB of transport
+`admit_with_browser_owner`. The registry selects credential or owner identity
+from registered access policy. Each multiplexed socket reserves 256 KiB of transport
 scratch before upgrade, bounds individual inbound WebSocket messages and frames to
 128 KiB (larger requests stream incrementally via `BeginCall` / `CallData` /
-`CallFinish` under domain byte admission), admits at most 4 Control, 8 Data, and
-12 Subscription operations concurrently, maintains a 64-item pull-credit window per
-subscription (128-item ceiling, replenished by the browser at 32 items or 256 KiB),
+`CallFinish` under domain byte admission), and shares the registry's
+[device and global limits](../README.md) across sockets. One admission covers
+pending input, dispatch and delivery, including active streams and queued writes.
+Each socket maintains a 64-item pull-credit window per subscription (128-item
+ceiling, replenished by the browser at 32 items or 256 KiB),
 carries JSON control/call/reply/stream envelopes as native WebSocket Text frames
 (eliminating browser `TextEncoder`/`TextDecoder` churn) and splits outbound payloads
 exceeding 64 KiB into bounded `<= 64 KiB` Text (`0x90`/`0x91`/`0x92`) and Binary
@@ -249,8 +252,13 @@ Control replies interleaved with a large transfer. The transport cancels all act
 calls and subscriptions immediately if the
 writer exits, cancels incomplete pre-dispatch calls on `AbortPending` while
 reporting post-dispatch lost mutations as `OutcomeUnknown`, and carries raw UTF-8
-JSON and binary slices verbatim. Closing a subscription detaches its stream handle
-before cancelling it. Repeated closes are harmless.
+JSON and binary slices verbatim. A dispatched subscription has one handle from
+opening through delivery. `CloseStream` detaches and cancels it even before
+`StreamReady`. A late completion cannot remove a replacement under the same ID.
+Repeated closes are harmless and do not cancel finite calls. After dispatch,
+`AbortPending` detaches a response waiter. The registry continues to own
+dispatched mutations. Registration retirement releases incomplete inputs and
+reports `generation_retired` without requiring another socket message.
 
 When `StreamingUploadContract` is supplied, `POST /api/v2/media/publish-file` accepts
 authenticated `application/octet-stream` uploads (`X-Rsi-Csrf: 1` for cookie callers,

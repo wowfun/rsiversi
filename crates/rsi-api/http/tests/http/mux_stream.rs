@@ -328,6 +328,63 @@ impl MuxClientReassembler {
     }
 }
 
+async fn verify_device_subscriptions(
+    first: &mut WebSocketStream<TcpStream>,
+    mut other: WebSocketStream<TcpStream>,
+    path: &str,
+) {
+    let mut rx = MuxClientReassembler::default();
+    let header = serde_json::to_vec(&MuxBeginHeader {
+        path: path.to_owned(),
+        content_length: Some(2),
+    })
+    .unwrap();
+    let begin = |id| {
+        Message::Binary(
+            encode_mux_frame(MuxFrameKind::BeginCall, id, &header, b"{")
+                .unwrap()
+                .into(),
+        )
+    };
+    // Hold all sixteen device slots at the input boundary on one socket.
+    for id in 1..=16 {
+        first.feed(begin(id)).await.unwrap();
+    }
+    for socket in [&mut *first, &mut other] {
+        socket
+            .send(Message::Text(format!("01:17:{path}\n{{}}").into()))
+            .await
+            .unwrap();
+        let frame = rx.next_message(socket).await;
+        assert_eq!(frame.mux_id, 17);
+        assert_eq!(frame.kind, MuxFrameKind::ReplyApiError);
+        assert_eq!(frame.json, r#"{"code":"capacity"}"#);
+    }
+
+    // A slot released on one socket is immediately usable on the other.
+    first.send(Message::Text("05:16\n".into())).await.unwrap();
+    assert_eq!(
+        rx.next_message(first).await.kind,
+        MuxFrameKind::PendingAborted
+    );
+    other.feed(begin(1)).await.unwrap();
+    other.send(Message::Text("05:1\n".into())).await.unwrap();
+    assert_eq!(
+        rx.next_message(&mut other).await.kind,
+        MuxFrameKind::PendingAborted
+    );
+    other.close(None).await.unwrap();
+    for id in 1..16 {
+        first
+            .send(Message::Text(format!("05:{id}\n").into()))
+            .await
+            .unwrap();
+        let frame = rx.next_message(first).await;
+        assert_eq!(frame.kind, MuxFrameKind::PendingAborted);
+        assert_eq!(frame.mux_id, id);
+    }
+}
+
 async fn verify_mux_latency_and_semantics<S>(
     mut socket: WebSocketStream<S>,
     control_path: &str,
@@ -612,13 +669,18 @@ async fn mux_tls_quotas_and_control_latency() {
         let mutate_path = mutate_spec.call().to_path();
 
         if !tls {
-            let (ws, resp) = tokio_tungstenite::client_async(
-                mux_ws_request(&origin, address, &epoch),
-                TcpStream::connect(address).await.unwrap(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(resp.status(), 101);
+            let connect = || async {
+                let (ws, resp) = tokio_tungstenite::client_async(
+                    mux_ws_request(&origin, address, &epoch),
+                    TcpStream::connect(address).await.unwrap(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(resp.status(), 101);
+                ws
+            };
+            let mut ws = connect().await;
+            verify_device_subscriptions(&mut ws, connect().await, &stream_path).await;
             verify_mux_latency_and_semantics(
                 ws,
                 &ctrl_path,
@@ -991,53 +1053,42 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     hold_spec.maximum_request_bytes = 1024;
     hold_spec.maximum_response_bytes = 1024;
 
-    struct DropCounter(Arc<AtomicUsize>);
-    impl Drop for DropCounter {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     struct HoldRead {
-        entered: Arc<tokio::sync::Notify>,
-        cancelled: Arc<AtomicUsize>,
+        entered: tokio::sync::Notify,
+        cancelled: CancellationToken,
     }
     #[async_trait]
     impl ApiHandler for HoldRead {
         async fn invoke(
             &self,
-            ctx: ApiContext,
+            _: ApiContext,
             _: RetainedBytes,
-            output: ApiResponseCapacity,
+            _: ApiResponseCapacity,
         ) -> Result<ApiOutput> {
-            let _on_drop = DropCounter(self.cancelled.clone());
+            let _on_drop = self.cancelled.clone().drop_guard();
             self.entered.notify_one();
-            ctx.retiring.cancelled().await;
-            let cap = output.into_finite()?;
-            Ok(ApiOutput::Reply(ApiMessage {
-                json: cap.encode(&serde_json::json!({"ok": false}))?,
-                binary: None,
-            }))
+            std::future::pending().await
         }
     }
 
-    let hold_entered = Arc::new(tokio::sync::Notify::new());
-    let hold_cancelled = Arc::new(AtomicUsize::new(0));
+    let hold = Arc::new(HoldRead::default());
+    let opening = Arc::new(HoldRead::default());
+    let opening_spec = spec(
+        "opening",
+        OperationClass::Subscription,
+        OperationEffect::Read,
+    );
+    let _opening = registry
+        .register(opening_spec.clone(), opening.clone())
+        .unwrap();
     let _r1 = registry
         .register(ctrl_spec.clone(), Arc::new(LargeEchoHandler(32)))
         .unwrap();
-    let _r2 = registry
+    let large_registration = registry
         .register(large_spec.clone(), Arc::new(LargeEchoHandler(320 * 1024)))
         .unwrap();
-    let _r3 = registry
-        .register(
-            hold_spec.clone(),
-            Arc::new(HoldRead {
-                entered: hold_entered.clone(),
-                cancelled: hold_cancelled.clone(),
-            }),
-        )
-        .unwrap();
+    let _r3 = registry.register(hold_spec.clone(), hold.clone()).unwrap();
 
     let server = HttpServer::from_listener(
         execution,
@@ -1122,19 +1173,73 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     assert_eq!(decoded_ctrl.mux_id, 2);
     assert_eq!(decoded_ctrl.binary.len(), 32);
 
-    // 2. Single unfragmented frame > 128 KiB is rejected at the transport boundary before admission,
-    //    AND dropping/failing the peer cancels in-flight calls cleanly!
+    // The following caller reply also confirms this partial input reached the registry.
+    ws.feed(Message::Text(
+        format!("02:7:10:{large_path}\npartial").into(),
+    ))
+    .await
+    .unwrap();
+
+    // The registered credential policy identifies this cookie, even on a shared-owner socket.
+    ws.send(Message::Text(
+        format!(
+            "01:5:{}\n{{}}",
+            rsi_api_protocol::caller_operation().call().to_path()
+        )
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let frame = rx.next_message(&mut ws).await;
+    assert_eq!(frame.kind, MuxFrameKind::ReplyOk);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&frame.json).unwrap()["device_id"],
+        DeviceId::from_bytes([1; 16]).as_str()
+    );
+
+    tokio::time::timeout(Duration::from_secs(2), large_registration.close())
+        .await
+        .expect("retirement must drain incomplete input without a peer message");
+    let retired = rx.next_message(&mut ws).await;
+    assert_eq!(retired.mux_id, 7);
+    assert_eq!(retired.kind, MuxFrameKind::ReplyApiError);
+    assert_eq!(retired.json, r#"{"code":"generation_retired"}"#);
+
+    // Closing an opening stream must cancel its handler without waiting for StreamReady.
+    ws.send(Message::Text(
+        format!("01:6:{}\n{{}}", opening_spec.call().to_path()).into(),
+    ))
+    .await
+    .unwrap();
+    opening.entered.notified().await;
+    ws.send(Message::Text("07:6\n".into())).await.unwrap();
+
+    // Immediately reuse the ID. A repeated close must not disturb a finite call.
     let hold_hdr =
         serde_json::to_vec(&serde_json::json!({ "path": hold_spec.call().to_path() })).unwrap();
     ws.send(Message::Binary(
-        encode_mux_frame(MuxFrameKind::OpenCall, 3, &hold_hdr, b"{}")
+        encode_mux_frame(MuxFrameKind::OpenCall, 6, &hold_hdr, b"{}")
             .unwrap()
             .into(),
     ))
     .await
     .unwrap();
-    hold_entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(2), hold.entered.notified())
+        .await
+        .expect("replacement call must start");
+    tokio::time::timeout(Duration::from_secs(2), opening.cancelled.cancelled())
+        .await
+        .expect("opening stream must release on close");
+    ws.feed(Message::Text("07:6\n".into())).await.unwrap();
+    ws.send(Message::Text(format!("01:8:{ctrl_path}\n{{}}").into()))
+        .await
+        .unwrap();
+    let barrier = rx.next_message(&mut ws).await;
+    assert_eq!(barrier.mux_id, 8);
+    assert_eq!(barrier.kind, MuxFrameKind::ReplyOk);
+    assert!(!hold.cancelled.is_cancelled());
 
+    // Reject a frame >128 KiB and cancel the outstanding read on socket failure.
     let oversized_frame = encode_mux_frame(
         MuxFrameKind::OpenCall,
         4,
@@ -1157,13 +1262,9 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     .unwrap();
     assert!(closed_or_err);
     drop(ws);
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while hold_cancelled.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), hold.cancelled.cancelled())
+        .await
+        .unwrap();
 
     stop.cancel();
     server_task.await.unwrap().unwrap();

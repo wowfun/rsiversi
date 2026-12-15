@@ -7,7 +7,11 @@ use crate::{
     server::{Body, State, full, operation},
 };
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{
+    SinkExt, StreamExt,
+    future::{AbortHandle, Abortable, BoxFuture, abortable},
+    stream::FuturesUnordered,
+};
 use http::{Method, Request, Response, StatusCode, Version};
 use hyper::{
     body::{Body as _, Incoming},
@@ -15,9 +19,8 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use rsi_api_protocol::{
-    ApiAdmission, ApiError, ApiInvocation, ApiMessage, ApiOutput, ByteAccumulator, DeviceId,
-    MAXIMUM_API_BYTES, MUX_PATH, OperationClass, OperationEffect, OperationSpec, Result,
-    RetainedBytes,
+    ApiAdmission, ApiError, ApiInvocation, ApiMessage, ApiOutput, ApiStream, ByteAccumulator,
+    DeviceId, MAXIMUM_API_BYTES, MUX_PATH, OperationClass, Result, RetainedBytes,
     mux::{
         MUX_BINARY_CHUNK_HEADER_BYTES, MUX_CHUNK_BYTES, MUX_COALESCE_BYTES,
         MUX_MAX_CLIENT_FRAME_BYTES, MUX_MAX_STREAM_CREDITS, MUX_STREAM_INITIAL_CREDITS,
@@ -26,15 +29,8 @@ use rsi_api_protocol::{
         encode_mux_server_frames,
     },
 };
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
-    time::Duration,
-};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::{Semaphore, mpsc};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -44,7 +40,6 @@ use tokio_tungstenite::{
 };
 use tokio_util::sync::CancellationToken;
 
-const MUX_LANE_LIMITS: [usize; 3] = [4, 8, 12];
 const MUX_SCRATCH_BYTES: usize = 256 * 1024;
 
 type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
@@ -202,6 +197,33 @@ struct OutFrame {
 }
 
 impl OutFrame {
+    fn error(mux_id: u32, error: ApiError, admission: Option<ApiAdmission>, stream: bool) -> Self {
+        let (kind, payload) = match error {
+            ApiError::Domain(bytes) => (
+                if stream {
+                    MuxFrameKind::StreamDomainError
+                } else {
+                    MuxFrameKind::ReplyDomainError
+                },
+                OutPayload::Bytes(bytes),
+            ),
+            other => (
+                if stream {
+                    MuxFrameKind::StreamApiError
+                } else {
+                    MuxFrameKind::ReplyApiError
+                },
+                OutPayload::Static(crate::error::json(&other)),
+            ),
+        };
+        Self {
+            kind,
+            mux_id,
+            payload,
+            admission,
+        }
+    }
+
     fn messages(&self) -> Result<impl Iterator<Item = Message> + '_> {
         let (json, binary) = self.parts();
         let text = std::str::from_utf8(json)
@@ -231,36 +253,28 @@ impl OutFrame {
 
 struct PendingInput {
     invocation: Box<dyn ApiInvocation>,
-    spec: OperationSpec,
     accumulator: ByteAccumulator,
     declared: Option<usize>,
-    mux_permit: OwnedSemaphorePermit,
+    retirement: AbortHandle,
 }
 
 struct ActiveCall {
-    cancel: CancellationToken,
+    cancel: AbortHandle,
+    credits: Option<Arc<Semaphore>>,
 }
 
-struct StreamControl {
-    credits: Arc<Notify>,
-    available: Arc<AtomicU32>,
-    close: CancellationToken,
-}
-
-struct MuxSession {
-    state: Arc<State>,
-    caller: Caller,
+struct MuxSession<'a> {
+    state: &'a State,
+    caller: &'a Caller,
     browser_owner: DeviceId,
-    lanes: [Arc<Semaphore>; 3],
-    control_tx: mpsc::Sender<OutFrame>,
-    data_tx: mpsc::Sender<OutFrame>,
-    active_calls: Arc<Mutex<HashMap<u32, ActiveCall>>>,
-    active_streams: Arc<Mutex<HashMap<u32, StreamControl>>>,
-    stop: CancellationToken,
+    control_tx: &'a mpsc::Sender<OutFrame>,
+    data_tx: &'a mpsc::Sender<OutFrame>,
+    pending: HashMap<u32, PendingInput>,
+    active: HashMap<u32, ActiveCall>,
+    jobs: FuturesUnordered<Abortable<BoxFuture<'a, u32>>>,
 }
 
 impl PendingMux {
-    #[allow(clippy::too_many_lines)]
     pub async fn run(self, state: Arc<State>, stop: CancellationToken) {
         let Self {
             upgrade,
@@ -310,162 +324,121 @@ impl PendingMux {
             .await;
         });
 
-        let session = Arc::new(MuxSession {
-            state: state.clone(),
-            caller: caller.clone(),
+        let mut session = MuxSession {
+            state: &state,
+            caller: &caller,
             browser_owner,
-            lanes: MUX_LANE_LIMITS.map(|n| Arc::new(Semaphore::new(n))),
-            control_tx,
-            data_tx,
-            active_calls: Arc::new(Mutex::new(HashMap::new())),
-            active_streams: Arc::new(Mutex::new(HashMap::new())),
-            stop: session_stop.clone(),
-        });
-        let mut pending_inputs: HashMap<u32, PendingInput> = HashMap::new();
+            control_tx: &control_tx,
+            data_tx: &data_tx,
+            pending: HashMap::new(),
+            active: HashMap::new(),
+            jobs: FuturesUnordered::new(),
+        };
 
         loop {
             let next = tokio::select! {
                 biased;
                 () = session_stop.cancelled() => break,
                 () = caller.revoked.cancelled() => break,
+                Some(done) = session.jobs.next(), if !session.jobs.is_empty() => {
+                    // Cancelled jobs no longer own their IDs, which the peer can reuse immediately.
+                    if let Ok(id) = done {
+                        if let Some(input) = session.pending.remove(&id) {
+                            session.send_reply_error(Some(input.invocation), id, ApiError::ShuttingDown).await;
+                        } else {
+                            session.active.remove(&id);
+                        }
+                    }
+                    continue;
+                }
                 msg = source.next() => msg,
             };
-            let Some(Ok(message)) = next else {
-                break;
-            };
-            match message {
+            let Some(Ok(message)) = next else { break };
+            let result = match message {
                 Message::Ping(payload) => {
                     let _ = ping_tx.try_send(payload);
+                    continue;
                 }
-                Message::Pong(_) => {}
+                Message::Pong(_) => continue,
                 Message::Close(_) | Message::Frame(_) => break,
-                Message::Text(text) => {
-                    if session
-                        .handle_text_frame(text.as_str(), &mut pending_inputs)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Message::Binary(raw) => {
-                    if session
-                        .handle_binary_frame(&raw, &mut pending_inputs)
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
+                Message::Text(text) => session.handle_text_frame(&text).await,
+                Message::Binary(raw) => session.handle_binary_frame(&raw).await,
+            };
+            if result.is_err() {
+                break;
             }
         }
 
-        drop(pending_inputs);
+        drop(session);
         session_stop.cancel();
-        {
-            let streams = session
-                .active_streams
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for ctrl in streams.values() {
-                ctrl.close.cancel();
-            }
-        }
-        {
-            let calls = session
-                .active_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for call in calls.values() {
-                call.cancel.cancel();
-            }
-        }
         let _ = writer.await;
     }
 }
 
-type AdmittedMuxCall = (Box<dyn ApiInvocation>, OperationSpec, OwnedSemaphorePermit);
-type MuxAdmitError = (Option<OperationClass>, ApiError);
-
-impl MuxSession {
-    fn id_in_use(&self, mux_id: u32, pending_inputs: &HashMap<u32, PendingInput>) -> bool {
-        pending_inputs.contains_key(&mux_id)
-            || self
-                .active_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&mux_id)
-            || self
-                .active_streams
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&mux_id)
+impl<'a> MuxSession<'a> {
+    fn sender(&self, class: OperationClass) -> &'a mpsc::Sender<OutFrame> {
+        if class == OperationClass::Control {
+            self.control_tx
+        } else {
+            self.data_tx
+        }
     }
 
-    async fn send_reply_error(&self, class: Option<OperationClass>, mux_id: u32, error: ApiError) {
-        let frame = match error {
-            ApiError::Domain(bytes) => OutFrame {
-                kind: MuxFrameKind::ReplyDomainError,
-                mux_id,
-                payload: OutPayload::Bytes(bytes),
-                admission: None,
-            },
-            other => OutFrame {
-                kind: MuxFrameKind::ReplyApiError,
-                mux_id,
-                payload: OutPayload::Static(crate::error::json(&other)),
-                admission: None,
-            },
-        };
-        let tx = if class == Some(OperationClass::Control) {
-            &self.control_tx
-        } else {
-            &self.data_tx
-        };
-        let _ = tx.send(frame).await;
+    fn watch(&self, job: BoxFuture<'a, u32>) -> AbortHandle {
+        let (job, cancel) = abortable(job);
+        self.jobs.push(job);
+        cancel
     }
 
-    fn admit_mux_call(&self, path: &str) -> std::result::Result<AdmittedMuxCall, MuxAdmitError> {
-        let op = operation(path).map_err(|e| (None, e))?;
-        let owner = if op == rsi_api_protocol::caller_operation().call() {
-            None
-        } else {
-            Some(self.browser_owner.clone())
-        };
-        let invocation = self
-            .state
-            .dispatch
-            .admit_with_browser_owner(&op, self.caller.origin.clone(), owner)
-            .map_err(|e| (None, e))?;
-        let spec = invocation.spec().clone();
-        let lane = spec.class.lane();
-        let Ok(mux_permit) = self.lanes[lane].clone().try_acquire_owned() else {
-            return Err((Some(spec.class), ApiError::Capacity));
-        };
-        Ok((invocation, spec, mux_permit))
+    async fn send_reply_error(
+        &mut self,
+        invocation: Option<Box<dyn ApiInvocation>>,
+        mux_id: u32,
+        error: ApiError,
+    ) {
+        let tx = invocation
+            .as_ref()
+            .map_or(self.data_tx, |call| self.sender(call.spec().class));
+        let admission = invocation.map(|call| call.retain_admission());
+        let _ = tx
+            .send(OutFrame::error(mux_id, error, admission, false))
+            .await;
+    }
+
+    async fn admit(&mut self, mux_id: u32, path: &str) -> Result<Option<Box<dyn ApiInvocation>>> {
+        if self.pending.contains_key(&mux_id) || self.active.contains_key(&mux_id) {
+            return Err(ApiError::Invalid("duplicate mux_id".into()));
+        }
+        let result = operation(path).and_then(|op| {
+            self.state.dispatch.admit_with_browser_owner(
+                &op,
+                self.caller.origin.clone(),
+                Some(self.browser_owner.clone()),
+            )
+        });
+        match result {
+            Ok(invocation) => Ok(Some(invocation)),
+            Err(err) => {
+                self.send_reply_error(None, mux_id, err).await;
+                Ok(None)
+            }
+        }
     }
 
     async fn open_call(
-        self: &Arc<Self>,
+        &mut self,
         mux_id: u32,
         path: &str,
         body: &[u8],
         body_is_utf8: bool,
-        pending_inputs: &mut HashMap<u32, PendingInput>,
     ) -> Result<()> {
-        if self.id_in_use(mux_id, pending_inputs) {
-            return Err(ApiError::Invalid("duplicate mux_id".into()));
-        }
-        let (invocation, spec, mux_permit) = match self.admit_mux_call(path) {
-            Ok(v) => v,
-            Err((class, err)) => {
-                self.send_reply_error(class, mux_id, err).await;
-                return Ok(());
-            }
+        let Some(invocation) = self.admit(mux_id, path).await? else {
+            return Ok(());
         };
+        let spec = invocation.spec();
         if body.len() > spec.maximum_request_bytes {
             self.send_reply_error(
-                Some(spec.class),
+                Some(invocation),
                 mux_id,
                 ApiError::Invalid("request exceeds registered bound".into()),
             )
@@ -477,7 +450,7 @@ impl MuxSession {
             && std::str::from_utf8(body).is_err()
         {
             self.send_reply_error(
-                Some(spec.class),
+                Some(invocation),
                 mux_id,
                 ApiError::Invalid("JSON request must be valid UTF-8".into()),
             )
@@ -487,35 +460,28 @@ impl MuxSession {
         let input = match invocation.input_budget().copy(body) {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.send_reply_error(Some(spec.class), mux_id, err).await;
+                self.send_reply_error(Some(invocation), mux_id, err).await;
                 return Ok(());
             }
         };
-        self.spawn_dispatched(mux_id, invocation, &spec, input, mux_permit);
+        self.dispatch(mux_id, invocation, input);
         Ok(())
     }
 
     async fn begin_call(
-        self: &Arc<Self>,
+        &mut self,
         mux_id: u32,
         path: &str,
         declared: Option<usize>,
         initial_body: &[u8],
-        pending_inputs: &mut HashMap<u32, PendingInput>,
     ) -> Result<()> {
-        if self.id_in_use(mux_id, pending_inputs) {
-            return Err(ApiError::Invalid("duplicate mux_id".into()));
-        }
-        let (invocation, spec, mux_permit) = match self.admit_mux_call(path) {
-            Ok(v) => v,
-            Err((class, err)) => {
-                self.send_reply_error(class, mux_id, err).await;
-                return Ok(());
-            }
+        let Some(invocation) = self.admit(mux_id, path).await? else {
+            return Ok(());
         };
+        let spec = invocation.spec();
         if declared.is_some_and(|n| n > spec.maximum_request_bytes) {
             self.send_reply_error(
-                Some(spec.class),
+                Some(invocation),
                 mux_id,
                 ApiError::Invalid("declared length exceeds registered bound".into()),
             )
@@ -528,70 +494,64 @@ impl MuxSession {
         ) {
             Ok(acc) => acc,
             Err(err) => {
-                self.send_reply_error(Some(spec.class), mux_id, err).await;
+                self.send_reply_error(Some(invocation), mux_id, err).await;
                 return Ok(());
             }
         };
-        if !initial_body.is_empty()
-            && let Err(err) = accumulator.append(initial_body)
-        {
-            self.send_reply_error(Some(spec.class), mux_id, err).await;
+        if let Err(err) = accumulator.append(initial_body) {
+            self.send_reply_error(Some(invocation), mux_id, err).await;
             return Ok(());
         }
-        pending_inputs.insert(
+        let retiring = invocation.retiring();
+        let retirement = self.watch(Box::pin(async move {
+            retiring.cancelled().await;
+            mux_id
+        }));
+        self.pending.insert(
             mux_id,
             PendingInput {
                 invocation,
-                spec,
                 accumulator,
                 declared,
-                mux_permit,
+                retirement,
             },
         );
         Ok(())
     }
 
-    async fn finish_call(
-        self: &Arc<Self>,
-        mux_id: u32,
-        pending_inputs: &mut HashMap<u32, PendingInput>,
-    ) -> Result<()> {
-        let Some(pending) = pending_inputs.remove(&mux_id) else {
+    fn take_pending(&mut self, mux_id: u32) -> Option<PendingInput> {
+        let pending = self.pending.remove(&mux_id)?;
+        pending.retirement.abort();
+        Some(pending)
+    }
+
+    async fn finish_call(&mut self, mux_id: u32) -> Result<()> {
+        let Some(pending) = self.take_pending(mux_id) else {
             return Ok(());
         };
         let input = match pending.accumulator.finish_compact() {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.send_reply_error(Some(pending.spec.class), mux_id, err)
+                self.send_reply_error(Some(pending.invocation), mux_id, err)
                     .await;
                 return Ok(());
             }
         };
         if pending.declared.is_some_and(|d| d != input.len()) {
             self.send_reply_error(
-                Some(pending.spec.class),
+                Some(pending.invocation),
                 mux_id,
                 ApiError::Invalid("incomplete mux request body".into()),
             )
             .await;
             return Ok(());
         }
-        self.spawn_dispatched(
-            mux_id,
-            pending.invocation,
-            &pending.spec,
-            input,
-            pending.mux_permit,
-        );
+        self.dispatch(mux_id, pending.invocation, input);
         Ok(())
     }
 
-    async fn abort_pending(
-        &self,
-        mux_id: u32,
-        pending_inputs: &mut HashMap<u32, PendingInput>,
-    ) -> Result<()> {
-        if pending_inputs.remove(&mux_id).is_some() {
+    async fn abort_pending(&mut self, mux_id: u32) -> Result<()> {
+        if self.take_pending(mux_id).is_some() {
             let _ = self
                 .control_tx
                 .send(OutFrame {
@@ -601,13 +561,8 @@ impl MuxSession {
                     admission: None,
                 })
                 .await;
-        } else if let Some(active) = self
-            .active_calls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&mux_id)
-        {
-            active.cancel.cancel();
+        } else if let Some(active) = self.active.remove(&mux_id) {
+            active.cancel.abort();
         }
         Ok(())
     }
@@ -620,46 +575,33 @@ impl MuxSession {
                 "GrantCredit requires positive credits".into(),
             ));
         }
-        let stream = self
-            .active_streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        if let Some(credits) = self
+            .active
             .get(&mux_id)
-            .map(|s| (s.available.clone(), s.credits.clone()));
-        if let Some((available, notify)) = stream {
-            let updated = available.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current
-                    .checked_add(header.credits)
-                    .filter(|&next| next <= MUX_MAX_STREAM_CREDITS)
-            });
-            if updated.is_err() {
+            .and_then(|call| call.credits.as_ref())
+        {
+            // Only the socket reader grants credits.
+            let grant = header.credits as usize;
+            if grant > MUX_MAX_STREAM_CREDITS as usize - credits.available_permits() {
                 return Err(ApiError::Invalid("stream credit window overflow".into()));
             }
-            notify.notify_one();
+            credits.add_permits(grant);
         }
         Ok(())
     }
 
-    fn close_stream(&self, mux_id: u32) {
-        let stream = self
-            .active_streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&mux_id);
-        if let Some(ctrl) = stream {
-            ctrl.close.cancel();
+    fn close_stream(&mut self, mux_id: u32) {
+        if let std::collections::hash_map::Entry::Occupied(call) = self.active.entry(mux_id)
+            && call.get().credits.is_some()
+        {
+            call.remove().cancel.abort();
         }
     }
 
-    async fn handle_text_frame(
-        self: &Arc<Self>,
-        text: &str,
-        pending_inputs: &mut HashMap<u32, PendingInput>,
-    ) -> Result<()> {
+    async fn handle_text_frame(&mut self, text: &str) -> Result<()> {
         match decode_mux_client_text_frame(text)? {
             MuxClientTextFrame::OpenCall { mux_id, path, body } => {
-                self.open_call(mux_id, path, body.as_bytes(), true, pending_inputs)
-                    .await
+                self.open_call(mux_id, path, body.as_bytes(), true).await
             }
             MuxClientTextFrame::BeginCall {
                 mux_id,
@@ -672,16 +614,11 @@ impl MuxSession {
                     path,
                     content_length.map(|n| n as usize),
                     body.as_bytes(),
-                    pending_inputs,
                 )
                 .await
             }
-            MuxClientTextFrame::CallFinish { mux_id } => {
-                self.finish_call(mux_id, pending_inputs).await
-            }
-            MuxClientTextFrame::AbortPending { mux_id } => {
-                self.abort_pending(mux_id, pending_inputs).await
-            }
+            MuxClientTextFrame::CallFinish { mux_id } => self.finish_call(mux_id).await,
+            MuxClientTextFrame::AbortPending { mux_id } => self.abort_pending(mux_id).await,
             MuxClientTextFrame::GrantCredit { mux_id, json } => {
                 self.grant_credit(mux_id, json.as_bytes())
             }
@@ -692,11 +629,7 @@ impl MuxSession {
         }
     }
 
-    async fn handle_binary_frame(
-        self: &Arc<Self>,
-        raw: &[u8],
-        pending_inputs: &mut HashMap<u32, PendingInput>,
-    ) -> Result<()> {
+    async fn handle_binary_frame(&mut self, raw: &[u8]) -> Result<()> {
         let frame = decode_mux_frame(raw)?;
         match frame.kind {
             MuxFrameKind::OpenCall => {
@@ -709,14 +642,8 @@ impl MuxSession {
                     .await;
                     return Ok(());
                 };
-                self.open_call(
-                    frame.mux_id,
-                    &header.path,
-                    frame.binary,
-                    false,
-                    pending_inputs,
-                )
-                .await
+                self.open_call(frame.mux_id, &header.path, frame.binary, false)
+                    .await
             }
             MuxFrameKind::BeginCall => {
                 let Ok(header) = serde_json::from_slice::<MuxBeginHeader>(frame.json) else {
@@ -733,7 +660,6 @@ impl MuxSession {
                     &header.path,
                     header.content_length.map(|n| n as usize),
                     frame.binary,
-                    pending_inputs,
                 )
                 .await
             }
@@ -741,12 +667,12 @@ impl MuxSession {
                 if !frame.json.is_empty() {
                     return Err(ApiError::Invalid("CallData carries no JSON".into()));
                 }
-                let Some(entry) = pending_inputs.get_mut(&frame.mux_id) else {
+                let Some(entry) = self.pending.get_mut(&frame.mux_id) else {
                     return Ok(());
                 };
                 if let Err(err) = entry.accumulator.append(frame.binary) {
-                    let removed = pending_inputs.remove(&frame.mux_id).expect("checked");
-                    self.send_reply_error(Some(removed.spec.class), frame.mux_id, err)
+                    let removed = self.take_pending(frame.mux_id).expect("checked");
+                    self.send_reply_error(Some(removed.invocation), frame.mux_id, err)
                         .await;
                 }
                 Ok(())
@@ -755,9 +681,9 @@ impl MuxSession {
                 if !frame.json.is_empty() || !frame.binary.is_empty() {
                     return Err(ApiError::Invalid("CallFinish carries no payload".into()));
                 }
-                self.finish_call(frame.mux_id, pending_inputs).await
+                self.finish_call(frame.mux_id).await
             }
-            MuxFrameKind::AbortPending => self.abort_pending(frame.mux_id, pending_inputs).await,
+            MuxFrameKind::AbortPending => self.abort_pending(frame.mux_id).await,
             MuxFrameKind::GrantCredit => {
                 if !frame.binary.is_empty() {
                     return Err(ApiError::Invalid(
@@ -774,73 +700,22 @@ impl MuxSession {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn spawn_dispatched(
-        self: &Arc<Self>,
-        mux_id: u32,
-        invocation: Box<dyn ApiInvocation>,
-        spec: &OperationSpec,
-        input: RetainedBytes,
-        mux_permit: OwnedSemaphorePermit,
-    ) {
-        let cancel = CancellationToken::new();
-        self.active_calls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                mux_id,
-                ActiveCall {
-                    cancel: cancel.clone(),
-                },
-            );
-        let session = self.clone();
-        let mutation = spec.effect == OperationEffect::Mutation;
-        let op_class = spec.class;
-        let is_control = op_class == OperationClass::Control;
-        drop(self.state.execution.spawn(async move {
-            let admission = invocation.retain_admission();
-            let retiring = invocation.retiring();
-            let tx = if is_control {
-                session.control_tx.clone()
-            } else {
-                session.data_tx.clone()
-            };
-            let future = invocation.invoke(input);
-            let output = if mutation {
-                tokio::pin!(future);
-                tokio::select! {
-                    biased;
-                    res = &mut future => Some(res),
-                    () = cancel.cancelled() => {
-                        let _ = future.await;
-                        None
-                    }
-                    () = session.stop.cancelled() => {
-                        let _ = future.await;
-                        None
-                    }
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => None,
-                    () = session.stop.cancelled() => None,
-                    () = session.caller.revoked.cancelled() => Some(Err(ApiError::Unauthorized)),
-                    res = future => Some(res),
-                }
-            };
-            session
-                .active_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&mux_id);
-            let Some(output) = output else {
-                drop(mux_permit);
-                return;
-            };
-            match output {
+    fn dispatch(&mut self, mux_id: u32, invocation: Box<dyn ApiInvocation>, input: RetainedBytes) {
+        let class = invocation.spec().class;
+        let tx = self.sender(class);
+        let admission = invocation.retain_admission();
+        let window = (class == OperationClass::Subscription).then(|| {
+            (
+                Arc::new(Semaphore::new(MUX_STREAM_INITIAL_CREDITS as usize)),
+                invocation.retiring(),
+            )
+        });
+        let credits = window.as_ref().map(|(credits, _)| credits.clone());
+        // Invoke now. The registry owns mutations even if this waiter is cancelled unpolled.
+        let response = invocation.invoke(input);
+        let cancel = self.watch(Box::pin(async move {
+            match response.await {
                 Ok(ApiOutput::Reply(message)) => {
-                    drop(mux_permit);
                     let _ = tx
                         .send(OutFrame {
                             kind: MuxFrameKind::ReplyOk,
@@ -850,188 +725,83 @@ impl MuxSession {
                         })
                         .await;
                 }
-                Ok(ApiOutput::Stream(mut stream)) => {
-                    let credits = Arc::new(Notify::new());
-                    let available = Arc::new(AtomicU32::new(MUX_STREAM_INITIAL_CREDITS));
-                    let close = CancellationToken::new();
-                    session
-                        .active_streams
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(
-                            mux_id,
-                            StreamControl {
-                                credits: credits.clone(),
-                                available: available.clone(),
-                                close: close.clone(),
-                            },
-                        );
-                    if tx
-                        .send(OutFrame {
-                            kind: MuxFrameKind::StreamReady,
-                            mux_id,
-                            payload: OutPayload::Empty,
-                            admission: Some(admission.clone()),
-                        })
-                        .await
-                        .is_ok()
-                    {
-                        loop {
-                            loop {
-                                let waiter = credits.notified();
-                                tokio::pin!(waiter);
-                                waiter.as_mut().enable();
-                                if available
-                                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
-                                        (c > 0).then(|| c - 1)
-                                    })
-                                    .is_ok()
-                                {
-                                    break;
-                                }
-                                tokio::select! {
-                                    biased;
-                                    () = close.cancelled() => {
-                                        cleanup_stream(&session, mux_id, mux_permit);
-                                        return;
-                                    }
-                                    () = session.stop.cancelled() => {
-                                        cleanup_stream(&session, mux_id, mux_permit);
-                                        return;
-                                    }
-                                    () = retiring.cancelled() => {
-                                        let _ = tx.send(OutFrame {
-                                            kind: MuxFrameKind::StreamApiError,
-                                            mux_id,
-                                            payload: OutPayload::Static(crate::error::json(&ApiError::ShuttingDown)),
-                                            admission: Some(admission.clone()),
-                                        }).await;
-                                        let _ = tx.send(OutFrame {
-                                            kind: MuxFrameKind::StreamEnd,
-                                            mux_id,
-                                            payload: OutPayload::Empty,
-                                            admission: Some(admission),
-                                        }).await;
-                                        cleanup_stream(&session, mux_id, mux_permit);
-                                        return;
-                                    }
-                                    () = session.caller.revoked.cancelled() => {
-                                        let _ = tx.send(OutFrame {
-                                            kind: MuxFrameKind::StreamApiError,
-                                            mux_id,
-                                            payload: OutPayload::Static(crate::error::json(&ApiError::Unauthorized)),
-                                            admission: Some(admission.clone()),
-                                        }).await;
-                                        let _ = tx.send(OutFrame {
-                                            kind: MuxFrameKind::StreamEnd,
-                                            mux_id,
-                                            payload: OutPayload::Empty,
-                                            admission: Some(admission),
-                                        }).await;
-                                        cleanup_stream(&session, mux_id, mux_permit);
-                                        return;
-                                    }
-                                    () = waiter => {}
-                                }
-                            }
-                            let item = tokio::select! {
-                                biased;
-                                () = close.cancelled() => {
-                                    cleanup_stream(&session, mux_id, mux_permit);
-                                    return;
-                                }
-                                () = session.stop.cancelled() => {
-                                    cleanup_stream(&session, mux_id, mux_permit);
-                                    return;
-                                }
-                                () = session.caller.revoked.cancelled() => Some(Err(ApiError::Unauthorized)),
-                                next = stream.next() => next,
-                            };
-                            match item {
-                                Some(Ok(message)) => {
-                                    if tx
-                                        .send(OutFrame {
-                                            kind: MuxFrameKind::StreamItem,
-                                            mux_id,
-                                            payload: OutPayload::Message(message),
-                                            admission: Some(admission.clone()),
-                                        })
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Some(Err(ApiError::Domain(bytes))) => {
-                                    let _ = tx
-                                        .send(OutFrame {
-                                            kind: MuxFrameKind::StreamDomainError,
-                                            mux_id,
-                                            payload: OutPayload::Bytes(bytes),
-                                            admission: Some(admission.clone()),
-                                        })
-                                        .await;
-                                    let _ = tx
-                                        .send(OutFrame {
-                                            kind: MuxFrameKind::StreamEnd,
-                                            mux_id,
-                                            payload: OutPayload::Empty,
-                                            admission: Some(admission),
-                                        })
-                                        .await;
-                                    break;
-                                }
-                                Some(Err(err)) => {
-                                    let _ = tx
-                                        .send(OutFrame {
-                                            kind: MuxFrameKind::StreamApiError,
-                                            mux_id,
-                                            payload: OutPayload::Static(crate::error::json(&err)),
-                                            admission: Some(admission.clone()),
-                                        })
-                                        .await;
-                                    let _ = tx
-                                        .send(OutFrame {
-                                            kind: MuxFrameKind::StreamEnd,
-                                            mux_id,
-                                            payload: OutPayload::Empty,
-                                            admission: Some(admission),
-                                        })
-                                        .await;
-                                    break;
-                                }
-                                None => {
-                                    let _ = tx
-                                        .send(OutFrame {
-                                            kind: MuxFrameKind::StreamEnd,
-                                            mux_id,
-                                            payload: OutPayload::Empty,
-                                            admission: Some(admission),
-                                        })
-                                        .await;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    cleanup_stream(&session, mux_id, mux_permit);
+                Ok(ApiOutput::Stream(stream)) => {
+                    let (credits, retiring) = window.expect("registered subscription");
+                    deliver_stream(tx, mux_id, admission, stream, &credits, retiring).await;
                 }
                 Err(err) => {
-                    drop(mux_permit);
-                    session.send_reply_error(Some(op_class), mux_id, err).await;
+                    let _ = tx
+                        .send(OutFrame::error(mux_id, err, Some(admission), false))
+                        .await;
                 }
             }
+            mux_id
         }));
+        self.active.insert(mux_id, ActiveCall { cancel, credits });
     }
 }
 
-fn cleanup_stream(session: &MuxSession, mux_id: u32, mux_permit: OwnedSemaphorePermit) {
-    session
-        .active_streams
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&mux_id);
-    drop(mux_permit);
+async fn deliver_stream(
+    tx: &mpsc::Sender<OutFrame>,
+    mux_id: u32,
+    admission: ApiAdmission,
+    mut stream: ApiStream,
+    credits: &Semaphore,
+    retiring: CancellationToken,
+) {
+    if tx
+        .send(OutFrame {
+            kind: MuxFrameKind::StreamReady,
+            mux_id,
+            payload: OutPayload::Empty,
+            admission: Some(admission.clone()),
+        })
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    let error = loop {
+        let item = tokio::select! {
+            biased;
+            () = retiring.cancelled() => break Some(ApiError::ShuttingDown),
+            result = async {
+                credits.acquire().await.expect("credit window never closes").forget();
+                stream.next().await
+            } => result,
+        };
+        let message = match item {
+            Some(Ok(message)) => message,
+            Some(Err(error)) => break Some(error),
+            None => break None,
+        };
+        if tx
+            .send(OutFrame {
+                kind: MuxFrameKind::StreamItem,
+                mux_id,
+                payload: OutPayload::Message(message),
+                admission: Some(admission.clone()),
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+    };
+    if let Some(err) = error {
+        let _ = tx
+            .send(OutFrame::error(mux_id, err, Some(admission.clone()), true))
+            .await;
+    }
+    let _ = tx
+        .send(OutFrame {
+            kind: MuxFrameKind::StreamEnd,
+            mux_id,
+            payload: OutPayload::Empty,
+            admission: Some(admission),
+        })
+        .await;
 }
 
 struct MuxWriter {
