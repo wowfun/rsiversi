@@ -1091,6 +1091,7 @@ window.__E2E__ = {
       assert(await opener.evaluate(el => el === document.activeElement));
       await toggle.tap();
       const prompt = touchPage.locator('.rsi-composer-input');
+      assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /chat.*\/.*@/i : /消息.*\/.*@/);
       await prompt.focus();
       const escapes = await prompt.evaluate(input => {
         const press = init => input.dispatchEvent(new KeyboardEvent('keydown',
@@ -1182,7 +1183,10 @@ window.__E2E__ = {
         const label = button.querySelector('span');
         return button.offsetHeight >= 44 && label.scrollWidth <= label.clientWidth;
       })), [true, true]);
-      assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /@.*files.*sessions/ : /@.*文件.*会话/);
+      assert.match(await prompt.getAttribute('placeholder'), locale === 'en'
+        ? /task.*\/.*@.*file.*session/i : /任务.*\/.*@.*文件.*会话/);
+      assert.equal(await prompt.getAttribute('aria-label'), locale === 'en' ? 'Message' : '消息');
+      assert(await prompt.evaluate(field => field.scrollHeight <= field.clientHeight));
       const touchControls = touchPage.locator('.rsi-composer-bar .rsi-composer-icon');
       assert.deepEqual(await touchControls.evaluateAll(buttons => buttons.map(button => {
         const target = button.getBoundingClientRect();
@@ -3717,6 +3721,7 @@ window.__E2E__ = {
       activeSessionId: null, historyLoaded: null, activeWorkspaceId: null, activeWorkspace: undefined,
     })));
     const choose = page.locator('[data-action="choose-workspace"]');
+    assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /workspace/ : /工作区/);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     const inspector = page.locator('#rsi-inspector');
@@ -4297,6 +4302,7 @@ async function checkSettingsSections(page, name) {
   assert.match(await dialog.locator('[role="status"]').filter({hasText:/another window|其他窗口/}).innerText(), /another window|其他窗口/);
   assert.equal(await reader.locator('b').count(), 0);
   await page.keyboard.press('Escape');
+  await page.locator('.rsi-preset-document').waitFor({state:'detached'});
   assert(await broken.evaluate(el => el === document.activeElement));
   const inspect = cards.nth(1).getByRole('button');
   await inspect.press('Enter');

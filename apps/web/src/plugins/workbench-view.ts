@@ -1770,9 +1770,13 @@ export function mountWorkbenchApp(
     sessionPanel.setFoldMode(controller.preferences.displayStore.getSnapshot().transcript_view);
     syncStatistics();
   });
+  const renderPromptHint = (state: WorkbenchModelState) => {
+    promptInput.placeholder = t(state.activeSessionId ? "composer.placeholder"
+      : state.activeWorkspaceId ? "composer.blank" : "composer.chooseWorkspace");
+  };
   const renderComposerLabels = () => {
     autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
-    promptInput.placeholder = t("composer.placeholder");
+    renderPromptHint(controller.store.getSnapshot());
     promptInput.setAttribute("aria-label", t("composer.input"));
     stopBtn.textContent = t("composer.cancel");
     renderSubmission();
@@ -3292,6 +3296,7 @@ export function mountWorkbenchApp(
       renderAttachments();
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId) renderPromptHint(next);
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||

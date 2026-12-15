@@ -211,9 +211,12 @@ least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
 of the composer, allowing space for the scrollbar. With a docked Session
 panel the column shifts only as far as needed to clear the panel. The reply,
 composer, statistics and width handles follow the same horizontal position.
-The composer's rounded surface carries the keyboard focus ring. Its input
-identifies the command shortcut and how to mention files or Sessions. The
-hint fits a single line at 320 pixels with the default type size and has
+The composer's rounded surface carries the keyboard focus ring. The message
+field keeps its accessible name across workspace and Session changes. Its
+hint names the task or chat context, command shortcut and file or Session
+mention. Without a workspace the hint prompts selection first. Changing
+the hint preserves the draft. It fits a single line at 320 pixels with
+the default type size and has
 a contrast ratio of at least 4.5 to 1 in each built-in theme.
 On narrow touchscreens the attachment and send controls keep the same
 32 pixel circles inside 44 pixel touch targets before and after the first
