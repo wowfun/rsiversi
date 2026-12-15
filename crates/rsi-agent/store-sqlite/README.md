@@ -603,8 +603,16 @@ ordered pass checks row/record sequence agreement, the exact control watermark,
 and nondecreasing Fact anchors within the durable Fact watermark; it does not
 prescan the control stream for counts or anchors. It checks the
 terminal control marker against its indexed Turn and Fact sequence and reconstructs
-the mailbox, active activations and bounded domain heads. The reconstructed
-pending messages supply the expected ready cursor for each live mailbox row.
+the mailbox, the Session's optional active activation and bounded domain heads.
+An activation start must match the immutable Header's lineage. Replay compares
+the resulting identity, parent, Turn, phase and reservation to one indexed
+activation read. The compact record uses typed identities and the existing
+`running`, `parked`, and `waiting` spellings at the storage boundary. Its three
+bounded ASCII identifiers, finite phase, reservation and flag fit the payload
+bound by construction. Reads enforce the stored byte bound before decoding.
+Inserting the active row claims the Session's sole slot. An existing row
+rejects that start without replacing it.
+The reconstructed pending messages supply the expected ready cursor for each live mailbox row.
 Once those rows match, checking for one extra row after the expected page
 detects surplus entries even in an oversized damaged mailbox. Domain
 version/request membership and exact canonical update positions are verified in

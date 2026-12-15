@@ -2,7 +2,8 @@
 
 use super::session_log::{MAXIMUM_SESSION_INDEX_BLOB_BYTES, MAXIMUM_TAIL_FRAME_BLOB_BYTES};
 use super::{
-    Connection, MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES, Result, StoreError, params, sql_error,
+    ActivationId, Connection, MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES, Result, SessionId,
+    StoreActivationPhase, StoreActiveActivation, StoreError, params, sql_error,
 };
 use rsi_agent_session_protocol::{
     AgentMessageSource, AgentMessageSourceKind, MessageDelivery, TurnId,
@@ -567,47 +568,48 @@ impl AgentNodeRecord {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "StoreActivationPhase", rename_all = "lowercase")]
+enum ActivationPhase {
+    Running,
+    Parked,
+    #[serde(rename = "waiting")]
+    WaitingForDescendants,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ActiveActivationRecord {
-    pub a: String,
+    pub a: ActivationId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub p: Option<String>,
+    pub p: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub t: Option<String>,
-    pub ph: String,
+    pub t: Option<TurnId>,
+    #[serde(with = "ActivationPhase")]
+    pub ph: StoreActivationPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rb: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub prog: bool,
 }
 
-impl ActiveActivationRecord {
-    pub(super) fn validate(&self) -> Result<()> {
-        if self.a.is_empty()
-            || self.a.len() > 256
-            || self.p.as_ref().is_some_and(|v| v.len() > 256)
-            || self.t.as_ref().is_some_and(|v| v.len() > 256)
-            || !matches!(self.ph.as_str(), "running" | "parked" | "waiting")
-            || self.rb == Some(0)
-        {
-            return Err(StoreError::Corrupt(
-                "invalid active_activation catalog record".into(),
-            ));
+impl From<ActiveActivationRecord> for StoreActiveActivation {
+    fn from(record: ActiveActivationRecord) -> Self {
+        Self {
+            activation_id: record.a,
+            parent_session_id: record.p,
+            turn_id: record.t,
+            phase: record.ph,
+            completion_reserved_bytes: record.rb,
+            completion_to_program: record.prog,
         }
-        Ok(())
     }
+}
 
+impl ActiveActivationRecord {
     pub(super) fn encode(&self) -> Result<String> {
-        self.validate()?;
-        let encoded = serde_json::to_string(self)
-            .map_err(|error| StoreError::Invalid(format!("encoding active activation: {error}")))?;
-        if encoded.len() > MAXIMUM_RECORD_PAYLOAD_BYTES {
-            return Err(StoreError::Invalid(
-                "active activation record exceeds byte bound".into(),
-            ));
-        }
-        Ok(encoded)
+        serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding active activation: {error}")))
     }
 
     pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
@@ -619,9 +621,42 @@ impl ActiveActivationRecord {
         let record: Self = serde_json::from_str(raw).map_err(|error| {
             StoreError::Corrupt(format!("invalid active activation JSON: {error}"))
         })?;
-        record.validate()?;
+        if record.rb.is_some_and(|bytes| {
+            !(1..=rsi_agent_session_protocol::MAXIMUM_AGENT_MESSAGE_BYTES as u64).contains(&bytes)
+        }) {
+            return Err(StoreError::Corrupt(
+                "invalid active activation reservation".into(),
+            ));
+        }
         Ok(record)
     }
+}
+
+pub(super) fn read_active_activation(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<Option<ActiveActivationRecord>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+             FROM store_records WHERE record_key = ?1",
+        )
+        .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![
+            aa_key(session_id.as_str()),
+            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded activation")
+        ])
+        .map_err(sql_error)?;
+    rows.next()
+        .map_err(sql_error)?
+        .map(|row| {
+            ActiveActivationRecord::decode(
+                super::text::optional_borrowed_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES)
+                    .map_err(sql_error)?,
+            )
+        })
+        .transpose()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -229,28 +229,6 @@ fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> 
         rsi_agent_store_protocol::validate_agent_lineage(header, &parent)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     }
-    let active_raw = {
-        let mut statement = connection.prepare_cached(RECORD_SQL).map_err(sql_error)?;
-        statement
-            .query_row(
-                params![catalog_records::aa_key(session_id.as_str()), max_payload],
-                |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-            )
-            .optional()
-            .map_err(sql_error)?
-    };
-    if let Some(raw) = active_raw {
-        let active = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
-        if active.p.as_deref()
-            != header
-                .fork_origin()
-                .map(|origin| origin.parent.session_id().as_str())
-        {
-            return Err(StoreError::Corrupt(
-                "active activation parent disagrees with Header lineage".into(),
-            ));
-        }
-    }
     Ok(())
 }
 
@@ -775,7 +753,7 @@ fn validate_store_records_integrity(
             }
             check_session(&mut session_exists, sid)?;
             if let Some(parent) = &rec.p {
-                check_session(&mut session_exists, parent)?;
+                check_session(&mut session_exists, parent.as_str())?;
             }
         } else if key.starts_with(catalog_records::DH_PREFIX) {
             let (sid, domain) =
@@ -1228,13 +1206,12 @@ pub(super) fn validate_settled_message(
 
 #[derive(Default)]
 struct ActivationProjection {
-    expected: BTreeMap<SessionId, StoreActiveActivation>,
+    expected: Option<StoreActiveActivation>,
 }
 
 impl ActivationProjection {
     #[allow(clippy::too_many_lines)]
     fn apply(&mut self, header: &SessionHeader, record: &AgentControlRecord) -> Result<()> {
-        let session_id = header.session_id().clone();
         let Self { expected } = self;
         match record.body() {
             AgentControlRecordBody::ProgramCompletionReserved {
@@ -1247,7 +1224,7 @@ impl ActivationProjection {
                 )
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?;
                 let active = expected
-                    .get_mut(&session_id)
+                    .as_mut()
                     .ok_or_else(|| StoreError::Corrupt("program sink has no activation".into()))?;
                 if active.activation_id != *activation_id
                     || active.completion_reserved_bytes.is_some()
@@ -1273,17 +1250,14 @@ impl ActivationProjection {
                 )
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?;
                 if expected
-                    .insert(
-                        session_id,
-                        StoreActiveActivation {
-                            activation_id: activation_id.clone(),
-                            parent_session_id: parent_session_id.clone(),
-                            turn_id: None,
-                            phase: StoreActivationPhase::Running,
-                            completion_reserved_bytes: None,
-                            completion_to_program: false,
-                        },
-                    )
+                    .replace(StoreActiveActivation {
+                        activation_id: activation_id.clone(),
+                        parent_session_id: parent_session_id.clone(),
+                        turn_id: None,
+                        phase: StoreActivationPhase::Running,
+                        completion_reserved_bytes: None,
+                        completion_to_program: false,
+                    })
                     .is_some()
                 {
                     return Err(StoreError::Corrupt(
@@ -1296,7 +1270,7 @@ impl ActivationProjection {
                 turn_id,
                 ..
             } => {
-                let active = expected.get_mut(&session_id).ok_or_else(|| {
+                let active = expected.as_mut().ok_or_else(|| {
                     StoreError::Corrupt("canonical claim has no active activation".into())
                 })?;
                 if active.activation_id != *activation_id
@@ -1312,7 +1286,7 @@ impl ActivationProjection {
                 active.turn_id.get_or_insert_with(|| turn_id.clone());
             }
             AgentControlRecordBody::ActivationWaitingForDescendants { activation_id } => {
-                let active = expected.get_mut(&session_id).ok_or_else(|| {
+                let active = expected.as_mut().ok_or_else(|| {
                     StoreError::Corrupt("canonical wait has no active activation".into())
                 })?;
                 if active.activation_id != *activation_id
@@ -1329,7 +1303,7 @@ impl ActivationProjection {
                 parent_session_id,
                 maximum_bytes,
             } => {
-                let active = expected.get_mut(&session_id).ok_or_else(|| {
+                let active = expected.as_mut().ok_or_else(|| {
                     StoreError::Corrupt("canonical reservation has no active activation".into())
                 })?;
                 if active.activation_id != *activation_id
@@ -1344,7 +1318,7 @@ impl ActivationProjection {
                 active.completion_reserved_bytes = Some(*maximum_bytes);
             }
             AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                let active = expected.get(&session_id).ok_or_else(|| {
+                let active = expected.as_ref().ok_or_else(|| {
                     StoreError::Corrupt("canonical settlement has no active activation".into())
                 })?;
                 if active.activation_id != *activation_id {
@@ -1352,14 +1326,14 @@ impl ActivationProjection {
                         "canonical settlement disagrees with active activation".into(),
                     ));
                 }
-                expected.remove(&session_id);
+                *expected = None;
             }
             AgentControlRecordBody::WaitParked {
                 activation_id,
                 turn_id,
                 ..
             } => {
-                let active = expected.get_mut(&session_id).ok_or_else(|| {
+                let active = expected.as_mut().ok_or_else(|| {
                     StoreError::Corrupt("canonical parked wait has no activation".into())
                 })?;
                 if active.activation_id != *activation_id
@@ -1377,7 +1351,7 @@ impl ActivationProjection {
                 turn_id,
                 ..
             } => {
-                let active = expected.get_mut(&session_id).ok_or_else(|| {
+                let active = expected.as_mut().ok_or_else(|| {
                     StoreError::Corrupt("canonical resumed wait has no activation".into())
                 })?;
                 if active.activation_id != *activation_id
@@ -1394,7 +1368,7 @@ impl ActivationProjection {
                 bound_turn_id: Some(bound),
                 ..
             } => {
-                if !expected.get(&session_id).is_some_and(|active| {
+                if !expected.as_ref().is_some_and(|active| {
                     active.turn_id.as_ref() == Some(bound)
                         && matches!(
                             active.phase,
@@ -1427,58 +1401,8 @@ impl ActivationProjection {
     }
 
     fn finish(self, connection: &Connection, selected: &SessionId) -> Result<()> {
-        let Self { expected } = self;
-        let mut actual = BTreeMap::new();
-        let raw = {
-            let mut stmt = connection
-                .prepare_cached(
-                    "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                     FROM store_records WHERE record_key = ?1",
-                )
-                .map_err(sql_error)?;
-            stmt.query_row(
-                params![
-                    catalog_records::aa_key(selected.as_str()),
-                    i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
-                        .expect("bounded active activation payload")
-                ],
-                |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-            )
-            .optional()
-            .map_err(sql_error)?
-        };
-        if let Some(raw) = raw {
-            let rec = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
-            let phase = match rec.ph.as_str() {
-                "running" => StoreActivationPhase::Running,
-                "parked" => StoreActivationPhase::Parked,
-                "waiting" => StoreActivationPhase::WaitingForDescendants,
-                _ => {
-                    return Err(StoreError::Corrupt(
-                        "active activation phase is invalid".into(),
-                    ));
-                }
-            };
-            let active = StoreActiveActivation {
-                activation_id: rsi_agent_session_protocol::ActivationId::new(rec.a)
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                parent_session_id: rec
-                    .p
-                    .map(SessionId::new)
-                    .transpose()
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                turn_id: rec
-                    .t
-                    .map(TurnId::new)
-                    .transpose()
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                phase,
-                completion_to_program: rec.prog,
-                completion_reserved_bytes: rec.rb,
-            };
-            actual.insert(selected.clone(), active);
-        }
-        if actual != expected {
+        let actual = catalog_records::read_active_activation(connection, selected)?.map(Into::into);
+        if self.expected != actual {
             return Err(StoreError::Corrupt(
                 "active activation index differs from canonical controls".into(),
             ));

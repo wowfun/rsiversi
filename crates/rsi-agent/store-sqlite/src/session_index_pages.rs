@@ -1,8 +1,6 @@
 //! Paged historical `SessionIndexPage` spilling, bounded SQL loading, and `O(log S)` / range cursors.
 
-use super::catalog_records::{
-    ActiveActivationRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, aa_key,
-};
+use super::catalog_records::read_active_activation;
 use super::session_log::{
     ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedDomainRequest,
     IndexedDomainVersion, IndexedProgramRun, IndexedTurn, LogSegmentMeta,
@@ -11,8 +9,7 @@ use super::session_log::{
     locate_in_segments_control, locate_in_segments_fact,
 };
 use super::{
-    Connection, OptionalExtension, Result, SessionId, StoreError, TurnId, decode_u64,
-    optional_text, params, sql_error, sqlite_u64,
+    Connection, Result, SessionId, StoreError, TurnId, decode_u64, params, sql_error, sqlite_u64,
 };
 use rsi_agent_session_protocol::{DomainIdentity, DomainRevision, MAXIMUM_SESSION_DOMAINS};
 use rsi_agent_store_protocol::{StoreDomainHead, StoreProgramHead};
@@ -383,25 +380,11 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
     let spilled_activations = if index.activation_controls.is_empty() {
         BTreeMap::new()
     } else {
-        let key = aa_key(session_id.as_str());
-        let active: Option<String> = tx
-            .query_row(
-                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                 FROM store_records WHERE record_key = ?1",
-                params![
-                    &key,
-                    i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded activation record")
-                ],
-                |row| optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES),
-            )
-            .optional()
-            .map_err(sql_error)?
-            .map(|raw| ActiveActivationRecord::decode(raw.as_deref()).map(|rec| rec.a))
-            .transpose()?;
+        let active = read_active_activation(tx, session_id)?;
         index
             .activation_controls
             .extract_if(.., |id, seqs| {
-                active.as_ref() != Some(id)
+                active.as_ref().map(|rec| rec.a.as_str()) != Some(id.as_str())
                     && seqs.last().is_some_and(|&last| last <= new_base_control)
             })
             .collect()

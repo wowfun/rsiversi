@@ -2925,16 +2925,7 @@ impl SessionStore for SqliteStore {
                         None
                     };
                     let activation_phase = if tree.session.has_active_activation {
-                        append::read_active_activation(transaction, id)?
-                            .map(|rec| match rec.ph.as_str() {
-                                "running" => Ok(StoreActivationPhase::Running),
-                                "parked" => Ok(StoreActivationPhase::Parked),
-                                "waiting" => Ok(StoreActivationPhase::WaitingForDescendants),
-                                _ => Err(StoreError::Corrupt(
-                                    "invalid inspected activation phase".into(),
-                                )),
-                            })
-                            .transpose()?
+                        catalog_records::read_active_activation(transaction, id)?.map(|rec| rec.ph)
                     } else {
                         None
                     };
@@ -3233,59 +3224,16 @@ impl SessionStore for SqliteStore {
                 Err(StoreError::NotFound(session_id.to_string()))
             };
         }
-        let lookup_id = session_id.clone();
-        let session_id = session_id.clone();
+        let id = session_id.clone();
         let result = self
             .with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
-            reference_index::available(&transaction, &session_id)?;
-            transaction
-                .query_row(
-                    "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                     FROM store_records WHERE record_key = ?1",
-                    params![
-                        catalog_records::aa_key(session_id.as_str()),
-                        i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
-                            .expect("bounded active activation payload")
-                    ],
-                    |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .map(|raw| {
-                    let rec = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
-                    Ok(StoreActiveActivation {
-                        activation_id: rsi_agent_session_protocol::ActivationId::new(rec.a)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        parent_session_id: rec
-                            .p
-                            .map(SessionId::new)
-                            .transpose()
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        turn_id: rec
-                            .t
-                            .map(TurnId::new)
-                            .transpose()
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        phase: match rec.ph.as_str() {
-                            "running" => StoreActivationPhase::Running,
-                            "parked" => StoreActivationPhase::Parked,
-                            "waiting" => StoreActivationPhase::WaitingForDescendants,
-                            _ => {
-                                return Err(StoreError::Corrupt(
-                                    "active activation phase is invalid".into(),
-                                ));
-                            }
-                        },
-                        completion_to_program: rec.prog,
-                        completion_reserved_bytes: rec.rb,
-                    })
-                })
-                .transpose()
-        })
-        .await;
+                let transaction = connection.transaction().map_err(sql_error)?;
+                reference_index::available(&transaction, &id)?;
+                Ok(catalog_records::read_active_activation(&transaction, &id)?.map(Into::into))
+            })
+            .await;
         match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
+            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(session_id) => Ok(None),
             other => other,
         }
     }

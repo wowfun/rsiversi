@@ -43,6 +43,96 @@ pub(super) fn commit(sessions: Vec<AtomicSessionAppend>) -> AtomicAgentCommit {
 }
 
 #[tokio::test]
+async fn cold_replay_compares_one_activation_row_against_canonical_lineage() {
+    static READS: AtomicI64 = AtomicI64::new(0);
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement.sql().starts_with("SELECT")
+            && statement
+                .expanded_sql()
+                .is_some_and(|sql| sql.contains("'aa:cold-active'"))
+        {
+            READS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "cold-active").await;
+    let mut started = append(&id, 0);
+    started.controls.truncate(1);
+    store.commit_agent(commit(vec![started])).await.unwrap();
+    let active = store.active_activation(&id).await.unwrap().unwrap();
+    assert_eq!(active.phase, StoreActivationPhase::Running);
+    let mut overlap = append(&id, 1);
+    overlap.controls.truncate(1);
+    assert!(matches!(
+        store.commit_agent(commit(vec![overlap])).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(store.active_activation(&id).await.unwrap().unwrap(), active);
+    drop(store);
+    let mut db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
+        .unwrap();
+    validation::validate_session(root.path(), &db, &id).unwrap();
+    assert_eq!(READS.load(Ordering::Relaxed), 1);
+    let payload: String = db
+        .query_row(
+            "SELECT payload FROM store_records WHERE record_key = 'aa:cold-active'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(payload, r#"{"a":"activation-0","ph":"running"}"#);
+    db.execute(
+        "UPDATE store_records SET payload = json_set(payload, '$.p', 'other')
+         WHERE record_key = 'aa:cold-active'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        validation::validate_session(root.path(), &db, &id),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
+async fn inspection_rejects_invalid_durable_activation_fields() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "invalid-activation").await;
+    let mut started = append(&id, 0);
+    started.controls.truncate(1);
+    store.commit_agent(commit(vec![started])).await.unwrap();
+    assert_eq!(
+        store.inspect_session(&id).await.unwrap().activation_phase,
+        Some(StoreActivationPhase::Running)
+    );
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    for invalid in [
+        r#"{"a":"bad id","ph":"running"}"#,
+        r#"{"a":"activation-0","ph":"Running"}"#,
+        r#"{"a":"activation-0","ph":"parked","t":""}"#,
+        r#"{"a":"activation-0","ph":"waiting","rb":0}"#,
+        r#"{"a":"activation-0","ph":"waiting","rb":65537}"#,
+    ] {
+        db.execute(
+            "UPDATE store_records SET payload = ?1 WHERE record_key = 'aa:invalid-activation'",
+            [invalid],
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                store.inspect_session(&id).await,
+                Err(StoreError::Corrupt(_))
+            ),
+            "{invalid}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn settlement_projection_is_atomic_persistent_and_validated() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
