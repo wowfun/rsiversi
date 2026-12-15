@@ -3,7 +3,6 @@ use crate::authority::Principal;
 use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceSelection};
 use rsi_history_api::{Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
 use rusqlite::Row;
-use std::collections::BTreeMap;
 
 fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
     let mut hasher = Sha256::new();
@@ -110,11 +109,15 @@ impl Candidate<'_> {
 
 pub(super) fn scan_hits<'a, T>(
     connection: &Connection,
-    keys: impl ExactSizeIterator<Item = &'a str>,
+    keys: impl Iterator<Item = &'a str> + Clone,
     query: &str,
     start: i64,
     mut read: impl FnMut(&str, Candidate<'_>) -> Result<Option<(T, usize)>>,
 ) -> Result<(Vec<T>, bool, i64)> {
+    let mut keys = keys.peekable();
+    if keys.peek().is_none() {
+        return Ok((Vec::new(), false, start));
+    }
     // Only source keys and quoted user terms enter the FTS expression.
     let words = query.split_whitespace();
     let first = words
@@ -122,7 +125,7 @@ pub(super) fn scan_hits<'a, T>(
         .next()
         .expect("validated nonempty history query");
     let mut expression = String::new();
-    if keys.len() <= 16 {
+    if keys.clone().nth(16).is_none() {
         expression = source_filter(keys);
         expression.push_str(" AND ");
     }
@@ -305,6 +308,7 @@ impl Cache {
         clippy::too_many_arguments,
         reason = "The cache boundary receives query/cursor separately from the product-admitted principal, sources and progress."
     )]
+    /// Admission preserves catalog order by source key.
     pub(crate) async fn query(
         &self,
         range: QueryScope,
@@ -331,27 +335,24 @@ impl Cache {
             } else {
                 0
             };
-            let admitted: BTreeMap<_, _> = sources
+            let indexed = |source: &SourceCoverage| source.coverage.indexed_through != "0";
+            let keys = sources
                 .iter()
-                .filter(|(_, s)| s.coverage.indexed_through != "0")
-                .map(|(key, source)| (key.as_str(), source))
-                .collect();
-            if admitted.is_empty() {
-                return Ok(Reply::Matches {
-                    progress,
-                    matches: vec![],
-                    next: None,
-                });
-            }
+                .filter(|(_, s)| indexed(s))
+                .map(|(key, _)| key.as_str());
             let (matches, more, last_id) = scan_hits(
                 &db.connection,
-                admitted.keys().copied(),
+                keys,
                 &query,
                 start,
                 |key, candidate| {
-                    let Some(entry) = admitted.get(key) else {
+                    let Ok(i) = sources.binary_search_by(|(id, _)| id.as_str().cmp(key)) else {
                         return Ok(None);
                     };
+                    let entry = &sources[i].1;
+                    if !indexed(entry) {
+                        return Ok(None);
+                    }
                     let (hit, charge) = candidate.read(&entry.coverage.source)?;
                     let cost = charge + 6 * entry.label.len() + 384;
                     Ok(Some((
@@ -566,6 +567,12 @@ mod tests {
         cache.close().await;
     }
 
+    fn in_catalog_order(sources: Vec<SourceCoverage>) -> Vec<(String, SourceCoverage)> {
+        let mut keyed: Vec<_> = sources.into_iter().map(|s| (key(&s.scope), s)).collect();
+        keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        keyed
+    }
+
     #[tokio::test]
     async fn maximum_catalog_query_keeps_admitted_hits_and_excludes_other_sources() {
         let directory = tempfile::tempdir().unwrap();
@@ -594,9 +601,16 @@ mod tests {
             });
         }
         let selected = sources[2048].clone();
-        let keyed_sources: Vec<_> = sources.into_iter().map(|s| (key(&s.scope), s)).collect();
+        // An interrupted reset can leave matches in FTS after clearing coverage.
+        sources[0].coverage.indexed_through = "0".into();
+        sources[0].coverage.has_more = true;
+        let reset = key(&sources[0].scope);
+        let keyed_sources = in_catalog_order(sources);
         cache.run(CancellationToken::new(), move |db| {
-            db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('needle','denied','{}')",[]).map_err(sql)?;
+            db.connection.execute(
+                "INSERT INTO documents(body,source,metadata) VALUES('needle','denied','{}'),('needle',?1,'{}')",
+                [reset],
+            ).map_err(sql)?;
             let body = format!("{} needle tail", "other ".repeat(700));
             insert_text(db,&key(&selected.scope),&selected.coverage.source,1,&body)?;
             Ok(())
@@ -674,7 +688,7 @@ mod tests {
             }
         }
         let query = |after, caller, sources: Vec<SourceCoverage>| {
-            let keyed = sources.into_iter().map(|s| (key(&s.scope), s)).collect();
+            let keyed = in_catalog_order(sources);
             cache.query(
                 QueryScope::AccessibleHost,
                 "needle".into(),

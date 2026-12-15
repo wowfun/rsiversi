@@ -54,7 +54,9 @@ open under the same exclusive lease.
 Source identity participates in the FTS index, so narrow scoped searches (`<= 16`
 admitted sources) and resets do not scan unrelated documents, while large-catalog
 queries (`> 16` admitted sources) match `body` directly and filter admitted
-sources in memory instead of constructing a multi-hundred-way FTS5 `OR` union. A workspace reset uses the
+sources in memory. Search keeps the catalog's source-key order through
+admission. Look up candidate keys in that slice and ignore sources without
+indexed coverage before decoding candidate metadata. A workspace reset uses the
 source identities resolved in its current admitted visibility page. One transaction
 invalidates coverage for the selected sources and changes the cursor generation.
 The worker then commits deletion in batches of at most 128 documents, each with its own VM
