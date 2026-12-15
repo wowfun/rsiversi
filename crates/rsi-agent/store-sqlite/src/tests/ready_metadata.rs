@@ -106,6 +106,64 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
 }
 
 #[tokio::test]
+async fn inspection_reads_only_present_details_in_the_subtree_snapshot() {
+    static READS: AtomicI64 = AtomicI64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement.sql().contains("SELECT")
+        {
+            READS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = ready_fixture(&store).await;
+    let active = store.inspect_session(&id).await.unwrap();
+    let turn_id = active.active_turn_id.clone().unwrap();
+    assert_eq!(
+        (active.durable_fact_seq, active.durable_control_seq),
+        (1, 3)
+    );
+    assert_eq!(active.pending.len(), 3);
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(count));
+    assert_eq!(store.inspect_session(&id).await.unwrap(), active);
+    let open_reads = READS.swap(0, Ordering::Relaxed);
+    let terminal = SessionFact::new(
+        2,
+        2,
+        SessionFactBody::TurnTerminal {
+            turn_id,
+            outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
+            result: None,
+        },
+    )
+    .unwrap();
+    rsi_agent_testkit::append_history_fixture(
+        &store,
+        AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 1,
+            header: None,
+            facts: vec![terminal.into()],
+        },
+    )
+    .await
+    .unwrap();
+    READS.store(0, Ordering::Relaxed);
+    let idle = store.inspect_session(&id).await.unwrap();
+    let idle_reads = READS.load(Ordering::Relaxed);
+    assert_eq!(idle.durable_fact_seq, 2);
+    assert_eq!(idle.pending, active.pending);
+    assert!(idle.active_turn_id.is_none() && idle.activation_phase.is_none());
+    assert_eq!(
+        (open_reads, idle_reads),
+        (4, 3),
+        "subtree, summary, pending and only present details"
+    );
+}
+
+#[tokio::test]
 async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messages() {
     for corruption in [
         "UPDATE store_records SET payload = json_set(payload, '$.m', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",

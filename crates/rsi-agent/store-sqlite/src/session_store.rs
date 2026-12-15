@@ -2896,81 +2896,70 @@ impl SessionStore for SqliteStore {
                 .map(blank_inspection)
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()));
         }
-        let lookup_id = session_id.clone();
-        let root = session_id.clone();
-        let session_id = session_id.clone();
         let result = self
             .with_subtree_reader(
-            &root,
-            move |transaction, tree| {
-                let (header, _) = read_session_header_row(transaction, &session_id)?;
-                let watermarks = live_watermarks(transaction, session_id.clone())?;
-                let pending = read_pending_metadata(transaction, &session_id)?;
-                let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
-                    catalog_records::OT_PREFIX,
-                    session_id.as_str(),
-                );
-                let active_turn_id = transaction
-                    .query_row(
-                        "SELECT payload FROM store_records
-                         WHERE record_key >= ?1 AND record_key < ?2
-                         ORDER BY record_key LIMIT 1",
-                        params![ot_lo, ot_hi],
-                        |row| bounded_text(row, 0, 256),
-                    )
-                    .optional()
-                    .map_err(sql_error)?
-                    .map(TurnId::new)
-                    .transpose()
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                let active_raw = transaction
-                    .query_row(
-                        "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                         FROM store_records WHERE record_key = ?1",
-                        params![
-                            catalog_records::aa_key(session_id.as_str()),
-                            i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
-                                .expect("bounded activation payload")
-                        ],
-                        |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-                    )
-                    .optional()
-                    .map_err(sql_error)?;
-                let activation_phase = active_raw
-                    .map(|raw| {
-                        let rec = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
-                        match rec.ph.as_str() {
-                            "running" => Ok(StoreActivationPhase::Running),
-                            "parked" => Ok(StoreActivationPhase::Parked),
-                            "waiting" => Ok(StoreActivationPhase::WaitingForDescendants),
-                            _ => Err(StoreError::Corrupt(
-                                "invalid inspected activation phase".into(),
-                            )),
-                        }
-                    })
-                    .transpose()?;
-                let inspection = StoreSessionInspection {
-                    header,
-                    durable_fact_seq: watermarks.durable_fact_seq,
-                    durable_control_seq: watermarks.durable_control_seq,
-                    pending,
-                    active_turn_id,
-                    activation_phase,
-                    tree,
-                };
-                inspection.validate()?;
-                Ok(inspection)
-            },
-            |inspection| &inspection.tree,
-        )
-        .await;
+                session_id,
+                |transaction, tree| {
+                    let id = &tree.session.session_id;
+                    let row = validation::read_session_summary(transaction, id)?;
+                    let pending = read_pending_metadata(transaction, id)?;
+                    let active_turn_id = if tree.session.has_open_turn {
+                        let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
+                            catalog_records::OT_PREFIX,
+                            id.as_str(),
+                        );
+                        transaction
+                            .prepare_cached(
+                                "SELECT payload FROM store_records
+                                 WHERE record_key >= ?1 AND record_key < ?2
+                                 ORDER BY record_key LIMIT 1",
+                            )
+                            .map_err(sql_error)?
+                            .query_row(params![ot_lo, ot_hi], |row| bounded_text(row, 0, 256))
+                            .optional()
+                            .map_err(sql_error)?
+                            .map(TurnId::new)
+                            .transpose()
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?
+                    } else {
+                        None
+                    };
+                    let activation_phase = if tree.session.has_active_activation {
+                        append::read_active_activation(transaction, id)?
+                            .map(|rec| match rec.ph.as_str() {
+                                "running" => Ok(StoreActivationPhase::Running),
+                                "parked" => Ok(StoreActivationPhase::Parked),
+                                "waiting" => Ok(StoreActivationPhase::WaitingForDescendants),
+                                _ => Err(StoreError::Corrupt(
+                                    "invalid inspected activation phase".into(),
+                                )),
+                            })
+                            .transpose()?
+                    } else {
+                        None
+                    };
+                    let inspection = StoreSessionInspection {
+                        header: row.header,
+                        durable_fact_seq: row.durable_fact_seq,
+                        durable_control_seq: row.durable_control_seq,
+                        pending,
+                        active_turn_id,
+                        activation_phase,
+                        tree,
+                    };
+                    inspection.validate()?;
+                    Ok(inspection)
+                },
+                |inspection| &inspection.tree,
+            )
+            .await;
         match result {
             Err(StoreError::NotFound(_)) => self
                 .inner
                 .blanks
-                .get(&lookup_id)
+                .get(session_id)
                 .map(blank_inspection)
-                .ok_or_else(|| StoreError::NotFound(lookup_id.to_string())),
+                .ok_or_else(|| StoreError::NotFound(session_id.to_string())),
             other => other,
         }
     }
@@ -3901,7 +3890,7 @@ pub(super) fn read_agent_subtree(
     root: &SessionId,
 ) -> Result<StoreAgentSubtreeSnapshot> {
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "WITH RECURSIVE subtree(session_id) AS (
                SELECT session_id FROM sessions
                WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)

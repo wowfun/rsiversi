@@ -228,6 +228,11 @@ compact form in memory and on disk. Omitted values are resolved from the
 acceptance when read. An acceptance inherits a slot only from the immediately preceding successor
 link in the same append. A slot read compares the latest pending and settled
 acceptances, then materializes the selected row without looking it up again.
+A Session inspection uses one snapshot of the live subtree, the root summary
+and pending metadata. The summary supplies both durable positions. Only a root
+with an open Turn or active activation needs the corresponding detail query.
+The reader reuses the prepared subtree statement on its connection.
+
 On a validated Session, Step selection, inspection and summary read pending
 metadata without loading acceptance bodies. Step selection and summary skip
 the compressed log. Pending scans borrow identifiers from the current row and

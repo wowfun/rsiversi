@@ -58,7 +58,7 @@ pub(super) fn require_mailbox_slot(
     Ok(())
 }
 
-fn read_active_activation(
+pub(super) fn read_active_activation(
     connection: &Connection,
     session_id: &SessionId,
 ) -> Result<Option<ActiveActivationRecord>> {
