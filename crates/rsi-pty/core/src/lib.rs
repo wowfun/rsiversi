@@ -185,7 +185,6 @@ struct Term {
     process: TermProcess,
     inner: Mutex<TermState>,
     changed: Notify,
-    reader_done: AtomicBool,
     _slot: OwnedSemaphorePermit,
 }
 impl fmt::Debug for Term {
@@ -205,11 +204,22 @@ struct TermState {
     screen: OwnedSemaphorePermit,
     followers: BTreeMap<String, Follower>,
     next_input: u64,
-    inflight: bool,
+    reader_done: bool,
     resizing: bool,
     receipts: VecDeque<Record>,
 }
 impl TermState {
+    fn input_pending(&self) -> bool {
+        self.receipts
+            .back()
+            .is_some_and(|record| matches!(record.receipt, InputState::Pending))
+    }
+    fn input_record(&self, epoch: u64, sequence: u64) -> Option<&Record> {
+        self.receipts
+            .iter()
+            .rev()
+            .find(|r| r.epoch == epoch && r.sequence == sequence)
+    }
     fn sync_parser(&mut self) {
         while let Some(chunk) = self.unparsed.pop_front() {
             self.parser.process(chunk.as_bytes());
@@ -218,8 +228,7 @@ impl TermState {
     }
     fn reclaim_followers(&mut self, now: std::time::Instant) {
         self.followers.retain(|_, follower| {
-            follower.reading()
-                || now.saturating_duration_since(follower.last_read) < FOLLOWER_IDLE
+            follower.reading() || now.saturating_duration_since(follower.last_read) < FOLLOWER_IDLE
         });
         if self
             .status
@@ -481,12 +490,11 @@ impl Scope {
                     Follower::new(snapshot, queue, 1),
                 )]),
                 next_input: 1,
-                inflight: false,
+                reader_done: false,
                 resizing: false,
                 receipts: VecDeque::new(),
             }),
             changed: Notify::new(),
-            reader_done: AtomicBool::new(false),
             _slot: slot,
         });
         let mut terminals = lock(&self.shared.terminals);
@@ -524,8 +532,8 @@ impl Drop for ReaderGuard {
         if matches!(state.status.phase, Phase::Running) {
             state.status.phase = Phase::Failed;
         }
+        state.reader_done = true;
         drop(state);
-        self.0.reader_done.store(true, Ordering::Release);
         self.0.changed.notify_waiters();
     }
 }
@@ -565,9 +573,9 @@ impl Term {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let changed = self.changed.notified();
-                if self.reader_done.load(Ordering::Acquire) {
+                {
                     let state = lock(&self.inner);
-                    if !state.inflight && !state.resizing {
+                    if state.reader_done && !state.input_pending() && !state.resizing {
                         break;
                     }
                 }

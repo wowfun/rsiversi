@@ -67,7 +67,6 @@ impl PtyControl for Fake {
     fn terminate(&self) {
         self.stopped.store(true, Ordering::Release);
         self.changed.notify_waiters();
-        self.release.notify_waiters();
     }
     async fn wait(&self) -> rsi_process::Result<ProcessOutcome> {
         self.waits.fetch_add(1, Ordering::Relaxed);
@@ -144,12 +143,11 @@ fn fixture_with_process(
             filter: filter::Filter::default(),
             screen: reserve(&shared.screens, screen_bytes(size).unwrap()).unwrap(),
             next_input: 1,
-            inflight: false,
+            reader_done: false,
             resizing: false,
             receipts: VecDeque::new(),
         }),
         changed: Notify::new(),
-        reader_done: AtomicBool::new(false),
         _slot: reserve(&shared.slots, 1).unwrap(),
     });
     lock(&shared.terminals).push(Arc::downgrade(&term));
@@ -261,6 +259,124 @@ async fn takeover_fences_writes_resize_and_delayed_detach_without_stopping_shell
     assert!(process.stopped.load(Ordering::Acquire));
 }
 #[tokio::test]
+async fn input_history_rolls_over_without_replaying_evicted_or_retained_writes() {
+    let (scope, _, process) = fixture();
+    let input = |sequence, byte| Operation::Input {
+        terminal: "pty".into(),
+        attachment: "writer".into(),
+        epoch: 1,
+        sequence,
+        bytes: vec![byte],
+    };
+    let receipt = |sequence, result| {
+        Reply::Input(InputReceipt {
+            epoch: 1,
+            sequence,
+            result,
+        })
+    };
+    let last = RECEIPTS as u64 + 1;
+    for sequence in 1..=last {
+        assert_eq!(
+            op(&scope, input(sequence, b'x')).await.unwrap(),
+            receipt(sequence, InputState::Accepted { bytes: 1 })
+        );
+    }
+    assert_eq!(
+        op(&scope, input(1, b'x')).await,
+        Err(PtyError::InputConflict)
+    );
+    assert_eq!(
+        op(
+            &scope,
+            Operation::Receipt {
+                terminal: "pty".into(),
+                epoch: 1,
+                sequence: 1
+            }
+        )
+        .await
+        .unwrap(),
+        receipt(1, InputState::Unknown)
+    );
+    for sequence in [2, last] {
+        assert_eq!(
+            op(&scope, input(sequence, b'x')).await.unwrap(),
+            receipt(sequence, InputState::Accepted { bytes: 1 })
+        );
+        assert_eq!(
+            op(&scope, input(sequence, b'y')).await,
+            Err(PtyError::InputConflict)
+        );
+    }
+    assert_eq!(lock(&process.writes).len(), RECEIPTS + 1);
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn settling_input_without_output_leaves_readers_asleep() {
+    use futures_util::FutureExt as _;
+    let (scope, term, _) = fixture();
+    let changed = term.changed.notified();
+    op(
+        &scope,
+        Operation::Input {
+            terminal: "pty".into(),
+            attachment: "writer".into(),
+            epoch: 1,
+            sequence: 1,
+            bytes: b"test".to_vec(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(changed.now_or_never().is_none());
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn close_waits_for_the_last_write_even_if_the_screen_reader_finished_first() {
+    let (scope, term, process) = fixture();
+    process.hold.store(true, Ordering::Release);
+    let writer = scope.clone();
+    let write = tokio::spawn(async move {
+        op(
+            &writer,
+            Operation::Input {
+                terminal: "pty".into(),
+                attachment: "writer".into(),
+                epoch: 1,
+                sequence: 1,
+                bytes: vec![b'x'],
+            },
+        )
+        .await
+    });
+    process.entered.notified().await;
+    process.terminate();
+    loop {
+        let changed = term.changed.notified();
+        if lock(&term.inner).reader_done {
+            break;
+        }
+        changed.await;
+    }
+    let close = term.closed();
+    tokio::pin!(close);
+    assert!(futures_util::poll!(&mut close).is_pending());
+    process.release.notify_one();
+    close.await.unwrap();
+    assert!(matches!(
+        write.await.unwrap().unwrap(),
+        Reply::Input(InputReceipt {
+            result: InputState::Accepted { bytes: 1 },
+            ..
+        })
+    ));
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_waiter_keeps_one_write_and_exact_receipt_no_replay() {
     let (scope, term, process) = fixture();
     process.hold.store(true, Ordering::Release);
@@ -300,13 +416,13 @@ async fn cancelled_waiter_keeps_one_write_and_exact_receipt_no_replay() {
         Err(PtyError::Capacity)
     );
     process.release.notify_one();
-    loop {
-        let changed = term.changed.notified();
-        if !lock(&term.inner).inflight {
-            break;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while lock(&term.inner).input_pending() {
+            tokio::task::yield_now().await;
         }
-        changed.await;
-    }
+    })
+    .await
+    .unwrap();
     assert_eq!(
         op(&scope, input).await.unwrap(),
         Reply::Input(InputReceipt {

@@ -110,7 +110,7 @@ impl Term {
         {
             return Err(unavailable());
         }
-        if state.inflight || state.resizing {
+        if state.input_pending() || state.resizing {
             return Err(PtyError::Capacity);
         }
         state.status.controller_epoch = state
@@ -155,9 +155,7 @@ impl Term {
             epoch,
             sequence,
             result: state
-                .receipts
-                .iter()
-                .find(|record| record.epoch == epoch && record.sequence == sequence)
+                .input_record(epoch, sequence)
                 .map_or(InputState::Unknown, |record| record.receipt.clone()),
         }
     }
@@ -176,10 +174,8 @@ impl Term {
         {
             let mut state = lock(&self.inner);
             Self::controller(&state, attachment, epoch)?;
-            if let Some(record) = state
-                .receipts
-                .iter()
-                .find(|record| record.epoch == epoch && record.sequence == sequence)
+            if sequence != state.next_input
+                && let Some(record) = state.input_record(epoch, sequence)
             {
                 if record.digest != digest {
                     return Err(PtyError::InputConflict);
@@ -190,14 +186,14 @@ impl Term {
                     result: record.receipt.clone(),
                 });
             }
-            if state.inflight || state.resizing {
+            if state.input_pending() || state.resizing {
                 return Err(PtyError::Capacity);
             }
             if sequence != state.next_input {
                 return Err(PtyError::InputConflict);
             }
             state.next_input = state.next_input.checked_add(1).ok_or(PtyError::Capacity)?;
-            while state.receipts.len() >= RECEIPTS {
+            if state.receipts.len() == RECEIPTS {
                 state.receipts.pop_front();
             }
             state.receipts.push_back(Record {
@@ -206,58 +202,43 @@ impl Term {
                 digest,
                 receipt: InputState::Pending,
             });
-            state.inflight = true;
         }
-        let guard = InputGuard {
-            term: self.clone(),
-            epoch,
-            sequence,
+        let mut guard = InputGuard {
+            term: self,
+            result: InputState::Unknown,
         };
-        let (reply, wait) = tokio::sync::oneshot::channel();
-        runtime.spawn(async move {
-            let result = match process.write(&bytes).await {
-                Ok(bytes) => InputState::Accepted { bytes },
-                Err(_) => InputState::Unknown,
-            };
-            {
-                let mut state = lock(&guard.term.inner);
-                if let Some(record) = state
-                    .receipts
-                    .iter_mut()
-                    .find(|record| record.epoch == epoch && record.sequence == sequence)
-                {
-                    record.receipt = result.clone();
+        runtime
+            .spawn(async move {
+                guard.result = match process.write(&bytes).await {
+                    Ok(bytes) => InputState::Accepted { bytes },
+                    Err(_) => InputState::Unknown,
+                };
+                InputReceipt {
+                    epoch,
+                    sequence,
+                    result: guard.result.clone(),
                 }
-            }
-            let receipt = InputReceipt {
-                epoch,
-                sequence,
-                result,
-            };
-            drop(guard);
-            let _ = reply.send(receipt);
-        });
-        wait.await.map_err(|_| PtyError::OutcomeUnknown)
+            })
+            .await
+            .map_err(|_| PtyError::OutcomeUnknown)
     }
 }
 struct InputGuard {
     term: Arc<Term>,
-    epoch: u64,
-    sequence: u64,
+    result: InputState,
 }
 impl Drop for InputGuard {
     fn drop(&mut self) {
         let mut state = lock(&self.term.inner);
-        if let Some(record) = state
+        // No write can follow this one until the pending receipt settles.
+        let record = state
             .receipts
-            .iter_mut()
-            .find(|record| record.epoch == self.epoch && record.sequence == self.sequence)
-            && matches!(record.receipt, InputState::Pending)
-        {
-            record.receipt = InputState::Unknown;
+            .back_mut()
+            .expect("admitted write has a receipt");
+        std::mem::swap(&mut record.receipt, &mut self.result);
+        if state.reader_done {
+            drop(state);
+            self.term.changed.notify_waiters();
         }
-        state.inflight = false;
-        drop(state);
-        self.term.changed.notify_waiters();
     }
 }

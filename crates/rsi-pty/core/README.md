@@ -34,10 +34,16 @@ starts a new snapshot stream epoch. Neither transcript acknowledgements nor a
 browser's claimed controller state participates in this data path.
 
 There is at most one admitted native input per terminal and 32 retained receipts.
-A retry with the same sequence and digest returns the retained receipt; conflicting
-bytes fail. Takeover and detach invalidate old controller epochs. Pending writes
-block takeover until their native result settles. An unknown receipt never
-re-executes its input. Provider retirement closes every live native handle and
+A new sequence appends a pending receipt. Only the newest receipt can be
+pending. It owns the write slot through native settlement, even after detach
+or cancellation of the waiter. The write task publishes its result there and
+wakes a close waiter after the reader stops. Settling a write alone never
+wakes output readers. Losing the task leaves an unknown
+receipt. Only retries and receipt queries search the retained history. A
+retry under the same controller with the same sequence and digest returns
+the retained result. Conflicting bytes fail. Takeover and detach invalidate
+old controller epochs. A pending write blocks takeover. An unknown receipt
+never re-executes its input. Provider retirement closes every live native handle and
 waits for the screen reader to settle before releasing ownership.
 
 Close and close-all share one scope cleanup gate. A repeated close cannot report

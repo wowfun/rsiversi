@@ -358,7 +358,7 @@ impl Term {
         let (screen_size, screen, replacement) = {
             let mut state = lock(&self.inner);
             Self::controller(&state, attachment, epoch)?;
-            if state.inflight || state.resizing {
+            if state.input_pending() || state.resizing {
                 return Err(PtyError::Capacity);
             }
             let screen_size = Size {
