@@ -1534,6 +1534,77 @@ fn compacted_ranges_replay_the_same_positions_as_individual_units() {
 }
 
 #[test]
+fn imported_exchange_compacts_and_replays_at_its_original_fact() {
+    let mut state = cursor();
+    let mut facts = vec![Arc::new(
+        SessionFact::new(
+            1,
+            1,
+            SessionFactBody::ImportedExchange {
+                title: None,
+                asked_at_ms: 1,
+                question: "archived question ".repeat(200),
+                reply: rsi_agent_session_protocol::ImportedReply::Answer {
+                    text: "archived answer".into(),
+                    reasoning: Some("historic reasoning".into()),
+                },
+            },
+        )
+        .unwrap(),
+    )];
+    state.ingest(ContextPage::Canonical(&facts)).unwrap();
+    append(
+        &mut state,
+        &mut facts,
+        vec![accepted("live", "current task")],
+    );
+    let plan = |state: &ModelContextState| {
+        state
+            .plan_compaction(
+                &rsi_ai_protocol::LanguageRequestOptions::default(),
+                &ModelRef::new("deployment", "model").unwrap(),
+                &profile(),
+                Some(CompactionTrigger::Manual),
+                false,
+            )
+            .unwrap()
+            .expect("imported history precedes the active task")
+            .plan
+    };
+    let planned = plan(&state);
+    let restored = state.restored(&state.checkpoint().unwrap()).unwrap();
+    assert_eq!(plan(&restored), planned);
+    let [source] = planned.sources.as_slice() else {
+        panic!("one archived turn")
+    };
+    assert_eq!(&source.session, header("instructions").session_id());
+    assert_eq!(source.turn, TurnId::imported(1));
+    assert_eq!((source.after_seq, source.through_seq), (0, 1));
+    append(
+        &mut state,
+        &mut facts,
+        model_bodies(
+            "live",
+            "summary",
+            ModelPurpose::ContextCompaction(Box::new(planned)),
+            "archived summary",
+            None,
+            FinishReason::Stop,
+        ),
+    );
+    let mut replay = cursor();
+    replay.ingest(ContextPage::Canonical(&facts)).unwrap();
+    let request = wire(&mut state);
+    assert!(request.contains("archived summary") && request.contains("current task"));
+    assert!(!request.contains("archived question") && !request.contains("historic reasoning"));
+    assert_eq!(wire(&mut replay), request);
+    assert_eq!(
+        wire(&mut state.restored(&state.checkpoint().unwrap()).unwrap()),
+        request
+    );
+}
+
+#[test]
 fn manual_compaction_of_a_short_exchange_retains_the_answer_and_replays_the_summary() {
     let mut state = cursor();
     let mut facts = Vec::new();

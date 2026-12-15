@@ -1,10 +1,13 @@
 # rsi-agent-context
 
-Each [imported exchange](../session-protocol/README.md) contributes a
-closed group to the conversation. Context takes the nonempty user text
-and completed answer in order. Reasoning and excluded replies stay in
-history. Replay and compaction use the same grouping as live conversation
-content without creating any pending work.
+For each [imported exchange](../session-protocol/README.md), Context takes
+the nonempty user text and completed answer in order. Reasoning and excluded
+replies stay in history. An exchange with no model-visible message advances
+the Fact cursor without retaining an empty group. Each visible group is closed
+and binds exactly its source Session and one Fact for compaction and accounting.
+It creates no pending work. Checkpoint restore requires a source binding for
+every retained group. A missing binding leaves the cache unusable and the
+original Facts available for replay.
 
 Context restores a settled attempt through the Language assembler. It borrows
 whole runs of matching deltas and retains the same complete, partial and

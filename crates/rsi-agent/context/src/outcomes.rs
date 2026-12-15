@@ -677,6 +677,9 @@ mod tests {
         let turn = TurnId::new("turn").unwrap();
         fold.insert_turn(&turn, Some(Message::user_text("work").unwrap()))
             .unwrap();
+        let source = fold.turn_key(&turn);
+        fold.semantic_mut().record(&source, 1).unwrap();
+        fold.through_seq = 1;
         (fold, turn)
     }
 
@@ -710,7 +713,6 @@ mod tests {
             parallel_safe: false,
         })
         .unwrap();
-        fold.through_seq = 1;
         (fold, turn, effect, identity)
     }
 
@@ -1076,7 +1078,6 @@ mod tests {
     #[test]
     fn restore_rejects_an_integrity_bound_checkpoint_with_a_missing_settled_result() {
         let (mut fold, turn) = fold();
-        fold.through_seq = 1;
         let message = Message::assistant(vec![MessageContent::ToolCall(ToolCall {
             id: "call".into(),
             name: "read".into(),

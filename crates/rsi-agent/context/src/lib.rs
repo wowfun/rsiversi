@@ -545,8 +545,10 @@ impl ContextFold {
         self.ingesting_source = Some(source.clone());
         self.accounting_impact = AccountingImpact::Turns;
         let result = (|| {
-            self.apply_body(fact)?;
-            let turn = self.semantic_mut().record(source, fact)?;
+            let turn = self.apply_body(fact)?;
+            if let Some(key) = &turn {
+                self.semantic_mut().record(key, fact.seq())?;
+            }
             self.compact_retained()?;
             self.reaccount_fact(turn)
         })();
@@ -1029,9 +1031,47 @@ impl ContextFold {
         Ok(request.with_retention(credit))
     }
 
-    fn apply_body(&mut self, fact: &SessionFact) -> Result<()> {
+    fn import_exchange(
+        &mut self,
+        fact: &SessionFact,
+        question: &str,
+        reply: &rsi_agent_session_protocol::ImportedReply,
+    ) -> Result<Option<TurnKey>> {
+        let answer = match reply {
+            rsi_agent_session_protocol::ImportedReply::Answer { text, .. } => Some(text),
+            _ => None,
+        };
+        let count = usize::from(!question.is_empty()) + usize::from(answer.is_some());
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut messages = Vec::with_capacity(count);
+        if !question.is_empty() {
+            messages.push(
+                Message::user_text(question).map_err(|e| ContextError::Invalid(e.to_string()))?,
+            );
+        }
+        if let Some(text) = answer {
+            messages.push(
+                Message::assistant(vec![MessageContent::Text { text: text.clone() }])
+                    .map_err(|e| ContextError::Invalid(e.to_string()))?,
+            );
+        }
+        let key = TurnKey {
+            session: self.source_session().clone(),
+            turn: TurnId::imported(fact.seq()),
+        };
+        self.insert_group(key.clone(), messages, true)?;
+        if !question.is_empty() {
+            self.semantic_mut().record_input(&key, fact.body(), 0);
+        }
+        Ok(Some(key))
+    }
+
+    fn apply_body(&mut self, fact: &SessionFact) -> Result<Option<TurnKey>> {
         let body = fact.body();
         let seq = fact.seq();
+        let owner = body.turn_id().map(|id| self.turn_key(id));
         match body {
             SessionFactBody::StepPrepared {
                 prompt: Some(prompt),
@@ -1044,25 +1084,7 @@ impl ContextFold {
             }
             SessionFactBody::ImportedExchange {
                 question, reply, ..
-            } => {
-                let turn = TurnId::imported(seq);
-                let user = (!question.is_empty())
-                    .then(|| Message::user_text(question))
-                    .transpose()
-                    .map_err(|error| ContextError::Invalid(error.to_string()))?;
-                self.insert_turn(&turn, user)?;
-                if !question.is_empty() {
-                    let key = self.turn_key(&turn);
-                    self.semantic_mut().record_input(&key, body, 0);
-                }
-                if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
-                    let answer =
-                        Message::assistant(vec![MessageContent::Text { text: text.clone() }])
-                            .map_err(|error| ContextError::Invalid(error.to_string()))?;
-                    self.push_turn_message(&turn, answer)?;
-                }
-                self.turn_mut(&turn)?.terminal = true;
-            }
+            } => return self.import_exchange(fact, question, reply),
             SessionFactBody::TurnAccepted { turn_id, .. } => {
                 self.insert_turn(turn_id, None)?;
                 self.claim_input(turn_id, fact)?;
@@ -1088,20 +1110,32 @@ impl ContextFold {
             }
             SessionFactBody::ManualCompaction {
                 effect_id, event, ..
-            } => return self.apply_manual_compaction(effect_id, event, seq),
+            } => {
+                return self
+                    .apply_manual_compaction(effect_id, event, seq)
+                    .map(|()| owner);
+            }
             SessionFactBody::ModelIntent {
                 turn_id,
                 effect_id,
                 purpose,
                 snapshot,
                 ..
-            } => return self.start_model(Some(turn_id), effect_id, purpose.clone(), snapshot),
+            } => {
+                return self
+                    .start_model(Some(turn_id), effect_id, purpose.clone(), snapshot)
+                    .map(|()| owner);
+            }
             SessionFactBody::ModelAttemptSettled {
                 turn_id,
                 effect_id,
                 attempt,
                 purpose,
-            } => return self.apply_attempt(Some(turn_id), effect_id, *purpose, seq, attempt),
+            } => {
+                return self
+                    .apply_attempt(Some(turn_id), effect_id, *purpose, seq, attempt)
+                    .map(|()| owner);
+            }
             SessionFactBody::ToolCallsSuperseded { .. }
             | SessionFactBody::ToolIntent { .. }
             | SessionFactBody::ToolStarted { .. }
@@ -1113,22 +1147,7 @@ impl ContextFold {
                     .map_err(|error| ContextError::Invalid(error.to_string()))?;
                 self.push_turn_message(turn_id, message)?;
             }
-            SessionFactBody::TurnTerminal { turn_id, .. } => {
-                let turn = self.turn_mut(turn_id)?;
-                if turn.terminal {
-                    return Err(ContextError::Invalid(
-                        "turn received more than one terminal Fact".into(),
-                    ));
-                }
-                turn.terminal = true;
-                turn.claimed.clear();
-                turn.claimed_bytes = 0;
-                // A terminal Turn cannot emit more events. Unfinished effects
-                // remain visible as raw Facts but cannot poison the next cursor
-                // boundary or install an uncompleted internal summary.
-                self.pending_models
-                    .retain(|_, active| active.turn_id.as_ref() != Some(turn_id));
-            }
+            SessionFactBody::TurnTerminal { turn_id, .. } => self.finish_turn(turn_id)?,
             SessionFactBody::PluginContextCompacted {
                 effect_id,
                 checkpoint,
@@ -1143,9 +1162,27 @@ impl ContextFold {
             | SessionFactBody::ContextCompactionInstalled { .. }
             | SessionFactBody::ModelStarted { .. }
             | SessionFactBody::ImageIntent { .. }
-            | SessionFactBody::ImageStarted { .. } => return Ok(()),
+            | SessionFactBody::ImageStarted { .. } => return Ok(owner),
         }
         self.invalidate_pending_views();
+        Ok(owner)
+    }
+
+    fn finish_turn(&mut self, turn_id: &TurnId) -> Result<()> {
+        let turn = self.turn_mut(turn_id)?;
+        if turn.terminal {
+            return Err(ContextError::Invalid(
+                "turn received more than one terminal Fact".into(),
+            ));
+        }
+        turn.terminal = true;
+        turn.claimed.clear();
+        turn.claimed_bytes = 0;
+        // A terminal Turn cannot emit more events. Unfinished effects
+        // remain visible as raw Facts but cannot poison the next cursor
+        // boundary or install an uncompleted internal summary.
+        self.pending_models
+            .retain(|_, active| active.turn_id.as_ref() != Some(turn_id));
         Ok(())
     }
 
@@ -1368,7 +1405,10 @@ impl ContextFold {
     }
 
     fn insert_turn(&mut self, turn_id: &TurnId, initial: Option<Message>) -> Result<()> {
-        let key = self.turn_key(turn_id);
+        self.insert_group(self.turn_key(turn_id), initial.into_iter().collect(), false)
+    }
+
+    fn insert_group(&mut self, key: TurnKey, messages: Vec<Message>, terminal: bool) -> Result<()> {
         if self.turn_index.contains_key(&key) {
             return Err(ContextError::Invalid(
                 "turn was accepted more than once".into(),
@@ -1378,13 +1418,10 @@ impl ContextFold {
             .base_ordinal
             .checked_add(self.turns.len())
             .ok_or_else(|| ContextError::Invalid("turn ordinal overflowed".into()))?;
-        let (messages, message_bytes) = match initial {
-            Some(message) => {
-                let bytes = self.admit_message(&message)?;
-                (vec![message], bytes)
-            }
-            None => (Vec::new(), 0),
-        };
+        let mut message_bytes = 0;
+        for message in &messages {
+            message_bytes += self.admit_message(message)?;
+        }
         // A new prompt implies that any prior idle command has released its claim.
         self.pending_models
             .retain(|_, active| active.turn_id.is_some());
@@ -1396,7 +1433,7 @@ impl ContextFold {
             claimed_bytes: 0,
             messages,
             message_bytes,
-            terminal: false,
+            terminal,
             batches: outcomes::Batches::new(),
         });
         self.turn_index.insert(key, index);
@@ -1719,6 +1756,30 @@ mod checkpoint_encoding_tests {
         ])
         .unwrap();
         let bytes = fold.checkpoint_bytes().unwrap();
+        let incremental = fold.credit.bytes();
+        fold.reaccount().unwrap();
+        assert_eq!(
+            incremental,
+            fold.credit.bytes(),
+            "the live fold includes all imported metadata"
+        );
+        assert_eq!(
+            fold.turns.len(),
+            2,
+            "a notice without text has no model group"
+        );
+        assert_eq!(fold.through_seq, 3);
+        let mut incomplete: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        incomplete["semantic"]["sources"] = serde_json::json!({});
+        assert!(
+            ContextFold::from_checkpoint(
+                header.clone(),
+                limits,
+                &serde_json::to_vec(&incomplete).unwrap(),
+                ContextBudget::default()
+            )
+            .is_err()
+        );
         let restored =
             ContextFold::from_checkpoint(header, limits, &bytes, ContextBudget::default()).unwrap();
         for state in [fold, restored] {

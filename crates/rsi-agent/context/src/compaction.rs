@@ -10,8 +10,8 @@ use crate::{
 };
 use rsi_agent_session_protocol::{
     CompactionBuilder, CompactionPrior, CompactionSelection, CompactionSource, CompactionTrigger,
-    ContextCompactionPlan, EffectId, MAXIMUM_COMPACTION_PLAN_BYTES, ModelPurpose, SessionFact,
-    SessionId, TurnId,
+    ContextCompactionPlan, EffectId, MAXIMUM_COMPACTION_PLAN_BYTES, ModelPurpose, SessionId,
+    TurnId,
 };
 use rsi_ai_protocol::{
     ContentBlock, FinishReason, LanguageOutput, LanguageProfile, LanguageRequest,
@@ -352,25 +352,20 @@ impl SemanticState {
         }
     }
 
-    pub fn record(&mut self, session: &SessionId, fact: &SessionFact) -> Result<Option<TurnKey>> {
-        let Some(turn) = fact.body().turn_id() else {
-            return Ok(None);
-        };
-        let key = TurnKey::new(session, turn);
-        let source = self
-            .sources
+    pub fn record(&mut self, key: &TurnKey, seq: u64) -> Result<()> {
+        self.sources
             .entry(key.clone())
+            .and_modify(|source| source.through_seq = seq)
             .or_insert_with(|| CompactionSource {
-                session: session.clone(),
-                turn: turn.clone(),
-                after_seq: fact.seq() - 1,
-                through_seq: fact.seq(),
+                session: key.session.clone(),
+                turn: key.turn.clone(),
+                after_seq: seq - 1,
+                through_seq: seq,
             });
-        source.through_seq = fact.seq();
         if self.sources.len() > crate::MAXIMUM_CONTEXT_MESSAGES {
             return Err(ContextError::TooLarge);
         }
-        Ok(Some(key))
+        Ok(())
     }
 
     fn protect_instruction(
@@ -533,14 +528,16 @@ impl ContextFold {
 
     pub(crate) fn validate_semantic(&self) -> Result<()> {
         let state = self.semantic();
-        if state.sources.len() > crate::MAXIMUM_CONTEXT_MESSAGES
+        if state.sources.len() != self.turns.len()
+            || state.sources.len() > crate::MAXIMUM_CONTEXT_MESSAGES
             || state.instructions.len() > crate::MAXIMUM_CONTEXT_MESSAGES
             || state.last_human.len() > crate::MAXIMUM_CONTEXT_MESSAGES
         {
             return Err(invalid("semantic cache metadata exceeds its bounds"));
         }
         for (turn, source) in &state.sources {
-            if turn != &TurnKey::new(&source.session, &source.turn)
+            if turn.session != source.session
+                || turn.turn != source.turn
                 || source.after_seq >= source.through_seq
                 || !self.turn_index.contains_key(turn)
             {
