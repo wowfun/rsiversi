@@ -31,7 +31,8 @@ itself negotiates the service connection.
   window clearance, close target and exact readings, including after scrolling
   the message out of view and reaching the last reading. Replacing an unrelated
   dock control must leave the breakdown open. Replacing its opener must
-  dismiss it and make the old control inert.
+  dismiss it and make the old control inert. Let the Session panel close and
+  dock again before measuring the reads caused by the next completed turn.
 - After selecting the workspace, the Web smoke test creates a Session and
   waits for its conversation actions before testing permissions or attachments.
   It sends duplicate image names and duplicate content, then

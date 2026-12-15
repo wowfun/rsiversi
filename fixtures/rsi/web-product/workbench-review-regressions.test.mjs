@@ -5646,6 +5646,7 @@ async function checkUsageControls(context, origin, locale) {
     const bounds = async (scrollTurn = false) => {
       for (const size of [{width:320,height:260}, page.viewportSize()]) {
         await page.setViewportSize(size);
+        await page.locator('[data-session-panel]').waitFor({state:size.width === 1440 ? 'visible' : 'hidden'});
         if (scrollTurn) await turn.evaluate(button => {
           const transcript = button.closest(".rsi-transcript");
           transcript.scrollTop = transcript.scrollHeight;
