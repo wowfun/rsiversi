@@ -2839,6 +2839,7 @@ window.__E2E__ = {
     await command.focus();
     for (const width of [390,320]) {
       await page.setViewportSize({width,height:360});
+      await terminalPane.locator('[data-action=terminal-options]').waitFor();
       const layout = await terminalPane.evaluate(pane => {
         const controls = [...pane.querySelectorAll("button, select, input")].filter(el => el.offsetWidth);
         return {
