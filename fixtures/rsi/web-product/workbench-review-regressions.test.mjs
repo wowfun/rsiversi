@@ -3090,6 +3090,18 @@ window.__E2E__ = {
     const documentReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
       call.path.endsWith('/files/document/2/read')).length);
     const beforePreview = await documentReads();
+    await notes.hover();
+    await page.mouse.down();
+    await docs.hover();
+    await page.mouse.up();
+    const inactiveFile = async () => assert.deepEqual({
+      reads:await documentReads() - beforePreview,
+      paths:await watchPaths(),
+    }, {reads:0, paths:["", "docs"]}, "an abandoned gesture must not open or observe the file");
+    await inactiveFile();
+    await notes.dispatchEvent("pointerdown", {pointerType:"touch", button:0});
+    await notes.dispatchEvent("pointercancel", {pointerType:"touch"});
+    await inactiveFile();
     await notes.evaluate(button => { button.click(); button.click(); });
     await frame.locator('pre').waitFor();
     assert.equal(await documentReads(), beforePreview + 1);

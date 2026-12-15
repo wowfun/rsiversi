@@ -35,7 +35,6 @@ interface CachedPreview extends WorkspaceFileSelection {
 }
 
 type LoadedPreview = CachedPreview & {bytes: Uint8Array};
-type PreviewRead = BoundedPreviewTask<LoadedPreview>;
 
 interface TreeEntry {
   name: string;
@@ -139,21 +138,11 @@ export function mountWorkspaceFiles(
   preview.className = "rsi-file-preview";
   content.append(preview);
 
-  let readTask: PreviewRead | undefined;
+  let readTask: BoundedPreviewTask<LoadedPreview> | undefined;
   let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
   let displayed: string | undefined;
   let viewerFrame: {frame: HTMLIFrameElement; ready: Promise<void>; html: boolean} | undefined;
   const workerBlobs: Partial<Record<"xls" | "delimited", Blob>> = {};
-  let pendingPrefetch: {pathKey: string; task: PreviewRead; timer: ReturnType<typeof setTimeout>} | undefined;
-
-  function clearPendingPrefetch() {
-    if (!pendingPrefetch) return;
-    const {pathKey, timer, task} = pendingPrefetch;
-    pendingPrefetch = undefined;
-    clearTimeout(timer);
-    task.abort();
-    if (selected?.path !== pathKey) stopPreviewWatch(pathKey);
-  }
 
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
   const viewerPool = createViewerLruPool<string, CachedPreview>((key, entry) => {
@@ -182,12 +171,10 @@ export function mountWorkspaceFiles(
     const existing = previewWatches.get(key);
     if (existing) return existing.ready;
     const watch = observeEntry(key, () => {
-      if (pendingPrefetch?.pathKey === key) clearPendingPrefetch();
       if (selected?.path === key) void open(selected, true);
       else viewerPool.delete(key);
     }, () => {
       previewWatches.delete(key);
-      if (pendingPrefetch?.pathKey === key) clearPendingPrefetch();
       viewerPool.delete(key);
     });
     if (watch) previewWatches.set(key, watch);
@@ -394,7 +381,6 @@ export function mountWorkspaceFiles(
   function closePreviewPane() {
     readTask?.abort();
     readTask = undefined;
-    clearPendingPrefetch();
     if (selected) {
       viewerPool.delete(selected.path);
       stopPreviewWatch(selected.path);
@@ -566,7 +552,15 @@ export function mountWorkspaceFiles(
     return blob;
   }
 
-  async function fetchPreviewPayload(path: string, name: string, signal: AbortSignal): Promise<LoadedPreview> {
+  async function readPreview(path: string, name: string, signal: AbortSignal): Promise<LoadedPreview> {
+    const ready = observePreview(path);
+    if (ready) {
+      const stop = () => stopPreviewWatch(path);
+      signal.addEventListener("abort", stop, { once: true });
+      await ready;
+      signal.removeEventListener("abort", stop);
+      signal.throwIfAborted();
+    }
     const format = detectBinaryPreviewFormat(name);
     const endpoint = format ? "workspace-body/1"
       : /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name) ? "workspace-image/1"
@@ -579,35 +573,6 @@ export function mountWorkspaceFiles(
     else reply = await file;
     return { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser };
   }
-
-  function startRead(path: string, name: string): PreviewRead {
-    return createBoundedPreviewTask(async signal => {
-      const ready = observePreview(path);
-      if (ready) {
-        const stop = () => stopPreviewWatch(path);
-        signal.addEventListener("abort", stop, { once: true });
-        await ready;
-        signal.removeEventListener("abort", stop);
-      }
-      signal.throwIfAborted();
-      return fetchPreviewPayload(path, name, signal);
-    }, lifetime.signal);
-  }
-
-  tree.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const targetEl = event.target instanceof Element ? event.target : null;
-    if (!targetEl || targetEl.closest("button[data-file-menu-path]")) return;
-    const file = targetEl.closest<HTMLButtonElement>("button[value]");
-    if (!file) return;
-    const pathKey = file.value;
-    if (selected?.path === pathKey || viewerPool.has(pathKey) || pendingPrefetch?.pathKey === pathKey) return;
-    clearPendingPrefetch();
-    const task = startRead(pathKey, file.dataset.fileName ?? "");
-    // A cancelled gesture may never hand this read to a click.
-    void task.promise.catch(() => {});
-    pendingPrefetch = { pathKey, task, timer: setTimeout(clearPendingPrefetch, 2_000) };
-  });
 
   tree.addEventListener("click", event => {
     const targetEl = event.target instanceof Element ? event.target : null;
@@ -704,13 +669,11 @@ export function mountWorkspaceFiles(
     heading.title = name;
     const view = ensureFrame();
     if (forceReload) viewerPool.delete(path);
-    if (forceReload || pendingPrefetch?.pathKey !== path) clearPendingPrefetch();
     const cached = viewerPool.get(path);
-    const task = cached ? undefined : pendingPrefetch?.task ?? startRead(path, name);
-    if (pendingPrefetch) {
-      clearTimeout(pendingPrefetch.timer);
-      pendingPrefetch = undefined;
-    }
+    const task = cached ? undefined : createBoundedPreviewTask(
+      signal => readPreview(path, name, signal),
+      lifetime.signal,
+    );
     readTask = task;
 
     const current = () => readTask === task && selected === file && !lifetime.signal.aborted;
@@ -1035,9 +998,6 @@ export function mountWorkspaceFiles(
       stopReveal();
       openInApp.dispose();
       lifetime.abort();
-      clearPendingPrefetch();
-      readTask?.abort();
-      readTask = undefined;
       teardownFrame();
       viewerPool.clear();
       for (const watch of previewWatches.values()) watch.stop();
