@@ -42,7 +42,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       return service.provider.requests.length >= 1 && (await isSessionSettled(page, source));
     }, 'history turn settled');
 
-    const searchResult = await searchConversationHistory(page, workspace.workspaceKey, source, 'anchor');
+    const searchResult = await searchConversationHistory(page, workspace, source, 'anchor');
     assert.equal(searchResult?.kind, 'hits', JSON.stringify(searchResult));
     assert((searchResult?.hits ?? []).length > 0, 'expected lexical history hit');
     await page.screenshot({ path: join(report, 'matches.png') });

@@ -90,7 +90,7 @@ async function check(name, engine) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await submit.scrollIntoViewIfNeeded();
       assert(await importer.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-      assert.equal(await importer.locator("#rsi-import-path").innerText(), workspace.path);
+      assert.equal(await importer.locator("#rsi-import-path").innerText(), workspace.coordinates.path);
       for (const control of [choose, select, submit]) {
         const { height } = await control.boundingBox();
         assert(height >= 44, control + " height " + height + " at " + width);

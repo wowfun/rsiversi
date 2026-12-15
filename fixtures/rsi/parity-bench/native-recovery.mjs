@@ -81,7 +81,7 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
     for (const index of [1, 0]) {
       const workspace = workspaces[index];
       const id = created[index];
-      const group = page.getByRole('group', {name:basename(workspace.path), exact:true});
+      const group = page.getByRole('group', {name:basename(workspace.coordinates.path), exact:true});
       const toggle = group.locator('[data-action="toggle-workspace"]');
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
       const row = group.locator('.rsi-session-item[data-session-id="' + id + '"]');

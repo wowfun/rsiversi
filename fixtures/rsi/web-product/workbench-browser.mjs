@@ -411,29 +411,17 @@ export async function fixtureDefaultWorkspace(page, home) {
   return record;
 }
 
-export function workspaceKey(path) {
-  return createHash('sha256').update(path, 'utf8').digest('hex');
+export function workspaceKey(workspace) {
+  return createHash('sha256').update(workspace.coordinates.path, 'utf8').digest('hex');
 }
 
 export async function registerWorkspace(page, cwd) {
-  let resp = await rsiApi(page, protocols.workspace, 'workspace', 'register', 6, 'mutation', {
+  const resp = await rsiApi(page, protocols.workspace, 'workspace', 'register', 6, 'mutation', {
     location: { kind: 'local' },
     path: cwd,
   });
-  if (resp.status !== 200) {
-    resp = await rsiApi(page, protocols.workspace, 'workspace', 'find', 6, 'read', {
-      key: workspaceKey(cwd),
-    });
-  }
-  assert.equal(resp.status, 200, `workspace register/find failed: ${resp.rawText}`);
-  const record = resp.body;
-  const canonicalPath = record?.coordinates?.path ?? cwd;
-  return {
-    id: record.id,
-    path: canonicalPath,
-    workspaceKey: workspaceKey(canonicalPath),
-    record,
-  };
+  assert.equal(resp.status, 200, 'workspace register failed');
+  return resp.body;
 }
 
 export async function attachSession(page, sessionId) {
@@ -520,9 +508,9 @@ export async function cancelSession(page, sessionId, keepInbox = false) {
   });
 }
 
-export async function searchConversationHistory(page, workspaceKey, sessionId, query) {
+export async function searchConversationHistory(page, workspace, sessionId, query) {
   const scope = {
-    workspace: workspaceKey,
+    workspace: workspaceKey(workspace),
     conversation: { kind: 'native', id: sessionId },
   };
   for (let i = 0; i < 16; i += 1) {
@@ -543,9 +531,9 @@ export async function searchConversationHistory(page, workspaceKey, sessionId, q
   return search.body;
 }
 
-export async function readWorkspaceReviewDiff(page, workspaceKey, sessionId, relPath) {
+export async function readWorkspaceReviewDiff(page, workspace, sessionId, relPath) {
   const scope = {
-    workspace: workspaceKey,
+    workspace: workspaceKey(workspace),
     conversation: { kind: 'native', id: sessionId },
   };
   let latest = null;

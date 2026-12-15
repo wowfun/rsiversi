@@ -10,8 +10,7 @@ import {
   connectWithDeviceReceipt,
   launchBrowserOptions,
   readWorkspaceReviewDiff,
-  registerWorkspace,
-  waitForWorkbench,
+  fixtureDefaultWorkspace,
 } from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
@@ -35,6 +34,7 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     assets,
     report,
     deepseekKey: key,
+    defaultWorkspace: true,
     networkProxy: liveFile ? process.env.RSI_LIVE_PROXY : undefined,
     configure: async ({ config, workspace }) => {
       if (liveFile) {
@@ -63,9 +63,7 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     page.on('pageerror', e => errors.push(e.message));
 
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} workspace review`));
-    const workspace = await registerWorkspace(page, service.workspace);
-    await page.reload();
-    await waitForWorkbench(page);
+    const workspace = await fixtureDefaultWorkspace(page, service.home);
 
     const windows = process.platform === 'win32';
     const tool = windows ? 'pwsh' : 'apply_patch';
@@ -88,7 +86,7 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
     if (liveFile) assert.equal(modelRequests, 0);
     else assert(modelRequests > 0);
 
-    const review = await readWorkspaceReviewDiff(page, workspace.workspaceKey, sessionId, 'card.txt');
+    const review = await readWorkspaceReviewDiff(page, workspace, sessionId, 'card.txt');
     assert.match(review.diff?.text ?? '', /after · 界/);
 
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');

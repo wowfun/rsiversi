@@ -587,7 +587,7 @@ ${winAcpEnv}`,
     await openNewestSession(page, product, ftsRows, ftsRows.at(-1).reply);
 
     const resets = [];
-    const historyKey = workspaceKey(workspace.coordinates.path);
+    const historyKey = workspaceKey(workspace);
     const reset = () => resetHistoryIndex(historyKey, ftsRows, after =>
       rsiApi(page, protocols.history, 'history', 'reset', 2, 'mutation', {
         operation: 'reset',

@@ -10,7 +10,11 @@ The first workspace, personal Agent and Skill discovery and directory picker
 must stay in the fixture home on both Windows and Linux. The live GUI
 checks the selected first workspace against that root before sending a prompt.
 Scenarios can stage files directly in the first workspace with `defaultWorkspace`.
-Other tests keep a separate directory for explicit registration.
+Other tests keep a separate directory for explicit registration. Both paths
+return the [registry record](../../../crates/rsi-workspace/protocol/README.md).
+Re-registering a directory resolves its current registration. An unsuccessful
+mutation fails the check even if an older record is still readable. Only
+requests that require a Workspace key derive it from the canonical path.
 The foreground launcher waits for its own Host PID in the atomically published
 owner record. A leftover file after a crash is not readiness. The application
 itself negotiates the service connection.
