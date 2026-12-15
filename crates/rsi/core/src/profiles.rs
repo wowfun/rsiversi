@@ -624,37 +624,52 @@ pub(crate) fn read_regular_file(
     path: &Path,
     maximum: usize,
 ) -> Result<Vec<u8>, ProfileCatalogError> {
+    let file = open_document(path).map_err(|error| io("open", path, error))?;
+    read_open_document(file, path, maximum)
+}
+
+pub(super) fn open_document(path: &Path) -> std::io::Result<fs::File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(path)
-        .map_err(|error| io("open", path, error))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+pub(super) fn read_open_document(
+    file: fs::File,
+    path: &Path,
+    maximum: usize,
+) -> Result<Vec<u8>, ProfileCatalogError> {
     let metadata = file
         .metadata()
         .map_err(|error| io("inspect", path, error))?;
     if !metadata.is_file() {
         return Err(ProfileCatalogError::NotRegularFile(path.to_path_buf()));
     }
-    if metadata.len() > maximum as u64 {
-        return Err(ProfileCatalogError::DocumentTooLarge {
-            path: path.to_path_buf(),
-            maximum,
-        });
+    let too_large = || ProfileCatalogError::DocumentTooLarge {
+        path: path.to_path_buf(),
+        maximum,
+    };
+    let length = usize::try_from(metadata.len()).map_err(|_| too_large())?;
+    if length > maximum {
+        return Err(too_large());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(length);
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io("read", path, error))?;
     if bytes.len() > maximum {
-        return Err(ProfileCatalogError::DocumentTooLarge {
-            path: path.to_path_buf(),
-            maximum,
-        });
+        return Err(too_large());
     }
     Ok(bytes)
 }

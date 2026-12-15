@@ -31,7 +31,12 @@ Profiles rather than duplicating their ordered plugin grammar. Document-relative
 paths resolve from the document's directory. The absent default document means
 the built-in TUI/standard Service configuration; an explicitly selected config
 home requires a document. `config init` creates one without overwriting, and
-`config show`/`validate` never activate plugins.
+`config show`/`validate` never activate plugins. The launch document and
+file-backed Profiles are bounded regular files. Open the selected leaf
+without following links or waiting for a pipe writer. Check its type and size
+on the same handle that supplies the bytes, and enforce the limit through EOF.
+Only an absent default launch file selects built-ins. Other open and read
+failures remain errors.
 
 Settings remains below config-home; Credentials, packages and media use data-home.
 The launch document is not a Settings backend. Changing one home does not silently

@@ -241,24 +241,23 @@ impl LaunchConfiguration {
     /// Reads bounded bytes, using built-ins only when the default document is absent.
     pub fn load(home: &Path, explicit: bool) -> crate::Result<Self> {
         let path = home.join(LAUNCH_FILE);
-        match std::fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !explicit => {
-                Ok(Self::default())
+        let file = match crate::profiles::open_document(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !explicit {
+                    return Ok(Self::default());
+                }
+                return Err(invalid(format!(
+                    "cannot read {}: {error}; use `rsi --config-home {} config init`",
+                    path.display(),
+                    home.display()
+                )));
             }
-            Err(error) => Err(invalid(format!(
-                "cannot read {}: {error}; use `rsi --config-home {} config init`",
-                path.display(),
-                home.display()
-            ))),
-            Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
-                Err(invalid("launch document must be a regular file"))
-            }
-            Ok(_) => {
-                let bytes = crate::profiles::read_regular_file(&path, MAXIMUM_LAUNCH_BYTES)
-                    .map_err(invalid)?;
-                Self::parse(&bytes)
-            }
-        }
+            Err(error) => return Err(invalid(format!("cannot read {}: {error}", path.display()))),
+        };
+        let bytes = crate::profiles::read_open_document(file, &path, MAXIMUM_LAUNCH_BYTES)
+            .map_err(invalid)?;
+        Self::parse(&bytes)
     }
 
     /// Validates the launch envelope without activating or downloading any plugin.
@@ -571,6 +570,47 @@ mod tests {
             assert!(LaunchConfiguration::parse(document.as_bytes()).is_err());
         }
         assert!(LaunchConfiguration::parse(b"[sources.web]\ndirectory='.'\ncommand=[]\noutput='dist/package.toml'\ninputs=['src']").is_err());
+    }
+
+    #[test]
+    fn nonregular_or_oversized_launch_documents_do_not_select_defaults() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(LAUNCH_FILE);
+        std::fs::create_dir(&path).unwrap();
+        assert!(LaunchConfiguration::load(home.path(), false).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAXIMUM_LAUNCH_BYTES as u64 + 1).unwrap();
+        assert!(LaunchConfiguration::load(home.path(), false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_profiles_reject_a_pipe_without_waiting_for_a_writer() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("service.toml");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result =
+                crate::profiles::read_regular_file(&path, crate::MAXIMUM_PROFILE_DOCUMENT_BYTES);
+            let _ = send.send(result);
+        });
+        let result = recv
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert!(matches!(
+            result,
+            Err(crate::ProfileCatalogError::NotRegularFile(_))
+        ));
+        std::os::unix::fs::symlink("missing", home.path().join(LAUNCH_FILE)).unwrap();
+        assert!(LaunchConfiguration::load(home.path(), false).is_err());
     }
 
     #[test]
