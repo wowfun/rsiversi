@@ -39,8 +39,13 @@ that same saved session in each fresh browser context. Both products must
 show the completed reply, permission mode, usage and context meter before
 capture or before opening another surface in that conversation. Restoring
 the text alone can leave the composer in its loading layout.
-Panel captures require the environment section. Terminal captures require a
-visible output line from a real shell. Preview captures require the exact text
+Panel captures require the environment section. Terminal captures require
+the same live shell output and prompt on both sides. On Windows, wait for the
+shell prompt before sending the command. Set a temporary prompt and clear
+the screen in the shell before printing the marker. Verify the two
+visible lines so a local username, machine or workspace path in a startup
+banner cannot enter a capture. Keep the entire terminal in the pixel comparison.
+Preview captures require the exact text
 of the shared workspace fixture. A missing action or a different saved reply
 fails the measurement. These are product UI checks against isolated local
 providers. Live provider acceptance runs separately.

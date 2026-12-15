@@ -88,22 +88,30 @@ async function showFile(page, native) {
 }
 
 async function openTerminal(page, native) {
-  const command = 'echo WORKBENCH_READY';
+  const selector = native ? '.rsi-terminal-view .rsi-term-row' : '[data-sidebar-terminal] .xterm-rows > div';
+  const ready = () => page.locator(selector).filter({hasText:/>\s*$/}).last().waitFor();
+  const command = process.platform !== 'win32' ? "PS1='> '; printf '\\033[2J\\033[HWORKBENCH_READY\\n'"
+    : native ? "function prompt { '> ' }; Clear-Host; echo WORKBENCH_READY"
+    : 'prompt $G$S&cls&echo WORKBENCH_READY';
   if (native) {
     await chooseConversationAction(page, '[data-dock-tab="terminal"]');
     await page.locator('[data-action="close-terminal"]').waitFor();
+    if (process.platform === 'win32') await ready();
     await page.locator('input[name="terminal-command"]').fill(command);
     await page.locator('.rsi-terminal-form button[type="submit"]').click();
   } else {
     await page.locator('[data-sidebar-right-guide-entry="terminal"] button').first().click();
     await page.locator('[data-sidebar-terminal] .xterm-rows').waitFor();
+    if (process.platform === 'win32') await ready();
     const editor = page.locator('[data-sidebar-terminal] textarea').first();
     await editor.focus();
     await editor.pressSequentially(command);
     await page.keyboard.press('Enter');
   }
-  const rows = page.locator(native ? '.rsi-terminal-view .rsi-term-row' : '[data-sidebar-terminal] .xterm-rows > div');
-  await rows.filter({hasText:/^\s*WORKBENCH_READY\s*$/}).last().waitFor();
+  await page.waitForFunction(rows => {
+    const lines = [...document.querySelectorAll(rows)].map(row => row.textContent.trim()).filter(Boolean);
+    return lines.length === 2 && lines[0] === 'WORKBENCH_READY' && lines[1] === '>';
+  }, selector);
 }
 
 export async function startConversation(options) {
