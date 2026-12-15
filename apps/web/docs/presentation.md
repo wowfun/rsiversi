@@ -1459,7 +1459,8 @@ An unedited font field follows the Profile even while focused. A draft
 font value stays editable until committed. Devices with read access can
 inspect the shared values.
 The three appearance options share a row when their group is at least 360 CSS
-pixels wide and stack vertically in narrower groups.
+pixels wide and stack vertically in narrower groups. In a preference group
+with less than 280 CSS pixels for content, controls sit below their labels and descriptions.
 Conversation text uses 10–22 px (default 14). An adjacent disclosure exposes
 inline code, code blocks, diffs and tool output at 10–16 px (default 11), and
 terminal output at 10–20 px (default 13).

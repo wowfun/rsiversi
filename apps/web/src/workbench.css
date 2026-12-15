@@ -3155,6 +3155,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 .rsi-preferences-title { margin: 0 0 10px; font-size: 13px; line-height: 22px; font-weight: 500; }
 .rsi-preferences {
+  container: preferences / inline-size;
   padding: 0 16px;
   border: 0.5px solid var(--rsi-border-l4);
   border-radius: var(--rsi-radius-xl);
@@ -3306,6 +3307,16 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   }
   .rsi-settings-panel { padding: 0 16px 24px; }
   .rsi-preferences .rsi-field-text { padding-inline-end: 16px; }
+}
+
+@container preferences (width < 280px) {
+  .rsi-preferences .rsi-field, .rsi-shortcut-setting {
+    flex-direction: column;
+    align-items: start;
+  }
+  .rsi-font-row { flex-wrap: wrap; }
+  .rsi-font-row > div { flex-basis: 100%; }
+  .rsi-font-row > div, .rsi-preferences .rsi-field-text { padding-inline-end: 0; }
 }
 
 @media (max-width: 639px) {

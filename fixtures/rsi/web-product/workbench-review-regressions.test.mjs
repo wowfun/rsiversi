@@ -4830,6 +4830,12 @@ async function checkSettingsSections(page, name) {
       labels.map(el => el.getBoundingClientRect().top));
     assert.equal(positions.length, 3);
     assert.equal(new Set(positions).size, rows, `appearance rows at ${width}px`);
+    const stacked = await dialog.locator('#rsi-setting-display-default_permission, #rsi-setting-busy_submit')
+      .evaluateAll(selects => selects.map(select => {
+        const text = select.closest('.rsi-field').firstElementChild;
+        return text.getBoundingClientRect().bottom <= select.getBoundingClientRect().top;
+      }));
+    assert.deepEqual(stacked, [width === 320, width === 320], `preference layout at ${width}px`);
   }
   await page.setViewportSize({width:280, height:viewport.height});
   await general.press('Tab');
