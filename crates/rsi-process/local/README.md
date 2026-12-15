@@ -42,6 +42,9 @@ failure, not a claim that the kernel removed an unkillable task.
 On Unix and Windows, batch stdout and stderr and duplex stderr drain in
 bounded chunks independent of how few bytes the caller retains. The spill
 sink receives each raw chunk before the in-memory tail discards older bytes.
+Each tail keeps its original allocation. A chunk at least as large as the
+tail replaces it in one copy. The total byte offset and capacity determine
+the retained range, including after a wrap.
 
 Windows pipe execution requires an explicit native executable. Batch-file paths
 are refused; callers must explicitly select `cmd.exe` to execute a batch script.

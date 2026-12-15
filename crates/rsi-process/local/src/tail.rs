@@ -1,37 +1,35 @@
 //! Shared bounded byte-tail ring buffer and spill continuation for subprocess output.
 
-use rsi_process::{ProcessError, ProcessOutput, ProcessRead, Result};
+use rsi_process::{OutputChanges, ProcessError, ProcessOutput, ProcessRead, Result};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 pub(crate) struct Tail<R> {
-    changes: rsi_process::OutputChanges,
+    changes: OutputChanges,
     pub(crate) capture: Option<Arc<dyn rsi_spill::SpillCapture>>,
     pub(crate) maximum: usize,
     inner: Mutex<ByteTail>,
     pub(crate) reservation: Arc<R>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct ByteTail {
     bytes: Box<[u8]>,
-    head: usize,
-    length: usize,
+    end: usize,
     total: u64,
 }
 
 impl ByteTail {
-    fn copy_from(&self, offset: usize) -> Vec<u8> {
-        let length = self.length - offset;
-        if length == 0 || self.bytes.is_empty() {
-            return Vec::new();
+    fn suffix(&self, count: u64) -> Vec<u8> {
+        let count = usize::try_from(count).expect("suffix fits the retained buffer");
+        if count <= self.end {
+            return self.bytes[self.end - count..self.end].to_vec();
         }
-        let start = (self.head + offset) % self.bytes.len();
-        let first = length.min(self.bytes.len() - start);
-        let mut bytes = Vec::with_capacity(length);
-        bytes.extend_from_slice(&self.bytes[start..start + first]);
-        bytes.extend_from_slice(&self.bytes[..length - first]);
+        let start = self.bytes.len() - (count - self.end);
+        let mut bytes = Vec::with_capacity(count);
+        bytes.extend_from_slice(&self.bytes[start..]);
+        bytes.extend_from_slice(&self.bytes[..self.end]);
         bytes
     }
 }
@@ -49,14 +47,12 @@ impl<R> Tail<R> {
     ) -> Self {
         assert!(maximum > 0, "capture tail requires a nonzero bound");
         Self {
-            changes: Default::default(),
+            changes: OutputChanges::default(),
             capture,
             maximum,
             inner: Mutex::new(ByteTail {
                 bytes: vec![0; maximum].into_boxed_slice(),
-                head: 0,
-                length: 0,
-                total: 0,
+                ..ByteTail::default()
             }),
             reservation,
         }
@@ -65,15 +61,10 @@ impl<R> Tail<R> {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn disabled(reservation: Arc<R>) -> Self {
         Self {
-            changes: Default::default(),
+            changes: OutputChanges::default(),
             capture: None,
             maximum: 0,
-            inner: Mutex::new(ByteTail {
-                bytes: Box::new([]),
-                head: 0,
-                length: 0,
-                total: 0,
-            }),
+            inner: Mutex::default(),
             reservation,
         }
     }
@@ -100,19 +91,20 @@ impl<R> Tail<R> {
             .total
             .checked_add(chunk.len() as u64)
             .ok_or_else(|| ProcessError::Io("process output offset overflow".into()))?;
-        if self.maximum > 0 {
-            let suffix = &chunk[chunk.len().saturating_sub(self.maximum)..];
-            let excess = inner
-                .length
-                .saturating_add(suffix.len())
-                .saturating_sub(self.maximum);
-            inner.head = (inner.head + excess) % self.maximum;
-            inner.length -= excess;
-            let start = (inner.head + inner.length) % self.maximum;
-            let first = suffix.len().min(self.maximum - start);
-            inner.bytes[start..start + first].copy_from_slice(&suffix[..first]);
-            inner.bytes[..suffix.len() - first].copy_from_slice(&suffix[first..]);
-            inner.length += suffix.len();
+        let end = inner.end;
+        if chunk.len() >= self.maximum {
+            inner
+                .bytes
+                .copy_from_slice(&chunk[chunk.len() - self.maximum..]);
+            inner.end = self.maximum;
+        } else if end + chunk.len() <= self.maximum {
+            inner.bytes[end..end + chunk.len()].copy_from_slice(chunk);
+            inner.end += chunk.len();
+        } else {
+            let (first, rest) = chunk.split_at(self.maximum - end);
+            inner.bytes[end..].copy_from_slice(first);
+            inner.bytes[..rest.len()].copy_from_slice(rest);
+            inner.end = rest.len();
         }
         drop(inner);
         self.changes.notify();
@@ -135,12 +127,12 @@ impl<R: Debug + Send + Sync + 'static> ProcessOutput for Tail<R> {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let length = inner.length.min(maximum);
+        let length = inner.total.min(maximum.min(self.maximum) as u64);
         Ok(ProcessRead {
-            bytes: inner.copy_from(inner.length - length),
-            oldest_offset: inner.total - length as u64,
+            bytes: inner.suffix(length),
+            oldest_offset: inner.total - length,
             next_offset: inner.total,
-            lossy: inner.total > length as u64,
+            lossy: inner.total > length,
             full_output: self
                 .capture
                 .as_ref()
@@ -158,16 +150,12 @@ impl<R: Debug + Send + Sync + 'static> ProcessOutput for Tail<R> {
                 "process output offset exceeds the stream tail".into(),
             ));
         }
-        let retained = inner.length as u64;
-        let oldest_offset = inner.total.saturating_sub(retained);
-        let lossy = offset < oldest_offset;
-        let start = usize::try_from(offset.max(oldest_offset).saturating_sub(oldest_offset))
-            .map_err(|_| ProcessError::InvalidInput("process output offset is too large".into()))?;
+        let oldest_offset = inner.total.saturating_sub(self.maximum as u64);
         Ok(ProcessRead {
-            bytes: inner.copy_from(start),
+            bytes: inner.suffix(inner.total - offset.max(oldest_offset)),
             oldest_offset,
             next_offset: inner.total,
-            lossy,
+            lossy: offset < oldest_offset,
             full_output: self
                 .capture
                 .as_ref()
@@ -273,6 +261,14 @@ mod tests {
                 drop(inner);
                 let read = tail.read_from(0).unwrap();
                 assert_eq!(read.bytes, all[all.len().saturating_sub(maximum)..]);
+                for limit in [1, 11, 32 * 1024] {
+                    let recent = tail.peek_tail(limit).unwrap();
+                    let start = all.len().saturating_sub(limit.min(maximum));
+                    assert_eq!(recent.bytes, all[start..]);
+                    assert_eq!(recent.oldest_offset, start as u64);
+                    assert_eq!(recent.next_offset, all.len() as u64);
+                    assert_eq!(recent.lossy, start != 0);
+                }
                 assert_eq!(read.next_offset, all.len() as u64);
                 assert_eq!(read.oldest_offset, all.len().saturating_sub(maximum) as u64);
             }
