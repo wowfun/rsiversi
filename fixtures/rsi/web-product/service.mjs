@@ -196,6 +196,50 @@ async function startProvider(onRequest, scriptedTurn) {
     async close() { const closed = new Promise(resolve => server.close(resolve)); for (const socket of sockets) socket.destroy(); await closed; } };
 }
 
+const ownerFile = env => join(env.XDG_STATE_HOME, 'rsiversi/session-host/owner.json');
+
+export async function stopFixtureHost(binary, cwd, env) {
+  try { await stat(ownerFile(env)); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  boundedRun(binary, ['host', 'stop'], {cwd, env, encoding:'utf8'});
+}
+
+export async function closeLaunchHome(binary, root, env) {
+  let failure;
+  try { await stopFixtureHost(binary, root, env); }
+  catch (error) {
+    failure = error;
+    try { boundedRun(binary, ['host', 'stop', '--force'], {cwd:root, env, encoding:'utf8'}); }
+    catch (force) { throw new AggregateError([error, force], 'Unable to stop fixture Host'); }
+  }
+  await rm(root, {recursive:true, force:true, maxRetries:10, retryDelay:100});
+  if (failure) throw failure;
+}
+
+export async function launchHome(prefix) {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  const env = { PATH:process.env.PATH };
+  try {
+    for (const [key, leaf] of [
+      ['HOME', 'home'],
+      ['XDG_CONFIG_HOME', 'config'],
+      ['XDG_DATA_HOME', 'data'],
+      ['XDG_STATE_HOME', 'state'],
+      ['XDG_CACHE_HOME', 'cache'],
+      ['XDG_RUNTIME_DIR', 'run'],
+    ]) {
+      env[key] = join(root, leaf);
+      await mkdir(env[key], { mode:0o700 });
+    }
+    env.RSI_PERSONAL_HOME = env.HOME;
+    await mkdir(join(env.HOME, 'Documents'));
+    return { root, env };
+  } catch (error) {
+    await rm(root, {recursive:true, force:true});
+    throw error;
+  }
+}
+
 export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTurn, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false, defaultWorkspace = false }) {
   assert(!(embedded && watchAssets), "embedded fixture uses an explicit application Profile");
   const networkEnvironment = liveProxyEnvironment(networkProxy);
@@ -241,8 +285,7 @@ export async function startService({ binary, assets, report, configure, registra
   };
   let registration;
   const hostEnv = deepseekKey === undefined ? env : {...env, DEEPSEEK_API_KEY:deepseekKey};
-  const owner = join(env.XDG_STATE_HOME, 'rsiversi/session-host/owner.json');
-  const metadata = path => stat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  const owner = ownerFile(env);
   async function stopProcess(crashHost = false) {
     let failure;
     try { if (child && child.exitCode === null) {
@@ -266,9 +309,7 @@ export async function startService({ binary, assets, report, configure, registra
     }
     if (hostStarted) {
       try {
-        if (await metadata(owner)) {
-          boundedRun(binary, ["host", "stop"], {cwd:workspace,env,encoding:"utf8"});
-        }
+        await stopFixtureHost(binary, workspace, env);
         hostStarted = false;
       }
       catch (error) {
@@ -288,12 +329,6 @@ export async function startService({ binary, assets, report, configure, registra
     try { await stopProcess(); await afterStop?.(); } catch (error) { failed = error; }
     await cleanupAll(
       () => { if (failed) throw failed; },
-      () => writeFile(join(report, "service.stderr.log"), stderr),
-      async () => {
-        const log = join(env.XDG_STATE_HOME, 'rsiversi/session-host/owner.log');
-        const info = await metadata(log);
-        if (info && info.size <= 1024 * 1024) await writeFile(join(report, 'host.stderr.log'), await readFile(log));
-      },
       () => provider.close(),
       () => hostStarted
         ? writeFile(join(report, "retained-host-home.txt"), `${temporary}\n`)

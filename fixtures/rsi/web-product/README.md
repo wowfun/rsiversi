@@ -88,7 +88,11 @@ itself negotiates the service connection.
   its private state home. An absent owner requires no CLI invocation. For a
   published owner, teardown lets `rsi host stop` govern its own graceful drain and
   process exit within the common subprocess deadline. An unsuccessful stop
-  still fails verification even when forced cleanup succeeds.
+  still fails verification even when forced cleanup succeeds. Publication
+  rejection and local restarts use the same private owner check. They wait
+  for the Host to stop before removing its home and retain the probe error
+  if teardown also fails. Startup diagnostics stay in the bounded error
+  path. Reports retain shutdown results without raw Service or Host logs.
 
 - **Paired Publication Admission (`pairing.mjs`, `paired-bundle.mjs`, `generation-lease.mjs`)**:
   Verifies that `rsi web` and `rsi serve --assets` admit verified launcher and

@@ -1,11 +1,8 @@
 import './paired-env.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { chromium, firefox } from 'playwright';
-import { boundedRun, deadline } from './service.mjs';
+import { boundedRun, closeLaunchHome, deadline, launchHome, stopFixtureHost } from './service.mjs';
 import { finishFixture } from './cleanup.mjs';
 import { connectWithLocalLaunch, fixtureDefaultWorkspace, launchBrowserOptions, waitForWorkbench } from './workbench-browser.mjs';
 
@@ -13,31 +10,16 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
   assert(engines.length > 0, 'Select at least one browser');
   const results = [];
   for (const [name, engine] of engines) {
-    const root = await mkdtemp(join(tmpdir(), 'rlw-'));
-    const env = { PATH: process.env.PATH };
-    for (const [key, leaf] of [
-      ['HOME', 'home'],
-      ['XDG_CONFIG_HOME', 'config'],
-      ['XDG_DATA_HOME', 'data'],
-      ['XDG_STATE_HOME', 'state'],
-      ['XDG_CACHE_HOME', 'cache'],
-      ['XDG_RUNTIME_DIR', 'run'],
-    ]) {
-      env[key] = join(root, leaf);
-      await mkdir(env[key], { mode: 0o700 });
-    }
-    env.RSI_PERSONAL_HOME = env.HOME;
-    await mkdir(join(env.HOME, 'Documents'));
-    let child, browser, context;
+    const {root, env} = await launchHome('rlw-');
+    let child, browser, context, failure;
     const run = args => boundedRun(binary, args, { env, cwd: root, encoding: 'utf8' });
-    async function stop() {
+    async function stopClient() {
       if (child && child.exitCode === null && child.signalCode === null) {
         const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
         child.kill('SIGINT');
         const result = await deadline(exited, 'local Web shutdown', 20_000);
         if (!(process.platform === 'win32' && result.signal === 'SIGINT')) assert.equal(result.code, 0);
       }
-      if (run(['host', 'status']).stdout.trim() !== 'stopped') run(['host', 'stop']);
     }
     async function start() {
       child = spawn(binary, ['web', '--port', '0', '--no-open', '--assets', assets], {
@@ -139,7 +121,8 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
 
       await tab.close();
       await page.close();
-      await stop();
+      await stopClient();
+      await stopFixtureHost(binary, root, env);
 
       const restarted = await start();
       const reopened = await context.newPage();
@@ -148,12 +131,19 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       await reopened.close();
       assert.deepEqual(errors, []);
       results.push({ browser: name, version: browser.version(), passed: true });
+    } catch (error) {
+      failure = error;
+      throw error;
     } finally {
-      await finishFixture(
-        () => context?.close(),
-        () => browser?.close(),
-        stop,
-        () => rm(root, { recursive: true, force: true }),
+      await finishFixture(failure,
+        async () => {
+          try { await context?.close(); }
+          finally { await browser?.close(); }
+        },
+        async () => {
+          await stopClient();
+          await closeLaunchHome(binary, root, env);
+        },
       );
     }
   }

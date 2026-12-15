@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { closeLaunchHome, launchHome } from './service.mjs';
+import { finishFixture } from './cleanup.mjs';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 
@@ -20,27 +21,14 @@ export async function verifyPairing(binary, source) {
     'missing-workbench',
     'custom-profile',
   ]) {
-    const root = await mkdtemp(join(tmpdir(), 'rsi-pair-'));
-    const assets = join(root, 'assets');
     const probe = createServer();
     await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
     const port = probe.address().port;
     await new Promise(resolve => probe.close(resolve));
-    const env = { PATH: process.env.PATH };
+    const {root, env} = await launchHome('rsi-pair-');
+    const assets = join(root, 'assets');
+    let failure;
     try {
-      for (const [name, leaf] of [
-        ['HOME', 'home'],
-        ['XDG_CONFIG_HOME', 'config'],
-        ['XDG_DATA_HOME', 'data'],
-        ['XDG_STATE_HOME', 'state'],
-        ['XDG_CACHE_HOME', 'cache'],
-        ['XDG_RUNTIME_DIR', 'run'],
-      ]) {
-        env[name] = join(root, leaf);
-        await mkdir(env[name], { mode: 0o700 });
-      }
-      env.RSI_PERSONAL_HOME = env.HOME;
-      await mkdir(join(env.HOME, 'Documents'));
       await cp(source, assets, { recursive: true });
       const path = join(assets, 'rsi-build.json');
       if (variant === 'missing-entry') await rm(join(assets, 'index.html'));
@@ -83,22 +71,17 @@ export async function verifyPairing(binary, source) {
         `${variant}: ${output.stderr}`,
       );
       assert(!output.stdout.includes('rsi web:') && !output.stdout.includes('"serving"'), variant);
-      const status = spawnSync(binary, ['host', 'status'], { cwd: root, env, encoding: 'utf8', timeout: 30000 });
-      assert.equal(status.status, 0, status.stderr);
       await new Promise((resolve, reject) => {
         probe.once('error', reject);
         probe.listen(port, '127.0.0.1', resolve);
       });
       await new Promise(resolve => probe.close(resolve));
       results.push({ variant, exit: output.status, stage: variant === 'missing-workbench' ? 'workbench-admission' : 'asset-admission', noReadiness: true, portUnbound: true });
+    } catch (error) {
+      failure = error;
+      throw error;
     } finally {
-      const status = spawnSync(binary, ['host', 'status'], { cwd: root, env, encoding: 'utf8', timeout: 30000 });
-      if (status.status !== 0) throw new Error(`Cannot inspect fixture Host: ${status.stderr}`);
-      if (status.stdout.trim() !== 'stopped') {
-        const stopped = spawnSync(binary, ['host', 'stop', '--force'], { cwd: root, env, encoding: 'utf8', timeout: 45000 });
-        assert.equal(stopped.status, 0, stopped.stderr);
-      }
-      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await finishFixture(failure, () => closeLaunchHome(binary, root, env));
     }
   }
   return results;

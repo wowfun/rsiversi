@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm, access } from "node:fs/promises";
-import {readFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {verifyPairing} from './pairing.mjs';
 import cp, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
@@ -23,6 +24,73 @@ function certificateOrPrivateDirectory(program,args,options) {
   }else assert.equal(program,'openssl');
   return {status:0,stdout:'',stderr:''};
 }
+
+test("asset rejection stops only a published Host before removing its private home", async t => {
+  const assets = await mkdtemp(join(tmpdir(), 'rsi-rejection-'));
+  const homes = [];
+  const commands = [];
+  try {
+    await writeFile(join(assets, 'index.html'), '');
+    await writeFile(join(assets, 'workbench.tree'), '');
+    t.mock.method(cp, 'spawnSync', (_, args, {cwd, env}) => {
+      assert.equal(env.RSI_PERSONAL_HOME, join(cwd, 'home'));
+      const owner = join(env.XDG_STATE_HOME, 'rsiversi/session-host');
+      if (args[0] === 'host') {
+        commands.push(args.slice(1));
+        if (args[1] === 'stop') assert.equal(readFileSync(join(owner, 'owner.json'), 'utf8'), '{}');
+        return {status:0, stdout:cwd === homes[0] ? 'running' : 'stopped'};
+      }
+      homes.push(cwd);
+      if (homes.length === 1) {
+        mkdirSync(owner, {recursive:true});
+        writeFileSync(join(owner, 'owner.json'), '{}');
+      }
+      const stderr = homes.length === 4 ? 'workbench runtime assets' : 'HTTP listener activation failed: check Web assets';
+      return {status:2, stdout:'', stderr};
+    });
+    syncBuiltinESMExports();
+    assert.equal((await verifyPairing('fixture', assets)).length, 5);
+    assert.deepEqual(commands, [['stop']]);
+    for (const home of homes) await assert.rejects(access(home), {code:'ENOENT'});
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await rm(assets, {recursive:true,force:true});
+  }
+});
+
+test("forced rejection cleanup preserves the admission and graceful stop failures", async t => {
+  const assets = await mkdtemp(join(tmpdir(), 'rsi-rejection-'));
+  const stops = [];
+  let home;
+  try {
+    await writeFile(join(assets, 'index.html'), '');
+    t.mock.method(cp, 'spawnSync', (_, args, {cwd, env}) => {
+      if (args[0] === 'host') {
+        stops.push(args.slice(1));
+        return {status:args.includes('--force') ? 0 : 1, stderr:'graceful stop failed'};
+      }
+      home = cwd;
+      const owner = join(env.XDG_STATE_HOME, 'rsiversi/session-host');
+      mkdirSync(owner, {recursive:true});
+      writeFileSync(join(owner, 'owner.json'), '{}');
+      return {status:2, stdout:'', stderr:'wrong admission failure'};
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(verifyPairing('fixture', assets), error => {
+      assert.match(error.cause.message, /wrong admission failure/);
+      assert.match(error.errors[1].errors[0].message, /graceful stop failed/);
+      return true;
+    });
+    assert.deepEqual(stops, [['stop'], ['stop', '--force']]);
+    await assert.rejects(access(home), {code:'ENOENT'});
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if (home) await rm(home, {recursive:true,force:true});
+    await rm(assets, {recursive:true,force:true});
+  }
+});
 
 test("deterministic provider keeps user routing and Tool continuation separate from appended contexts", async t => {
   const report = await mkdtemp(join(tmpdir(), 'rsi-provider-round-'));
@@ -290,6 +358,7 @@ test("failed admission before Host creation preserves its primary error without 
       return true;
     });
     assert.deepEqual(commands, []);
+    await assert.rejects(access(join(directory, 'service.stderr.log')), {code:'ENOENT'});
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
