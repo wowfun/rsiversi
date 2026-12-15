@@ -886,6 +886,9 @@ admission. Running Turns and permanent flush failures are not evictable; startup
 repair settles unfinished durable Turns before the service is exposed. A cold
 Session therefore has no live conversion target. Receipt replay, replacement and
 withdrawal do not load a new Agent composition or reserve resident capacity.
+An accepted replacement moves the submitted content into the successor, preserving
+the predecessor's source, options, delivery and queue position. Conversion retains
+the original content and binds the successor to the specified live Turn.
 
 New Agent mutations retain the original claim's current Execution admission
 through their owned commit. Exact Tool-result settlement and terminal cleanup

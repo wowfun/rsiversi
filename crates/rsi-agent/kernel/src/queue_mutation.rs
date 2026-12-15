@@ -179,56 +179,11 @@ impl AgentKernel {
             }
         } else {
             let predecessor = entry.expect("accepted preconditions require a pending predecessor");
-            match &request.mutation {
-                QueueMutation::Withdraw => {
-                    controls.push(record(
-                        next_seq,
-                        AgentControlRecordBody::MessageDiscarded {
-                            message_id: request.expected_message_id.clone(),
-                            reason: MessageDiscardReason::Cancelled,
-                        },
-                    )?);
-                    Outcome::Withdrawn
-                }
-                mutation => {
-                    let mut message = predecessor.message;
-                    message.message_id = mutation
-                        .new_message_id()
-                        .expect("successor mutation identity")
-                        .clone();
-                    let mut delivery = predecessor.delivery;
-                    let mut target = predecessor.target;
-                    // A promoted steer is now a waking input; its immutable earlier binding remains in the predecessor control.
-                    let mut bound = if target == MessageTarget::NextStep {
-                        predecessor.bound_turn_id
-                    } else {
-                        None
-                    };
+            let accept =
+                |message: AgentMessage, delivery, target, bound_turn_id| -> TurnResult<u64> {
                     let accepted_control_seq = next_seq
                         .checked_add(1)
                         .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-                    let outcome = match mutation {
-                        QueueMutation::Replace { content, .. } => {
-                            message.content.clone_from(content);
-                            Outcome::Replaced {
-                                message_id: message.message_id.clone(),
-                                accepted_control_seq,
-                            }
-                        }
-                        QueueMutation::ConvertToSteer {
-                            expected_turn_id, ..
-                        } => {
-                            delivery = MessageDelivery::Steer;
-                            target = MessageTarget::NextStep;
-                            bound = Some(expected_turn_id.clone());
-                            Outcome::Converted {
-                                message_id: message.message_id.clone(),
-                                accepted_control_seq,
-                                bound_turn_id: expected_turn_id.clone(),
-                            }
-                        }
-                        QueueMutation::Withdraw => unreachable!(),
-                    };
                     controls.push(record(
                         next_seq,
                         AgentControlRecordBody::MessageSuccessor {
@@ -242,13 +197,68 @@ impl AgentKernel {
                         AgentControlRecordBody::MessageAccepted {
                             message,
                             delivery,
-                            bound_turn_id: bound,
+                            bound_turn_id,
                             root_session_id: predecessor.root_session_id,
                             target,
                             wake_required: target == MessageTarget::NextTurn,
                         },
                     )?);
-                    outcome
+                    Ok(accepted_control_seq)
+                };
+            match request.mutation {
+                QueueMutation::Withdraw => {
+                    controls.push(record(
+                        next_seq,
+                        AgentControlRecordBody::MessageDiscarded {
+                            message_id: request.expected_message_id.clone(),
+                            reason: MessageDiscardReason::Cancelled,
+                        },
+                    )?);
+                    Outcome::Withdrawn
+                }
+                QueueMutation::Replace {
+                    new_message_id,
+                    content,
+                } => {
+                    let message = AgentMessage {
+                        message_id: new_message_id.clone(),
+                        content,
+                        ..predecessor.message
+                    };
+                    // A promoted steer keeps its earlier Turn binding only in its predecessor.
+                    let bound = if predecessor.target == MessageTarget::NextStep {
+                        predecessor.bound_turn_id
+                    } else {
+                        None
+                    };
+                    Outcome::Replaced {
+                        message_id: new_message_id,
+                        accepted_control_seq: accept(
+                            message,
+                            predecessor.delivery,
+                            predecessor.target,
+                            bound,
+                        )?,
+                    }
+                }
+                QueueMutation::ConvertToSteer {
+                    new_message_id,
+                    expected_turn_id,
+                } => {
+                    let message = AgentMessage {
+                        message_id: new_message_id.clone(),
+                        ..predecessor.message
+                    };
+                    Outcome::Converted {
+                        message_id: new_message_id,
+                        accepted_control_seq: accept(
+                            message,
+                            MessageDelivery::Steer,
+                            MessageTarget::NextStep,
+                            Some(expected_turn_id.clone()),
+                        )?,
+                        bound_turn_id: expected_turn_id,
+                    }
                 }
             }
         };

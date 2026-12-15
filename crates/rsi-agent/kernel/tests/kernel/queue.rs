@@ -527,12 +527,43 @@ async fn queue_replace_preserves_position_old_identity_and_receipts_across_resta
             )
             .await
             .unwrap();
-        let request = edit("edit-first", "initial", "initial", replace("successor"));
+        let original = store
+            .read_queue_slot(&session, &QueueSlotId::new("initial").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let replacement = vec![
+            AgentMessageContent::Text {
+                text: "first".into(),
+            },
+            AgentMessageContent::Text {
+                text: "第二段\n後続".into(),
+            },
+        ];
+        let request = edit(
+            "edit-first",
+            "initial",
+            "initial",
+            QueueMutation::Replace {
+                new_message_id: MessageId::new("successor").unwrap(),
+                content: replacement.clone(),
+            },
+        );
         let receipt = kernel
             .mutate_queue(&session, request.clone(), None)
             .await
             .unwrap();
         assert!(matches!(receipt.outcome, Outcome::Replaced { .. }));
+        let changed = store
+            .read_queue_slot(&session, &request.slot_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.message.content, replacement);
+        assert_eq!(changed.message.source, original.message.source);
+        assert_eq!(changed.message.options, original.message.options);
+        assert_eq!(changed.delivery, original.delivery);
+        assert_eq!(changed.queue_slot, original.queue_slot);
         assert_eq!(
             kernel
                 .mutate_queue(&session, request.clone(), None)
