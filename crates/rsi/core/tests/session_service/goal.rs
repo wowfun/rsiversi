@@ -63,6 +63,7 @@ async fn cancel_uncharged_draft_or_published_goal_without_provider_spend() {
         )
         .await;
         let goal = state(&handle).await.goal.unwrap();
+        assert_eq!(goal.phase, GoalPhase::Paused);
         assert_eq!(goal.allocated_rounds, 0);
         assert!(goal.reservation.is_none());
         assert!(!handle.goal_status().await.unwrap().armed);

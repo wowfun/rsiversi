@@ -80,12 +80,6 @@ impl LocalSessionHandle {
                         .read_domain_states(self.session_id(), None, Some(GOAL_DOMAIN))
                         .await
                         .map_err(backend)?;
-                    page.validate().map_err(backend)?;
-                    if page.selected_control_seq != page.durable_control_seq {
-                        return Err(GoalError::Backend(
-                            "Goal domain read returned a historical cut".into(),
-                        ));
-                    }
                     let state = page
                         .states
                         .into_iter()

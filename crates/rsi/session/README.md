@@ -158,6 +158,11 @@ wakes waiters and joins loads for up to 30 seconds alongside draft-command clean
 A stuck Store read yields a cleanup error while its task and reservations remain
 owned; shutdown never detaches byte accounting or allows a late cache insertion.
 
+An attached Goal read takes its command revision and Goal state from the
+same [Store snapshot](../../rsi-agent/store-protocol/README.md) at the current
+control tail. The Store owns page consistency. The Goal owner decodes the
+selected domain snapshot.
+
 Goal control revision and identity conflicts remain typed command conflicts,
 bound to the original request ID, across Session API. Live-owner contention
 uses the existing retryable `SessionError::Capacity` admission error so clients can retry without classifying it as
