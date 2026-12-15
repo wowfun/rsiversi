@@ -150,12 +150,16 @@ inside the message and can be reached by keyboard.
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
 as a rail. Between 768 and 1023 pixels (`SIDEBAR_AUTO_COLLAPSE = 1024`), the
 sidebar auto-collapses to the 56-pixel rail while preserving the wide-viewport
-preference; manually toggling navigation expands it via `narrowExpanded`, and
-crossing 1024 or 768 pixels or opening the right inspector clears that override.
+preference. Manual expansion changes the current visibility only. Crossing
+1024 or 768 pixels or opening the right inspector clears that override.
 Below 768 pixels (`SIDEBAR_DRAWER_BREAKPOINT = 768`) it opens over the
 conversation as a drawer. The navigation drawer keeps the 280-pixel expanded
 width where possible and leaves at least 48 pixels for dismissing it from the
-backdrop. While either drawer covers the workbench, the conversation,
+backdrop. Opening navigation instead of the inspector dismisses its drawer,
+including fullscreen, floating and automatic plugin placement. Closing an
+already closed drawer or selecting an unchanged tab leaves the layout snapshot
+intact. Manually choosing an automatically opened plugin tab takes ownership.
+While either drawer covers the workbench, the conversation,
 main panel and bottom row are inert. Drawers, Settings and the shortcut dialog use the same theme-dependent
 dimming.
 On a blank conversation the workspace tools control stays at the trailing

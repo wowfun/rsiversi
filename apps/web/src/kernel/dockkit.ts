@@ -152,7 +152,6 @@ export interface DockLayoutState {
   fullscreen: boolean;
   isCompactViewport: boolean;
   isNarrowViewport: boolean;
-  narrowExpanded: boolean;
 }
 
 function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab) {
@@ -160,16 +159,21 @@ function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab)
 }
 
 function showInspector(state: DockLayoutState, tab: RightDockTab, autoOpened = false): DockLayoutState {
-  const collapseLeft = state.isCompactViewport || state.isNarrowViewport;
+  const leftOpen = state.leftOpen && !state.isCompactViewport && !state.isNarrowViewport;
+  if (state.rightOpen && state.leftOpen === leftOpen && state.rightAutoOpenedByPlugin === autoOpened
+      && rightDockTabEquals(state.rightTab, tab)) return state;
   return {
     ...state,
     rightTab: tab,
     secondaryTab: secondaryBeside(state, tab),
     rightOpen: true,
     rightAutoOpenedByPlugin: autoOpened,
-    leftOpen: collapseLeft ? false : state.leftOpen,
-    narrowExpanded: collapseLeft ? false : state.narrowExpanded,
+    leftOpen,
   };
+}
+
+function dismissInspector(state: DockLayoutState, leftOpen: boolean): DockLayoutState {
+  return { ...state, leftOpen, rightOpen: false, fullscreen: false, floatMode: false, rightAutoOpenedByPlugin: false };
 }
 
 export function createDockStore(initialViewportWidth = 1440) {
@@ -196,35 +200,16 @@ export function createDockStore(initialViewportWidth = 1440) {
     fullscreen: false,
     isCompactViewport: compact,
     isNarrowViewport: narrow,
-    narrowExpanded: false,
   });
 
   return {
     store,
     toggleLeft: () =>
       store.setState(s => {
-        if (s.isCompactViewport) {
-          const nextOpen = !s.leftOpen;
-          return {
-            ...s,
-            leftOpen: nextOpen,
-            narrowExpanded: nextOpen,
-            rightOpen: nextOpen ? false : s.rightOpen,
-          };
-        }
-        if (s.isNarrowViewport) {
-          const nextExpanded = !s.narrowExpanded;
-          return {
-            ...s,
-            leftOpen: nextExpanded,
-            narrowExpanded: nextExpanded,
-          };
-        }
-        wideLeftPref = !s.leftOpen;
-        return {
-          ...s,
-          leftOpen: wideLeftPref,
-        };
+        const leftOpen = !s.leftOpen;
+        if (s.isCompactViewport) return dismissInspector(s, leftOpen);
+        if (!s.isNarrowViewport) wideLeftPref = leftOpen;
+        return { ...s, leftOpen };
       }),
     toggleRight: (tab?: RightDockTab) =>
       store.setState(s => s.rightOpen && (!tab || rightDockTabEquals(s.rightTab, tab))
@@ -329,19 +314,7 @@ export function createDockStore(initialViewportWidth = 1440) {
         };
       }),
     closeCompactDrawers: () =>
-      store.setState(s =>
-        s.isCompactViewport
-          ? {
-              ...s,
-              leftOpen: false,
-              narrowExpanded: false,
-              rightOpen: false,
-              fullscreen: false,
-              floatMode: false,
-              rightAutoOpenedByPlugin: false,
-            }
-          : s,
-      ),
+      store.setState(s => s.isCompactViewport && (s.leftOpen || s.rightOpen) ? dismissInspector(s, false) : s),
     syncViewportWidth: (width: number, height = 900) =>
       store.setState(s => {
         const isCompact = width < SIDEBAR_DRAWER_BREAKPOINT;
@@ -354,7 +327,6 @@ export function createDockStore(initialViewportWidth = 1440) {
           ...s,
           isCompactViewport: isCompact,
           isNarrowViewport: isNarrow,
-          narrowExpanded: false,
           floatRect,
           floatMode: isCompact ? false : s.floatMode,
           secondaryTab: isCompact ? null : s.secondaryTab,

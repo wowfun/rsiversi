@@ -156,6 +156,45 @@ test("moving and discarding contributions publish the affected slots together", 
   assert.equal(observed.length, 2);
 });
 
+test("unchanged drawer and tab selections do not publish a layout", () => {
+  const dock = createDockStore(390);
+  let changes = 0;
+  dock.store.subscribe(() => { changes++; });
+  dock.closeCompactDrawers();
+  assert.equal(changes, 0);
+  dock.autoOpenPluginTab("search");
+  dock.autoOpenPluginTab("search");
+  assert.equal(changes, 1);
+  dock.selectRightTab({kind:"plugin", key:"search"});
+  dock.selectRightTab({kind:"plugin", key:"search"});
+  assert.equal(changes, 2);
+  dock.reconcilePluginTabs(new Set());
+  assert.equal(dock.store.getSnapshot().rightOpen,true);
+  assert.equal(changes, 3);
+  dock.closeCompactDrawers();
+  dock.closeCompactDrawers();
+  assert.equal(changes, 4);
+});
+
+test("swapping a fullscreen inspector for navigation retires its placement", () => {
+  const dock = createDockStore(1024);
+  dock.toggleLeft();
+  dock.autoOpenPluginTab("mail");
+  dock.toggleFullscreen();
+  dock.syncViewportWidth(767);
+  dock.toggleLeft();
+  const layout = dock.store.getSnapshot();
+  assert.equal(layout.leftOpen, true);
+  assert.equal(layout.rightOpen, false);
+  assert.equal(layout.fullscreen, false);
+  assert.equal(layout.rightAutoOpenedByPlugin, false);
+  dock.syncViewportWidth(768);
+  assert.equal(dock.store.getSnapshot().leftOpen, false);
+  dock.toggleLeft();
+  dock.syncViewportWidth(1024);
+  assert.equal(dock.store.getSnapshot().leftOpen, false);
+});
+
 test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 768px drawer", () => {
   assert.equal(SIDEBAR_AUTO_COLLAPSE, 1024);
   assert.equal(SIDEBAR_DRAWER_BREAKPOINT, 768);
@@ -177,15 +216,12 @@ test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 
   dock.syncViewportWidth(1023);
   assert.equal(dock.store.getSnapshot().isNarrowViewport, true);
   assert.equal(dock.store.getSnapshot().leftOpen, false);
-  assert.equal(dock.store.getSnapshot().narrowExpanded, false);
 
-  // Manual toggle in narrow band expands via narrowExpanded; opening right dock clears it
+  // Opening the inspector clears a temporary expansion.
   dock.toggleLeft();
   assert.equal(dock.store.getSnapshot().leftOpen, true);
-  assert.equal(dock.store.getSnapshot().narrowExpanded, true);
   dock.selectRightTab({ kind: "builtin", tab: "files" });
   assert.equal(dock.store.getSnapshot().leftOpen, false);
-  assert.equal(dock.store.getSnapshot().narrowExpanded, false);
 
   // The current inspector becomes the drawer at compact widths.
   dock.syncViewportWidth(769);
