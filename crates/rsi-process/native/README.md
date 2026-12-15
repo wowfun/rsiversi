@@ -17,7 +17,8 @@ owns handle lifetimes and the admission checks around those calls.
 vector, environment and working directory. An optional borrowed primary token
 selects `CreateProcessAsUserW`; the caller owns how that token was prepared and
 retains any associated grants. Only the three explicitly supplied pipe handles
-are inherited. `resume` assigns the caller's Job and uses the primary thread
+are inherited. This holds at creation, before the suspended child can close
+or pass on a handle. `resume` assigns the caller's Job and uses the primary thread
 returned by creation, without enumerating system threads. A failed admission
 leaves the exact suspended child available for termination and reaping.
 Argument quoting follows Rust's ordinary Windows `Command` encoding, including

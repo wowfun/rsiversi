@@ -295,3 +295,40 @@ fn inherit(file: &File) -> io::Result<OwnedHandle> {
     // SAFETY: DuplicateHandle transferred this new handle exactly once.
     Ok(unsafe { OwnedHandle::from_raw_handle(duplicate) })
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn an_unrelated_inheritable_handle_is_excluded_from_the_child() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("exclusive");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let unrelated = inherit(&file).unwrap();
+    drop(file);
+    assert_eq!(
+        File::open(&path).unwrap_err().raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION.cast_signed())
+    );
+
+    let mut child = PipeChild::spawn(PipeSpawn {
+        program: &std::env::current_exe().unwrap(),
+        arguments: &["--list".into()],
+        environment: &[],
+        cwd: directory.path(),
+        token: None,
+    })
+    .await
+    .unwrap();
+    drop(unrelated);
+    // An inherited duplicate would still deny access. The suspended child
+    // cannot have closed it or handed it to another process.
+    File::open(&path).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+}
