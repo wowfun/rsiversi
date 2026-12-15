@@ -60,21 +60,21 @@ pub(crate) async fn discover(
     legacy: bool,
     all_tools: bool,
 ) -> Result<Arc<FrozenServer>> {
-    let (version, response) = connection.handshake(legacy).await?;
+    let (version, mut response) = connection.handshake(legacy).await?;
     let capabilities = response
-        .get("capabilities")
+        .get_mut("capabilities")
         .filter(|caps| caps.is_object())
-        .ok_or(McpError::Protocol)?
-        .clone();
+        .map(Value::take)
+        .ok_or(McpError::Protocol)?;
     let info = if connection.modern() {
         response
-            .pointer("/_meta/io.modelcontextprotocol~1serverInfo")
-            .cloned()
+            .pointer_mut("/_meta/io.modelcontextprotocol~1serverInfo")
+            .map(Value::take)
             .unwrap_or_else(|| json!({}))
     } else {
         response
-            .get("serverInfo")
-            .cloned()
+            .get_mut("serverInfo")
+            .map(Value::take)
             .ok_or(McpError::Protocol)?
     };
     if !info.is_object()
@@ -86,11 +86,12 @@ pub(crate) async fn discover(
     {
         return Err(McpError::Protocol);
     }
-    let instructions = match response.get("instructions") {
+    let instructions = match response.get_mut("instructions") {
         None => None,
-        Some(Value::String(text)) if text.len() <= 32768 => Some(text.clone()),
+        Some(Value::String(text)) if text.len() <= 32768 => Some(std::mem::take(text)),
         _ => return Err(McpError::Protocol),
     };
+    drop(response);
     connection.subscribe(&capabilities).await?;
     let definitions: Vec<McpTool> = if capabilities.get("tools").is_some() {
         list(connection, "tools/list", "tools", MAXIMUM_TOOLS).await?
@@ -98,21 +99,18 @@ pub(crate) async fn discover(
         vec![]
     };
     connection.configure_tools(&definitions)?;
-    if config
-        .tools
-        .iter()
-        .any(|selected| !definitions.iter().any(|tool| &tool.name == selected))
-    {
-        return Err(McpError::NotFound);
-    }
+    let mut requested: BTreeSet<_> = config.tools.iter().map(String::as_str).collect();
     let tools = definitions
         .into_iter()
         .map(|definition| FrozenTool {
-            selected: all_tools || config.tools.contains(&definition.name),
+            selected: requested.remove(definition.name.as_str()) || all_tools,
             public_name: public_tool_name(&config.id, &definition.name),
             definition,
         })
         .collect();
+    if !requested.is_empty() {
+        return Err(McpError::NotFound);
+    }
     let resources = if capabilities.get("resources").is_some() {
         list(connection, "resources/list", "resources", MAXIMUM_RESOURCES).await?
     } else {

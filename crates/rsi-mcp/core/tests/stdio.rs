@@ -116,6 +116,25 @@ async fn explicit_private_discovery_selects_tools_without_changing_configured_na
     }
 }
 
+#[tokio::test]
+async fn selecting_all_discovered_tools_still_requires_configured_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, fiber, service) =
+        owner_selection(directory.path(), "modern", vec!["missing".into()], true).await;
+    assert_eq!(
+        service
+            .refresh("stdio", None, CancellationToken::new())
+            .await
+            .unwrap_err(),
+        McpError::NotFound
+    );
+    assert!(service.manifest().is_err());
+    service.shutdown().await.unwrap();
+    drop(service);
+    assert!(fiber.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 async fn private_process(
     directory: &Path,
     mode: &str,

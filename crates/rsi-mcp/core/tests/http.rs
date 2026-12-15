@@ -222,7 +222,52 @@ async fn cancellation_after_send_closes_epoch_and_does_not_replay_the_call() {
     fixture.shutdown().await;
 }
 #[tokio::test]
-async fn malformed_correlation_and_repeated_cursors_never_publish_a_partial_manifest() {
+async fn discovery_matches_exact_names_in_server_order_and_requires_all_selections() {
+    let fixture = HttpFixture::start(Mode {
+        tool_count: Some(4),
+        ..Mode::default()
+    })
+    .await;
+    let service = fixture.service(Arc::new(Credentials::default()));
+    let mut config = fixture.config();
+    config.servers[0].tools = vec!["extra3".into(), "echo".into()];
+    service.configure(config).await.unwrap();
+    let frozen = service
+        .refresh("fixture", None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        frozen
+            .tools
+            .iter()
+            .map(|tool| (tool.definition.name.as_str(), tool.selected))
+            .collect::<Vec<_>>(),
+        [
+            ("echo", true),
+            ("extra1", false),
+            ("extra2", false),
+            ("extra3", true)
+        ]
+    );
+    fixture.mode.lock().unwrap().tool_count = Some(3);
+    assert_eq!(
+        service
+            .refresh("fixture", None, CancellationToken::new())
+            .await
+            .unwrap_err(),
+        McpError::NotFound
+    );
+    assert!(service.manifest().is_err());
+    assert_eq!(
+        service.status()[0].last_verified_sha256.as_deref(),
+        Some(frozen.sha256())
+    );
+    service.shutdown().await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_discovery_never_publishes_a_partial_manifest() {
     for mode in [
         Mode {
             wrong_id: true,
@@ -230,6 +275,10 @@ async fn malformed_correlation_and_repeated_cursors_never_publish_a_partial_mani
         },
         Mode {
             duplicate_cursor: true,
+            ..Mode::default()
+        },
+        Mode {
+            duplicate_tool: true,
             ..Mode::default()
         },
     ] {

@@ -14,6 +14,11 @@ credentials and publishes nothing to the shared manifest. Failed discovery
 closes the process; explicit close awaits settlement and Drop starts retained
 transport teardown. Deterministic stdio fixtures cover these boundaries.
 
+Discovery keeps server order and matches the configured selection by exact
+raw name. Every configured name must be present, including under the private
+all-tools policy. Missing selections and duplicate advertised names reject
+the whole candidate. Handshake metadata moves into the admitted manifest.
+
 A private protocol owner may explicitly construct a service with
 `new_with_all_discovered_tools`. This constructor policy selects every discovered
 Tool in that service's frozen manifest, within the same aggregate limits. It

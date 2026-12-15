@@ -108,6 +108,7 @@ pub struct Mode {
     pub oversize: bool,
     pub wrong_id: bool,
     pub duplicate_cursor: bool,
+    pub duplicate_tool: bool,
     pub wait_call: bool,
     pub wait_list: bool,
     pub tool_count: Option<usize>,
@@ -411,6 +412,10 @@ async fn serve(
                         })
                         .collect(),
                 );
+            }
+            if selected.duplicate_tool {
+                let first = result["tools"][0].clone();
+                result["tools"].as_array_mut().unwrap().push(first);
             }
             if selected.duplicate_cursor {
                 result["nextCursor"] = "same".into();
