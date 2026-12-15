@@ -111,6 +111,12 @@ The persistent lease, strict owner metadata and detached log live below
 `<state>/session-host/`. Owner metadata schema 4 records the process start identity and mode, launch key,
 EndpointId, HostEpoch, daemon endpoint and any admitted installation provenance.
 Host readiness requires the selected process and negotiated interfaces.
+Readers take one bounded snapshot from the opened no-follow regular file.
+Concurrent publication can replace the name while a reader still holds
+the preceding snapshot. Readers may observe either complete generation.
+Only a lease must still identify the file named in the directory after
+acquisition. Process identity and interface checks still apply to each
+attachment or lifecycle operation.
 The reader accepts the diagnostic build field from older owners while they
 finish serving. Lifecycle v1 reads its own stable subset across upgrades. Compatibility
 checks are separate from structural validation, so a rebuilt lifecycle client

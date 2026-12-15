@@ -538,7 +538,9 @@ impl ServiceHostPaths {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
-                options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+                options.custom_flags(
+                    libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
+                );
             }
             options.open(&self.owner_metadata)
         };
@@ -547,7 +549,14 @@ impl ServiceHostPaths {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(io_error(error)),
         };
-        validate_open_regular_file(&self.owner_metadata, &file, "owner metadata")?;
+        // Atomic publication may already have replaced this name. Windows checks
+        // the opened file type during no-follow acquisition.
+        #[cfg(not(windows))]
+        if !file.metadata().map_err(io_error)?.is_file() {
+            return Err(ServiceHostError::Invalid(
+                "owner metadata is not a regular file".into(),
+            ));
+        }
         let mut bytes = Vec::new();
         file.take(16 * 1024 + 1)
             .read_to_end(&mut bytes)
@@ -748,7 +757,7 @@ impl HomeLock {
                 Err(e) => return Err(io_error(e)),
             }
         };
-        validate_open_regular_file(&path, &file, "home lease")?;
+        validate_lease_file(&path, &file)?;
         #[cfg(unix)]
         set_file_mode(&file, 0o600)?;
         match file.try_lock() {
@@ -756,7 +765,7 @@ impl HomeLock {
             Err(std::fs::TryLockError::WouldBlock) => return Err(ServiceHostError::OwnerActive),
             Err(std::fs::TryLockError::Error(error)) => return Err(io_error(error)),
         }
-        validate_open_regular_file(&path, &file, "home lease")?;
+        validate_lease_file(&path, &file)?;
         Ok(Self {
             file,
             #[cfg(windows)]
@@ -1010,29 +1019,22 @@ fn reject_symlink(path: &Path, label: &str) -> Result<(), ServiceHostError> {
     }
 }
 
-fn validate_open_regular_file(
-    path: &Path,
-    file: &File,
-    label: &str,
-) -> Result<(), ServiceHostError> {
+fn validate_lease_file(path: &Path, file: &File) -> Result<(), ServiceHostError> {
     let path_metadata = fs::symlink_metadata(path).map_err(io_error)?;
     let file_metadata = file.metadata().map_err(io_error)?;
-    if path_metadata.file_type().is_symlink()
-        || !path_metadata.file_type().is_file()
-        || !file_metadata.file_type().is_file()
-    {
-        return Err(ServiceHostError::Invalid(format!(
-            "{label} is not a regular file"
-        )));
+    if !path_metadata.is_file() || !file_metadata.is_file() {
+        return Err(ServiceHostError::Invalid(
+            "home lease is not a regular file".into(),
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
         if path_metadata.dev() != file_metadata.dev() || path_metadata.ino() != file_metadata.ino()
         {
-            return Err(ServiceHostError::Invalid(format!(
-                "{label} changed while opening"
-            )));
+            return Err(ServiceHostError::Invalid(
+                "home lease changed while opening".into(),
+            ));
         }
     }
     Ok(())
