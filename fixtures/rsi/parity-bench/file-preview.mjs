@@ -840,7 +840,7 @@ async function armInBrowserTimer(page, kind, arg) {
                 const el = document.querySelector('#rsi-inspector:not([hidden]) [data-diff-view="split"]');
                 ready = Boolean(
                   el &&
-                    el.querySelector('.rsi-diff-split-row .rsi-diff-add') &&
+                    el.querySelector('[data-diff-side=right] .rsi-diff-add') &&
                     (el.textContent || '').includes(arg),
                 );
               } else if (kind === 'ref-split-diff') {
@@ -985,8 +985,12 @@ async function recordDiff(page, mode, round, measurements) {
         if (mode === 'unified') {
           for (const el of target.querySelectorAll('.rsi-diff-line')) rows.push(...lines(el));
         } else {
-          for (const el of target.querySelectorAll('.rsi-diff-split-row')) {
-            const [left, right] = Array.from(el.children, lines);
+          const [before, after] = Array.from(target.querySelectorAll('[data-diff-side]'), side =>
+            side.querySelectorAll('.rsi-diff-cell'));
+          if (before.length !== after.length) throw new Error('Unaligned split diff blocks');
+          for (let b = 0; b < before.length; b++) {
+            const left = lines(before[b]);
+            const right = lines(after[b]);
             if (left.length && right.length && left.length !== right.length) throw new Error('Unaligned split diff columns');
             for (let j = 0; j < Math.max(left.length, right.length); j++) {
               rows.push([left[j]?.slice(1) ?? null, right[j]?.slice(1) ?? null]);
@@ -1184,7 +1188,7 @@ async function runNative(page) {
     await reviewTabBtn.click();
     await inspector.locator('button[data-diff-mode="split"]').waitFor({ state: 'visible' });
     await inspector.locator('button[data-diff-mode="split"]').click();
-    await inspector.locator('[data-diff-view="split"] .rsi-diff-split-row').first().waitFor({ state: 'visible' });
+    await inspector.locator('[data-diff-view="split"] [data-diff-side]').first().waitFor({ state: 'visible' });
     await closeInspector.click();
     await inspector.waitFor({ state: 'hidden' });
 

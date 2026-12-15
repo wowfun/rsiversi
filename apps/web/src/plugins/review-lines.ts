@@ -123,6 +123,22 @@ export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boole
   }
 }
 
+function followScroll(left: HTMLElement, right: HTMLElement) {
+  const a = {scrollLeft:0, scrollTop:0};
+  const b = {scrollLeft:0, scrollTop:0};
+  function follow(source: HTMLElement, target: HTMLElement, from: typeof a, to: typeof a) {
+    for (const axis of ["scrollLeft", "scrollTop"] as const) {
+      if (source[axis] === from[axis]) continue;
+      from[axis] = source[axis];
+      target[axis] = from[axis];
+      // Ignore the resulting scroll event even if the shorter side clamped it.
+      to[axis] = target[axis];
+    }
+  }
+  left.onscroll = () => follow(left, right, a, b);
+  right.onscroll = () => follow(right, left, b, a);
+}
+
 export function renderReviewLines(
   container: HTMLElement,
   hunks: ParsedDiffHunk[],
@@ -175,6 +191,7 @@ export function renderReviewLines(
       const el = doc.createElement("div");
       if (start === null) {
         el.className = "rsi-diff-cell rsi-diff-empty";
+        el.style.blockSize = count + "lh";
         return el;
       }
       const {lines} = hunk;
@@ -204,34 +221,48 @@ export function renderReviewLines(
       return el;
     }
 
+    function column(side: "left" | "right") {
+      const pane = doc.createElement("div");
+      pane.dataset.diffSide = side;
+      pane.tabIndex = 0;
+      pane.setAttribute("role", "region");
+      pane.setAttribute("aria-label", t(side === "left" ? "review.before" : "review.after"));
+      contents.append(pane);
+      return pane;
+    }
+
+    function section(parent: ParentNode, hunk: ParsedDiffHunk) {
+      const header = doc.createElement("div");
+      header.className = "rsi-diff-header";
+      header.textContent = hunk.header;
+      parent.append(header);
+      if (hunk.truncation === "line_too_long") {
+        const warning = doc.createElement("div");
+        warning.className = "rsi-diff-warn";
+        warning.textContent = t("review.truncatedLine");
+        parent.append(warning);
+      }
+      const pre = doc.createElement("pre");
+      pre.className = "rsi-diff-lines";
+      parent.append(pre);
+      return pre;
+    }
+
+    const columns = split ? [column("left"), column("right")] as const : null;
+    if (columns) followScroll(...columns);
     let active: ParsedDiffHunk | undefined;
-    let pre: HTMLPreElement;
+    let before: HTMLPreElement;
+    let after: HTMLPreElement;
     for (const block of pageBlocks(hunks, layout[page - 1]!, split)) {
       const {hunk} = block;
       if (hunk !== active) {
         active = hunk;
-        const header = doc.createElement("div");
-        header.className = "rsi-diff-header";
-        header.textContent = hunk.header;
-        contents.append(header);
-        if (hunk.truncation === "line_too_long") {
-          const warning = doc.createElement("div");
-          warning.className = "rsi-diff-warn";
-          warning.textContent = t("review.truncatedLine");
-          contents.append(warning);
-        }
-        pre = doc.createElement("pre");
-        pre.className = "rsi-diff-lines";
-        contents.append(pre);
+        before = section(columns?.[0] ?? contents, hunk);
+        if (columns) after = section(columns[1], hunk);
       }
       if (!block.count) continue;
-      if (!split) pre!.append(cell(block, block.left ?? block.right, "old"));
-      else {
-        const row = doc.createElement("div");
-        row.className = "rsi-diff-split-row";
-        row.append(cell(block, block.left, "old"), cell(block, block.right, "new"));
-        pre!.append(row);
-      }
+      before!.append(cell(block, split ? block.left : block.left ?? block.right, "old"));
+      if (columns) after!.append(cell(block, block.right, "new"));
     }
     body.replaceChildren(contents);
     applyCssHighlights(highlightTargets, lang);

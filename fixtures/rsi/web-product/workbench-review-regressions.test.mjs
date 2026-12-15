@@ -2763,8 +2763,7 @@ window.__E2E__ = {
     await split.click();
     assert.equal(await linePage.getAttribute("max"), "2");
     assert.equal(await linePage.inputValue(), "2");
-    const pairs = page.locator(".rsi-diff-split-row");
-    const sides = pairs.locator(".rsi-diff-cell");
+    const sides = page.locator("[data-diff-side] .rsi-diff-cell");
     assert.deepEqual(await sides.allTextContents(), ["-before ", "+after "].map(prefix =>
       Array.from({length:15}, (_, i) => prefix + (5001 + i)).join("\n")));
     assert.deepEqual(await sides.evaluateAll(cells => cells.map(cell => cell.dataset.ln)), Array(2).fill(
@@ -2781,6 +2780,53 @@ window.__E2E__ = {
     assert.equal(await linePage.inputValue(), "1");
     assert.equal(await unified.evaluate(button => button === document.activeElement), true);
 
+    await page.evaluate(async () => {
+      window.__E2E__.reviewSummary = {id:"wide-patch"};
+      const text = "@@ -1,123 +1,121 @@\n-" + "old".repeat(180) + "\n-remove\n-remove\n+" + "new".repeat(65) +
+        "\n" + " shared 界\n".repeat(120) + "@@ -200 +200,2 @@\n common\n+tail\n";
+      window.__E2E__.largeReview = {counts:{added:2,removed:3}, text};
+      await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
+    });
+    await split.click();
+    const comparison = page.locator('[data-diff-view="split"]');
+    const beforeColumn = comparison.getByRole("region", {name:locale === "en" ? "Before changes" : "变更前"});
+    const afterColumn = comparison.getByRole("region", {name:locale === "en" ? "After changes" : "变更后"});
+    await comparison.locator(".rsi-diff-add").filter({hasText:"+tail"}).waitFor();
+    const scrollPatch = (side, x, y) => side.evaluate(async (el, [left, top]) => {
+      el.scrollTo({left, top, behavior:"instant"});
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, [x, y]);
+    const columnPositions = () => comparison.getByRole("region").evaluateAll(columns => columns.map(el => ({
+      x:el.scrollLeft, y:el.scrollTop, max:el.scrollWidth - el.clientWidth,
+      shared:el.querySelector(".rsi-diff-context").getBoundingClientRect().top,
+      tail:el.querySelectorAll(".rsi-diff-context")[1].getBoundingClientRect().top,
+    })));
+    assert.equal(await beforeColumn.count(), 1);
+    assert.equal(await afterColumn.count(), 1);
+    await beforeColumn.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => {
+      const [left, right] = document.querySelectorAll("[data-diff-side]");
+      return left.scrollLeft > 0 && left.scrollLeft === right.scrollLeft;
+    });
+    await scrollPatch(beforeColumn, 112, 220);
+    const [oldPos, newPos] = await columnPositions();
+    assert.deepEqual([oldPos.x, oldPos.y], [112, 220]);
+    assert.deepEqual([newPos.x, newPos.y], [112, 220]);
+    assert.equal(oldPos.shared, newPos.shared);
+    assert.equal(oldPos.tail, newPos.tail);
+    assert(oldPos.max > newPos.max);
+    await scrollPatch(beforeColumn, oldPos.max, 220);
+    const [past, end] = await columnPositions();
+    assert.equal(past.x, oldPos.max);
+    assert.equal(end.x, newPos.max);
+    await scrollPatch(afterColumn, 30, 50);
+    const backPositions = await columnPositions();
+    assert.deepEqual(backPositions.map(({x, y}) => [x,y]), [[30,50],[30,50]]);
+    if (process.env.RSI_WEB_REPORT) {
+      await comparison.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-scroll-${locale}.png`)});
+    }
+    await unified.click();
     const longReview = await page.evaluate(() => {
       const supported = !!CSS.highlights && typeof Highlight === "function";
       if (supported) CSS.highlights.set("other-panel", new Highlight());

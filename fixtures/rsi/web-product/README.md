@@ -200,6 +200,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     replacements, short fragments, the mounted element count, and direct
     access to the last page without revisiting earlier source lines. The
     pager is exercised after scrolling to the bottom of a long page.
+    The two split columns follow scrolling in either direction. A long
+    line can move past the shorter side's limit without displacing
+    later hunks or pulling the reader back.
   - The workbench regression checks duplicate workspace titles, path and title
     search, keyboard and touch selection, and switching back to unsent drafts.
     Selecting a file twice during one read must display its contents with

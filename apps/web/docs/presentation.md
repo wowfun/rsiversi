@@ -350,7 +350,12 @@ controls stay reachable while scrolling. Changing either starts at the
 top of the selected page.
 Split aligns each run of deletions with the following additions before
 paging, including replacements longer than a page. A context line occupies both columns and unpaired changes leave
-the opposite cell empty. Switching layout keeps the current page,
+the opposite cell empty. In Split, Before and After are two named,
+keyboard-scrollable columns for the whole page. Scrolling either moves
+both by the same coordinates. When one side reaches its horizontal
+limit, the other can keep scrolling. Long lines stay within their
+column. Hunk headers keep their full text in the code font with room
+for the gutter. Switching layout keeps the current page,
 clamped to the last available page. Reopening Review without a loaded comparison
 requests it for the current Session. Refresh and new terminal actions
 remain explicit.
