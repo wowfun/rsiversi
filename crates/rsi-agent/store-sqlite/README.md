@@ -292,9 +292,12 @@ its control records in one traversal. Claims borrow the selected JSON until
 decoding. Cross-frame replay keeps those locations with the existing bounded
 control-frame cache.
 
-Atomic append stages encoded Facts and their index metadata. An inline input
-claim borrows the caller's Fact until the controls determine its acceptance
-reference. The Store checks durable tail metadata when loading the catalog row.
+Atomic append stages Facts in contiguous sequence order with their index
+metadata. Claim controls use the Fact sequence to address the corresponding
+slot even when control order differs. Its metadata holds the acceptance
+coordinate. An inline input borrows the caller's Fact until the matching
+control checks the body and records that coordinate. The Store checks
+durable tail metadata when loading the catalog row.
 Sealing transfers the frame's metadata into the index.
 
 All Fact reads return self-contained logical values. The reader groups selected

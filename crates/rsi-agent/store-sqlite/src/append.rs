@@ -228,9 +228,15 @@ fn admit_session_append(
     }
 }
 
+struct PendingFact<'a> {
+    seq: u64,
+    meta: FactEntryMeta,
+    body: StagedFactBody<'a>,
+}
+
 enum StagedFactBody<'a> {
-    Encoded(Vec<u8>),
-    InlineClaim(&'a SessionFact),
+    Inline(&'a SessionFact),
+    Reference(Vec<u8>),
 }
 
 #[allow(clippy::too_many_lines)]
@@ -254,7 +260,6 @@ pub(super) fn apply_atomic_sqlite_append(
         append.expected_fact_seq,
         rsi_agent_store_protocol::StoreFactAppend::seq,
     );
-    let mut resolved_claims = BTreeMap::new();
     let mut domain_facts = if append.has_referenced_claims() {
         rsi_agent_store_protocol::StoreDomainFactCheck::new(&append.controls)
     } else {
@@ -277,26 +282,10 @@ pub(super) fn apply_atomic_sqlite_append(
                     &[],
                     claim.message_id,
                 )?
-                .ok_or_else(|| {
-                    if message_exists_in_state(
-                        transaction,
-                        &append.session_id,
-                        &state.index,
-                        claim.message_id,
-                    )
-                    .unwrap_or(false)
-                    {
-                        StoreError::Corrupt("claim acceptance is not pending".into())
-                    } else {
-                        StoreError::Corrupt(
-                            "canonical mailbox control has no indexed message".into(),
-                        )
-                    }
-                })?;
+                .ok_or_else(|| StoreError::Corrupt("claim acceptance is not pending".into()))?;
                 entry.validate_claim_turn(claim.turn_id)?;
                 let acceptance = entry.accepted_control_seq;
                 materialized = claim.materialize(entry.message)?;
-                resolved_claims.insert(claim.seq, acceptance);
                 (&materialized, Some(acceptance))
             }
         };
@@ -315,18 +304,21 @@ pub(super) fn apply_atomic_sqlite_append(
         references.fact(fact)?;
 
         let body = match item {
-            rsi_agent_store_protocol::StoreFactAppend::Inline(caller)
-                if matches!(fact.body(), SessionFactBody::InputMessageClaimed { .. }) =>
-            {
-                StagedFactBody::InlineClaim(caller)
+            rsi_agent_store_protocol::StoreFactAppend::Inline(caller) => {
+                StagedFactBody::Inline(caller)
             }
-            _ => StagedFactBody::Encoded(session_log::fact_line(fact, acceptance)?),
+            rsi_agent_store_protocol::StoreFactAppend::Claimed(_) => {
+                StagedFactBody::Reference(session_log::fact_line(fact, acceptance)?)
+            }
         };
-
         if let Some(domain_facts) = &mut domain_facts {
             domain_facts.push(fact)?;
         }
-        pending_facts.push((fact.seq(), meta, body));
+        pending_facts.push(PendingFact {
+            seq: fact.seq(),
+            meta,
+            body,
+        });
     }
     if let Some(domain_facts) = domain_facts {
         domain_facts.finish()?;
@@ -337,7 +329,6 @@ pub(super) fn apply_atomic_sqlite_append(
         .checked_add(1)
         .ok_or_else(|| StoreError::Invalid("Fact sequence is exhausted".into()))?;
 
-    let mut claimed_acceptances = Vec::new();
     let mut directory_change = None;
     let mut settled_seq = None;
     let mut inbox_paused_update: Option<bool> = None;
@@ -397,22 +388,19 @@ pub(super) fn apply_atomic_sqlite_append(
             )?;
         }
         references.control(record)?;
-        if let Some(claim) = (ControlIndexer {
+        ControlIndexer {
             root,
             transaction,
             session_id: &append.session_id,
             state: &mut state,
             control_staged: staged,
             facts: &append.facts,
-            resolved_claims: &resolved_claims,
+            pending_facts: &mut pending_facts,
             minimum_claimed_fact_seq,
             after_fact_seq: durable_fact_seq,
             record,
-        })
-        .insert()?
-        {
-            claimed_acceptances.push(claim);
         }
+        .insert()?;
         if let AgentControlRecordBody::TurnBoundaryRecorded {
             turn_id,
             terminal_fact_seq,
@@ -433,19 +421,13 @@ pub(super) fn apply_atomic_sqlite_append(
         }
     }
 
-    claimed_acceptances.sort_unstable_by_key(|&(seq, _)| seq);
     let mut all_records = Vec::with_capacity(pending_facts.len() + append.controls.len());
-    for (seq, mut meta, body) in pending_facts {
+    for PendingFact { seq, meta, body } in pending_facts {
         let line = match body {
-            StagedFactBody::Encoded(json) => json,
-            StagedFactBody::InlineClaim(fact) => {
-                let acceptance = claimed_acceptances
-                    .binary_search_by_key(&seq, |&(seq, _)| seq)
-                    .ok()
-                    .map(|idx| claimed_acceptances[idx].1);
-                meta.2 = acceptance.unwrap_or(0);
-                session_log::fact_line(fact, acceptance)?
+            StagedFactBody::Inline(fact) => {
+                session_log::fact_line(fact, meta.acceptance_control_seq())?
             }
+            StagedFactBody::Reference(line) => line,
         };
         all_records.push(RawLogRecord::fact(seq, meta, line));
     }
@@ -489,22 +471,22 @@ pub(super) fn apply_atomic_sqlite_append(
     })
 }
 
-struct ControlIndexer<'a, 'connection> {
+struct ControlIndexer<'a, 'connection, 'fact> {
     root: &'a Path,
     transaction: &'a Transaction<'connection>,
     session_id: &'a SessionId,
     state: &'a mut SessionLogState,
     control_staged: &'a [AgentControlRecord],
     facts: &'a [std::sync::Arc<SessionFact>],
-    resolved_claims: &'a BTreeMap<u64, u64>,
+    pending_facts: &'a mut [PendingFact<'fact>],
     minimum_claimed_fact_seq: u64,
     after_fact_seq: u64,
     record: &'a AgentControlRecord,
 }
 
-impl ControlIndexer<'_, '_> {
+impl ControlIndexer<'_, '_, '_> {
     #[allow(clippy::too_many_lines)]
-    fn insert(&mut self) -> Result<Option<(u64, u64)>> {
+    fn insert(&mut self) -> Result<()> {
         match self.record.body() {
             AgentControlRecordBody::WorkingDirectoryChanged { .. } => {
                 let (header, _) = read_session_header_row(self.transaction, self.session_id)?;
@@ -607,17 +589,13 @@ impl ControlIndexer<'_, '_> {
                 turn_id,
                 step_id,
                 claimed_fact_seq,
-            } => {
-                return self
-                    .insert_message_claimed(
-                        message_id,
-                        activation_id,
-                        turn_id,
-                        step_id,
-                        *claimed_fact_seq,
-                    )
-                    .map(Some);
-            }
+            } => self.insert_message_claimed(
+                message_id,
+                activation_id,
+                turn_id,
+                step_id,
+                *claimed_fact_seq,
+            ),
             AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
                 self.insert_message_discarded(message_id, *reason)
             }
@@ -665,7 +643,6 @@ impl ControlIndexer<'_, '_> {
                 ..
             } => self.insert_wait_resumed(activation_id, turn_id),
         }
-        .map(|()| None)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -820,39 +797,34 @@ impl ControlIndexer<'_, '_> {
         turn_id: &TurnId,
         step_id: &StepId,
         claimed_fact_seq: u64,
-    ) -> Result<(u64, u64)> {
+    ) -> Result<()> {
         let pending_row = read_pending_row(self.transaction, self.session_id, message_id)?
             .ok_or_else(|| {
                 StoreError::Corrupt("mailbox claim has no pending indexed message".into())
             })?;
-        let accepted_control_seq =
-            if let Some(acceptance) = self.resolved_claims.get(&claimed_fact_seq) {
-                *acceptance
-            } else {
-                let entry = decode_pending_message_from_row(
-                    self.root,
-                    self.transaction,
-                    self.session_id,
-                    self.state,
-                    self.control_staged,
-                    &pending_row,
-                )?;
-                entry.validate_claim_turn(turn_id)?;
-                let message = entry.message;
-                let fact = self
-                    .facts
-                    .binary_search_by_key(&claimed_fact_seq, |fact| fact.seq())
-                    .ok()
-                    .map(|index| self.facts[index].as_ref());
-                validate_message_claim_fact(
-                    &message,
-                    turn_id,
-                    step_id,
-                    self.minimum_claimed_fact_seq,
-                    fact,
-                )?;
-                entry.accepted_control_seq
-            };
+        // fact_suffix validated a contiguous range including every claim.
+        let index = usize::try_from(claimed_fact_seq - self.minimum_claimed_fact_seq)
+            .expect("bounded Fact suffix");
+        let pending = &mut self.pending_facts[index];
+        if let StagedFactBody::Inline(fact) = pending.body {
+            let entry = decode_pending_message_from_row(
+                self.root,
+                self.transaction,
+                self.session_id,
+                self.state,
+                self.control_staged,
+                &pending_row,
+            )?;
+            entry.validate_claim_turn(turn_id)?;
+            validate_message_claim_fact(
+                &entry.message,
+                turn_id,
+                step_id,
+                self.minimum_claimed_fact_seq,
+                Some(fact),
+            )?;
+            pending.meta.2 = entry.accepted_control_seq;
+        }
         let changed = self
             .transaction
             .execute(
@@ -875,8 +847,7 @@ impl ControlIndexer<'_, '_> {
             ));
         }
         active.t = Some(turn_id.clone());
-        write_active_activation(self.transaction, self.session_id, &active)?;
-        Ok((claimed_fact_seq, accepted_control_seq))
+        write_active_activation(self.transaction, self.session_id, &active)
     }
 
     fn insert_message_discarded(

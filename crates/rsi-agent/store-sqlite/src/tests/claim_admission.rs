@@ -201,6 +201,68 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
     );
 }
 
+#[tokio::test]
+async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("mixed-claims");
+    let id = header.session_id().clone();
+    let first = AgentMessage {
+        message_id: MessageId::new("first").unwrap(),
+        source: AgentMessageSource::Human { attribution: None },
+        content: vec![AgentMessageContent::Text {
+            text: "first input".into(),
+        }],
+        options: MessageOptions::default(),
+    };
+    let second = AgentMessage {
+        message_id: MessageId::new("second").unwrap(),
+        content: vec![AgentMessageContent::Text {
+            text: "second input".into(),
+        }],
+        ..first.clone()
+    };
+    let mut acceptance = accepted_append(header.clone(), &first);
+    let next = accepted_append(header, &second);
+    acceptance
+        .controls
+        .push(AgentControlRecord::new(2, 1, next.controls[0].body().clone()).unwrap());
+    store
+        .commit_agent(super::settlement::commit(vec![acceptance]))
+        .await
+        .unwrap();
+
+    let mut claim = claim_append(&id, &first, 3, true);
+    let later = claim_append(&id, &second, 4, true);
+    let mut turn = claim.facts[0].body().clone();
+    let SessionFactBody::MessageTurnAccepted { message_ids, .. } = &mut turn else {
+        unreachable!()
+    };
+    message_ids.push(second.message_id.clone());
+    claim.facts[0] = Arc::new(SessionFact::new(1, 2, turn).unwrap());
+    claim.expected_control_seq = 2;
+    claim.controls = vec![
+        AgentControlRecord::new(3, 2, claim.controls[0].body().clone()).unwrap(),
+        AgentControlRecord::new(4, 2, later.controls[1].body().clone()).unwrap(),
+        AgentControlRecord::new(5, 2, claim.controls[1].body().clone()).unwrap(),
+    ];
+    store
+        .commit_agent(super::settlement::commit(vec![claim]))
+        .await
+        .unwrap();
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let page = store.read_facts(&id, 0, 4, 1024 * 1024).await.unwrap();
+    for (fact, message) in page.facts[2..].iter().zip([&first, &second]) {
+        assert!(
+            matches!(fact.body(), SessionFactBody::InputMessageClaimed { source, content, .. }
+            if *source == message.claimed_source() && *content == message.content)
+        );
+    }
+    assert_eq!(page.facts.len(), 4);
+}
+
 pub(super) fn claim_append(
     session_id: &SessionId,
     message: &AgentMessage,
