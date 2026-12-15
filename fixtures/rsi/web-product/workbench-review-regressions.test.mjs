@@ -237,6 +237,10 @@ const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted
   {rule:{id:"once",prompt:"Remind me once",active:false,consumed:true,recurrence:{kind:"once"}},executing:false},
 ]};
 const settings = {
+  "rsi.mcp": {scope_id:"b".repeat(32), revision:1, value:{servers:[
+    {id:"sample", enabled:true, tools:["read","lookup"], transport:{kind:"streamable_http", url:"https://example.invalid/mcp"}},
+    {id:"inactive", enabled:false, transport:{kind:"streamable_http", url:"https://other.invalid/mcp"}},
+  ]}},
   "rsi.client": {scope_id:"c".repeat(32), revision:0,
   value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}},
   "rsi.agent-presets": {scope_id:"a".repeat(32), revision:1, value:{default:"standard"}},
@@ -402,7 +406,7 @@ const mockMux = {
       const probe = window.__E2E__.mcpStatus;
       if (probe && !probe.reads++) throw new Error("Status unavailable");
       return {settings_pending:false, fresh_ready:true, fresh_error:null,
-        servers:probe ? [{id:"sample", ready:true, tools:[]}] : []};
+        servers:probe ? [{id:"sample", ready:true, tools:[{name:"search"},{name:"read"}]}] : []};
     }
     if (path.endsWith("/session/create/12/mutation")) {
       return {creation:req,draft:{revision:0,header:{
@@ -727,13 +731,6 @@ const mockMux = {
         transport: "http",
         provider_family: "deepseek",
       };
-    }
-    if (path.includes("settings/read/1") && req.namespace === "rsi.mcp") {
-      const transport = {kind:"streamable_http", url:"https://example.invalid/mcp"};
-      return {scope_id:"b".repeat(32), revision:1, value:{servers:[
-        {id:"sample", enabled:true, transport},
-        {id:"inactive", enabled:false, transport:{...transport, url:"https://other.invalid/mcp"}},
-      ]}};
     }
     if (path.includes("settings/read/1")) return settings[req.namespace];
     if (path.includes("settings/set_fields/2")) {
@@ -6714,6 +6711,18 @@ async function checkPlugins(page, locale, compact) {
       return rpcLog.slice(start).filter(c => c.req.namespace === "rsi.mcp" || c.path.includes("/mcp-configuration/"))
         .map(c => c.path.split("/").at(-3));
     },initial), ["read", "status", "status"]);
+    await active.getByRole("button", {name:locale === "en" ? "Edit" : "编辑"}).press("Enter");
+    const tools = servers.locator('input[name="tool"]');
+    assert.deepEqual(await tools.evaluateAll(inputs => inputs.map(o => [o.value, o.checked])),
+      [["read",true],["lookup",true],["search",false]]);
+    await tools.first().press("Space");
+    await tools.first().press("Space");
+    await tools.last().press("Space");
+    await servers.locator('button[type="submit"]').press("Enter");
+    await active.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
+      c.req.namespace === "rsi.mcp" && c.path.includes("/settings/set_fields/")).req.fields.servers[0].tools),
+      ["read","lookup","search"]);
     await discover.press('ArrowRight');
     await page.keyboard.press('Space');
     const workspace = page.locator('[data-plugin-tab="workspace"]');

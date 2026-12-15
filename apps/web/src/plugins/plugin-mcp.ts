@@ -320,20 +320,21 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
     choose();
     form.append(authentication, slot.row, oauth);
 
-    const selected = new Set(server?.tools);
-    const verified = status?.servers.find(item => item.id === server?.id)?.tools ?? [];
-    const tools = new Set([...selected, ...verified.map(tool => tool.name)]);
     const choices = element("fieldset", "", "rsi-plugin-form");
     choices.append(element("legend", t("mcp.tools")), element("p", t("mcp.toolHint"), "rsi-muted-note"));
-    for (const tool of tools) {
+    function appendTool(tool: string, checked: boolean) {
       const option = field("tool", tool, "checkbox");
       option.input.value = tool;
-      option.input.checked = selected.has(tool);
-      option.input.addEventListener("change", () => {
-        if (option.input.checked) selected.add(tool);
-        else selected.delete(tool);
-      });
+      option.input.checked = checked;
       choices.append(option.row);
+    }
+    if (server) {
+      const saved = new Set(server.tools);
+      for (const name of saved) appendTool(name, true);
+      const verified = status?.servers.find(item => item.id === server.id);
+      for (const tool of verified?.tools ?? []) {
+        if (!saved.has(tool.name)) appendTool(tool.name, false);
+      }
     }
     const actions = element("div", "", "rsi-inline-row");
     const submit = element("button", t("preset.save"), "rsi-btn rsi-btn-primary");
@@ -346,7 +347,8 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
       event.preventDefault();
       const id = name.input.value;
       const next: HttpServer = {
-        id, enabled: enabled.input.checked, tools: [...selected], resource_templates: templates.input.checked,
+        id, enabled: enabled.input.checked, resource_templates: templates.input.checked,
+        tools: Array.from(choices.querySelectorAll<HTMLInputElement>("input:checked"), input => input.value),
         transport: { kind: "streamable_http", url: address.input.value.trim() },
       };
       if (!slot.input.disabled) next.transport.credential = {owner: "rsi.mcp", slot: slot.input.value.trim()};

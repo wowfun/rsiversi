@@ -1355,7 +1355,10 @@ templates or authentication. A settings conflict leaves the review intact.
 out of requests.
 
 Saving an MCP server and refreshing its tool catalog are separate decisions. Empty
-selection exposes no tools. A bearer token is sent separately to the saved
+selection exposes no tools. List saved tools first, even if the last catalog
+omits them, then the remaining catalog choices. Save checked names in that
+display order so toggling a choice back preserves the stored selection.
+A bearer token is sent separately to the saved
 credential slot. Removing a server leaves its stored credential intact.
 Local diagnostics has an explicit switch and Clear action, and describes
 the [short-lived, local record](runtime.md#local-diagnostics).
