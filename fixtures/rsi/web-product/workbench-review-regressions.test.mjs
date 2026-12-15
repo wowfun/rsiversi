@@ -790,6 +790,7 @@ const mockMux = {
       return {target:req.target,body:{tree:{descendants:window.__E2E__.childRemoved ? [] : [
         {task_name:"Check evidence", parent_session_id:"sess_child_1", status:{session_id:"proof", has_waking_message:true}},
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
+        ...Array.from({length:12}, (_,i) => ({task_name:"Older "+i, parent_session_id:"sess_a",status:{session_id:"old_"+i}})),
       ]}}};
     }
     if (path.includes("session/conversation-history/12") && req.target === "sess_child_1") {
@@ -1205,10 +1206,14 @@ window.__E2E__ = {
       const touchActivity = disclosure.locator('[data-panel-section="activity"]');
       const touchAside = touchActivity.getByRole("button", {name: locale === "en" ? "Open Review in the side pane" : "在侧栏打开Review"});
       await touchAside.waitFor();
-      assert.deepEqual(await touchActivity.locator("li button, li summary").evaluateAll(nodes => nodes.map(node => {
+      const touchFold = touchActivity.locator('.rsi-activity-fold');
+      await touchFold.tap();
+      assert.equal(await touchActivity.locator("li").count(),13);
+      await touchFold.tap();
+      assert.deepEqual(await touchActivity.locator("button, li summary").evaluateAll(nodes => nodes.map(node => {
         const {x,y,width,height} = node.getBoundingClientRect();
         return width >= 44 && height >= 44 && node.contains(document.elementFromPoint(x + width/2, y + height/2));
-      })), [true,true,true]);
+      })), [true,true,true,true]);
       if (process.env.RSI_WEB_REPORT) await disclosure.screenshot({path:join(process.env.RSI_WEB_REPORT,'subagent-touch-'+locale+'.png')});
       await touchAside.tap();
       await disclosure.waitFor({state:'hidden'});
@@ -5280,6 +5285,14 @@ async function checkToolResults(page, locale) {
     assert.equal(await activity.locator('li').count(), 1);
     assert.equal(await panelToggle.locator('.rsi-session-panel-badge').innerText(), '1');
     const callsBeforeBranch = await rpcCount();
+    const moreAgents = activity.getByRole("button",{name:zh ? "显示全部 13 个子智能体" : "Show all 13 subagents",exact:true});
+    await moreAgents.press("Enter");
+    assert.equal(await activity.locator('li').count(),13);
+    await activity.getByRole("button",{name:"Older 11",exact:true}).scrollIntoViewIfNeeded();
+    const fewerAgents = activity.getByRole("button",{name:zh ? "收起子智能体" : "Show fewer subagents",exact:true});
+    await fewerAgents.press("Space");
+    assert.equal(await activity.locator('li').count(),1);
+    assert(await moreAgents.evaluate(el => el === document.activeElement));
     await branch.locator('summary').press('Enter');
     const nestedRow = branch.locator('ul > li');
     await nestedRow.getByRole('button',{name:'Check evidence',exact:true}).waitFor();

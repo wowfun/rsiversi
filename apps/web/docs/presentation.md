@@ -1575,7 +1575,16 @@ contributes its selected tools. The MCP summary appears once configuration statu
 an explicit empty state for zero configured servers. The activity badge counts the current open turn and descendants with open
 turns, active activations, waking messages or unfinished programs. The Subagents
 section also lists inactive children, grouped under their immediate parent.
-Opening a branch displays its direct children from the same Session inspection.
+Opening a branch uses its direct children from the same Session inspection.
+Up to ten siblings appear together. Longer lists initially show up to four
+running or waiting rows, then branches with children if there is room.
+Each list has its own Show all control before the rows. Expanding reveals
+every sibling, preserving the order within each group. It never fetches
+another inspection or changes a different list's expansion. Folding releases
+the omitted rows and their plugin controls. If a refresh removes the focused
+row, focus moves to the fold control. If the focused fold control disappears,
+focus moves to the first remaining row. An active descendant still
+counts toward the badge when its branch is closed.
 A queued waking message alone shows Waiting. The row's task name opens its
 conversation. A separate end button opens it in the right pane without
 changing the parent. An entry in `conversation.session.panel.activity.item.actions`

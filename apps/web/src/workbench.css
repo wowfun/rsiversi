@@ -5085,6 +5085,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 @media (pointer: coarse) {
   [data-panel-section="shared-tasks"] .rsi-btn-ghost { min-height: 44px; }
 }
+.rsi-activity-fold { color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-panel-subagents {
   list-style: none;
   margin: 0;
@@ -5114,7 +5115,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-open-subagent .rsi-icon { transform: rotate(-90deg); }
 .rsi-panel-subagents .rsi-open-subagent:is(:hover, :focus-visible) { color: var(--rsi-text); }
 @media (pointer: coarse) {
-  .rsi-panel-subagents button, .rsi-panel-subagents summary {
+  .rsi-activity-fold, .rsi-panel-subagents button, .rsi-panel-subagents summary {
     min-width: 44px;
     min-height: 44px;
     align-content: center;

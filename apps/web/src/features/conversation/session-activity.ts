@@ -12,6 +12,14 @@ interface ActivityLevel {
   dispose(): void;
 }
 
+function* activeFirst(agents: Subagent[], branches: Map<string, Subagent[]>, expanded: boolean) {
+  for (const agent of agents) if (agent.status !== "idle") yield agent;
+  for (const agent of agents) if (agent.status === "idle" && branches.has(agent.sessionId)) yield agent;
+  if (expanded) {
+    for (const agent of agents) if (agent.status === "idle" && !branches.has(agent.sessionId)) yield agent;
+  }
+}
+
 function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select: (id: string) => void,
   mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
   dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
@@ -148,21 +156,52 @@ export function createSessionActivity(doc: Document, slots: ActivitySlots, selec
   let previousLocale = localeStore.getSnapshot();
   function mountLevel(host: HTMLElement, parent: string): ActivityLevel {
     let rows = new Map<string, ReturnType<typeof subagentRow>>();
+    let fold: HTMLButtonElement | undefined;
+    let expanded = false;
+    function releaseFold() {
+      if (!fold) return;
+      fold.onclick = null;
+      fold.remove();
+      fold = undefined;
+      expanded = false;
+    }
+    function update(refresh = true) {
+      const focused = doc.activeElement;
+      const hadFocus = focused && (focused === fold || host.contains(focused));
+      const branches = catalog?.byParent;
+      const agents = branches?.get(parent) ?? [];
+      if (agents.length > 10) {
+        if (!fold) {
+          fold = doc.createElement("button");
+          fold.type = "button";
+          fold.className = "rsi-btn-ghost rsi-activity-fold";
+          fold.onclick = () => { expanded = !expanded; update(false); };
+          host.parentNode!.insertBefore(fold, host);
+        }
+        fold.textContent = expanded ? t("sessionPanel.showFewer") : t("sessionPanel.showAll", {count:agents.length});
+        fold.setAttribute("aria-expanded", String(expanded));
+      } else releaseFold();
+
+      const previous = rows;
+      rows = new Map();
+      let index = 0;
+      for (const agent of fold ? activeFirst(agents, branches!, expanded) : agents) {
+        const existing = previous.get(agent.sessionId);
+        const row = existing ?? subagentRow(doc, slots, agent, select, mountLevel, dismissOverlay, inspect);
+        previous.delete(agent.sessionId);
+        rows.set(agent.sessionId, row);
+        if (refresh || !existing) row.update(agent, branches!.get(agent.sessionId)?.length ?? 0);
+        const before = host.children[index++];
+        if (before !== row.element) host.insertBefore(row.element, before ?? null);
+        if (fold && !expanded && index === 4) break;
+      }
+      for (const row of previous.values()) row.dispose();
+      if (hadFocus && !focused.isConnected) (fold ?? host.querySelector("button"))?.focus({preventScroll:true});
+    }
     return {
-      update() {
-        const previous = rows;
-        rows = new Map();
-        catalog?.byParent.get(parent)?.forEach((agent, index) => {
-          const row = previous.get(agent.sessionId) ?? subagentRow(doc, slots, agent, select, mountLevel, dismissOverlay, inspect);
-          previous.delete(agent.sessionId);
-          rows.set(agent.sessionId, row);
-          row.update(agent, catalog?.byParent.get(agent.sessionId)?.length ?? 0);
-          const before = host.children[index];
-          if (before !== row.element) host.insertBefore(row.element, before ?? null);
-        });
-        for (const row of previous.values()) row.dispose();
-      },
+      update,
       dispose() {
+        releaseFold();
         for (const row of rows.values()) row.dispose();
         rows.clear();
       },

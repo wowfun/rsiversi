@@ -1129,6 +1129,67 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
   panel.dispose();
 });
 
+test("long subagent lists mount active rows and retire folded actions independently", () => {
+  setLocale("en");
+  const {doc} = createFakeDoc();
+  const slots = new SlotRegistry();
+  slots.setActiveSession("parent");
+  const slot = "conversation.session.panel.activity.item.actions";
+  const handles = {[slot]:slots.declareSlot(slot)};
+  const actions = new Map();
+  slots.register({id:"inspect", slot, key:"subagents", order:1, pluginId:"activity", render(host,ctx) {
+    actions.set(ctx.props.itemId,ctx);
+    return () => actions.delete(ctx.props.itemId);
+  }});
+  const panel = createSessionPanel({doc,storage:null,activitySlots:handles,onSelectFoldMode() {}});
+  doc.body.append(panel.panel);
+  panel.resize(1600,700);
+  const siblings = prefix => Array.from({length:128}, (_,i) => ({
+    sessionId:prefix+i, taskName:prefix+i, status:i === 127 ? "waiting" : "idle",
+  }));
+  const root = siblings("row");
+  const byParent = new Map([["parent",root],["row0",siblings("child")]]);
+  const view = {sessionId:"parent",viewMode:"chat",foldMode:"standard",activeSessionRunning:false,
+    location:{kind:"local"},cwd:"/",workspacePluginCount:0};
+  const refresh = () => panel.update({...view,details:{subagents:{byParent,activeCount:2}}});
+  refresh();
+  assert.equal(actions.size,2);
+  assert.deepEqual([...actions.keys()],["row127","row0"]);
+  const details = panel.panel.querySelectorAll("li")[1].querySelector("details");
+  details.open = true;
+  details.dispatchEvent({type:"toggle"});
+  const fold = panel.panel.querySelector(".rsi-activity-fold");
+  const nested = details.querySelector(".rsi-activity-fold");
+  assert.equal(actions.size,3);
+  fold.click();
+  assert.equal(actions.size,129);
+  assert.equal(nested.getAttribute("aria-expanded"),"false");
+  const obsolete = actions.get("row1");
+  nested.click();
+  refresh();
+  assert.equal(actions.size,256);
+  assert.equal(details.querySelectorAll("li").length,128);
+  fold.click();
+  assert.equal(actions.size,130);
+  assert.equal(details.querySelectorAll("li").length,128);
+  assert.equal(obsolete.isActionValid(),false);
+  nested.click();
+  assert.equal(actions.size,3);
+  panel.panel.querySelector("li").querySelector("button").focus();
+  byParent.set("parent",root.map((item,i) => ({...item,status:i < 7 ? "running" : "idle"})));
+  refresh();
+  assert.ok(doc.activeElement === fold,"hiding the focused row must focus the fold control");
+  assert.deepEqual([...actions.keys()].filter(id => id.startsWith("row")).sort(),["row0","row1","row2","row3"]);
+  fold.focus();
+  byParent.set("parent",root.slice(0,10));
+  refresh();
+  assert.equal(panel.panel.querySelectorAll("li").length,11);
+  assert.ok(doc.activeElement === panel.panel.querySelector("li").querySelector("button"),"focus leaves a retired fold control");
+  assert.equal(fold.isConnected,false);
+  panel.dispose();
+  assert.equal(actions.size,0);
+});
+
 test("a collapsed subagent branch retains inactive parents and mounts only visible descendants", () => {
   setLocale("en");
   const {doc} = createFakeDoc();
