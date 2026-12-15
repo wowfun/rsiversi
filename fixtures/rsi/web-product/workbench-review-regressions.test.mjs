@@ -398,9 +398,12 @@ const mockMux = {
       return {target:req.target, body:{command:req.input.command,request_id:req.input.request_id}};
     }
     if (path.endsWith("/session/stop-background-job/1/mutation")) return {target:req.target, body:null};
-    if (path.endsWith("/mcp-configuration/status/1/read")) return {
-      settings_pending: false, fresh_ready: true, fresh_error: null, servers: [],
-    };
+    if (path.endsWith("/mcp-configuration/status/1/read")) {
+      const probe = window.__E2E__.mcpStatus;
+      if (probe && !probe.reads++) throw new Error("Status unavailable");
+      return {settings_pending:false, fresh_ready:true, fresh_error:null,
+        servers:probe ? [{id:"sample", ready:true, tools:[]}] : []};
+    }
     if (path.endsWith("/session/create/12/mutation")) {
       return {creation:req,draft:{revision:0,header:{
         session_id:req.session_id,agent_preset_id:req.agent_preset_id,
@@ -724,6 +727,13 @@ const mockMux = {
         transport: "http",
         provider_family: "deepseek",
       };
+    }
+    if (path.includes("settings/read/1") && req.namespace === "rsi.mcp") {
+      const transport = {kind:"streamable_http", url:"https://example.invalid/mcp"};
+      return {scope_id:"b".repeat(32), revision:1, value:{servers:[
+        {id:"sample", enabled:true, transport},
+        {id:"inactive", enabled:false, transport:{...transport, url:"https://other.invalid/mcp"}},
+      ]}};
     }
     if (path.includes("settings/read/1")) return settings[req.namespace];
     if (path.includes("settings/set_fields/2")) {
@@ -6684,6 +6694,26 @@ async function checkPlugins(page, locale, compact) {
     await retry.click({timeout:3000});
     await market.locator('summary').waitFor();
     assert(await market.locator('summary').evaluate(el => document.activeElement === el));
+    const initial = await page.evaluate(() => {
+      window.__E2E__.mcpStatus = {reads:0};
+      return window.__E2E__.rpcLog.length;
+    });
+    await main.locator('[data-plugin-tab="connectors"]').press("Enter");
+    const servers = main.locator("#rsi-plugins-connectors");
+    const active = servers.locator('[data-server="sample"]');
+    await active.waitFor();
+    assert.equal(await active.locator(".rsi-pill:visible").count(), 0);
+    assert(await servers.locator('[data-server="inactive"] .rsi-pill').isVisible());
+    await servers.getByRole("button", {name:locale === "en" ? "Retry status" : "重试读取状态"}).press("Enter");
+    await active.getByText(locale === "en" ? "Ready" : "已就绪", {exact:true}).waitFor();
+    assert(await servers.getByRole("button", {name:locale === "en" ? "Refresh all tools" : "刷新全部工具"})
+      .evaluate(button => document.activeElement === button));
+    assert.deepEqual(await page.evaluate(start => {
+      const {rpcLog} = window.__E2E__;
+      delete window.__E2E__.mcpStatus;
+      return rpcLog.slice(start).filter(c => c.req.namespace === "rsi.mcp" || c.path.includes("/mcp-configuration/"))
+        .map(c => c.path.split("/").at(-3));
+    },initial), ["read", "status", "status"]);
     await discover.press('ArrowRight');
     await page.keyboard.press('Space');
     const workspace = page.locator('[data-plugin-tab="workspace"]');

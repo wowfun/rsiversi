@@ -41,13 +41,16 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
     reload.hidden = false;
   }
 
+  const readStatus = (signal: AbortSignal) => mcp<Status>(mux, "status", {}, signal).catch(() => undefined);
+  const statusNote = () => !status ? t("mcp.unavailable") : status.settings_pending ? t("mcp.pending") : "";
+
   async function load() {
     reload.disabled = controls.disabled = true;
     notice.textContent = t("plugin.state.loading");
     try {
       [current, status] = await Promise.all([
         readSettings<Servers>(mux, "rsi.mcp", signal),
-        mcp<Status>(mux, "status", {}, signal).catch(() => undefined),
+        readStatus(signal),
       ]);
       if (!signal.aborted) list();
     } catch (error) {
@@ -62,16 +65,25 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
     accounts = new AbortController();
     const scope = accounts.signal;
     reload.hidden = true;
-    notice.textContent = message || (status?.settings_pending ? t("mcp.pending") : status ? "" : t("mcp.unavailable"));
+    notice.textContent = message || statusNote();
     const actions = element("div", "", "rsi-inline-row");
     const add = button(t("mcp.add"), () => edit(), "rsi-btn-primary");
-    const refresh = button(t("mcp.refreshAll"), async () => {
+    const refresh = button("", async () => {
       controls.disabled = true;
-      notice.textContent = t("mcp.checking");
       try {
-        const ready = await refreshTools(null);
-        if (scope.aborted) return;
-        notice.textContent = t(ready ? "mcp.refreshed" : "mcp.failure");
+        if (status) {
+          notice.textContent = t("mcp.checking");
+          const ready = await refreshTools(null);
+          if (scope.aborted) return;
+          notice.textContent = t(ready ? "mcp.refreshed" : "mcp.failure");
+        } else {
+          notice.textContent = t("plugin.state.loading");
+          const next = await readStatus(scope);
+          if (scope.aborted) return;
+          status = next;
+          notice.textContent = statusNote();
+          readiness();
+        }
       } catch (error) {
         showError(error);
       } finally {
@@ -114,13 +126,18 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
 
     function readiness() {
       const ready = new Set<string>();
-      for (const item of status?.servers ?? []) if (item.ready) ready.add(item.id);
+      if (status && !status.settings_pending) {
+        for (const item of status.servers) if (item.ready) ready.add(item.id);
+      }
       for (const [server, badge] of badges) {
+        badge.hidden = !!server.enabled && !status;
+        if (badge.hidden) continue;
         const state = !server.enabled ? "disabled" : status?.settings_pending ? "waiting"
-          : ready.has(server.id) ? "ready" : "offline";
+          : ready.has(server.id) ? "ready" : "notReady";
         badge.textContent = t("mcp." + state);
         badge.classList.toggle("is-ok", state === "ready");
       }
+      refresh.textContent = t(status ? "mcp.refreshAll" : "mcp.retryStatus");
       refresh.hidden = !!status && !status.settings_pending && !current.value.servers.some(item => item.enabled);
     }
     async function refreshTools(server: string | null) {

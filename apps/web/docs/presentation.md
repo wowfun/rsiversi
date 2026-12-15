@@ -1335,7 +1335,10 @@ and per-server authentication. Cancelling an edit returns focus to its
 opener. A save returns focus to that server, removal to Add and a refresh
 to its trigger unless focus has moved elsewhere. Ordinary server drafts
 survive switching tabs. Leaving the list or the workspace retires its
-credential controls and cancels pending authorization.
+credential controls and cancels pending authorization. If the Host status
+read fails, keep the saved list and disabled labels visible. The Host
+cannot confirm readiness in this state. Retry status reads only the local
+observation. Contacting servers requires a separate, explicit refresh.
 
 Import HTTP servers opens a local file picker for Codex TOML and Claude
 Code JSON. Review shows names and complete URLs. Existing name and URL
