@@ -7,7 +7,8 @@ import {
 import type { ParsedDiffHunk } from "../models/review-diff.ts";
 
 const pageRows = 5000;
-const pageEdits = 48;
+const pageHunks = 48;
+const pageEdits = 512;
 
 interface Edit {
   hunk: number;
@@ -18,6 +19,7 @@ interface Edit {
 
 interface Cursor extends Edit {
   offset: number;
+  groups: number;
 }
 
 export interface ReviewView {
@@ -51,17 +53,18 @@ function rowCount({start, middle, end}: Edit, split: boolean) {
 function pageIndex(split: boolean) {
   const pages: Cursor[] = [];
   let rows = 0;
-  let groups = 0;
+  let page: Cursor | undefined;
   function add(edit: Edit) {
     const length = rowCount(edit, split);
     let offset = 0;
     do {
-      if (!groups || groups === pageEdits || rows === pageRows) {
-        pages.push({...edit, offset});
-        groups = rows = 0;
+      if (!page || edit.hunk - page.hunk === pageHunks || page.groups === pageEdits || rows === pageRows) {
+        page = {...edit, offset, groups:0};
+        pages.push(page);
+        rows = 0;
       }
       const count = Math.min(length - offset, pageRows - rows);
-      groups++;
+      page.groups++;
       rows += count;
       offset += count;
     } while (offset < length);
@@ -89,7 +92,7 @@ interface Block {
 export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boolean): Generator<Block> {
   let offset = first.offset;
   let rows = pageRows;
-  let groups = pageEdits;
+  let groups = first.groups;
   for (const edit of edits(hunks, first)) {
     const hunk = hunks[edit.hunk]!;
     const {start, middle, end} = edit;
@@ -116,9 +119,8 @@ export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boole
         }
       }
     }
-    groups--;
+    if (--groups === 0) return;
     rows -= count;
-    if (!groups || !rows) return;
     offset = 0;
   }
 }

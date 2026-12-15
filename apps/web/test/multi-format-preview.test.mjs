@@ -415,6 +415,23 @@ test("split uses parser coordinates, preserves empty sides and never pairs acros
   ]);
 });
 
+test("review keeps changes within a hunk together without mounting later hunks", () => {
+  const parser = new StreamingDiffParser();
+  for (let i = 0; i < 49; i++) {
+    parser.pushChunk("@@ -1,8 +1,8 @@\n" + "-old\n+new\n unchanged\n".repeat(4));
+  }
+  const hunks = parser.finish();
+  const layout = reviewLayout(hunks);
+  Object.defineProperty(hunks, 48, {get() { assert.fail("read the next hunk"); }});
+  for (const split of [false, true]) {
+    const pages = split ? layout.split : layout.unified;
+    assert.equal(pages.length, 2);
+    const blocks = Array.from(pageBlocks(hunks, pages[0], split));
+    assert.equal(blocks.at(-1).hunk, hunks[47]);
+    assert.equal(blocks.reduce((n, b) => n + b.count, 0), 48 * (split ? 8 : 12));
+  }
+});
+
 test("last split page skips earlier replacement ranges and earlier source lines", () => {
   const parser = new StreamingDiffParser();
   parser.pushChunk("@@ -1,10000 +1,10000 @@\n" + "-old\n+new\n context\n".repeat(5000));
@@ -422,15 +439,15 @@ test("last split page skips earlier replacement ranges and earlier source lines"
   const {split:pages} = reviewLayout([hunk]);
   hunk.lines = new Proxy(hunk.lines, {
     get(target, key) {
-      if (typeof key === "string" && Number(key) < 14976) assert.fail("read a line preceding the visible page");
+      if (typeof key === "string" && Number(key) < 14592) assert.fail("read a line preceding the visible page");
       return target[key];
     },
   });
-  assert.equal(pages.length, 209);
+  assert.equal(pages.length, 20);
   const page = splitRows(pageBlocks([hunk], pages.at(-1), true));
-  assert.equal(page.length, 16);
+  assert.equal(page.length, 272);
   assert.deepEqual(page.map(({left,right}) => [left.oldLine,right.newLine]),
-    Array.from({length:16}, (_, i) => [9985 + i,9985 + i]));
+    Array.from({length:272}, (_, i) => [9729 + i,9729 + i]));
 });
 
 test("paged review preserves every source coordinate through uneven and empty replacements", () => {
