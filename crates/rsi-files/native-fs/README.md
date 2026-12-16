@@ -7,9 +7,13 @@ Unsafe code is confined to the Windows native syscall module, where each operati
 documents its contract. Common code, the Unix implementation and the rest of the
 Windows adapter retain the crate's unsafe-code denial.
 
-This library owns component-wise directory-handle opens without following
-links. Unix absolute root acquisition starts at `/`; relative directory and
-file opens descend from an already owned opaque `Directory`. Root and parent
+This library owns directory-handle opens without following links.
+Unix absolute root acquisition starts at `/`. On Linux, an existing root
+needs only the returned descriptor when `openat2` can resolve the path in
+one call with `RESOLVE_NO_SYMLINKS`. Missing directories, paths longer
+than a single system call accepts and kernels without that operation use
+the component walk. Relative directory and file opens descend from an
+already owned opaque `Directory`. Root and parent
 components cannot redirect an operation through a symlink. Parent traversal and
 absolute paths are rejected at relative entry points. Empty relative directory
 paths clone the supplied handle. Renaming the root leaves existing handles bound

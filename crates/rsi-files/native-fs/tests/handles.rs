@@ -90,6 +90,24 @@ fn direct_child_opens_use_one_available_descriptor() {
         }
     }
     drop(occupied.pop().unwrap());
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+        let supported = match openat2(
+            CWD,
+            "/",
+            OFlags::DIRECTORY,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        ) {
+            Ok(_) => true,
+            Err(rustix::io::Errno::NOSYS) => false,
+            Err(error) => panic!("openat2 failed: {error}"),
+        };
+        if supported {
+            open_absolute_directory_no_follow(&base.join("folder")).unwrap();
+        }
+    }
     let directory = open_relative_directory_no_follow(&root, Path::new("folder")).map(drop);
     let opened = open_relative_file_no_follow(&root, Path::new("value"));
     drop(occupied);
@@ -98,6 +116,20 @@ fn direct_child_opens_use_one_available_descriptor() {
     let mut value = String::new();
     opened.unwrap().read_to_string(&mut value).unwrap();
     assert_eq!(value, "inside");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn roots_can_exceed_the_kernel_path_buffer() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut deep = temporary.path().canonicalize().unwrap();
+    let segment = "d".repeat(200);
+    while deep.as_os_str().len() < 4200 {
+        deep.push(&segment);
+    }
+    let created = create_absolute_directory_no_follow(&deep).unwrap();
+    let reopened = open_absolute_directory_no_follow(&deep).unwrap();
+    assert_eq!(created.stamp().unwrap(), reopened.stamp().unwrap());
 }
 
 #[test]

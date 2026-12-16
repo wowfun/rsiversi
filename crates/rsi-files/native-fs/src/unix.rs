@@ -194,7 +194,7 @@ fn validate_absolute_root(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Acquire an absolute directory by opening each path component without following links.
+/// Acquire an absolute directory without following links in any component.
 pub fn open_absolute_directory_no_follow(path: &Path) -> std::io::Result<Directory> {
     acquire_absolute_directory(path, false, false)
 }
@@ -237,50 +237,44 @@ fn sync_ancestors(
 
 fn acquire_absolute_directory(path: &Path, create: bool, sync: bool) -> std::io::Result<Directory> {
     use rustix::fs::{Mode, OFlags, mkdirat, openat};
-    use std::path::Component;
+    use rustix::io::Errno;
 
     validate_absolute_root(path)?;
-    let root = openat(
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    #[cfg(target_os = "linux")]
+    match rustix::fs::openat2(
         rustix::fs::CWD,
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        path,
+        flags,
         Mode::empty(),
-    )?;
+        rustix::fs::ResolveFlags::NO_SYMLINKS,
+    ) {
+        Ok(root) => return Ok(Directory(root.into())),
+        Err(Errno::NOENT) if create => {}
+        Err(Errno::NOSYS | Errno::NAMETOOLONG) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let root = openat(rustix::fs::CWD, "/", flags, Mode::empty())?;
     let mut directory = Directory(root.into());
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(component) => {
-                let next = open_relative_directory_no_follow(&directory, Path::new(component));
-                directory = match next {
-                    Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
-                        let created = match mkdirat(
-                            &directory,
-                            component,
-                            Mode::RUSR | Mode::WUSR | Mode::XUSR,
-                        ) {
-                            Ok(()) => true,
-                            Err(rustix::io::Errno::EXIST) => false,
-                            Err(error) => return Err(error.into()),
-                        };
-                        let child =
-                            open_relative_directory_no_follow(&directory, Path::new(component))?;
-                        if sync && created {
-                            child.0.sync_all()?;
-                            directory.0.sync_all()?;
-                        }
-                        child
-                    }
-                    result => result?,
+    for component in path.components().skip(1) {
+        let name = Path::new(component.as_os_str());
+        directory = match open_relative_directory_no_follow(&directory, name) {
+            Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
+                let created = match mkdirat(&directory, name, Mode::RUSR | Mode::WUSR | Mode::XUSR)
+                {
+                    Ok(()) => true,
+                    Err(Errno::EXIST) => false,
+                    Err(error) => return Err(error.into()),
                 };
+                let child = open_relative_directory_no_follow(&directory, name)?;
+                if sync && created {
+                    child.0.sync_all()?;
+                    directory.0.sync_all()?;
+                }
+                child
             }
-            _ => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "filesystem root is not normalized",
-                ));
-            }
-        }
+            result => result?,
+        };
     }
     Ok(directory)
 }
