@@ -21,7 +21,10 @@ status and releasing the registry lock. Scope and producer teardown suppress
 delivery. Foreground work and independent workflow scopes keep their own
 finalization and reporting rules.
 
-A live scope can observe changes to its job roster. Publication, stopping,
+A live scope can observe changes to its job roster. The first subscription
+allocates the generation's signal. Each wait borrows it from the scope
+and starts before reading the snapshot so changes before the first poll
+are visible to every waiting subscriber. Publication, stopping,
 settlement and changes in retained output invalidate that scope's snapshot.
 A human stop requests cancellation and leaves the terminal output and
 completion notice available to the Session.

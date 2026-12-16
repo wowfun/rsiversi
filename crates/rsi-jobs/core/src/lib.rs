@@ -12,7 +12,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use thiserror::Error;
 
 /// Maximum job, producer, or scope-component bytes.
@@ -86,7 +86,7 @@ impl JobScopeId {
 pub struct JobScopeAuthorityState {
     provider_id: u64,
     generation: u64,
-    roster: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
+    roster: OnceLock<Box<tokio::sync::Notify>>,
     revoked: AtomicBool,
     outcome_unknown: AtomicBool,
 }
@@ -124,12 +124,8 @@ pub struct JobScopeAuthority {
 
 impl JobScopeAuthority {
     /// Observes coalesced roster changes for this exact scope generation.
-    pub fn roster_changed(&self) -> tokio::sync::futures::OwnedNotified {
-        self.state
-            .roster
-            .get_or_init(Default::default)
-            .clone()
-            .notified_owned()
+    pub fn roster_changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.state.roster.get_or_init(Box::default).notified()
     }
 
     /// Invalidates this generation's roster after a provider transition.
@@ -151,7 +147,7 @@ impl JobScopeAuthority {
             state: Arc::new(JobScopeAuthorityState {
                 provider_id,
                 generation,
-                roster: Default::default(),
+                roster: OnceLock::new(),
                 revoked: AtomicBool::new(false),
                 outcome_unknown: AtomicBool::new(false),
             }),
@@ -821,6 +817,29 @@ mod tests {
 #[cfg(test)]
 mod authority_properties {
     use super::*;
+    #[test]
+    fn roster_waits_borrow_the_lazy_signal_and_wake_only_their_generation() {
+        use std::pin::pin;
+        use std::task::{Context, Waker};
+        let id = JobScopeId::new("jobs", ["live"]).unwrap();
+        let scope = JobScopeAuthority::provider_owned(id.clone(), 1, 1);
+        let other = JobScopeAuthority::provider_owned(id, 1, 2);
+        scope.notify_roster();
+        assert!(scope.state.roster.get().is_none());
+        let mut first = pin!(scope.roster_changed());
+        let mut second = pin!(scope.roster_changed());
+
+        let mut cx = Context::from_waker(Waker::noop());
+        other.notify_roster();
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        scope.notify_roster();
+        assert!(first.as_mut().poll(&mut cx).is_ready());
+        assert!(second.as_mut().poll(&mut cx).is_ready());
+        let mut last = pin!(scope.roster_changed());
+        assert!(last.as_mut().poll(&mut cx).is_pending());
+        scope.revoke();
+        assert!(last.as_mut().poll(&mut cx).is_ready());
+    }
     #[test]
     fn revocation_and_uncertainty_are_monotonic_and_exact_generation_scoped() {
         for mask in 0_u16..256 {
