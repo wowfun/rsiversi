@@ -146,7 +146,7 @@ impl SessionMetrics {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct RequestDetails {
     description: Option<rsi_ai_protocol::LanguageModelDescription>,
     model: ModelRef,
@@ -154,7 +154,7 @@ struct RequestDetails {
     reasoning_effort: Option<ReasoningEffortId>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct OpenAttempt {
     turn: Option<TurnId>,
     effect: EffectId,
@@ -165,7 +165,7 @@ struct OpenAttempt {
 }
 
 /// Bounded reducer of one Session's contiguous durable Fact stream.
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MetricsReducer {
     summary: SessionMetrics,
     open: Option<OpenAttempt>,
@@ -188,13 +188,6 @@ impl MetricsReducer {
             totals_only: true,
             ..Self::default()
         }
-    }
-    /// Conservative cache charge for bounded scalar/vector/string state, without Facts.
-    pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + serde_json::to_vec(self)
-                .map_or(usize::MAX / 2, |bytes| bytes.len())
-                .saturating_mul(2)
     }
     pub fn summary(&self) -> &SessionMetrics {
         &self.summary

@@ -332,7 +332,7 @@ fn sequence_and_counter_failures_do_not_advance_the_cursor() {
     reducer.observe(&first).unwrap();
     assert_eq!(reducer.summary().reported_attempts, 1);
     reducer.observe(&intent(3, "second")).unwrap();
-    let before = serde_json::to_value(&reducer).unwrap();
+    let before = reducer.clone();
     assert!(
         reducer
             .observe(&settled(
@@ -344,7 +344,7 @@ fn sequence_and_counter_failures_do_not_advance_the_cursor() {
             ))
             .is_err()
     );
-    assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+    assert_eq!(reducer, before);
     assert_eq!(reducer.summary().tokens.input_tokens(), u64::MAX);
 }
 
@@ -383,17 +383,17 @@ fn rejected_start_and_ninth_currency_preserve_pending_attempt() {
             20,
         );
         if currency == "AUD" {
-            let before = serde_json::to_value(&reducer).unwrap();
+            let before = reducer.clone();
             assert_eq!(
                 reducer.observe(&fact(seq + 2, start)),
                 Err("duplicate model start")
             );
-            assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+            assert_eq!(reducer, before);
             assert_eq!(
                 reducer.observe(&result),
                 Err("cost exceeds eight currencies")
             );
-            assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+            assert_eq!(reducer, before);
             reducer
                 .observe(&settled(seq + 2, currency, None, true, 20))
                 .unwrap();
@@ -535,9 +535,9 @@ fn wrong_settlement_is_atomic_and_fragment_count_does_not_change_attempt_count()
         purpose: ModelEventPurpose::Conversation,
         attempt: attempt.clone(),
     };
-    let before = serde_json::to_value(&reducer).unwrap();
+    let before = reducer.clone();
     assert!(reducer.observe(&fact(2, body("foreign"))).is_err());
-    assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+    assert_eq!(reducer, before);
     reducer.observe(&fact(2, body("streaming"))).unwrap();
     assert_eq!(reducer.summary().attempts, 1);
     assert_eq!(reducer.summary().through_seq, 2);
@@ -658,9 +658,9 @@ fn turn_timing_is_bounded_and_terminal_settlement_releases_capacity() {
     for id in 0..limit {
         reducer.observe(&accepted(id + 1, id)).unwrap();
     }
-    let before = serde_json::to_value(&reducer).unwrap();
+    let before = reducer.clone();
     assert!(reducer.observe(&accepted(limit + 1, limit)).is_err());
-    assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+    assert_eq!(reducer, before);
     reducer
         .observe(
             &SessionFact::new(
@@ -716,11 +716,11 @@ fn timing_overflow_is_atomic() {
             },
         ))
         .unwrap();
-    let before = serde_json::to_value(&reducer).unwrap();
+    let before = reducer.clone();
     assert!(
         reducer
             .observe(&settled(6, "overflow", None, false, 100))
             .is_err()
     );
-    assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+    assert_eq!(reducer, before);
 }

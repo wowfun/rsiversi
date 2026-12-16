@@ -342,9 +342,8 @@ Metrics cache admission reserves at most 64 own-Session or tree slots, conservat
 as 256 KiB each (16 MiB total), and four concurrent scans. A Session has one
 serialized forward scan. Concurrent callers wait on its cursor. Only work
 that needs Store reads acquires a worker. Completed tree cycles and unchanged
-Session summaries remain readable when all four workers are busy. Cache-slot,
-worker and retained-byte admission failures all
-report the domain `SessionError::Capacity`. Inactive entries
+Session summaries remain readable when all four workers are busy. Cache-slot
+and worker admission failures report `SessionError::Capacity`. Inactive entries
 evict in least-recent-use order. Each read yields a progress response after at
 most eight 128-Fact pages or 16 MiB of processed Facts. One larger Fact is processed
 alone to guarantee progress; a Store page remains indivisible during acquisition
@@ -363,9 +362,19 @@ No member requires a separate Header read or subtree inspection. Per-member comp
 membership completeness. A completed cycle remains readable until an explicit
 refresh starts another; reads never attach or resume descendants. This avoids
 thrashing the own-Session cache when a tree contains more than 64 Sessions.
-Each retained slot must fit its 256 KiB accounting reservation, including owned
-string/vector capacities and inline structures; an over-budget state is discarded
-before reporting capacity failure. No response stores a lifetime
+The 256 KiB slot covers the [bounded reducer](../conversation/README.md)
+and inline state. An individual scan keeps at most 256 pending Turn starts,
+one frozen output table, one pending request and the most recent request
+and context. A tree scan instead owns at most 256 member cursors and one
+member's aggregate reduction. It builds the bounded roster directly, so
+unused capacity in the Store's source is never retained. Neither form uses
+encoded JSON length as a heap estimate. For individual scans the reservation
+allows 96 KiB for the pending Turns including map nodes, 80 KiB for the
+64 KiB output table and its entry vector, 48 KiB for two model descriptions
+and 32 KiB for inline state and other identities. For a tree, the member
+vector and identities replace those Turns and model details. These are
+storage allowances within a slot, not independent rejection thresholds.
+Temporary pages, response copies and allocator overhead are separate. No response stores a lifetime
 set of effect identities. Tree aggregate currencies are capped at eight and
 checked overflow is an explicit read error, never a saturated reported total.
 

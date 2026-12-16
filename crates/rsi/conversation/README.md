@@ -193,7 +193,10 @@ A tree read folds only request counts, reported token usage and configured
 cost. It shares the model lifecycle and overflow rules with the individual
 Session reducer. It omits per-Turn timing, current context capacity and last
 request details. Adding a member's usage either succeeds in full or leaves
-the aggregate intact.
+the aggregate intact. The reducer is private working state. Only its
+public summary or totals cross a serialization boundary. Retained state
+follows the admitted field and collection limits, including the bounded
+pending Turn set and the Session's frozen output table.
 
 Metrics content events validate their open request identity and advance only the
 Fact cursor; they do not clone completed request metadata or cost totals.

@@ -108,7 +108,6 @@ impl MetricsCache {
                     break;
                 }
             }
-            check_charge(&mut scan)?;
         }
         Ok(Progress {
             watermark: scan.watermark,
@@ -123,7 +122,6 @@ impl MetricsCache {
         session: &SessionId,
         refresh: bool,
     ) -> Result<rsi_session_protocol::TreeMetricsRead> {
-        use rsi_session_protocol::{TreeMetricsMember, TreeMetricsRead};
         let entry = self.key_entry(Key {
             session: session.clone(),
             tree: true,
@@ -141,30 +139,7 @@ impl MetricsCache {
                 .inspect_session(session)
                 .await
                 .map_err(map_store_error)?;
-            let member = |session_id, watermark| TreeMetricsMember {
-                session_id,
-                watermark,
-                through_seq: 0,
-                complete: watermark == Some(0),
-            };
-            let mut members = Vec::with_capacity((inspection.tree.descendants.len() + 1).min(256));
-            members.push(member(session.clone(), Some(inspection.durable_fact_seq)));
-            members.extend(
-                inspection
-                    .tree
-                    .descendants
-                    .iter()
-                    .take(255)
-                    .map(|child| member(child.status.session_id.clone(), None)),
-            );
-            scan.tree = Some(TreeMetricsRead {
-                session_id: session.clone(),
-                membership_control_seq: inspection.durable_control_seq,
-                membership_complete: inspection.tree.descendants.len() < 256,
-                complete: false,
-                members,
-                totals: rsi_conversation::UsageTotals::default(),
-            });
+            scan.tree = Some(tree_cycle(inspection));
             scan.reducer = MetricsReducer::for_totals();
         }
         let Scan { reducer, tree, .. } = &mut *scan;
@@ -201,12 +176,11 @@ impl MetricsCache {
             }
         }
         tree.complete = index == tree.members.len();
-        check_charge(&mut scan)?;
-        let mut response = scan.tree.as_ref().expect("retained tree").clone();
-        if scan.reducer.summary().attempts != 0 {
+        let mut response = tree.clone();
+        if reducer.summary().attempts != 0 {
             response
                 .totals
-                .add_session(scan.reducer.summary())
+                .add_session(reducer.summary())
                 .map_err(|e| SessionError::Backend(e.into()))?;
         }
         Ok(response)
@@ -258,28 +232,38 @@ async fn reduce_page(
     Ok(cut)
 }
 
-fn check_charge(scan: &mut Scan) -> Result<()> {
-    let tree = scan.tree.as_ref().map_or(0, |tree| {
-        std::mem::size_of_val(tree)
-            .saturating_add(
-                tree.members
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<rsi_session_protocol::TreeMetricsMember>()),
-            )
-            .saturating_add(
-                rsi_api_protocol::measure_json(tree, 128 * 1024)
-                    .map_or(256 * 1024 + 1, |bytes| bytes.saturating_mul(2)),
-            )
-    });
-    if std::mem::size_of::<Scan>()
-        .saturating_add(scan.reducer.retained_bytes())
-        .saturating_add(tree)
-        > 256 * 1024
-    {
-        *scan = Scan::default();
-        return Err(SessionError::Capacity);
+fn tree_cycle(
+    inspection: rsi_agent_store_protocol::StoreSessionInspection,
+) -> rsi_session_protocol::TreeMetricsRead {
+    use rsi_session_protocol::{TreeMetricsMember, TreeMetricsRead};
+    let session_id = inspection.tree.session.session_id;
+    let member = |session_id, watermark| TreeMetricsMember {
+        session_id,
+        watermark,
+        through_seq: 0,
+        complete: watermark == Some(0),
+    };
+    let descendants = inspection.tree.descendants;
+    let membership_complete = descendants.len() < 256;
+    let mut members = Vec::with_capacity((descendants.len() + 1).min(256));
+    members.push(member(
+        session_id.clone(),
+        Some(inspection.durable_fact_seq),
+    ));
+    members.extend(
+        descendants
+            .into_iter()
+            .take(255)
+            .map(|child| member(child.status.session_id, None)),
+    );
+    TreeMetricsRead {
+        session_id,
+        membership_control_seq: inspection.durable_control_seq,
+        membership_complete,
+        complete: false,
+        members,
+        totals: rsi_conversation::UsageTotals::default(),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -405,6 +389,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn valid_output_table_and_live_turns_share_one_metrics_slot() {
+        use rsi_agent_session_protocol::{
+            MAXIMUM_AGENT_IDENTIFIER_BYTES, MAXIMUM_LIVE_TURNS, ModelOutputBudget,
+            OutputBudgetTable,
+        };
+        let entries = (0..256)
+            .map(|i| ModelOutputBudget {
+                model: rsi_ai_protocol::ModelRef::new(format!("d{i:03}"), "m".repeat(190)).unwrap(),
+                max_output_tokens: 1,
+            })
+            .collect();
+        let settings = header()
+            .settings()
+            .clone()
+            .with_output_budgets(OutputBudgetTable::new(entries).unwrap());
+        let header = SessionHeader::new_local(
+            SessionId::new("large").unwrap(),
+            1,
+            "/workspace",
+            AgentPresetId::new("standard").unwrap(),
+            settings,
+        )
+        .unwrap();
+        let facts = (1..=MAXIMUM_LIVE_TURNS as u64)
+            .map(|seq| {
+                let turn_id = TurnId::new(format!(
+                    "{seq:0width$}",
+                    width = MAXIMUM_AGENT_IDENTIFIER_BYTES
+                ))
+                .unwrap();
+                Arc::new(
+                    SessionFact::new(
+                        seq,
+                        seq,
+                        SessionFactBody::TurnAccepted {
+                            turn_id,
+                            text: "in".into(),
+                            model: None,
+                            reasoning_effort: None,
+                            sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+                            require_approval: false,
+                        },
+                    )
+                    .unwrap(),
+                )
+            })
+            .collect();
+        let store = rsi_agent_testkit::MemoryStore::new();
+        store
+            .append(AppendBatch {
+                session_id: header.session_id().clone(),
+                expected_seq: 0,
+                header: Some(header.clone()),
+                facts,
+            })
+            .await
+            .unwrap();
+        let cache = MetricsCache::default();
+        let usage = cache
+            .read(&store, &header, MAXIMUM_LIVE_TURNS as u64)
+            .await
+            .unwrap();
+        assert!(usage.complete);
+        assert_eq!(usage.summary.timing.turns, MAXIMUM_LIVE_TURNS as u64);
+    }
+
+    #[tokio::test]
     async fn bounded_forward_slices_keep_their_cut_while_the_store_advances() {
         let store = rsi_agent_testkit::MemoryStore::new();
         let header = header();
@@ -487,25 +538,17 @@ mod tests {
         assert_eq!(cache.workers.available_permits(), 4);
     }
 
-    #[test]
-    fn oversized_cached_vector_capacity_is_released_on_admission_failure() {
-        let mut scan = Scan {
-            tree: Some(rsi_session_protocol::TreeMetricsRead {
-                session_id: SessionId::new("root").unwrap(),
-                membership_control_seq: 0,
-                membership_complete: true,
-                complete: false,
-                members: Vec::with_capacity(8192),
-                totals: rsi_conversation::UsageTotals::default(),
-            }),
-            ..Scan::default()
-        };
-        assert!(matches!(
-            check_charge(&mut scan),
-            Err(SessionError::Capacity)
-        ));
-        assert!(scan.tree.is_none());
-        check_charge(&mut scan).unwrap();
+    #[tokio::test]
+    async fn tree_roster_does_not_retain_source_capacity() {
+        let store = rsi_agent_testkit::MemoryStore::new();
+        let root = header();
+        append(&store, &root, 0, 4).await;
+        let mut inspection = store.inspect_session(root.session_id()).await.unwrap();
+        inspection.tree.descendants.reserve(8192);
+        let tree = tree_cycle(inspection);
+        assert_eq!(tree.members.len(), 1);
+        assert!(tree.members.capacity() <= 256);
+        tree.validate().unwrap();
     }
 
     #[tokio::test]
@@ -517,7 +560,7 @@ mod tests {
         let root = header();
         append(&store, &root, 0, 1026).await;
         let mut child_headers = Vec::new();
-        for index in 1..=255 {
+        for index in 1..=256 {
             let child = root
                 .forked_child(
                     SessionId::new(format!("child-{index:03}")).unwrap(),
@@ -544,7 +587,9 @@ mod tests {
                     None,
                 )
                 .unwrap();
-            append(&store, &child, 0, 4).await;
+            if index <= 255 {
+                append(&store, &child, 0, 4).await;
+            }
             child_headers.push(child);
         }
         let cache = MetricsCache::default();
@@ -602,7 +647,14 @@ mod tests {
             "completed detail must be a cache read until explicit refresh"
         );
         drop(permits);
+        append(&store, &child_headers[255], 0, 4).await;
         let fresh = cache.tree(&store, root.session_id(), true).await.unwrap();
+        assert_eq!(fresh.members.len(), 256);
+        assert!(!fresh.membership_complete);
+        assert_eq!(
+            fresh.members[255].session_id,
+            *child_headers[254].session_id()
+        );
         assert_eq!(fresh.members[0].watermark, Some(1028));
         assert!(!fresh.complete);
     }
@@ -677,55 +729,5 @@ mod tests {
         drop(futures);
         drop(held);
         assert_eq!(cache.workers.available_permits(), 4);
-    }
-
-    #[test]
-    fn check_charge_measures_tree_json_without_materializing_and_evicts_over_budget() {
-        let root_id = SessionId::new("root-session").unwrap();
-        let mut ok_scan = Scan {
-            tree: Some(rsi_session_protocol::TreeMetricsRead {
-                session_id: root_id.clone(),
-                membership_control_seq: 1,
-                members: vec![rsi_session_protocol::TreeMetricsMember {
-                    session_id: SessionId::new("member-1").unwrap(),
-                    watermark: Some(1),
-                    through_seq: 1,
-                    complete: true,
-                }],
-                membership_complete: true,
-                complete: true,
-                totals: rsi_conversation::UsageTotals::default(),
-            }),
-            ..Scan::default()
-        };
-        check_charge(&mut ok_scan).unwrap();
-        assert!(ok_scan.tree.is_some());
-
-        let mut huge_members = Vec::with_capacity(2048);
-        for index in 0_u64..2048 {
-            huge_members.push(rsi_session_protocol::TreeMetricsMember {
-                session_id: SessionId::new(format!("member-{index:04}-padding-0123456789"))
-                    .unwrap(),
-                watermark: Some(index),
-                through_seq: 0,
-                complete: true,
-            });
-        }
-        let mut over_scan = Scan {
-            tree: Some(rsi_session_protocol::TreeMetricsRead {
-                session_id: root_id,
-                membership_control_seq: 1,
-                members: huge_members,
-                membership_complete: true,
-                complete: true,
-                totals: rsi_conversation::UsageTotals::default(),
-            }),
-            ..Scan::default()
-        };
-        assert!(matches!(
-            check_charge(&mut over_scan),
-            Err(SessionError::Capacity)
-        ));
-        assert!(over_scan.tree.is_none());
     }
 }
