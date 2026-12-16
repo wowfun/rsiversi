@@ -521,7 +521,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
   assert.equal(hunks[0].lines[1].newLine, 2);
 });
 
-test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
+test("MuxClient sends binary requests and accepts ReplyDomainError and ReplyOk in Text frames", async () => {
   const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/72/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
@@ -570,14 +570,9 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
         seenErr = err;
       },
     });
-    const errFrame = encodeMuxFrame(
-      MuxFrameKind.ReplyDomainError,
-      1,
-      encodeJsonPayload({ code: "not_found" }),
-    );
-    const ev = new Event("message");
-    Object.defineProperty(ev, "data", { value: errFrame.buffer });
-    serverSocket.dispatchEvent(ev);
+    serverSocket.dispatchEvent(new MessageEvent("message", {
+      data: '82:1\n{"code":"not_found"}',
+    }));
     assert.ok(seenErr instanceof MuxCallError);
     assert.equal(seenErr.kind, "domain");
     assert.deepEqual(client.diagnostics.events.map(({kind}) => kind), ["stream"]);
@@ -586,9 +581,10 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const settled = client.callRaw("/read", {}, reads.signal);
     assert.equal(getEventListeners(reads.signal, "abort").length, 1);
     serverSocket.dispatchEvent(new MessageEvent("message", {
-      data: encodeMuxFrame(MuxFrameKind.ReplyOk, 2, encodeJsonPayload("done")).buffer,
+      data: encodeMuxFrame(MuxFrameKind.ReplyOk, 2, encodeJsonPayload("wrong direction")).buffer,
     }));
-    await settled;
+    serverSocket.dispatchEvent(new MessageEvent("message", { data: '81:2\n"done"' }));
+    assert.equal((await settled).jsonText, '"done"');
     assert.equal(client.diagnostics.events.length, 1);
     assert.equal(getEventListeners(reads.signal, "abort").length, 0);
     const cancelled = client.callRaw("/read", {}, reads.signal);

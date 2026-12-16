@@ -40,6 +40,7 @@ test('JSON stream observation checks the opening request body and scopes items t
   socket.sent({payload:'01:5:/observe\n{"workspace_id":"other"}'});
   socket.received({payload:'85:5:0\n{"body":0}'});
   probe().received({payload:'85:4:0\n{"body":0}'});
+  socket.received({payload:Buffer.from([0x8a, 0, 0, 0, 4, 0xff])});
   socket.received({payload:'85:4:0\n{"body":1}'});
   assert.deepEqual(pages, [1]);
 });

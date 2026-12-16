@@ -88,23 +88,15 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
           }
           return;
         }
-        if (!Buffer.isBuffer(payload)) return;
-        if (payload.length >= 5 && payload[0] === MuxFrameKind.BinaryChunk) {
-          const muxId = payload.readUInt32BE(1);
-          if (muxId !== outputId || !pendingItem) return;
-          pendingItem.received += payload.length - 5;
-          if (pendingItem.received === pendingItem.expected) {
-            const done = pendingItem;
-            pendingItem = undefined;
-            recordItem(done.body, done.received);
-          }
-          return;
+        if (!Buffer.isBuffer(payload) || payload.length < 5 || payload[0] !== MuxFrameKind.BinaryChunk) return;
+        const muxId = payload.readUInt32BE(1);
+        if (muxId !== outputId || !pendingItem) return;
+        pendingItem.received += payload.length - 5;
+        if (pendingItem.received === pendingItem.expected) {
+          const done = pendingItem;
+          pendingItem = undefined;
+          recordItem(done.body, done.received);
         }
-        if (payload[0] !== MuxFrameKind.StreamItem) return;
-        const frame = decodeMuxFrame(payload);
-        if (frame.muxId !== outputId) return;
-        const { body } = JSON.parse(Buffer.from(frame.jsonBytes).toString());
-        recordItem(body, frame.binaryBytes.length);
       });
     });
     await page.addInitScript(() => {

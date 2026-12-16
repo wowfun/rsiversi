@@ -160,8 +160,10 @@ and enforce the complete client composition contract:
     can be used for drag, download or repeat display.
   - The Files pane creates an opaque `sandbox="allow-scripts"` iframe on
     first preview, overlapping the read with loading `/preview-local.html`.
-    Pointer-down can start one read that the click consumes. Each open has
-    a 15 s read timeout including the wait for the file watch. Timing out
+    A file opens on activation. A pointer press alone starts neither a
+    preview read nor a watch. Repeated activation of a pending file shares
+    its read. Each open has a 15 s read timeout including the wait for
+    the file watch. Timing out
     releases a watch that has not reported readiness. Loading feedback is
     deferred by 80 ms. The attached
     navigator and viewer alternate visibility without detaching the compositor.

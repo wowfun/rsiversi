@@ -9,7 +9,6 @@ import {
   decodeJsonPayload,
   decodeMuxFrame,
   encodeJsonPayload,
-  encodeMuxFrame,
   sha256Hex,
 } from "../src/kernel/mux-client.ts";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
@@ -731,6 +730,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
       const ev = new Event("message");
       Object.defineProperty(ev, "data", { value: chunk.buffer });
       serverSocket.dispatchEvent(ev);
+      return chunk;
     };
     dispatchStr('90:81:3:6\n{"mi');
     dispatchStr('91:3\nme":"');
@@ -742,6 +742,14 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     assert.deepEqual(Array.from(reassembled.binaryBytes), [1, 2, 3, 4, 5, 6]);
     assert.equal(reassembled.binaryBytes.byteOffset, 0);
     assert.equal(reassembled.binaryBytes.buffer.byteLength, 6);
+
+    const small = client.callRaw("/api/v2/rsi-session-files-api/9/files/read/1/read", { path: "b.bin" });
+    dispatchStr('81:4:4\n"application/octet-stream"');
+    const chunk = dispatchBin(4, [0, 128, 255, 42]);
+    const { binaryBytes } = await small;
+    assert.deepEqual([...binaryBytes], [0, 128, 255, 42]);
+    assert.equal(binaryBytes.buffer, chunk.buffer);
+    assert.equal(binaryBytes.byteOffset, 5);
 
     client.close();
   } finally {

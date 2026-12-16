@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
 
 /** Observe the current socket's model subscriptions without retaining model or tool text in the report. */
 export function observeModelSocket(totals, onCall) {
@@ -39,12 +38,7 @@ export function observeJsonStream(accept, onItem) {
       if (accept(path, payload.slice(separator + 1))) subscriptions.add(Number(id));
     },
     received({payload}) {
-      if (typeof payload !== 'string') {
-        if (payload[0] !== MuxFrameKind.StreamItem) return;
-        const frame = decodeMuxFrame(payload);
-        if (subscriptions.has(frame.muxId)) onItem(Buffer.from(frame.jsonBytes).toString(), frame.binaryBytes.length);
-        return;
-      }
+      if (typeof payload !== 'string') return;
       const separator = payload.indexOf('\n');
       const [kind, first, second, third] = payload.slice(0, separator).split(':');
       const id = Number(kind === '90' ? second : first);

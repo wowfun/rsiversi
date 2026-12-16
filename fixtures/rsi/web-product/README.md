@@ -153,7 +153,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   model observation delivers packed conversation records in JSON, including
   text deltas and the first page's accepted Fact head, without a binary
   attachment. It reports aggregate counts only. It follows the subscription's mux
-  ID so unrelated traffic cannot satisfy the check.
+  ID so unrelated traffic cannot satisfy the check. Socket probes read
+  [server envelopes](../../../crates/rsi-api/protocol/README.md) from Text
+  frames. Binary server messages carry attachment chunks only.
   It binds the displayed answer to its settled Turn and effect, then
   reads feedback by the exact Fact sequence. It verifies the resulting
   file bytes, assistant response, absence of fixture-provider traffic

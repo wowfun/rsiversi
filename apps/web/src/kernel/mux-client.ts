@@ -466,54 +466,34 @@ export class MuxClient {
   }
 
   #handleBinaryMessage(raw: ArrayBuffer): void {
-    const bytes = new Uint8Array(raw);
-    if (bytes.byteLength >= MUX_BINARY_CHUNK_HEADER_BYTES && bytes[0] === MuxFrameKind.BinaryChunk) {
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const muxId = view.getUint32(1, false);
-      const pending = this.#inBin.get(muxId);
-      if (!pending) return;
-      const slice = bytes.subarray(MUX_BINARY_CHUNK_HEADER_BYTES);
-      const next = pending.receivedBytes + slice.byteLength;
-      if (next > pending.expectedBytes) {
-        this.#inBin.delete(muxId);
-        return;
-      }
-      if (pending.receivedBytes === 0 && next === pending.expectedBytes) {
-        this.#inBin.delete(muxId);
-        let binaryBytes: Uint8Array;
-        if (pending.kind === MuxFrameKind.StreamItem) {
-          binaryBytes = slice;
-        } else {
-          const tight = new Uint8Array(slice.byteLength);
-          tight.set(slice);
-          binaryBytes = tight;
-        }
-        this.#handleFrame({
-          kind: pending.kind,
-          muxId,
-          jsonText: pending.jsonText,
-          jsonBytes: emptyPayload,
-          binaryBytes,
-        });
-        return;
-      }
-      const buffer = (pending.buffer ??= new Uint8Array(pending.expectedBytes));
-      buffer.set(slice, pending.receivedBytes);
-      pending.receivedBytes = next;
-      if (next === pending.expectedBytes) {
-        this.#inBin.delete(muxId);
-        this.#handleFrame({
-          kind: pending.kind,
-          muxId,
-          jsonText: pending.jsonText,
-          jsonBytes: emptyPayload,
-          binaryBytes: buffer,
-        });
-      }
+    const view = new DataView(raw);
+    if (view.byteLength < MUX_BINARY_CHUNK_HEADER_BYTES || view.getUint8(0) !== MuxFrameKind.BinaryChunk) return;
+    const muxId = view.getUint32(1, false);
+    const pending = this.#inBin.get(muxId);
+    if (!pending) return;
+    let binaryBytes = new Uint8Array(raw, MUX_BINARY_CHUNK_HEADER_BYTES);
+    const next = pending.receivedBytes + binaryBytes.byteLength;
+    if (next > pending.expectedBytes) {
+      this.#inBin.delete(muxId);
       return;
     }
-    const frame = decodeMuxFrame(bytes);
-    this.#handleFrame(frame);
+    if (binaryBytes.byteLength !== pending.expectedBytes) {
+      const buffer = (pending.buffer ??= new Uint8Array(pending.expectedBytes));
+      buffer.set(binaryBytes, pending.receivedBytes);
+      if (next < pending.expectedBytes) {
+        pending.receivedBytes = next;
+        return;
+      }
+      binaryBytes = buffer;
+    }
+    this.#inBin.delete(muxId);
+    this.#handleFrame({
+      kind: pending.kind,
+      muxId,
+      jsonText: pending.jsonText,
+      jsonBytes: emptyPayload,
+      binaryBytes,
+    });
   }
 
   #allocId(): number {

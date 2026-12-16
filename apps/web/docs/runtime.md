@@ -94,7 +94,13 @@ It never substitutes a local caller or alternate identity field.
 
 `/api/v2/mux` carries JSON envelopes as WebSocket Text frames (zero browser
 `TextEncoder`/`TextDecoder` overhead) and raw binary attachments as bounded
-`<= 64 KiB` Binary chunks. Subscriptions execute synchronous handlers inline
+`<= 64 KiB` Binary chunks. Calls and subscriptions receive the attachment
+as a byte view. A single chunk shares its WebSocket buffer and starts after
+the five-byte header. Multiple chunks assemble into one file-sized buffer.
+Consumers use the view's range. Only whole buffers may be handed off as
+raw file contents. Server replies always start with Text, including replies
+with no body. The [13-byte header](../../../crates/rsi-api/protocol/README.md)
+belongs to binary requests only. Subscriptions execute synchronous handlers inline
 and replenish 32 item credits after the corresponding sinks finish. Receiving a terminal frame stops credit grants while
 previously received items finish in order. Calls, subscriptions and raw
 file replies use the same JSON decoder. It accepts the text envelope directly
