@@ -40,7 +40,6 @@ pub const REFERENCE_CACHE_TTL: Duration = Duration::from_secs(2);
 
 const MAX_VISITED_ENTRIES: usize = 50_000;
 const MAX_INDEXED_CANDIDATES: usize = 20_000;
-const MAX_LINE_SCAN_BYTES: usize = 256 * 1024;
 
 const fn default_true() -> bool {
     true
@@ -366,13 +365,13 @@ impl ReferenceIndexCache {
 
 struct TokenReleaseGuard<'a> {
     files: &'a dyn Files,
-    binding: FilesBinding,
+    binding: &'a FilesBinding,
     token: rsi_files_protocol::FileToken,
 }
 
 impl Drop for TokenReleaseGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.files.release(&self.binding, &self.token);
+        let _ = self.files.release(self.binding, &self.token);
     }
 }
 
@@ -392,7 +391,7 @@ async fn list_confined_directory(
         .await?;
     let guard = TokenReleaseGuard {
         files,
-        binding: binding.clone(),
+        binding,
         token: opened.token,
     };
     let mut entries = Vec::new();
@@ -569,10 +568,12 @@ pub(crate) async fn execute_search(
 
     let mut queue = VecDeque::from([(options.path_prefix, initial_rel, initial_stack)]);
     let mut visited_entries = 0usize;
-    let mut scanned_files = 0usize;
-    let mut scanned_bytes = 0_u64;
-    let mut matches = Vec::new();
-    let mut incomplete = false;
+    let mut result = SearchPage {
+        matches: Vec::new(),
+        scanned_files: 0,
+        scanned_bytes: 0,
+        incomplete: false,
+    };
 
     while let Some((dir_path, dir_str, dir_stack)) = queue.pop_front() {
         if cancellation.is_cancelled() {
@@ -585,7 +586,7 @@ pub(crate) async fn execute_search(
                 Err(err) if dir_path.as_bytes().len() == prefix_len => return Err(err),
                 Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
                 Err(_) => {
-                    incomplete = true;
+                    result.incomplete = true;
                     continue;
                 }
             };
@@ -615,7 +616,7 @@ pub(crate) async fn execute_search(
             };
             visited_entries += 1;
             if visited_entries > MAX_VISITED_ENTRIES {
-                incomplete = true;
+                result.incomplete = true;
                 break;
             }
             let name = child.name;
@@ -643,57 +644,49 @@ pub(crate) async fn execute_search(
                 continue;
             }
 
-            if scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
-                || scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
-                || matches.len() >= MAXIMUM_SEARCH_MATCHES
+            if result.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
+                || result.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
+                || result.matches.len() >= MAXIMUM_SEARCH_MATCHES
             {
-                incomplete = true;
+                result.incomplete = true;
                 break;
             }
-            scanned_files += 1;
+            result.scanned_files += 1;
             let hit_cap = scan_single_file(
                 files,
                 &binding,
                 &child.path,
                 &rel_str,
                 &mut pattern,
-                &mut scanned_bytes,
-                &mut matches,
+                &mut result,
                 &cancellation,
             )
             .await?;
             if hit_cap {
-                incomplete = true;
+                result.incomplete = true;
                 break;
             }
         }
-        if incomplete
-            && (scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
-                || scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
-                || matches.len() >= MAXIMUM_SEARCH_MATCHES
+        if result.incomplete
+            && (result.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
+                || result.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
+                || result.matches.len() >= MAXIMUM_SEARCH_MATCHES
                 || visited_entries > MAX_VISITED_ENTRIES)
         {
             break;
         }
     }
 
-    Ok(SearchPage {
-        matches,
-        scanned_files,
-        scanned_bytes,
-        incomplete,
-    })
+    Ok(result)
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn scan_single_file(
     files: &dyn Files,
     binding: &FilesBinding,
     path: &RelativePath,
     display_path: &str,
     pattern: &mut SearchPattern,
-    scanned_bytes: &mut u64,
-    matches: &mut Vec<SearchMatch>,
+    page: &mut SearchPage,
     cancellation: &CancellationToken,
 ) -> Result<bool> {
     let opened = match files
@@ -711,186 +704,151 @@ async fn scan_single_file(
     };
     let guard = TokenReleaseGuard {
         files,
-        binding: binding.clone(),
+        binding,
         token: opened.token,
     };
-    if opened.length == 0 {
-        return Ok(false);
-    }
-
-    let match_budget = MAXIMUM_SEARCH_MATCHES.saturating_sub(matches.len());
-    let mut file_matches = Vec::new();
-    let mut hit_match_cap = false;
-    let mut offset = 0_u64;
-    let mut line_no = 1_u64;
-    let mut utf8_carry = [0u8; 4];
-    let mut utf8_carry_len = 0usize;
-    let mut line_buf = String::new();
-    let mut line_overflow = false;
-
-    while offset < opened.length {
+    let before = page.matches.len();
+    let mut lines = FileLines {
+        pattern,
+        path,
+        display_path,
+        matches: &mut page.matches,
+        line: 1,
+        skipped_columns: 0,
+        matched: false,
+        overflow: false,
+    };
+    let mut pending = Vec::new();
+    let limit = opened
+        .length
+        .min(MAXIMUM_SEARCH_SCAN_BYTES - page.scanned_bytes);
+    for offset in (0..limit).step_by(MAXIMUM_FILE_PAGE_BYTES) {
         if cancellation.is_cancelled() {
             return Err(FilesError::Cancelled);
         }
-        let remaining_budget = MAXIMUM_SEARCH_SCAN_BYTES.saturating_sub(*scanned_bytes);
-        if remaining_budget == 0 {
-            return Ok(true);
-        }
-        let step = usize::try_from((opened.length - offset).min(remaining_budget))
-            .unwrap_or(MAXIMUM_FILE_PAGE_BYTES)
-            .min(MAXIMUM_FILE_PAGE_BYTES);
-        let page = match files
+        let maximum = usize::try_from((limit - offset).min(MAXIMUM_FILE_PAGE_BYTES as u64))
+            .expect("page length fits usize");
+        let bytes = match files
             .read(
-                guard.binding.clone(),
+                binding.clone(),
                 guard.token,
                 offset,
-                step,
+                maximum,
                 cancellation.clone(),
             )
             .await
         {
-            Ok(page) => page,
+            Ok(part) => part.bytes,
             Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
-            Err(_) => return Ok(false),
+            Err(_) => break,
         };
-        let chunk = page.bytes;
-        if chunk.is_empty() {
+        page.scanned_bytes += bytes.len() as u64;
+        let end = offset + bytes.len() as u64;
+        if lines
+            .page(&mut pending, &bytes, end == opened.length)
+            .is_none()
+        {
             break;
         }
-        *scanned_bytes = scanned_bytes.saturating_add(chunk.len() as u64);
-        offset += chunk.len() as u64;
-
-        // Reject binary files containing NUL on any page, discarding earlier page candidates.
-        if chunk.contains(&0) {
-            return Ok(false);
+        if end == opened.length {
+            return Ok(lines.overflow);
         }
-
-        let mut combined_vec: Vec<u8>;
-        let bytes: &[u8] = if utf8_carry_len > 0 {
-            combined_vec = Vec::with_capacity(utf8_carry_len + chunk.len());
-            combined_vec.extend_from_slice(&utf8_carry[..utf8_carry_len]);
-            combined_vec.extend_from_slice(&chunk);
-            utf8_carry_len = 0;
-            &combined_vec
-        } else {
-            &chunk
-        };
-
-        let text = match std::str::from_utf8(bytes) {
-            Ok(valid) => valid,
-            Err(err) => {
-                if err.error_len().is_some() || offset >= opened.length {
-                    return Ok(false);
-                }
-                let valid_up_to = err.valid_up_to();
-                let rem = &bytes[valid_up_to..];
-                if rem.len() > 4 {
-                    return Ok(false);
-                }
-                utf8_carry[..rem.len()].copy_from_slice(rem);
-                utf8_carry_len = rem.len();
-                std::str::from_utf8(&bytes[..valid_up_to]).unwrap_or_default()
-            }
-        };
-
-        if !hit_match_cap {
-            let mut pos = 0usize;
-            while pos < text.len() {
-                if let Some(nl_rel) = text[pos..].find('\n') {
-                    let seg = &text[pos..pos + nl_rel];
-                    append_bounded_line(&mut line_buf, &mut line_overflow, seg);
-                    if record_file_match(
-                        &line_buf,
-                        path,
-                        display_path,
-                        line_no,
-                        pattern,
-                        match_budget,
-                        &mut file_matches,
-                    ) {
-                        hit_match_cap = true;
-                        break;
-                    }
-                    line_buf.clear();
-                    line_overflow = false;
-                    line_no += 1;
-                    pos += nl_rel + 1;
-                } else {
-                    append_bounded_line(&mut line_buf, &mut line_overflow, &text[pos..]);
-                    break;
-                }
-            }
-        }
-
-        if *scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES && offset < opened.length {
+        if end == limit {
+            lines.matches.truncate(before);
             return Ok(true);
         }
     }
-
-    if utf8_carry_len != 0 {
-        return Ok(false);
-    }
-
-    if !hit_match_cap
-        && !line_buf.is_empty()
-        && record_file_match(
-            &line_buf,
-            path,
-            display_path,
-            line_no,
-            pattern,
-            match_budget,
-            &mut file_matches,
-        )
-    {
-        hit_match_cap = true;
-    }
-
-    matches.extend(file_matches);
-    Ok(hit_match_cap)
+    // A partial or binary file publishes none of its candidate matches.
+    lines.matches.truncate(before);
+    Ok(false)
 }
 
-fn append_bounded_line(line_buf: &mut String, overflow: &mut bool, segment: &str) {
-    if *overflow {
-        return;
-    }
-    let avail = MAX_LINE_SCAN_BYTES.saturating_sub(line_buf.len());
-    if segment.len() <= avail {
-        line_buf.push_str(segment);
-    } else {
-        let mut end = avail;
-        while end > 0 && !segment.is_char_boundary(end) {
-            end -= 1;
+struct FileLines<'a> {
+    pattern: &'a mut SearchPattern,
+    path: &'a RelativePath,
+    display_path: &'a str,
+    matches: &'a mut Vec<SearchMatch>,
+    line: u64,
+    skipped_columns: u64,
+    matched: bool,
+    overflow: bool,
+}
+
+impl FileLines<'_> {
+    fn page(&mut self, pending: &mut Vec<u8>, mut bytes: &[u8], last: bool) -> Option<()> {
+        if bytes.contains(&0) {
+            return None;
         }
-        line_buf.push_str(&segment[..end]);
-        *overflow = true;
+        if !pending.is_empty()
+            && let Some(end) = bytes.iter().position(|&b| b == b'\n')
+        {
+            pending.extend_from_slice(&bytes[..end]);
+            self.finish(std::str::from_utf8(pending).ok()?);
+            pending.clear();
+            bytes = &bytes[end + 1..];
+        }
+        let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let complete = std::str::from_utf8(&bytes[..end]).ok()?;
+        for line in complete.split_terminator('\n') {
+            self.finish(line);
+        }
+        pending.extend_from_slice(&bytes[end..]);
+        if last {
+            if !pending.is_empty() {
+                self.finish(std::str::from_utf8(pending).ok()?);
+            }
+        } else if pending.len() >= MAXIMUM_FILE_PAGE_BYTES {
+            let text = pending.utf8_chunks().next()?.valid();
+            if pending.len() - text.len() > 3 {
+                return None;
+            }
+            self.record(text, false);
+            // A source scalar spans at most four bytes and folds to at least one
+            // byte. Preserve every potential crossing hit plus its preview context.
+            let keep = (self.pattern.needle.len() * 4).max(MAXIMUM_SEARCH_PREVIEW_BYTES)
+                + MAXIMUM_SEARCH_PREVIEW_BYTES / 4;
+            let cut = if self.matched || self.overflow {
+                text.len()
+            } else {
+                let cut = text.floor_char_boundary(text.len().saturating_sub(keep));
+                self.skipped_columns += text[..cut].chars().count() as u64;
+                cut
+            };
+            pending.drain(..cut);
+        }
+        Some(())
     }
-}
 
-fn record_file_match(
-    raw_line: &str,
-    path: &RelativePath,
-    display_path: &str,
-    line_no: u64,
-    pattern: &mut SearchPattern,
-    match_budget: usize,
-    file_matches: &mut Vec<SearchMatch>,
-) -> bool {
-    let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-    let Some((byte_idx, char_col)) = pattern.find(line) else {
-        return false;
-    };
-    if file_matches.len() >= match_budget {
-        return true;
+    fn finish(&mut self, line: &str) {
+        self.record(line.strip_suffix('\r').unwrap_or(line), true);
+        self.line += 1;
+        self.skipped_columns = 0;
+        self.matched = false;
     }
-    file_matches.push(SearchMatch {
-        path: path.clone(),
-        display_path: display_path.to_owned(),
-        line: line_no,
-        column: char_col,
-        preview: build_preview(line, byte_idx),
-    });
-    false
+
+    fn record(&mut self, line: &str, complete: bool) {
+        if self.overflow || self.matched {
+            return;
+        }
+        let Some((byte, column)) = self.pattern.find(line) else {
+            return;
+        };
+        if !complete && line.len() - byte <= MAXIMUM_SEARCH_PREVIEW_BYTES {
+            return;
+        }
+        if self.matches.len() == MAXIMUM_SEARCH_MATCHES {
+            self.overflow = true;
+            return;
+        }
+        self.matches.push(SearchMatch {
+            path: self.path.clone(),
+            display_path: self.display_path.to_owned(),
+            line: self.line,
+            column: self.skipped_columns + column,
+            preview: build_preview(line, byte),
+        });
+        self.matched = true;
+    }
 }
 
 struct SearchPattern {
@@ -1331,6 +1289,153 @@ mod tests {
             SearchPattern::new("n".repeat(240) + "a", false).find(&(repeated + "A")),
             Some((272, 273))
         );
+    }
+
+    #[tokio::test]
+    async fn search_finds_a_split_match_past_the_first_four_pages_of_a_line() {
+        let workspace = tempfile::tempdir().unwrap();
+        let files = LocalFiles::new().unwrap();
+        let binding = FilesBinding::new(
+            FilesCaller::default(),
+            "long",
+            "",
+            canonical_native_path(workspace.path().canonicalize().unwrap()),
+        )
+        .unwrap();
+        let mut source = "a".repeat(5 * MAXIMUM_FILE_PAGE_BYTES - 1);
+        source.push_str("汉İx汉İx\r\n汉İX");
+        std::fs::write(workspace.path().join("source"), &source).unwrap();
+        let result = execute_search(
+            &files,
+            binding,
+            SearchOptions {
+                query: "汉İx".into(),
+                path_prefix: RelativePath::default(),
+                case_sensitive: false,
+                include_hidden: false,
+                respect_gitignore: false,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.scanned_bytes, source.len() as u64);
+        assert_eq!(result.matches.len(), 2);
+        let first = &result.matches[0];
+        assert_eq!(
+            (first.line, first.column),
+            (1, 5 * MAXIMUM_FILE_PAGE_BYTES as u64)
+        );
+        assert!(first.preview.ends_with("汉İx汉İx"));
+        assert_eq!((result.matches[1].line, result.matches[1].column), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn partial_and_invalid_files_drop_only_their_own_search_candidates() {
+        let workspace = tempfile::tempdir().unwrap();
+        let files = LocalFiles::new().unwrap();
+        let binding = FilesBinding::new(
+            FilesCaller::default(),
+            "classification",
+            "",
+            canonical_native_path(workspace.path().canonicalize().unwrap()),
+        )
+        .unwrap();
+        let path = RelativePath::new(b"source").unwrap();
+        let mut pattern = SearchPattern::new("hit".into(), true);
+        let mut page = SearchPage {
+            matches: Vec::new(),
+            scanned_files: 0,
+            scanned_bytes: 0,
+            incomplete: false,
+        };
+        let cancel = CancellationToken::new();
+        let file = workspace.path().join("source");
+        std::fs::write(&file, "earlier hit").unwrap();
+        assert!(
+            !scan_single_file(
+                &files,
+                &binding,
+                &path,
+                "source",
+                &mut pattern,
+                &mut page,
+                &cancel
+            )
+            .await
+            .unwrap()
+        );
+        let mut bytes = "hit\n".repeat(MAXIMUM_SEARCH_MATCHES + 1).into_bytes();
+        bytes.resize(MAXIMUM_FILE_PAGE_BYTES - 1, b'a');
+        bytes.extend_from_slice("汉".as_bytes());
+        std::fs::write(&file, &bytes).unwrap();
+        page.scanned_bytes = MAXIMUM_SEARCH_SCAN_BYTES - MAXIMUM_FILE_PAGE_BYTES as u64;
+        assert!(
+            scan_single_file(
+                &files,
+                &binding,
+                &path,
+                "source",
+                &mut pattern,
+                &mut page,
+                &cancel
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(page.scanned_bytes, MAXIMUM_SEARCH_SCAN_BYTES);
+        assert_eq!(page.matches.len(), 1);
+        for last in [0, 0xff, 0xe2] {
+            bytes.truncate(MAXIMUM_FILE_PAGE_BYTES + 2);
+            bytes.push(last);
+            std::fs::write(&file, &bytes).unwrap();
+            page.scanned_bytes = 0;
+            assert!(
+                !scan_single_file(
+                    &files,
+                    &binding,
+                    &path,
+                    "source",
+                    &mut pattern,
+                    &mut page,
+                    &cancel
+                )
+                .await
+                .unwrap()
+            );
+            assert_eq!(page.matches.len(), 1);
+            assert_eq!(page.matches[0].preview, "earlier hit");
+        }
+    }
+
+    #[test]
+    fn crossing_hits_keep_the_whole_preview_and_choose_the_first_match_per_line() {
+        let path = RelativePath::new(b"x").unwrap();
+        let mut pattern = SearchPattern::new("汉I".into(), false);
+        for before_boundary in [0, 1, 2, 3, 4, 5, 64, 255, 256, 257, 320, 321, 512] {
+            let prefix = "b".repeat(MAXIMUM_FILE_PAGE_BYTES - before_boundary);
+            let text = format!("{prefix}汉i{}汉i\r\n\n汉I", "c".repeat(640));
+            let mut matches = Vec::new();
+            let mut lines = FileLines {
+                pattern: &mut pattern,
+                path: &path,
+                display_path: "x",
+                matches: &mut matches,
+                line: 1,
+                skipped_columns: 0,
+                matched: false,
+                overflow: false,
+            };
+            let mut pending = Vec::new();
+            let (first, second) = text.as_bytes().split_at(MAXIMUM_FILE_PAGE_BYTES);
+            lines.page(&mut pending, first, false).unwrap();
+            lines.page(&mut pending, second, true).unwrap();
+            assert_eq!(matches.len(), 2);
+            assert_eq!(matches[0].column, prefix.len() as u64 + 1);
+            assert_eq!(matches[0].preview, build_preview(&text, prefix.len()));
+            assert_eq!((matches[1].line, matches[1].column), (3, 1));
+        }
     }
 
     #[tokio::test]

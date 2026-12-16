@@ -118,6 +118,10 @@ same Session read lease and fresh `ExecutionLease` check:
   The first match on each line uses a one-based Unicode scalar column in the
   original text. Case-insensitive matching applies the same per-character
   Unicode lowercase mapping to query and text, including expansions.
+  Page boundaries and long lines do not limit the searchable columns. The
+  scanner retains only enough preceding text to complete a match and preview.
+  A partial file never publishes matches, including when the byte limit lands
+  inside a multibyte character.
 - `files/complete-reference` returns at most `20` fuzzy `@file` and `@dir`
   completions with hidden paths down-ranked, propagating root enumeration errors and
   reporting `incomplete` when descendant directories exceed enumeration limits. Its bounded directory index cache
