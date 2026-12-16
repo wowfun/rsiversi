@@ -12,6 +12,12 @@ covers all admitted operations, including work whose caller has disappeared.
 A fresh journal creates its private SQLite file on the first mutation.
 Listing returns an empty page and reads of an unknown conversation return
 `NotFound`. Existing journals validate and recover before publication.
+An ordered list reads at most 64 complete snapshots directly from its query.
+Listing and exact lookup apply the same stored size, identity, generation and
+epoch checks. Within the exclusive open journal, history and position reads
+use the indexed session and epoch columns without decoding settlement data.
+A position still requires the current visible epoch. Reading an exact saved
+record or byte window retains the requested epoch.
 
 The owner admits two blocking jobs. Each append batch retains at most 64 records / 1 MiB total;
 history pages contain at most 64 records and 256 KiB. A record too large for the

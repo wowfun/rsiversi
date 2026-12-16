@@ -240,18 +240,38 @@ fn save(connection: &Connection, snapshot: &Snapshot) -> Result<()> {
         .map_err(|error| sql(&error))?;
     Ok(())
 }
-pub(super) fn get(connection: &Connection, id: &ConversationId) -> Result<Snapshot> {
-    let value: Option<(usize, Vec<u8>, u64, u64)> = connection.query_row("SELECT length(metadata),substr(metadata,1,16384),generation,visible_epoch FROM sessions WHERE id=?", [id.as_str()], |row| Ok((size(row, 0)?, row.get(1)?, unsigned(row, 2)?, unsigned(row, 3)?))).optional().map_err(|error| sql(&error))?;
-    let (length, bytes, generation, epoch) = value.ok_or(Error::NotFound)?;
-    if length != METADATA_BYTES {
-        return Err(Error::Corrupt);
-    }
-    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|_| Error::Corrupt)?;
+fn snapshot(row: &rusqlite::Row<'_>) -> Result<Snapshot> {
+    let id = row
+        .get_ref(0)
+        .map_err(|error| sql(&error))?
+        .as_str()
+        .map_err(|_| Error::Corrupt)?;
+    let bytes = row
+        .get_ref(1)
+        .map_err(|error| sql(&error))?
+        .as_blob()
+        .map_err(|_| Error::Corrupt)?;
+    let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|_| Error::Corrupt)?;
     snapshot.validate().map_err(|_| Error::Corrupt)?;
-    if snapshot.id != *id || snapshot.generation != generation || snapshot.epoch != epoch {
+    if snapshot.id.as_str() != id
+        || snapshot.generation != unsigned(row, 2).map_err(|error| sql(&error))?
+        || snapshot.epoch != unsigned(row, 3).map_err(|error| sql(&error))?
+    {
         return Err(Error::Corrupt);
     }
     Ok(snapshot)
+}
+
+pub(super) fn get(connection: &Connection, id: &ConversationId) -> Result<Snapshot> {
+    let mut query = connection.prepare_cached(
+        "SELECT id,CASE WHEN length(metadata)=16384 THEN metadata END,generation,visible_epoch FROM sessions WHERE id=?"
+    ).map_err(|error| sql(&error))?;
+    let mut rows = query.query([id.as_str()]).map_err(|error| sql(&error))?;
+    snapshot(
+        rows.next()
+            .map_err(|error| sql(&error))?
+            .ok_or(Error::NotFound)?,
+    )
 }
 fn current(connection: &Connection, id: &ConversationId, generation: u64) -> Result<Snapshot> {
     let snapshot = get(connection, id)?;
@@ -319,24 +339,17 @@ pub(super) fn list(
     connection: &Connection,
     after: Option<&ConversationId>,
 ) -> Result<Vec<Snapshot>> {
-    let mut statement = connection
-        .prepare("SELECT id FROM sessions WHERE id>? ORDER BY id LIMIT 64")
+    let mut query = connection.prepare_cached(
+        "SELECT id,CASE WHEN length(metadata)=16384 THEN metadata END,generation,visible_epoch FROM sessions WHERE id>? ORDER BY id LIMIT 64"
+    ).map_err(|error| sql(&error))?;
+    let mut rows = query
+        .query([after.map_or("", ConversationId::as_str)])
         .map_err(|error| sql(&error))?;
-    let ids = statement
-        .query_map([after.map_or("", ConversationId::as_str)], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(|error| sql(&error))?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|error| sql(&error))?;
-    ids.into_iter()
-        .map(|id| {
-            get(
-                connection,
-                &ConversationId::new(id).map_err(|_| Error::Corrupt)?,
-            )
-        })
-        .collect()
+    let mut page = Vec::new();
+    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        page.push(snapshot(row)?);
+    }
+    Ok(page)
 }
 pub(super) fn connect(connection: &mut Connection, id: &ConversationId) -> Result<Snapshot> {
     let transaction = connection.transaction().map_err(|error| sql(&error))?;
@@ -586,11 +599,17 @@ pub(super) fn page(
     epoch: u64,
     after: u64,
 ) -> Result<Page> {
-    get(connection, id)?;
+    connection
+        .prepare_cached("SELECT 1 FROM sessions WHERE id=?")
+        .map_err(|error| sql(&error))?
+        .query_row([id.as_str()], |_| Ok(()))
+        .optional()
+        .map_err(|error| sql(&error))?
+        .ok_or(Error::NotFound)?;
     if epoch == 0 || epoch > i64::MAX as u64 || after > i64::MAX as u64 {
         return Err(Error::Input);
     }
-    let mut statement = connection.prepare("SELECT seq,kind,length(payload) FROM observations WHERE session=? AND epoch=? AND seq>? ORDER BY seq LIMIT 65").map_err(|error| sql(&error))?;
+    let mut statement = connection.prepare_cached("SELECT seq,kind,length(payload) FROM observations WHERE session=? AND epoch=? AND seq>? ORDER BY seq LIMIT 65").map_err(|error| sql(&error))?;
     let mut rows = statement
         .query(params![id.as_str(), integer(epoch)?, integer(after)?])
         .map_err(|error| sql(&error))?;
@@ -632,16 +651,15 @@ pub(super) fn page(
     Ok(Page { records, has_more })
 }
 pub(super) fn position(connection: &Connection, id: &ConversationId, epoch: u64) -> Result<u64> {
-    if get(connection, id)?.epoch != epoch {
+    let (visible, sequence) = connection.prepare_cached(
+        "SELECT visible_epoch,coalesce((SELECT max(seq) FROM observations WHERE session=s.id AND epoch=s.visible_epoch),0) FROM sessions s WHERE id=?"
+    ).map_err(|error|sql(&error))?
+        .query_row([id.as_str()], |row| Ok((unsigned(row, 0)?,unsigned(row, 1)?)))
+        .optional().map_err(|error|sql(&error))?.ok_or(Error::NotFound)?;
+    if visible != epoch {
         return Err(Error::Stale);
     }
-    connection
-        .query_row(
-            "SELECT coalesce(max(seq),0) FROM observations WHERE session=? AND epoch=?",
-            params![id.as_str(), integer(epoch)?],
-            |row| unsigned(row, 0),
-        )
-        .map_err(|error| sql(&error))
+    Ok(sequence)
 }
 pub(super) fn window(
     connection: &Connection,
@@ -650,7 +668,6 @@ pub(super) fn window(
     sequence: u64,
     start: usize,
 ) -> Result<Vec<u8>> {
-    get(connection, id)?;
     if epoch == 0
         || sequence == 0
         || epoch > i64::MAX as u64
@@ -659,7 +676,7 @@ pub(super) fn window(
     {
         return Err(Error::Input);
     }
-    let (length, bytes): (usize, Vec<u8>) = connection.query_row("SELECT length(payload),substr(payload,?,65536) FROM observations WHERE session=? AND epoch=? AND seq=?", params![integer(start + 1)?, id.as_str(), integer(epoch)?, integer(sequence)?], |row| Ok((size(row, 0)?, row.get(1)?))).optional().map_err(|error| sql(&error))?.ok_or(Error::NotFound)?;
+    let (length, bytes): (usize, Vec<u8>) = connection.prepare_cached("SELECT length(payload),substr(payload,?,65536) FROM observations WHERE session=? AND epoch=? AND seq=?").map_err(|error|sql(&error))?.query_row(params![integer(start + 1)?, id.as_str(), integer(epoch)?, integer(sequence)?], |row| Ok((size(row, 0)?, row.get(1)?))).optional().map_err(|error| sql(&error))?.ok_or(Error::NotFound)?;
     if length > rsi_acp_protocol::MAX_FRAME_BYTES || start > length {
         return Err(Error::Corrupt);
     }
@@ -687,4 +704,86 @@ fn size(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<usize> {
             Box::new(error),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn journal(count: usize) -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        initialize(&mut db).unwrap();
+        for i in 0..count {
+            create(
+                &mut db,
+                Limits::default(),
+                id(i),
+                "fixture".into(),
+                "/workspace".into(),
+            )
+            .unwrap();
+        }
+        db
+    }
+
+    fn id(i: usize) -> ConversationId {
+        ConversationId::new(format!("saved-{i:03}")).unwrap()
+    }
+
+    #[test]
+    fn list_reads_one_ordered_page_and_rejects_a_crossed_snapshot() {
+        let mut db = journal(65);
+        let selects = Arc::new(AtomicUsize::new(0));
+        let count = selects.clone();
+        db.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(ctx.action, AuthAction::Select) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+        let first = list(&db, None).unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(selects.load(Ordering::Relaxed), 1);
+        assert_eq!(first[0], get(&db, &id(0)).unwrap());
+        assert_eq!(
+            list(&db, Some(&first[63].id)).unwrap(),
+            [get(&db, &id(64)).unwrap()]
+        );
+        db.execute("UPDATE sessions SET metadata=(SELECT metadata FROM sessions WHERE id='saved-001') WHERE id='saved-000'", []).unwrap();
+        assert_eq!(list(&db, None), Err(Error::Corrupt));
+        assert_eq!(get(&db, &id(0)), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn position_page_and_window_do_not_read_settlement_metadata() {
+        let mut db = journal(1);
+        db.execute(
+            "INSERT INTO observations VALUES ('saved-000',3,1,'update',?1)",
+            [b"true"],
+        )
+        .unwrap();
+        db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "sessions",
+                column_name: "metadata",
+                ..
+            } => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        assert_eq!(position(&db, &id(0), 1).unwrap(), 3);
+        assert_eq!(position(&db, &id(0), 2), Err(Error::Stale));
+        assert_eq!(position(&db, &id(1), 1), Err(Error::NotFound));
+        assert_eq!(page(&db, &id(0), 1, 0).unwrap().records[0].sequence, 3);
+        assert!(page(&db, &id(0), 2, 0).unwrap().records.is_empty());
+        assert_eq!(page(&db, &id(1), 1, 0).unwrap_err(), Error::NotFound);
+        assert_eq!(window(&db, &id(0), 1, 3, 1).unwrap(), b"rue");
+        assert_eq!(window(&db, &id(0), 2, 3, 0), Err(Error::NotFound));
+    }
 }
