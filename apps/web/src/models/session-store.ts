@@ -2724,10 +2724,9 @@ export class WorkbenchController {
         if (attempts && attempts === reported_attempts) snapshot.tokens = readTokenCounts(tokens);
       }
       if (timing) snapshot.timing = timing;
-      if (last_context) {
-        snapshot.contextUsedTokens = last_context.input_tokens;
-        snapshot.contextWindowTokens = last_context.description?.profile?.context_window_tokens;
-      }
+      const used = last_context?.input_tokens;
+      const window = last_context?.description?.profile?.context_window_tokens;
+      if (isCount(used) && isCount(window) && window > 0) snapshot.context = {used, window};
     } else if (metrics?.complete === false) {
       snapshot.incomplete = true;
     }

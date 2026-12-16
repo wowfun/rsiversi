@@ -42,6 +42,9 @@ itself negotiates the service connection.
   dialog to the transcript. A single jump to the end must leave the last row
   visible after layout, before any focus or action could bring it into view.
   Scrolling back allows the reading to open again.
+  With two completed turns, check the most recent input against the context
+  window and the cumulative counts under Session usage. After a live turn,
+  verify these scopes and the accessible context reading across restart.
 - After selecting the workspace, the Web smoke test creates a Session and
   waits for its conversation actions before testing permissions or attachments.
   It sends duplicate image names and duplicate content, then

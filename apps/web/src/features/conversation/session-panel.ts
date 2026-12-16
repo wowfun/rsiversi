@@ -39,22 +39,12 @@ export function formatTokenCount(value: number): string {
   return `${Math.round(rounded / 1_000_000)}M`;
 }
 
-export function computeContextOccupancy(
-  usedTokens: number | undefined,
-  contextWindow: number | undefined,
-): { used: number; window: number; percent: number } | null {
-  if (
-    typeof usedTokens !== "number"
-    || typeof contextWindow !== "number"
-    || !Number.isFinite(usedTokens)
-    || !Number.isFinite(contextWindow)
-    || contextWindow <= 0
-    || usedTokens < 0
-  ) {
-    return null;
-  }
-  const percent = Math.min(100, Math.round((usedTokens / contextWindow) * 100));
-  return { used: Math.round(usedTokens), window: Math.round(contextWindow), percent };
+function contextReading({used, window}: NonNullable<SessionMetrics["context"]>, locale: string) {
+  const percent = Math.min(100, used / window * 100);
+  const rounded = Math.round(percent);
+  const label = rounded === 0 && used > 0 ? "<1" : rounded === 100 && used < window ? ">99" : String(rounded);
+  const counts = used.toLocaleString(locale) + " / " + window.toLocaleString(locale);
+  return {percent, label, counts};
 }
 
 function hasDockRoom(stageWidth: number, readingWidth: number): boolean {
@@ -156,7 +146,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let layoutMode: "closed" | "docked" | "overlay" = "closed";
   let fits = false;
   const foldButtons: HTMLButtonElement[] = [];
-  let occupancy: ReturnType<typeof computeContextOccupancy> = null;
+  let occupancy: ReturnType<typeof contextReading> | undefined;
   let locale = localeStore.getSnapshot();
   let lastData: SessionPanelViewData = {
     sessionId: null,
@@ -236,6 +226,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   details.hidden = true;
   const info = doc.createElement("div");
   info.className = "rsi-session-info";
+  const usage = doc.createElement("section");
+  usage.className = "rsi-session-panel-section";
+  usage.dataset.panelSection = "usage";
   environment.append(heading, folder, details);
 
   const mcpLine = doc.createElement("p");
@@ -270,6 +263,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     details.hidden = true;
     details.replaceChildren();
     info.replaceChildren();
+    usage.replaceChildren();
     foldButtons.length = 0;
   }
 
@@ -323,20 +317,47 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   }
 
   function updateMeter() {
-    occupancy = computeContextOccupancy(
-      lastData.telemetry?.contextUsedTokens,
-      lastData.telemetry?.contextWindowTokens,
-    );
-    if (occupancy) {
-      contextMeterPill.replaceChildren(
-        createContextRingSvg(doc, occupancy.percent),
-        doc.createTextNode(`${occupancy.percent}%`),
-      );
-      const aria = t("sessionPanel.contextAria", { percent: occupancy.percent });
-      contextMeterPill.setAttribute("aria-label", aria);
-      contextMeterPill.title = `~${formatTokenCount(occupancy.used)} / ${formatTokenCount(occupancy.window)} · ${aria}`;
-    } else {
-      if (contextMeterPill.childNodes.length) contextMeterPill.replaceChildren();
+    const context = lastData.telemetry?.context;
+    occupancy = context && contextReading(context, locale);
+    if (!occupancy) {
+      contextMeterPill.replaceChildren();
+      contextMeterPill.removeAttribute("aria-label");
+      contextMeterPill.removeAttribute("title");
+      return;
+    }
+    const {percent, label, counts} = occupancy;
+    const aria = t("sessionPanel.contextAria", {percent: label});
+    contextMeterPill.replaceChildren(createContextRingSvg(doc, percent), doc.createTextNode(label + "%"));
+    contextMeterPill.setAttribute("aria-label", aria);
+    contextMeterPill.title = counts + " · " + aria;
+  }
+
+  function renderUsage() {
+    const tokens = lastData.telemetry?.tokens;
+    usage.hidden = !tokens;
+    usage.replaceChildren();
+    if (!tokens) return;
+    const title = doc.createElement("h3");
+    title.textContent = t("stats.sessionUsage");
+    usage.append(title);
+    const pairs = [
+      [t("sessionPanel.tokensInput"), tokens.input_tokens],
+      [t("sessionPanel.tokensOutput"), tokens.output_tokens],
+      [t("sessionPanel.tokensReasoning"), tokens.reasoning_tokens],
+      [t("stats.cacheRead"), tokens.cache_read_tokens],
+    ] as const;
+    for (const [label, count] of pairs) {
+      if (count == null) continue;
+      const row = doc.createElement("div");
+      row.className = "rsi-session-panel-row";
+      const key = doc.createElement("span");
+      key.className = "rsi-session-panel-key";
+      key.textContent = label;
+      const value = doc.createElement("span");
+      value.className = "rsi-session-panel-val";
+      value.textContent = count.toLocaleString(locale);
+      row.append(key, value);
+      usage.append(row);
     }
   }
 
@@ -418,11 +439,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if (occupancy) {
       const meterRow = doc.createElement("div");
       meterRow.className = "rsi-context-meter-summary";
-      meterRow.dataset.contextPercent = String(occupancy.percent);
-      const ring = createContextRingSvg(doc, occupancy.percent);
-      const text = doc.createElement("span");
-      text.textContent = `~${formatTokenCount(occupancy.used)} / ${formatTokenCount(occupancy.window)} (${occupancy.percent}%)`;
-      meterRow.append(ring, text);
+      meterRow.dataset.contextPercent = occupancy.label;
+      meterRow.textContent = occupancy.counts + " (" + occupancy.label + "%)";
       ctxSection.append(meterRow);
 
       const bar = doc.createElement("div");
@@ -432,37 +450,14 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       fill.style.width = `${occupancy.percent}%`;
       bar.append(fill);
       ctxSection.append(bar);
-
-      const stats = doc.createElement("div");
-      stats.className = "rsi-context-breakdown";
-      const tokens = lastData.telemetry?.tokens;
-      const pairs: Array<[string, number | null | undefined]> = [
-        [t("sessionPanel.tokensInput"), tokens?.input_tokens],
-        [t("sessionPanel.tokensOutput"), tokens?.output_tokens],
-        [t("sessionPanel.tokensReasoning"), tokens?.reasoning_tokens],
-        [t("sessionPanel.tokensCached"), tokens?.cache_read_tokens],
-      ];
-      for (const [label, count] of pairs) {
-        if (typeof count !== "number" || count <= 0) continue;
-        const row = doc.createElement("div");
-        row.className = "rsi-session-panel-row";
-        const k = doc.createElement("span");
-        k.className = "rsi-session-panel-key";
-        k.textContent = label;
-        const v = doc.createElement("span");
-        v.className = "rsi-session-panel-val";
-        v.textContent = formatTokenCount(count);
-        row.append(k, v);
-        stats.append(row);
-      }
-      if (stats.childElementCount > 0) ctxSection.append(stats);
     } else {
       const empty = doc.createElement("p");
       empty.className = "rsi-muted-note";
       empty.textContent = t(lastData.telemetry?.incomplete ? "stats.incomplete" : "sessionPanel.contextEmpty");
       ctxSection.append(empty);
     }
-    info.append(ctxSection);
+    renderUsage();
+    info.append(ctxSection, usage);
 
     const toolsSection = doc.createElement("section");
     toolsSection.className = "rsi-session-panel-section";
@@ -586,8 +581,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       locale = nextLocale;
       lastData = data;
       const meterChanged = changedLocale ||
-        previous.telemetry?.contextUsedTokens !== data.telemetry?.contextUsedTokens ||
-        previous.telemetry?.contextWindowTokens !== data.telemetry?.contextWindowTokens;
+        previous.telemetry?.context?.used !== data.telemetry?.context?.used ||
+        previous.telemetry?.context?.window !== data.telemetry?.context?.window;
       if (meterChanged) updateMeter();
       const viewChanged = changedLocale || previous.sessionId !== data.sessionId || previous.viewMode !== data.viewMode;
       if (viewChanged) applyLayout(previous.sessionId);
@@ -597,8 +592,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       const environmentChanged = previous.location.kind !== data.location.kind ||
         (previous.location.kind === "ssh" && data.location.kind === "ssh" && previous.location.target !== data.location.target);
       if (!details.hidden) {
-        if (previous.telemetry !== data.telemetry || changedLocale || environmentChanged ||
+        if (meterChanged || environmentChanged || previous.telemetry?.incomplete !== data.telemetry?.incomplete ||
             previous.workspacePluginCount !== data.workspacePluginCount) renderDetails();
+        else if (previous.telemetry?.tokens !== data.telemetry?.tokens) renderUsage();
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }

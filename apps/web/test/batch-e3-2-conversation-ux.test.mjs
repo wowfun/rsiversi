@@ -12,7 +12,6 @@ import {
 } from "../src/features/conversation/reading-width.ts";
 import {
   SESSION_PANEL_PINNED_KEY,
-  computeContextOccupancy,
   createSessionPanel,
   formatTokenCount,
 } from "../src/features/conversation/session-panel.ts";
@@ -808,7 +807,6 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(formatTokenCount(850), "850");
   assert.equal(formatTokenCount(12_400), "12.4K");
   assert.equal(formatTokenCount(1_500_000), "1.5M");
-  assert.deepEqual(computeContextOccupancy(32_000, 128_000), { used: 32_000, window: 128_000, percent: 25 });
 
   const { doc } = createFakeDoc();
   const storage = createMockStorage();
@@ -841,8 +839,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
     foldMode: "standard",
     telemetry: {
       sessionId: "sess_1",
-      contextUsedTokens: 64_000,
-      contextWindowTokens: 128_000,
+      context: {used:64_000, window:128_000},
       tokens: {input_tokens: 50_000, output_tokens: 14_000},
     },
     details: {
@@ -899,7 +896,11 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(mcpReads.length, 2);
   assert.equal(panel.contextMeterPill.getAttribute('aria-expanded'), 'true');
   assert.match(panel.panel.textContent, /SSH devbox/);
-  assert.match(panel.panel.textContent, /~64K \/ 128K \(50%\)/);
+  const lastPrompt = panel.panel.querySelector('[data-panel-section="context"]');
+  assert.doesNotMatch(lastPrompt.textContent, /Input|Output/);
+  assert.match(lastPrompt.textContent, /64,000 \/ 128,000 \(50%\)/);
+  const totals = () => panel.panel.querySelector('[data-panel-section="usage"]');
+  assert.match(totals().textContent, /Session token usage.*50,000.*14,000/);
   assert.match(panel.panel.textContent, /2\/2 MCP servers ready \(7 tools\)/);
 
   const mode = panel.panel.querySelector('[data-session-sandbox]');
@@ -917,6 +918,18 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.ok(ring);
   panel.update({...viewData, telemetry:{...viewData.telemetry, tokens:{input_tokens:1, output_tokens:2}}});
   assert.equal(panel.contextMeterPill.firstChild, ring, "token totals do not rebuild the context meter");
+  assert.ok(lastPrompt.isConnected);
+  assert.match(totals().textContent, /Input1Output2/);
+  panel.update({...viewData, telemetry:{sessionId:"sess_1", tokens:{input_tokens:23, output_tokens:0}}});
+  assert.ok(panel.contextMeterPill.hidden);
+  assert.match(totals().textContent, /Input23Output0/);
+
+  for (const [used, reading] of [[0,"0%"], [1,"<1%"], [127_999,">99%"], [128_000,"100%"]]) {
+    panel.update({...viewData, telemetry:{sessionId:"sess_1", context:{used,window:128_000}}});
+    assert.equal(panel.contextMeterPill.textContent, reading);
+    assert.equal(panel.contextMeterPill.getAttribute("aria-label"), reading + " of context used");
+    assert.ok(panel.panel.querySelector('[data-panel-section="context"]').textContent.includes("(" + reading + ")"));
+  }
 
   // Click Verbose fold switcher
   const verboseBtn = panel.panel.querySelector('[data-fold-mode="verbose"]');
@@ -924,7 +937,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   verboseBtn.click();
   assert.deepEqual(foldModes, ["verbose"]);
   verboseBtn.focus();
-  panel.update({...viewData, foldMode:"verbose", telemetry:{ ...viewData.telemetry, contextUsedTokens:32_000 }});
+  panel.update({...viewData, foldMode:"verbose", telemetry:{ ...viewData.telemetry, context:{used:32_000,window:128_000} }});
   assert.ok(verboseBtn.isConnected && doc.activeElement === verboseBtn);
   assert.equal(verboseBtn.getAttribute("aria-pressed"), "true");
   assert.equal(panel.panel.querySelector("[data-context-percent]").dataset.contextPercent, "25");
@@ -2303,6 +2316,22 @@ test("markdown images/wide-tables & native <dialog closedby=any> ImageLightbox (
   lb.dispose();
 });
 
+test("invalid or missing context observations do not hide complete Session totals", async () => {
+  for (const [used, window] of [[-1, 5], [1.5, 8], [1, 0], [0, null], [1, Number.MAX_SAFE_INTEGER + 1]]) {
+    const tokens = {input_tokens:12, output_tokens:0};
+    const controller = new WorkbenchController({
+      onStatusChange() {},
+      async call() {
+        return {body:{complete:true, summary:{attempts:1, reported_attempts:1, tokens,
+          last_context:{input_tokens:used, description:{profile:{context_window_tokens:window}}}}}};
+      },
+    });
+    const metrics = await controller.readSessionMetrics("selected");
+    assert.equal(metrics.context, undefined);
+    assert.deepEqual(metrics.tokens, tokens);
+  }
+});
+
 test("session telemetry reads the host's model usage, descendant activity and ready MCP tools", async () => {
   const calls = [];
   const signal = new AbortController().signal;
@@ -2333,7 +2362,7 @@ test("session telemetry reads the host's model usage, descendant activity and re
   });
   assert.deepEqual(await controller.readSessionMetrics("selected", signal), {
     sessionId: "selected", attempts: 1,
-    tokens: {input_tokens:110, output_tokens:12, reasoning_tokens:4, cache_read_tokens:92}, contextUsedTokens: 110, contextWindowTokens: 8192,
+    tokens: {input_tokens:110, output_tokens:12, reasoning_tokens:4, cache_read_tokens:92}, context: {used:110, window:8192},
   });
   assert.equal(calls.length, 1);
   calls.length = 0;

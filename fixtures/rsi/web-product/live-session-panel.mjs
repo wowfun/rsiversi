@@ -52,12 +52,18 @@ try {
     const session = dock.locator('[data-composer-stat="usage"] button');
     const activity = dock.locator('[data-composer-stat="activity"] button');
     if (timing.decode_ms > 0) {
-      const rate = (timing.decode_output_tokens / timing.decode_ms * 1000).toFixed(1);
-      await activity.filter({hasText:rate + ' tok/s'}).waitFor();
+      const speed = timing.decode_output_tokens / timing.decode_ms * 1000;
+      const rate = speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10;
+      assert.equal((await activity.textContent()).split(' · ').at(-1), rate + ' tok/s');
     }
     if (tokens.cache_read_tokens != null && tokens.input_tokens > 0) {
-      const ratio = (tokens.cache_read_tokens / tokens.input_tokens * 100).toFixed(1);
-      await session.filter({hasText:ratio + '% cached'}).waitFor();
+      const ratio = tokens.cache_read_tokens / tokens.input_tokens * 100;
+      const label = (await session.textContent()).split(' · ').at(-1);
+      assert.match(label, /^\d+(?:\.\d+)?% cached$/);
+      if (ratio < 100 && Math.round(ratio) === 100) {
+        const observed = parseFloat(label);
+        assert.ok(observed < 100 && Math.abs(observed - ratio) <= .05);
+      } else assert.equal(label, Math.round(ratio) + '% cached');
     }
     const expected = [total, tokens.input_tokens, tokens.cache_read_tokens, tokens.cache_write_tokens,
       tokens.output_tokens, tokens.reasoning_tokens].filter(n => n != null).map(n => n.toLocaleString('en'));
@@ -79,16 +85,21 @@ try {
   const used = summary.last_context.input_tokens;
   const capacity = summary.last_context.description.profile.context_window_tokens;
   assert.ok(used > 0 && capacity >= used);
-  const percent = Math.round(100 * used / capacity);
+  const percent = Math.round(used / capacity * 100);
+  const reading = percent === 0 ? '<1' : percent === 100 && used < capacity ? '>99' : String(percent);
   const details = page.locator('[data-action=session-details]');
   assert.equal(await details.getAttribute('aria-expanded'), 'false');
   assert.equal(await dock.locator('[data-mcp-summary]').count(), 0);
   await page.screenshot({path:join(report, 'compact.png')});
   await details.press('Enter');
   assert.equal(await details.getAttribute('aria-expanded'), 'true');
-  await dock.locator(`[data-context-percent="${percent}"]`).waitFor();
-  const cacheRead = summary.tokens.cache_read_tokens;
-  if (cacheRead > 0) await dock.getByText('Cached', { exact: true }).waitFor();
+  await dock.locator(`[data-context-percent="${reading}"]`).waitFor();
+  const counts = used.toLocaleString('en') + ' / ' + capacity.toLocaleString('en');
+  assert.equal(await dock.locator('[data-context-percent]').textContent(), counts + ' (' + reading + '%)');
+  const cacheRead = tokens.cache_read_tokens;
+  const expectedTotals = [tokens.input_tokens, tokens.output_tokens, tokens.reasoning_tokens, cacheRead]
+    .filter(n => n != null).map(n => n.toLocaleString('en'));
+  assert.deepEqual(await dock.locator('[data-panel-section="usage"] .rsi-session-panel-val').allTextContents(), expectedTotals);
   const catalog = await rsiApi(page, protocols.api, 'connection', 'operations', 1, 'read', {});
   assert.equal(catalog.status, 200, 'Host operation catalog HTTP status');
   const mcpOperations = catalog.body.filter(({protocol, id}) =>
@@ -113,9 +124,9 @@ try {
   await overlay.waitFor();
   assert.equal(await pinned(), '0');
   assert.equal(await details.getAttribute('aria-expanded'), 'false');
-  const meter = page.getByRole('button', {name: `${percent}% of context used`, exact:true});
+  const meter = page.getByRole('button', {name: `${reading}% of context used`, exact:true});
   await meter.click();
-  await overlay.locator(`[data-context-percent="${percent}"]`).waitFor();
+  await overlay.locator(`[data-context-percent="${reading}"]`).waitFor();
   assert.equal(await details.getAttribute('aria-expanded'), 'true');
   const bounds = await overlay.boundingBox();
   const composer = await page.locator('.rsi-composer').boundingBox();
@@ -154,12 +165,12 @@ try {
   await reopened.locator('.rsi-entry-assistant .rsi-entry-body').filter({ hasText: /^\s*323\s*$/ }).waitFor();
   assert.ok(await isSessionSettled(reopened, sessionId));
   await reopened.locator('[data-session-panel]').waitFor({ state: 'hidden' });
-  await reopened.getByRole('button', {name: `${percent}% of context used`, exact: true}).waitFor();
+  await reopened.getByRole('button', {name: `${reading}% of context used`, exact: true}).waitFor();
   await checkUsage(reopened, 'reopened');
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     passed: true, model, platform: process.platform, browser: browser.version(), answer: '323',
-    keyboard_disclosure: true, overlay_meter_disclosure: true, context_percent: percent, cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
+    keyboard_disclosure: true, overlay_meter_disclosure: true, context_percent: percent, context_reading: reading + '%', cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
     reopened_same_session: true, reopened_composer_meter: true, deterministic_provider_calls: service.provider.requests.length,
     exact_usage_before_and_after_restart: true, total_tokens: total, attempts: summary.attempts,
     speed_checked: timing.decode_ms > 0, cache_hit_checked: tokens.cache_read_tokens != null && tokens.input_tokens > 0,

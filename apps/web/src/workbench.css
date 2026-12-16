@@ -5338,9 +5338,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text-muted);
 }
 .rsi-context-meter-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  overflow-wrap: anywhere;
   font-size: 0.85rem;
   font-variant-numeric: tabular-nums;
 }

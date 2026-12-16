@@ -1674,10 +1674,18 @@ context usage, Tools & MCP and Work details controls. The context meter
 beneath the composer also opens these details. The disclosure closes with the panel or a
 change of session. Its state is local to the view.
 
-The composer meter refreshes when the selected
-session reports a completed turn, including one delivered in its initial
-history page. Changes to token totals alone update the open details while
-keeping the context ring in place. A partial metrics scan is marked as incomplete. It cannot
+The composer meter uses the last finished request's observed input and
+context window. Both counts must be available. Use whole percentages, with
+`<1%` and `>99%` when rounding would imply an empty or full window.
+Show exact localized counts in the details and tooltip. The bar in the
+details and the ring in the composer show the same fraction. Session input,
+output, cached input and reasoning totals have their own heading and remain
+available when the window is unknown. They do not describe parts of the
+current context.
+
+The meter refreshes when the selected session reports a completed turn,
+including one delivered in its initial history page. Changes to token totals
+alone update the open details while keeping the context reading in place. A partial metrics scan is marked as incomplete. It cannot
 replace a current reading with a partial total. A visible panel reads
 descendant activity once the Session history is available. The completed
 turn in its first page belongs to this initial read. Closing the panel

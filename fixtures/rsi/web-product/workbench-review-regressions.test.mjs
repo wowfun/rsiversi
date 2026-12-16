@@ -6190,6 +6190,15 @@ async function checkUsageControls(context, origin, locale) {
     await usage.getByRole("button").waitFor();
     await page.setViewportSize({width:1440,height:900});
     await page.locator('[data-session-panel][data-mode=docked]').waitFor();
+    await meter.click();
+    const contextUsage = page.locator('[data-panel-section="context"]');
+    const totals = page.locator('[data-panel-section="usage"]');
+    await totals.waitFor();
+    assert.match(await contextUsage.innerText(), /100 \/ 8,192 \(1%\)/);
+    assert.deepEqual(await totals.locator(".rsi-session-panel-val").allTextContents(), ["200","40","8","160"]);
+    assert.equal(await totals.locator("h3").textContent(), locale === "en" ? "Session token usage" : "会话用量");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'context-'+locale+'.png')});
+    await meter.click();
     assert.equal(await reads(), initial, "opening panel details reuses the existing meter reading");
     await page.evaluate(() => {
       const folder = document.querySelector('[data-action=session-details]');

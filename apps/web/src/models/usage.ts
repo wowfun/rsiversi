@@ -120,8 +120,7 @@ export interface SessionTiming {
 
 export interface SessionMetrics {
   sessionId: string;
-  contextUsedTokens?: number;
-  contextWindowTokens?: number;
+  context?: {used: number; window: number};
   tokens?: TokenCounts;
   timing?: SessionTiming;
   attempts?: number;
