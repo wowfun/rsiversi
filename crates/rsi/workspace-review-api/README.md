@@ -11,8 +11,9 @@ request. Location admission covers the snapshot read or the complete diff operat
 source metadata may be read with Use; a live connection is unnecessary for Local
 scratch or live summaries. Lists return at most
 32 summaries and 1 MiB; file pages at most 64 entries and 256 KiB. Diff pages carry
-at most 64 KiB of text and explicit byte cursors. IDs and cursors are canonical
-strings, not JavaScript numbers. A request for an evicted comparison returns
+at most 64 KiB of valid UTF-8 text. IDs and sequence cursors are canonical
+strings. File indexes and UTF-8 byte offsets are bounded JSON numbers.
+A request for an evicted comparison returns
 `Expired`. A running tool can expose a pending review. A retained comparison
 returns its file list, including an empty first page when no changed file was
 captured. Its summary distinguishes complete coverage from partial coverage and
@@ -39,6 +40,10 @@ the expected byte cursor, active hunk coordinates and at most one incomplete lin
 buffer capped at 256 KiB across 64 KiB pages. A single line exceeding 256 KiB
 without a newline transitions the hunk to `LineTooLong` truncation without
 growing the buffer further, resuming normal line framing after the next newline.
+The workbench takes the decoded text of each page directly. Page boundaries
+preserve whole Unicode scalars. A final CR counts toward the limit before
+removal. For an oversized line the workbench shows the complete scalars in
+the first 256 bytes followed by an ellipsis.
 Inside the ranges declared by a hunk, the first character identifies an
 addition, deletion or context line even when its remaining text resembles a
 file header. A missing-newline marker consumes no line on either side.

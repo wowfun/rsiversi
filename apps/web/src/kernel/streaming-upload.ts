@@ -1,3 +1,5 @@
+import { utf8Prefix } from "./utf8.ts";
+
 /**
  * Streaming single-pass file publication over `POST /api/v2/media/publish-file`.
  * Matches `crates/rsi-api/http/src/streaming_upload.rs` and returns exact `FileRef`
@@ -11,15 +13,8 @@ export interface PublishedFileRef {
   bytes: number;
 }
 
-const utf8Encoder = new TextEncoder();
-
 function boundedLeafName(name: string): string {
-  // Each UTF-16 code unit needs at most three UTF-8 bytes.
-  if (name.length * 3 > 255) {
-    const {read} = utf8Encoder.encodeInto(name, new Uint8Array(255));
-    name = name.slice(0, read);
-  }
-  return name.replace(/[. ]+$/u, "");
+  return utf8Prefix(name, 255).replace(/[. ]+$/u, "");
 }
 
 function sanitizeLeafUploadName(rawName = ""): string {

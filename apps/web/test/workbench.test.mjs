@@ -478,10 +478,10 @@ test("StreamingDiffParser handles cross-64KiB hunk assembly, truncates >256KiB l
   const header = "@@ -10,2 +10,4 @@ fn demo()\n";
   const normal = " unchanged\n-old\n+new1\n";
   const giant = `+${"Z".repeat(MAXIMUM_DIFF_LINE_BYTES + 4096)}\n+after_giant\n`;
-  const combined = Buffer.from(header + normal + giant, "utf8");
+  const combined = header + normal + giant;
 
-  for (let offset = 0; offset < combined.byteLength; offset += 64 * 1024) {
-    parser.pushChunk(combined.subarray(offset, offset + 64 * 1024));
+  for (let offset = 0; offset < combined.length; offset += 64 * 1024) {
+    parser.pushChunk(combined.slice(offset, offset + 64 * 1024));
   }
   const hunks = parser.finish();
   assert.equal(hunks.length, 1);
@@ -505,20 +505,46 @@ test("diffs keep header-like body lines and exclude the next file's metadata", (
   assert.deepEqual(second.lines.map(line => [line.text, line.newLine]), [["last", 1]]);
 });
 
-test("text and binary diff pages agree at the UTF-8 line limit", () => {
-  const prefix = "+" + "界".repeat(Math.floor((MAXIMUM_DIFF_LINE_BYTES - 1) / 3));
-  const parts = ["@@ -0,0 +1,3 @@\r\n", prefix.slice(0, 35000), prefix.slice(35000),
-    "\n", prefix + "🌿", "\nafter metadata\n"];
-  const parse = binary => {
+test("diff pages preserve Unicode and count the final CR at the UTF-8 line limit", () => {
+  const prefix = "+" + "界".repeat((MAXIMUM_DIFF_LINE_BYTES - 1) / 3);
+  const patch = "@@ -0,0 +1,4 @@\r\n" + prefix + "\n" + prefix + "\r\n+" + "🌿".repeat(MAXIMUM_DIFF_LINE_BYTES / 4) + "\n+after\r";
+  const bytes = Buffer.from(patch);
+  const parse = pageSize => {
     const parser = new StreamingDiffParser();
-    for (const part of parts) parser.pushChunk(binary ? Buffer.from(part) : part);
+    const decoder = new TextDecoder("utf-8", {fatal:true});
+    for (let offset = 0; offset < bytes.length; offset += pageSize) {
+      parser.pushChunk(decoder.decode(bytes.subarray(offset, offset + pageSize), {stream:true}));
+    }
+    parser.pushChunk(decoder.decode());
     return parser.finish();
   };
-  const hunks = parse(false);
-  assert.deepEqual(hunks, parse(true));
-  assert.equal(hunks[0].lines[0].text, prefix.slice(1));
-  assert.equal(hunks[0].lines[1].truncated, true);
-  assert.equal(hunks[0].lines[1].newLine, 2);
+  const hunks = parse(64 * 1024);
+  assert.deepEqual(hunks, parse(3071));
+  const [exact, over, emoji, after] = hunks[0].lines;
+  assert.equal(exact.text, prefix.slice(1));
+  assert.equal(exact.truncated, false);
+  assert.equal(over.truncated, true);
+  assert.equal(over.text, "+" + "界".repeat(85) + "…");
+  assert.equal(emoji.text, "+" + "🌿".repeat(63) + "…");
+  assert.equal(after.text, "after");
+  assert.equal(after.newLine, 4);
+
+  const parser = new StreamingDiffParser();
+  const fits = "+" + "a".repeat(253) + "ü";
+  parser.pushChunk("@@ -0,0 +1 @@\n" + fits);
+  for (let i = 0; i < 4; i++) parser.pushChunk("a".repeat(64 * 1024));
+  assert.equal(parser.finish()[0].lines[0].text, fits + "…");
+});
+
+test("ordinary split diff lines use the page text without transcoding", t => {
+  const parser = new StreamingDiffParser();
+  const encoder = t.mock.method(TextEncoder.prototype, "encode");
+  const decoder = t.mock.method(TextDecoder.prototype, "decode");
+  for (const page of ["@@ -1", " +1 @@\r", "\n-old\r", "\n+文", "本🌱"]) parser.pushChunk(page);
+  const [hunk] = parser.finish();
+  assert.deepEqual(hunk.lines.map(line => line.text), ["old", "文本🌱"]);
+  assert.equal(encoder.mock.callCount(), 0);
+  assert.equal(decoder.mock.callCount(), 0);
 });
 
 test("MuxClient sends binary requests and accepts ReplyDomainError and ReplyOk in Text frames", async () => {

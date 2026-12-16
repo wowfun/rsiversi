@@ -1,3 +1,5 @@
+import { utf8Bytes, utf8Prefix } from "../kernel/utf8.ts";
+
 /**
  * Bounded cross-page Unified Diff Hunk parser matching `crates/rsi/workspace-review-api/src/hunk_parser.rs`.
  * Enforces the 256 KiB single-line ceiling (`LineTooLong`) without unbounded memory growth.
@@ -25,122 +27,59 @@ export interface ParsedDiffHunk {
 }
 
 const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$/;
-const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
-const utf8Encoder = new TextEncoder();
 
 export class StreamingDiffParser {
-  #carry = new Uint8Array(0);
-  #discardingOversizedLine = false;
+  // null skips the rest of an oversized line through the next newline.
+  #pending: string | null = "";
+  #measuredBytes = 0;
   readonly #hunks: ParsedDiffHunk[] = [];
   #currentHunk: ParsedDiffHunk | null = null;
   #oldCursor = 0;
   #newCursor = 0;
 
-  pushChunk(chunk: string | Uint8Array): void {
-    if (typeof chunk !== "string") {
-      this.#pushBytes(chunk);
-      return;
-    }
+  pushChunk(chunk: string): void {
     let start = 0;
-    for (let end = chunk.indexOf("\n"); end >= 0; end = chunk.indexOf("\n", start)) {
-      if (this.#discardingOversizedLine) {
-        this.#discardingOversizedLine = false;
-      } else if (!this.#carry.length && (end - start) * 3 <= MAXIMUM_DIFF_LINE_BYTES) {
-        // A UTF-16 code unit encodes to at most three bytes. A complete line that
-        // fits even at that width already has the text the review pane needs.
-        const last = end > start && chunk[end - 1] === "\r" ? end - 1 : end;
-        this.#processLine(chunk.slice(start, last));
-      } else {
-        this.#pushBytes(utf8Encoder.encode(chunk.slice(start, end + 1)));
-      }
-      start = end + 1;
-    }
-    if (start < chunk.length && !this.#discardingOversizedLine) {
-      this.#pushBytes(utf8Encoder.encode(chunk.slice(start)));
-    }
-  }
-
-  #pushBytes(bytes: Uint8Array): void {
-    let offset = 0;
-
-    while (offset < bytes.byteLength) {
-      const nlIndex = bytes.indexOf(0x0a, offset);
-      if (this.#discardingOversizedLine) {
-        if (nlIndex === -1) return;
-        this.#discardingOversizedLine = false;
-        offset = nlIndex + 1;
-        continue;
-      }
-
-      if (nlIndex === -1) {
-        const remaining = bytes.subarray(offset);
-        if (this.#carry.byteLength + remaining.byteLength > MAXIMUM_DIFF_LINE_BYTES) {
-          this.#emitTruncatedLine(this.#concatPrefix(remaining));
-          this.#carry = new Uint8Array(0);
-          this.#discardingOversizedLine = true;
+    while (start < chunk.length) {
+      const end = chunk.indexOf("\n", start);
+      if (this.#pending !== null) {
+        const part = chunk.slice(start, end < 0 ? chunk.length : end);
+        const line = this.#pending + part;
+        if (this.#tooLong(line, part)) {
+          this.#emitTruncatedLine(utf8Prefix(line, 256));
+          this.#pending = null;
         } else {
-          const nextCarry = new Uint8Array(this.#carry.byteLength + remaining.byteLength);
-          nextCarry.set(this.#carry, 0);
-          nextCarry.set(remaining, this.#carry.byteLength);
-          this.#carry = nextCarry;
+          this.#pending = line;
         }
-        return;
       }
-
-      const slice = bytes.subarray(offset, nlIndex);
-      offset = nlIndex + 1;
-
-      if (this.#carry.byteLength + slice.byteLength > MAXIMUM_DIFF_LINE_BYTES) {
-        this.#emitTruncatedLine(this.#concatPrefix(slice));
-        this.#carry = new Uint8Array(0);
-        continue;
-      }
-
-      let fullLine: Uint8Array;
-      if (this.#carry.byteLength === 0) {
-        fullLine = slice;
-      } else {
-        fullLine = new Uint8Array(this.#carry.byteLength + slice.byteLength);
-        fullLine.set(this.#carry, 0);
-        fullLine.set(slice, this.#carry.byteLength);
-        this.#carry = new Uint8Array(0);
-      }
-
-      if (fullLine.byteLength > 0 && fullLine[fullLine.byteLength - 1] === 0x0d) {
-        fullLine = fullLine.subarray(0, fullLine.byteLength - 1);
-      }
-      this.#processLine(utf8Decoder.decode(fullLine));
+      if (end < 0) return;
+      this.#flushLine();
+      start = end + 1;
     }
   }
 
   finish(): ParsedDiffHunk[] {
-    if (!this.#discardingOversizedLine && this.#carry.byteLength > 0) {
-      let tail = this.#carry;
-      if (tail[tail.byteLength - 1] === 0x0d) {
-        tail = tail.subarray(0, tail.byteLength - 1);
-      }
-      this.#processLine(utf8Decoder.decode(tail));
-    }
-    this.#carry = new Uint8Array(0);
-    this.#discardingOversizedLine = false;
+    if (this.#pending !== "") this.#flushLine();
     return this.#hunks;
   }
 
-  #concatPrefix(extra: Uint8Array): Uint8Array {
-    const cap = Math.min(256, MAXIMUM_DIFF_LINE_BYTES);
-    const out = new Uint8Array(cap);
-    const first = Math.min(cap, this.#carry.byteLength);
-    out.set(this.#carry.subarray(0, first), 0);
-    if (first < cap) {
-      const second = Math.min(cap - first, extra.byteLength);
-      out.set(extra.subarray(0, second), first);
-      return out.subarray(0, first + second);
-    }
-    return out;
+  #tooLong(line: string, part: string): boolean {
+    // At most three UTF-8 bytes per UTF-16 code unit. Measure only ambiguous
+    // lines, counting each new fragment once after the first measurement.
+    if (line.length * 3 <= MAXIMUM_DIFF_LINE_BYTES) return false;
+    if (line.length > MAXIMUM_DIFF_LINE_BYTES) return true;
+    const unmeasured = this.#measuredBytes ? part : line;
+    this.#measuredBytes += utf8Bytes(unmeasured, MAXIMUM_DIFF_LINE_BYTES - this.#measuredBytes);
+    return this.#measuredBytes > MAXIMUM_DIFF_LINE_BYTES;
   }
 
-  #emitTruncatedLine(prefixBytes: Uint8Array): void {
-    const preview = new TextDecoder().decode(prefixBytes, {stream:true});
+  #flushLine(): void {
+    const line = this.#pending;
+    if (line !== null) this.#processLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+    this.#pending = "";
+    this.#measuredBytes = 0;
+  }
+
+  #emitTruncatedLine(preview: string): void {
     if (this.#currentHunk) {
       this.#appendBody(preview, true);
       return;

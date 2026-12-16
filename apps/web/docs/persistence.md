@@ -36,8 +36,11 @@ transactions or frozen browser request copies. Queued and steered prompts are
 authoritative on the Host immediately upon acceptance, and binary file
 attachments stream directly over `POST /api/v2/media/publish-file`
 (`application/octet-stream`) without base64 JSON inflation. The composer accepts
-empty files and displays sub-kibibyte sizes in bytes. It publishes a portable leaf name bounded to 255 UTF-8 bytes and
-uses the Host's receipt for the exact uploaded byte count and content identity.
+empty files and displays sub-kibibyte sizes in bytes. A long attachment name
+keeps the longest complete Unicode prefix of its sanitized leaf that fits
+255 UTF-8 bytes, subject to the [portable name rules](../../../crates/rsi-media/protocol/README.md).
+The composer uses the Host's receipt for the exact uploaded byte count and
+content identity.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
 Image previews use document-local object URLs keyed by the published content ID.

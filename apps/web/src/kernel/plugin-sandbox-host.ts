@@ -1,4 +1,5 @@
 import { randomHex } from "./mux-client.ts";
+import { utf8Bytes } from "./utf8.ts";
 import type { SandboxCapabilityWire } from "../models/session-store.ts";
 
 export const MAX_ACTIVE_SANDBOX_FRAMES = 4;
@@ -10,30 +11,7 @@ const RATE_WINDOW_MS = 1_000;
 const DROP_WINDOW_MS = 5_000;
 
 export function exceedsUtf8ByteLimit(str: string, maxBytes: number): boolean {
-  const len = str.length;
-  if (len > maxBytes) return true;
-  if (len * 3 <= maxBytes) return false;
-  let bytes = 0;
-  for (let i = 0; i < len; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
-      const next = str.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-    if (bytes > maxBytes) return true;
-  }
-  return false;
+  return str.length * 3 > maxBytes && utf8Bytes(str, maxBytes) > maxBytes;
 }
 
 const KNOWN_CAPABILITIES = new Set<string>([

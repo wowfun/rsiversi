@@ -228,6 +228,12 @@ test("SandboxFrameHost enforces zero-TextEncoder UTF-8 bounds, <=4 active frame 
   assert.equal(exceedsUtf8ByteLimit("🦀".repeat(16_384), MAX_SANDBOX_PORT_FRAME_BYTES), false);
   assert.equal(exceedsUtf8ByteLimit("🦀".repeat(16_384) + "a", MAX_SANDBOX_PORT_FRAME_BYTES), true);
 
+  for (const text of ["\ud800", "\udc00", "\ud800\ud800\udc00", "Aü中🌿"]) {
+    const size = Buffer.byteLength(text);
+    assert.equal(exceedsUtf8ByteLimit(text, size), false);
+    assert.equal(exceedsUtf8ByteLimit(text, size - 1), true);
+  }
+
   let textEncoderCalls = 0;
   const origEncode = TextEncoder.prototype.encode;
   TextEncoder.prototype.encode = function (...args) {

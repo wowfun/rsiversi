@@ -14,6 +14,7 @@ test("the composer streams empty files and uses portable UTF-8 leaf names", asyn
   for (const [name, expected] of [
     ["empty.txt", "empty.txt"], ["a/b\\CON.txt", "_CON.txt"], ["LPT².log", "_LPT².log"],
     ['bad:?*.txt. ', "bad___.txt"], ["..", "attachment.bin"],
+    ["a".repeat(253) + "üaaaa", "a".repeat(253) + "ü"],
     ["界".repeat(90), "界".repeat(85)], ["x".repeat(254) + "🔵", "x".repeat(254)],
     ["x".repeat(254) + ".界", "x".repeat(254)],
     ["CON" + " ".repeat(252) + "x", "_CON"], ["CON." + "a".repeat(251), "_CON." + "a".repeat(250)],
