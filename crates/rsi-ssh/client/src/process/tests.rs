@@ -145,7 +145,7 @@ async fn closed_files_transport_reports_retirement_instead_of_token_loss() {
     )
     .unwrap();
     let opened = OpenedFile {
-        token: FileToken::try_from("a".repeat(32)).unwrap(),
+        token: FileToken::from(1),
         path: RelativePath::new(b"object").unwrap(),
         kind: FileKind::File,
         executable: false,
@@ -176,7 +176,7 @@ async fn closed_files_transport_reports_retirement_instead_of_token_loss() {
     );
     replying.await.unwrap();
     assert_eq!(
-        files.describe(&binding, &FileToken::try_from("b".repeat(32)).unwrap()),
+        files.describe(&binding, &FileToken::from(2)),
         Err(FilesError::Unavailable)
     );
     client.transport.close();
@@ -188,7 +188,7 @@ async fn closed_files_transport_reports_retirement_instead_of_token_loss() {
         files
             .read(
                 binding.clone(),
-                opened.token.clone(),
+                opened.token,
                 0,
                 1,
                 tokio_util::sync::CancellationToken::new()

@@ -605,7 +605,7 @@ impl rsi_files_protocol::Files for OneTokenFiles {
             "present must release the previous token before another open"
         );
         let opened = self.inner.open(binding, path, kind, cancellation).await?;
-        *self.held.lock().unwrap() = Some(opened.token.clone());
+        *self.held.lock().unwrap() = Some(opened.token);
         Ok(opened)
     }
     async fn read(

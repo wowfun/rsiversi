@@ -40,17 +40,15 @@ impl FileOwners {
         for _ in 0..8 {
             let mut bytes = [0; 16];
             getrandom::fill(&mut bytes).map_err(|_| FilesError::Io)?;
-            let token = FileToken::try_from(format!("{:032x}", u128::from_be_bytes(bytes)))
-                .expect("128-bit lowercase hexadecimal token");
+            let token = FileToken::from(u128::from_be_bytes(bytes));
             if !entries.contains_key(&token) {
                 opened.token = token;
                 let marker = Arc::downgrade(&entry.marker);
                 let released = entry.released.clone();
                 let owners = Arc::downgrade(self);
-                let token = opened.token.clone();
                 let fence = entry.read.clone();
                 let expiry = tokio::time::Instant::from_std(entry.expires);
-                entries.insert(opened.token.clone(), entry);
+                entries.insert(token, entry);
                 tokio::spawn(async move {
                     tokio::select! { () = released.cancelled() => return, () = fence.retired() => {}, () = tokio::time::sleep_until(expiry) => {} }
                     if let (Some(owner), Some(marker)) = (owners.upgrade(), marker.upgrade()) {
@@ -224,7 +222,7 @@ impl FilesView {
             self.owners.unavailable(token, &entry);
         }
         result.map(|mut opened| {
-            opened.token = token.clone();
+            opened.token = *token;
             opened
         })
     }
@@ -282,7 +280,7 @@ impl FilesView {
                     marker: Arc::new(()),
                     released: CancellationToken::new(),
                     read: fence,
-                    provider_token: opened.token.clone(),
+                    provider_token: opened.token,
                     resource,
                     target,
                     principal,
@@ -313,7 +311,7 @@ impl FilesView {
             files
                 .read(
                     selected_binding,
-                    retained.provider_token.clone(),
+                    retained.provider_token,
                     offset,
                     maximum,
                     cancellation,
@@ -347,7 +345,7 @@ impl FilesView {
             files
                 .list(
                     selected_binding,
-                    retained.provider_token.clone(),
+                    retained.provider_token,
                     offset,
                     maximum,
                     cancellation,

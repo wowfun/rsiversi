@@ -350,7 +350,7 @@ impl Files for FileReader {
         Ok(OpenedFile {
             executable: false,
             path: RelativePath::default(),
-            token: FileToken::try_from("a".repeat(32)).unwrap(),
+            token: FileToken::from(1),
             kind: FileKind::Directory,
             length: 0,
         })
@@ -677,7 +677,7 @@ async fn revoked_grant_denies_new_ports_and_files_but_allows_cleanup() {
     assert_eq!(pty.read().await, Err(ProcessError::ShuttingDown));
     let binding =
         FilesBinding::new(FilesCaller::default(), "session", "header", PROJECT.into()).unwrap();
-    let token = FileToken::try_from("a".repeat(32)).unwrap();
+    let token = FileToken::from(1);
     assert_eq!(
         files
             .open(
@@ -691,13 +691,7 @@ async fn revoked_grant_denies_new_ports_and_files_but_allows_cleanup() {
     );
     assert_eq!(
         files
-            .read(
-                binding.clone(),
-                token.clone(),
-                0,
-                1,
-                CancellationToken::new()
-            )
+            .read(binding.clone(), token, 0, 1, CancellationToken::new())
             .await,
         Err(FilesError::Cancelled)
     );
@@ -1273,7 +1267,7 @@ fn file_admission_preserves_nested_capacity_and_unknown_outcomes_without_io() {
     let files = lease.files().unwrap();
     let binding =
         FilesBinding::new(FilesCaller::default(), "session", "header", PROJECT.into()).unwrap();
-    let token = FileToken::try_from("a".repeat(32)).unwrap();
+    let token = FileToken::from(1);
     for (error, expected) in [
         (rsi_api_protocol::ApiError::Capacity, FilesError::Capacity),
         (

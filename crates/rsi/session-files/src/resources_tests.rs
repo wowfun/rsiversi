@@ -98,7 +98,7 @@ async fn independent_providers_with_equal_tokens_open_and_continue_without_colli
         assert_eq!(
             view.read(
                 fixture.binding.clone(),
-                token.clone(),
+                *token,
                 0,
                 1,
                 CancellationToken::new()
@@ -109,7 +109,7 @@ async fn independent_providers_with_equal_tokens_open_and_continue_without_colli
         assert_eq!(
             view.list(
                 fixture.binding.clone(),
-                token.clone(),
+                *token,
                 0,
                 1,
                 CancellationToken::new()
@@ -118,7 +118,7 @@ async fn independent_providers_with_equal_tokens_open_and_continue_without_colli
             Err(FilesError::Unavailable)
         );
         assert!(view.describe(&fixture.binding, token).is_ok());
-        let provider_token = fixture
+        let provider_token = *fixture
             .backend
             .entries
             .lock()
@@ -126,11 +126,10 @@ async fn independent_providers_with_equal_tokens_open_and_continue_without_colli
             .1
             .keys()
             .next()
-            .unwrap()
-            .clone();
+            .unwrap();
         assert_eq!(
             *fixture.backend.continued.lock().unwrap(),
-            vec![provider_token.clone(), provider_token]
+            vec![provider_token, provider_token]
         );
     }
     first
@@ -172,7 +171,7 @@ async fn unavailable_io_preserves_tokens_until_description_confirms_loss() {
                 assert_eq!(
                     view.list(
                         fixture.binding.clone(),
-                        opened.token.clone(),
+                        opened.token,
                         0,
                         1,
                         CancellationToken::new()
@@ -184,7 +183,7 @@ async fn unavailable_io_preserves_tokens_until_description_confirms_loss() {
                 assert_eq!(
                     view.read(
                         fixture.binding.clone(),
-                        opened.token.clone(),
+                        opened.token,
                         0,
                         1,
                         CancellationToken::new()
@@ -319,15 +318,13 @@ impl Files for Backend {
         let mut entries = self.entries.lock().unwrap();
         entries.0 += 1;
         let opened = OpenedFile {
-            token: FileToken::try_from(format!("{:032x}", entries.0)).unwrap(),
+            token: FileToken::from(u128::from(entries.0)),
             path,
             kind,
             length: 1,
             executable: false,
         };
-        entries
-            .1
-            .insert(opened.token.clone(), (binding, opened.clone()));
+        entries.1.insert(opened.token, (binding, opened.clone()));
         Ok(opened)
     }
     async fn read(

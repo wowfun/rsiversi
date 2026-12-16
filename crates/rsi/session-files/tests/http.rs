@@ -897,13 +897,13 @@ async fn file_tokens_are_principal_bound_and_cleanup_needs_no_new_use_grant() {
         Err(SessionFilesError::Files(FilesError::Binding))
     );
     assert_eq!(
-        other.release(harness.target(), file.token.clone()).await,
+        other.release(harness.target(), file.token).await,
         Err(SessionFilesError::Files(FilesError::Binding))
     );
     harness.resolver.allowed.store(false, Ordering::SeqCst);
     harness
         .client
-        .release(harness.target(), file.token.clone())
+        .release(harness.target(), file.token)
         .await
         .unwrap();
     harness.resolver.allowed.store(true, Ordering::SeqCst);

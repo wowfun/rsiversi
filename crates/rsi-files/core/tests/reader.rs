@@ -68,7 +68,7 @@ async fn executable_metadata_and_bytes_share_the_open_version() {
     fs::set_permissions(&filename, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         service
-            .read(binding.clone(), original.token.clone(), 0, 64, cancel())
+            .read(binding.clone(), original.token, 0, 64, cancel())
             .await,
         Err(FilesError::Changed)
     );
@@ -82,7 +82,7 @@ async fn executable_metadata_and_bytes_share_the_open_version() {
         refreshed
     );
     let page = service
-        .read(binding.clone(), refreshed.token.clone(), 0, 64, cancel())
+        .read(binding.clone(), refreshed.token, 0, 64, cancel())
         .await
         .unwrap();
     assert_eq!(page.bytes.as_ref(), b"same bytes");
@@ -124,7 +124,7 @@ async fn exact_pages_preserve_non_utf8_controls_offsets_and_reject_wrong_kinds()
     let first = service
         .read(
             binding.clone(),
-            opened.token.clone(),
+            opened.token,
             0,
             MAXIMUM_FILE_PAGE_BYTES,
             cancel(),
@@ -134,7 +134,7 @@ async fn exact_pages_preserve_non_utf8_controls_offsets_and_reject_wrong_kinds()
     let second = service
         .read(
             binding.clone(),
-            opened.token.clone(),
+            opened.token,
             MAXIMUM_FILE_PAGE_BYTES as u64,
             100,
             cancel(),
@@ -143,33 +143,21 @@ async fn exact_pages_preserve_non_utf8_controls_offsets_and_reject_wrong_kinds()
         .unwrap();
     assert_eq!([first.bytes, second.bytes].concat(), bytes);
     let end = service
-        .read(
-            binding.clone(),
-            opened.token.clone(),
-            opened.length,
-            1,
-            cancel(),
-        )
+        .read(binding.clone(), opened.token, opened.length, 1, cancel())
         .await
         .unwrap();
     assert!(end.bytes.is_empty());
     for (offset, maximum) in [(0, 0), (0, MAXIMUM_FILE_PAGE_BYTES + 1), (u64::MAX, 1)] {
         assert_eq!(
             service
-                .read(
-                    binding.clone(),
-                    opened.token.clone(),
-                    offset,
-                    maximum,
-                    cancel()
-                )
+                .read(binding.clone(), opened.token, offset, maximum, cancel())
                 .await,
             Err(FilesError::Invalid)
         );
     }
     assert_eq!(
         service
-            .list(binding.clone(), opened.token.clone(), 0, 1, cancel())
+            .list(binding.clone(), opened.token, 0, 1, cancel())
             .await,
         Err(FilesError::Invalid)
     );
@@ -200,7 +188,7 @@ async fn retained_root_does_not_follow_renamed_root_or_relative_symlink_replacem
     symlink(base.join("outside"), base.join("root")).unwrap();
     assert_eq!(
         service
-            .read(binding.clone(), opened.token.clone(), 0, 100, cancel())
+            .read(binding.clone(), opened.token, 0, 100, cancel())
             .await
             .unwrap()
             .bytes
@@ -314,7 +302,7 @@ async fn directory_pages_preserve_raw_names_sort_without_following_links_and_bou
     let first = service
         .list(
             binding.clone(),
-            opened.token.clone(),
+            opened.token,
             0,
             MAXIMUM_DIRECTORY_PAGE_ENTRIES,
             cancel(),
@@ -324,7 +312,7 @@ async fn directory_pages_preserve_raw_names_sort_without_following_links_and_bou
     let second = service
         .list(
             binding.clone(),
-            opened.token.clone(),
+            opened.token,
             first.entries.len(),
             MAXIMUM_DIRECTORY_PAGE_ENTRIES,
             cancel(),
@@ -384,7 +372,7 @@ async fn token_checks_caller_session_revision_root_and_provider_generation() {
     ] {
         assert_eq!(
             service
-                .read(wrong.clone(), opened.token.clone(), 0, 1, cancel())
+                .read(wrong.clone(), opened.token, 0, 1, cancel())
                 .await,
             Err(FilesError::Binding)
         );
@@ -395,7 +383,7 @@ async fn token_checks_caller_session_revision_root_and_provider_generation() {
     }
     assert_eq!(
         other
-            .read(binding.clone(), opened.token.clone(), 0, 1, cancel())
+            .read(binding.clone(), opened.token, 0, 1, cancel())
             .await,
         Err(FilesError::Unavailable)
     );
@@ -558,7 +546,7 @@ async fn ordinary_factory_withdrawal_closes_retained_services_and_changes_tokens
                 Err(FilesError::Unavailable)
             );
         }
-        previous = Some(opened.token.clone());
+        previous = Some(opened.token);
         assert!(fiber.dispose().await.is_clean());
         assert!(runtime.root().lookup_local::<FilesContract>().is_none());
         assert_eq!(
@@ -614,7 +602,7 @@ async fn long_directory_paths_reduce_each_page_before_encoded_byte_budget() {
         let page = service
             .list(
                 binding.clone(),
-                opened.token.clone(),
+                opened.token,
                 offset,
                 MAXIMUM_DIRECTORY_PAGE_ENTRIES,
                 cancel(),

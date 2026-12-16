@@ -60,13 +60,7 @@ pub(crate) async fn read(
         let mut offset = 0;
         while offset < opened.length {
             let page = files
-                .read(
-                    binding.clone(),
-                    opened.token.clone(),
-                    offset,
-                    65536,
-                    stop.clone(),
-                )
+                .read(binding.clone(), opened.token, offset, 65536, stop.clone())
                 .await
                 .map_err(crate::files_error)?;
             let data = page.bytes;

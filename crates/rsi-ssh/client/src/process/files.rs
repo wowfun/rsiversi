@@ -168,7 +168,7 @@ impl RemoteFiles {
         {
             return Err(self.malformed());
         }
-        entries.insert(opened.token.clone(), entry);
+        entries.insert(opened.token, entry);
         Ok(Publication {
             owner: self.clone(),
             opened: Some(opened),

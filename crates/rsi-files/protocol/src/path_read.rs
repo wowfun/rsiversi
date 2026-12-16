@@ -266,7 +266,7 @@ pub(super) async fn read_workspace_file<F: crate::Files + ?Sized>(
         let page = files
             .read(
                 hold.1.clone(),
-                hold.2.clone(),
+                hold.2,
                 offset as u64,
                 MAXIMUM_FILE_PAGE_BYTES,
                 cancellation.clone(),

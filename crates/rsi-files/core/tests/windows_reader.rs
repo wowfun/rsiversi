@@ -29,7 +29,7 @@ async fn native_windows_reader_pages_unicode_and_refuses_changed_identity() {
         .await
         .unwrap();
     let first = service
-        .read(scope.clone(), file.token.clone(), 2, 3, token.clone())
+        .read(scope.clone(), file.token, 2, 3, token.clone())
         .await
         .unwrap();
     assert_eq!(first.bytes.as_ref(), b"cde");
@@ -47,7 +47,7 @@ async fn native_windows_reader_pages_unicode_and_refuses_changed_identity() {
         .await
         .unwrap();
     let page = service
-        .list(scope.clone(), directory.token.clone(), 0, 1, token.clone())
+        .list(scope.clone(), directory.token, 0, 1, token.clone())
         .await
         .unwrap();
     assert_eq!(page.total, 2);

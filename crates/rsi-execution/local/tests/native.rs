@@ -340,7 +340,7 @@ async fn native_batch_and_files_use_the_fixed_directory_environment_without_reta
     let page = files
         .read(
             binding.clone(),
-            opened.token.clone(),
+            opened.token,
             0,
             32,
             CancellationToken::new(),
@@ -353,7 +353,7 @@ async fn native_batch_and_files_use_the_fixed_directory_environment_without_reta
         files
             .read(
                 binding.clone(),
-                opened.token.clone(),
+                opened.token,
                 0,
                 32,
                 CancellationToken::new()

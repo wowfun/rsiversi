@@ -304,7 +304,7 @@ impl Files for LocalFiles {
     }
     fn describe(&self, binding: &FilesBinding, token: &FileToken) -> Result<OpenedFile> {
         let resource = self.resource(binding, token)?;
-        Ok(resource.data.describe(token.clone()))
+        Ok(resource.data.describe(*token))
     }
     async fn open(
         &self,
@@ -345,8 +345,8 @@ impl Files for LocalFiles {
         }
         let next = state.next.checked_add(1).ok_or(FilesError::Capacity)?;
         state.next = next;
-        let token = FileToken::try_from(format!("{:016x}{next:016x}", self.generation))?;
-        let opened = data.describe(token.clone());
+        let token = FileToken::from((u128::from(self.generation) << 64) | u128::from(next));
+        let opened = data.describe(token);
         let expires = now + FILE_TOKEN_LIFETIME;
         state.tokens.insert(
             token,
@@ -676,7 +676,7 @@ mod tests {
         service
             .read(
                 binding.clone(),
-                opened.token.clone(),
+                opened.token,
                 0,
                 1,
                 CancellationToken::new(),

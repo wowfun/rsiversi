@@ -258,7 +258,7 @@ mod tests {
         let opened = OpenedFile {
             executable: false,
             path: RelativePath::new(&bytes).unwrap(),
-            token: "0".repeat(32).try_into().unwrap(),
+            token: 0_u128.into(),
             kind: FileKind::File,
             length: FILE_PAGE_BYTES as u64 * 2,
         };

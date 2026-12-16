@@ -407,7 +407,7 @@ async fn list_confined_directory(
         let page = files
             .list(
                 guard.binding.clone(),
-                guard.token.clone(),
+                guard.token,
                 offset,
                 MAXIMUM_DIRECTORY_PAGE_ENTRIES,
                 cancellation.clone(),
@@ -752,7 +752,7 @@ async fn scan_single_file(
         let page = match files
             .read(
                 guard.binding.clone(),
-                guard.token.clone(),
+                guard.token,
                 offset,
                 step,
                 cancellation.clone(),

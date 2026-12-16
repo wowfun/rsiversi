@@ -230,33 +230,41 @@ fn decode_path<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Bounded correlation handle, not an authorization credential.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Deserialize)]
-#[serde(try_from = "String")]
-pub struct FileToken(Box<str>);
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct FileToken(u128);
+
+impl From<u128> for FileToken {
+    fn from(value: u128) -> Self {
+        Self(value)
+    }
+}
+
 impl Serialize for FileToken {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+        serializer.collect_str(&format_args!("{:032x}", self.0))
     }
 }
-impl TryFrom<String> for FileToken {
-    type Error = FilesError;
-    fn try_from(value: String) -> Result<Self> {
-        if value.len() != 32
-            || !value
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(FilesError::Invalid);
+
+impl<'de> Deserialize<'de> for FileToken {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let WireHex(text) = WireHex::deserialize(input)?;
+        if text.len() != 32 {
+            return Err(D::Error::custom(FilesError::Invalid));
         }
-        Ok(Self(value.into()))
-    }
-}
-impl From<FileToken> for String {
-    fn from(value: FileToken) -> Self {
-        value.0.into()
+        let mut value = 0_u128;
+        for byte in text.bytes() {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                _ => return Err(D::Error::custom(FilesError::Invalid)),
+            };
+            value = (value << 4) | u128::from(digit);
+        }
+        Ok(Self(value))
     }
 }
 
@@ -478,11 +486,36 @@ mod tests {
             );
             assert_eq!(serde_json::from_str::<ReadPath>(input).is_ok(), native);
         }
-        let token = "0123456789abcdef".repeat(2);
-        assert_eq!(
-            serde_json::to_value(FileToken::try_from(token.clone()).unwrap()).unwrap(),
-            token
-        );
+    }
+
+    #[test]
+    fn tokens_are_fixed_width_lowercase_hex_and_keep_issuer_order() {
+        let numbers = [
+            0,
+            1,
+            15,
+            16,
+            1 << 64,
+            0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
+            u128::MAX,
+        ];
+        let tokens = numbers.map(FileToken::from);
+        assert!(tokens.is_sorted());
+        for value in numbers {
+            let token = FileToken::from(value);
+            let encoded = format!(r#""{value:032x}""#);
+            assert_eq!(serde_json::to_string(&token).unwrap(), encoded);
+            assert_eq!(serde_json::from_str::<FileToken>(&encoded).unwrap(), token);
+        }
+        for invalid in [
+            "0".repeat(31),
+            "f".repeat(33),
+            "A".repeat(32),
+            "g".repeat(32),
+            format!("+{}", "0".repeat(31)),
+        ] {
+            assert!(serde_json::from_value::<FileToken>(invalid.into()).is_err());
+        }
     }
     #[test]
     fn joined_path_validates_one_component_and_the_combined_length() {

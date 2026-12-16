@@ -285,7 +285,7 @@ impl Browser {
             {
                 let _ = self
                     .files
-                    .release(preview.opened.target.clone(), source.file.token.clone())
+                    .release(preview.opened.target.clone(), source.file.token)
                     .await;
             }
         }

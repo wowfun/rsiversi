@@ -31,6 +31,9 @@ Session identity), optional subject revision, and native
 absolute workspace root. The binding is not serializable. Every operation must
 receive the currently authorized binding, including continuation and release.
 A token is only a correlation handle, never an authorization credential.
+The in-process value is a 128-bit integer. The wire form is exactly 32
+lowercase hexadecimal digits with leading zeroes. Numeric order is identical
+to the canonical wire order. Issuers pass the binary value directly.
 Trusted capability wrappers may replace the opaque caller with `with_caller`
 while preserving the exact subject, revision and workspace. This scopes a binding
 to the wrapper's lease without serializing authority or changing filesystem paths.

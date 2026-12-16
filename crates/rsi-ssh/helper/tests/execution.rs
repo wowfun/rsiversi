@@ -489,7 +489,7 @@ async fn target_files_preserve_exact_bytes_names_versions_and_opaque_caller_bind
     .unwrap();
     let page = bounded(files.read(
         binding.clone(),
-        opened.token.clone(),
+        opened.token,
         0,
         64,
         CancellationToken::new(),
@@ -502,7 +502,7 @@ async fn target_files_preserve_exact_bytes_names_versions_and_opaque_caller_bind
         files
             .read(
                 foreign.clone(),
-                opened.token.clone(),
+                opened.token,
                 0,
                 64,
                 CancellationToken::new()
@@ -527,7 +527,7 @@ async fn target_files_preserve_exact_bytes_names_versions_and_opaque_caller_bind
     let listing = files
         .list(
             binding.clone(),
-            directory.token.clone(),
+            directory.token,
             0,
             32,
             CancellationToken::new(),
@@ -545,7 +545,7 @@ async fn target_files_preserve_exact_bytes_names_versions_and_opaque_caller_bind
         files
             .read(
                 binding.clone(),
-                opened.token.clone(),
+                opened.token,
                 0,
                 64,
                 CancellationToken::new()
@@ -597,7 +597,7 @@ async fn target_files_keep_the_opened_root_when_its_path_is_replaced_and_reject_
     let page = files
         .read(
             binding.clone(),
-            opened.token.clone(),
+            opened.token,
             0,
             64,
             CancellationToken::new(),
@@ -739,14 +739,15 @@ async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_witho
         files
             .read(
                 binding.clone(),
-                opened.token.clone(),
+                opened.token,
                 0,
                 32,
                 CancellationToken::new()
             )
             .await
             .unwrap()
-            .bytes.as_ref(),
+            .bytes
+            .as_ref(),
         b"target"
     );
     assert_eq!(process.stdin().write(b"before\n").await.unwrap(), 7);
@@ -770,7 +771,7 @@ async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_witho
         files
             .read(
                 binding.clone(),
-                opened.token.clone(),
+                opened.token,
                 0,
                 32,
                 CancellationToken::new()
@@ -842,13 +843,7 @@ async fn separate_execution_leases_cannot_read_or_release_each_others_file_token
         .unwrap();
     assert_eq!(
         second
-            .read(
-                binding.clone(),
-                a.token.clone(),
-                0,
-                64,
-                CancellationToken::new()
-            )
+            .read(binding.clone(), a.token, 0, 64, CancellationToken::new())
             .await,
         Err(FilesError::Binding)
     );
@@ -856,16 +851,11 @@ async fn separate_execution_leases_cannot_read_or_release_each_others_file_token
     first.release_caller(&caller);
     assert_eq!(
         second
-            .read(
-                binding.clone(),
-                b.token.clone(),
-                0,
-                64,
-                CancellationToken::new()
-            )
+            .read(binding.clone(), b.token, 0, 64, CancellationToken::new())
             .await
             .unwrap()
-            .bytes.as_ref(),
+            .bytes
+            .as_ref(),
         b"scoped"
     );
     second.release(&binding, &b.token).unwrap();
