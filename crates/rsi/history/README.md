@@ -13,8 +13,9 @@ may cancel their waiter; admitted mutations retain completion ownership until th
 Store, journal and blocking SQLite work has settled. Route retirement closes new
 admission and waits for those mutations. A deadline cancels further steps but joins
 the actual worker and returns its known result. A dropped mutation waiter does not
-cancel that worker. Undelivered frozen replies release their pending capture by
-identity. Lost workers or ambiguous shutdown
+cancel that worker. From the moment References returns a capture, History owns
+it until delivery. Failed source or target authorization, reply validation and
+abandoned delivery all release that exact pending capture. Lost workers or ambiguous shutdown
 return `OutcomeUnknown`; partial effects are never
 reported as a definitive pre-execution rejection. Retirement drains before releasing
 the lease. Each native Store window admits at most 256 Facts and 16 MiB before

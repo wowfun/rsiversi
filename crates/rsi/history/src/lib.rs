@@ -7,6 +7,7 @@ mod cache;
 mod discovery;
 mod plugin;
 mod settlement;
+use settlement::PendingReply;
 mod source;
 mod tools;
 pub use authority::HistoryAuthority;
@@ -147,14 +148,7 @@ impl ProductHistorySearch {
                 let _permit = permit;
                 let _guard = worker;
                 settlement::worker(
-                    Box::pin(async {
-                        owner
-                            .execute(authority, request, &worker_stop)
-                            .await
-                            .map(|reply| {
-                                settlement::PendingReply::new(reply, owner.references.clone())
-                            })
-                    }),
+                    Box::pin(owner.execute(authority, request, &worker_stop)),
                     mutation,
                     &worker_stop,
                 )
@@ -167,9 +161,9 @@ impl ProductHistorySearch {
         if mutation {
             return settlement::mutation(task, deadline, stop.clone())
                 .await
-                .map(settlement::PendingReply::deliver);
+                .map(PendingReply::deliver);
         }
-        tokio::select! {biased;()=cancellation.cancelled()=>Err(ApiError::ShuttingDown),()=self.stop.cancelled()=>Err(ApiError::ShuttingDown),result=deadline.timeout(task)=>result.map_err(|_|ApiError::Unavailable)?.map_err(|_|ApiError::Unavailable)?.map(settlement::PendingReply::deliver)}
+        tokio::select! {biased;()=cancellation.cancelled()=>Err(ApiError::ShuttingDown),()=self.stop.cancelled()=>Err(ApiError::ShuttingDown),result=deadline.timeout(task)=>result.map_err(|_|ApiError::Unavailable)?.map_err(|_|ApiError::Unavailable)?.map(PendingReply::deliver)}
     }
     /// Closes admission and drains actual reads and `SQLite` workers before releasing the lease.
     ///
@@ -194,7 +188,7 @@ impl ProductHistorySearch {
         authority: HistoryAuthority,
         request: Request,
         stop: &CancellationToken,
-    ) -> Result<Reply> {
+    ) -> Result<PendingReply> {
         if matches!(
             request,
             Request::Discover { .. }
@@ -203,14 +197,15 @@ impl ProductHistorySearch {
                 | Request::Progress { .. }
                 | Request::Reset { .. }
         ) {
-            return self.execute_query(authority, request, stop).await;
+            return self
+                .execute_query(authority, request, stop)
+                .await
+                .map(PendingReply::ready);
         }
         let scope = request.scope().ok_or_else(|| invalid("missing source"))?;
         let mut access = source::Admissions::new(&authority);
         let source = self.authorize(&mut access, scope, stop).await?;
         source::check_protection(source.protection.as_ref())?;
-        let protection = source.protection.clone();
-        let coordinates = source.coordinates.clone();
         let reply = match &request {
             Request::Advance { .. } => {
                 let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
@@ -282,8 +277,9 @@ impl ProductHistorySearch {
                 end,
                 ..
             } => {
-                self.freeze(access, source, hit, target, *start, *end, stop)
-                    .await?
+                return self
+                    .freeze(access, source, &request, hit, target, *start..*end, stop)
+                    .await;
             }
             Request::Discover { .. }
             | Request::DiscoverQuery { .. }
@@ -294,10 +290,10 @@ impl ProductHistorySearch {
         publish_source_reply(
             &authority,
             self.resolver.as_ref(),
-            &coordinates,
-            protection.as_ref(),
+            &source.coordinates,
+            source.protection.as_ref(),
             &request,
-            reply,
+            PendingReply::ready(reply),
         )
     }
     #[expect(
@@ -308,12 +304,12 @@ impl ProductHistorySearch {
         &self,
         mut access: source::Admissions<'_>,
         source: source::Source,
+        request: &Request,
         hit: &Hit,
         target: &rsi_agent_session_protocol::SessionId,
-        start: usize,
-        end: usize,
+        range: std::ops::Range<usize>,
         stop: &CancellationToken,
-    ) -> Result<Reply> {
+    ) -> Result<PendingReply> {
         // The history location permit covers ordinary Sessions at these coordinates.
         // A hit never authorizes a protected receiving Header.
         let authority = access.authority;
@@ -336,8 +332,8 @@ impl ProductHistorySearch {
         self.admit_location(&mut access, target.coordinates())?;
         let original = self.original(&source, hit, stop).await?;
         let mut selection = hit.original.clone();
-        selection.start = start;
-        selection.end = end;
+        selection.start = range.start;
+        selection.end = range.end;
         let source_identity = source.identity;
         let source_coordinates = source.coordinates.clone();
         let target_coordinates = target.coordinates().clone();
@@ -345,11 +341,12 @@ impl ProductHistorySearch {
         let gate_authority = authority.clone();
         let gate_source = source_coordinates.clone();
         let gate_target = target_coordinates.clone();
+        let permits = Arc::new((access.held, target_handle));
         let context = rsi_agent_references::CaptureContext::new(
             source_identity,
             source.coordinates,
             target,
-            (access.held, target_handle),
+            permits.clone(),
             move || {
                 gate_authority
                     .recheck(resolver.as_ref(), &gate_source)
@@ -381,10 +378,16 @@ impl ProductHistorySearch {
                     .await
             }
         };
-        authority.recheck(self.resolver.as_ref(), &source_coordinates)?;
+        let pending = reference.map(|reference| PendingReply::frozen(reference, &self.references));
         authority.recheck(self.resolver.as_ref(), &target_coordinates)?;
-        let reference = reference.map_err(invalid)?;
-        Ok(Reply::Frozen { reference })
+        publish_source_reply(
+            authority,
+            self.resolver.as_ref(),
+            &source_coordinates,
+            None,
+            request,
+            pending.map_err(invalid)?,
+        )
     }
 }
 
@@ -394,12 +397,11 @@ fn publish_source_reply(
     coordinates: &rsi_execution::ExecutionCoordinates,
     protection: Option<&CancellationToken>,
     request: &Request,
-    reply: Reply,
-) -> Result<Reply> {
+    reply: PendingReply,
+) -> Result<PendingReply> {
     authority.recheck(resolver, coordinates)?;
     source::check_protection(protection)?;
-    rsi_history_api::validate_reply(request, &reply)?;
-    Ok(reply)
+    reply.validated(request)
 }
 
 #[cfg(test)]

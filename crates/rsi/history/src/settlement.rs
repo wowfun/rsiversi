@@ -4,17 +4,27 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) struct PendingReply {
     reply: Option<rsi_history_api::Reply>,
-    references: std::sync::Arc<rsi_agent_references::References>,
+    references: Option<std::sync::Arc<rsi_agent_references::References>>,
 }
 impl PendingReply {
-    pub(super) fn new(
-        reply: rsi_history_api::Reply,
-        references: std::sync::Arc<rsi_agent_references::References>,
-    ) -> Self {
+    pub(super) fn ready(reply: rsi_history_api::Reply) -> Self {
         Self {
             reply: Some(reply),
-            references,
+            references: None,
         }
+    }
+    pub(super) fn frozen(
+        reference: rsi_agent_session_protocol::FrozenReference,
+        references: &std::sync::Arc<rsi_agent_references::References>,
+    ) -> Self {
+        Self {
+            reply: Some(rsi_history_api::Reply::Frozen { reference }),
+            references: Some(references.clone()),
+        }
+    }
+    pub(super) fn validated(self, request: &rsi_history_api::Request) -> Result<Self> {
+        rsi_history_api::validate_reply(request, self.reply.as_ref().expect("pending delivery"))?;
+        Ok(self)
     }
     pub(super) fn deliver(mut self) -> rsi_history_api::Reply {
         self.reply.take().expect("one reply delivery")
@@ -22,9 +32,10 @@ impl PendingReply {
 }
 impl Drop for PendingReply {
     fn drop(&mut self) {
-        if let Some(rsi_history_api::Reply::Frozen { reference }) = &self.reply {
-            self.references
-                .release_pending(&reference.metadata.target.session_id, &reference.snapshot);
+        if let (Some(rsi_history_api::Reply::Frozen { reference }), Some(references)) =
+            (&self.reply, &self.references)
+        {
+            references.release_pending(&reference.metadata.target.session_id, &reference.snapshot);
         }
     }
 }
@@ -135,82 +146,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn cancelled_frozen_replies_release_captures_before_admitting_more() {
-        use rsi_agent_references::{CaptureContext, ObservedReferenceText, References};
-        use rsi_agent_session_protocol::*;
-        use sha2::{Digest as _, Sha256};
-        let runtime = rsi_meta::Runtime::default();
-        let references = Arc::new(References::new(
-            Arc::new(rsi_agent_testkit::MemoryStore::default()),
-            runtime.execution().clone(),
-        ));
-        let header = SessionHeader::new_local(
-            SessionId::new("target").unwrap(),
-            1,
-            "/workspace",
-            AgentPresetId::new("test").unwrap(),
-            FrozenAgentSettings::new(
-                "default",
-                "",
-                rsi_ai_protocol::ModelRef::new("test", "model").unwrap(),
-                rsi_sandbox::SandboxMode::ReadOnly,
-                false,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let source = ReferenceSource::Observed {
-            owner: "acp".into(),
-            id: "source".into(),
-            epoch: 1,
-        };
-        for _ in 0..6 {
-            let reference = references
-                .capture_observed(
-                    ObservedReferenceText {
-                        source: source.clone(),
-                        coordinates: header.coordinates().clone(),
-                        text: "text".into(),
-                        selection: ReferenceSelection {
-                            record: ReferenceRecord {
-                                sequence: 1,
-                                kind: ReferenceContentKind::Assistant,
-                                content_index: 0,
-                            },
-                            through_seq: 1,
-                            start: 0,
-                            end: 4,
-                            text_sha256: hex::encode(Sha256::digest(b"text")),
-                            scanned_bytes: 128,
-                        },
-                    },
-                    CaptureContext::new(
-                        source.clone(),
-                        header.coordinates().clone(),
-                        header.clone(),
-                        (),
-                        || true,
-                    )
-                    .unwrap(),
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap();
-            let pending = PendingReply::new(
-                rsi_history_api::Reply::Frozen { reference },
-                references.clone(),
-            );
-            let stop = CancellationToken::new();
-            stop.cancel();
-            assert!(matches!(
-                worker(async { Ok(pending) }, false, &stop).await,
-                Err(ApiError::ShuttingDown)
-            ));
-        }
-        references.close().await;
-        assert!(runtime.shutdown().await.is_clean());
-    }
     #[tokio::test(start_paused = true)]
     async fn retired_history_route_keeps_its_name_until_mutation_worker_settles() {
         for (deadline, refuse) in [(false, false), (true, false), (true, true)] {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::settlement::PendingReply;
 use rsi_agent_session_protocol::{
     AgentPresetId, FrozenAgentSettings, SessionHeader, SessionId, TurnId,
 };
@@ -114,14 +115,12 @@ fn offline_history_rechecks_the_actual_principal_without_opening_a_connection() 
         Err(ApiError::Unauthorized)
     ));
 }
-#[test]
-fn agent_history_uses_its_original_lease_and_rejects_other_workspaces() {
-    let coords = coordinates("/remote-only");
-    let header = Arc::new(
+fn caller_header(coords: ExecutionCoordinates) -> Arc<SessionHeader> {
+    Arc::new(
         SessionHeader::new(
             SessionId::new("history-caller").unwrap(),
             1,
-            coords.clone(),
+            coords,
             AgentPresetId::new("fixture").unwrap(),
             FrozenAgentSettings::new(
                 "fixture",
@@ -133,7 +132,13 @@ fn agent_history_uses_its_original_lease_and_rejects_other_workspaces() {
             .unwrap(),
         )
         .unwrap(),
-    );
+    )
+}
+
+#[test]
+fn agent_history_uses_its_original_lease_and_rejects_other_workspaces() {
+    let coords = coordinates("/remote-only");
+    let header = caller_header(coords.clone());
     let issuer = TurnClaimIssuer::new();
     let claim = issuer.issue(
         "fixture".into(),
@@ -270,7 +275,7 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
             &coords,
             Some(&protection),
             &request,
-            reply.clone()
+            PendingReply::ready(reply.clone())
         )
         .is_ok()
     );
@@ -282,7 +287,7 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
             &coords,
             Some(&protection),
             &request,
-            reply.clone()
+            PendingReply::ready(reply.clone())
         ),
         Err(ApiError::Unauthorized)
     ));
@@ -295,9 +300,133 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
             &coords,
             Some(&protection),
             &request,
-            reply
+            PendingReply::ready(reply)
         ),
         Err(ApiError::Unauthorized)
     ));
     drop(admission);
+}
+
+#[tokio::test]
+async fn undelivered_freezes_release_the_exact_pending_capture() {
+    use crate::settlement::worker;
+    use rsi_agent_references::References;
+    use rsi_agent_session_protocol::{
+        ReferenceContentKind, ReferenceRecord, ReferenceSelection, ReferenceSource,
+    };
+    use sha2::{Digest as _, Sha256};
+    let runtime = rsi_meta::Runtime::default();
+    let references = Arc::new(References::new(
+        Arc::new(rsi_agent_testkit::MemoryStore::default()),
+        runtime.execution().clone(),
+    ));
+    let header = caller_header(coordinates("/remote-only"));
+    let source = ReferenceSource::Observed {
+        owner: "acp".into(),
+        id: "source".into(),
+        epoch: 1,
+    };
+    let authority = HistoryAuthority::Caller(CallOrigin::Device(AuthenticatedDevice {
+        id: DeviceId::from_bytes([4; 16]),
+        revoked: CancellationToken::new(),
+    }));
+    let access = Access::default();
+    let scope = rsi_history_api::Scope {
+        workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(header.coordinates()),
+        conversation: rsi_history_api::ConversationIdentity::External(
+            rsi_acp_protocol::observation::ConversationId::new("source").unwrap(),
+        ),
+    };
+    let selection = ReferenceSelection {
+        record: ReferenceRecord {
+            sequence: 1,
+            kind: ReferenceContentKind::Assistant,
+            content_index: 0,
+        },
+        through_seq: 1,
+        start: 0,
+        end: 4,
+        text_sha256: hex::encode(Sha256::digest(b"text")),
+        scanned_bytes: 128,
+    };
+    let invalid = rsi_history_api::Request::Rebuild {
+        scope: scope.clone(),
+    };
+    let request = rsi_history_api::Request::Freeze {
+        scope,
+        hit: rsi_history_api::Hit {
+            source: source.clone(),
+            original: selection.clone(),
+            preview: "text".into(),
+        },
+        target: header.session_id().clone(),
+        start: 0,
+        end: 4,
+    };
+    let capture = async |request: &rsi_history_api::Request| {
+        let reply = observed_capture(&references, &header, &source, &selection).await;
+        crate::publish_source_reply(
+            &authority,
+            &access,
+            header.coordinates(),
+            None,
+            request,
+            reply,
+        )
+    };
+    for _ in 0..6 {
+        assert!(matches!(
+            capture(&request).await,
+            Err(ApiError::Unauthorized)
+        ));
+        assert!(!references.has_pending(header.session_id()));
+    }
+    access.granted.store(true, Ordering::SeqCst);
+    assert!(matches!(capture(&invalid).await, Err(ApiError::Invalid(_))));
+    assert!(!references.has_pending(header.session_id()));
+    let stop = CancellationToken::new();
+    stop.cancel();
+    assert!(matches!(
+        worker(capture(&request), false, &stop).await,
+        Err(ApiError::ShuttingDown)
+    ));
+    assert!(!references.has_pending(header.session_id()));
+    let rsi_history_api::Reply::Frozen { reference } = capture(&request).await.unwrap().deliver()
+    else {
+        panic!("expected frozen reply")
+    };
+    assert!(references.has_pending(header.session_id()));
+    references.release_pending(header.session_id(), &reference.snapshot);
+    references.close().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+async fn observed_capture(
+    references: &Arc<rsi_agent_references::References>,
+    header: &Arc<SessionHeader>,
+    source: &rsi_agent_session_protocol::ReferenceSource,
+    selection: &rsi_agent_session_protocol::ReferenceSelection,
+) -> PendingReply {
+    use rsi_agent_references::{CaptureContext, ObservedReferenceText};
+    let reference = references
+        .capture_observed(
+            ObservedReferenceText {
+                source: source.clone(),
+                coordinates: header.coordinates().clone(),
+                text: "text".into(),
+                selection: selection.clone(),
+            },
+            CaptureContext::new(
+                source.clone(),
+                header.coordinates().clone(),
+                header.clone(),
+                (),
+                || true,
+            )
+            .unwrap(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    PendingReply::frozen(reference, references)
 }
