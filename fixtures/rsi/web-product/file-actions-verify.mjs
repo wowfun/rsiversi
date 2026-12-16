@@ -22,7 +22,7 @@ try {
   const created = folder + '/New notes.txt';
   const htmlName = 'Quarterly summary with a long title.html';
   const html = `<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style></head>
-    <body><h1>Review complete</h1><p>Text with an <a href="#link">inline link</a>.</p>
+    <body><h1>Review complete</h1><style>p{font-weight:600}</style><p>Text with an <a href="#link">inline link</a>.</p>
     <img alt="diagram" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
     <script>window.fixtureScript = true</script><iframe></iframe></body></html>`;
   await mkdir(join(service.workspace, folder));
@@ -188,10 +188,24 @@ try {
   assert.ok(bounds.length >= 3 && bounds.every(b => b.width >= 44 && b.height >= 44 &&
     b.x + b.width <= 390 && b.y === bounds[0].y),JSON.stringify(bounds));
   await page.screenshot({path:join(report,'html-static.png')});
+  await viewer.getByRole('button',{name:'Preview', exact:true}).click();
+  const preview = await title.evaluate(node => {
+    const shadow = node.getRootNode();
+    return {
+      styles:[...shadow.querySelectorAll("style")].map(style => style.previousElementSibling?.tagName ?? null),
+      foreground:getComputedStyle(node).color,
+      weight:getComputedStyle(shadow.querySelector("p")).fontWeight,
+      href:shadow.querySelector("a").getAttribute("href"),
+      isolated:window.origin === "null" && !window.fixtureScript,
+    };
+  });
+  assert.deepEqual(preview,{styles:[null,"H1"], foreground:"rgb(11, 93, 83)", weight:"600", href:"#link", isolated:true});
+  await page.screenshot({path:join(report,'html-preview.png')});
   await viewer.getByRole('button',{name:'Source'}).click();
   assert.equal(await viewer.locator('pre').textContent(),html);
   await viewer.getByRole('button',{name:'Static safe'}).click();
   await title.waitFor();
+  assert.equal(await viewer.locator('.html-sandbox-host :is(script, iframe, [href])').count(),0);
   const previous = await page.locator('.rsi-file-viewer iframe').elementHandle();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   assert.equal(await previous.evaluate(el => el.isConnected),false);
@@ -199,7 +213,7 @@ try {
   await writeFile(join(report, 'result.json'), JSON.stringify({
     ok:true, engine, browser:browser.version(), emptyWorkbench, toolbar, original, renamed, created, watchedPreview:true, pathCompletion:true,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
-    staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
+    preview,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   }, null, 2));
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});

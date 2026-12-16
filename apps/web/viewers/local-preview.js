@@ -710,8 +710,10 @@ function mountHtml(text, strings) {
       shadow.append(staticHtml(text));
     } else {
       const parsed = new DOMParser().parseFromString(text, "text/html");
-      const styles = Array.from(parsed.querySelectorAll("style")).map(s => s.outerHTML).join("");
-      shadow.innerHTML = styles + (parsed.body ? parsed.body.innerHTML : "");
+      for (const style of parsed.head.querySelectorAll("style")) shadow.append(style);
+      const body = parsed.createRange();
+      body.selectNodeContents(parsed.body);
+      shadow.append(body.extractContents());
     }
     stage.replaceChildren(host);
   }

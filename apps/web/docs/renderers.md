@@ -208,7 +208,9 @@ and enforce the complete client composition contract:
     directly inside the opaque preview document. Styles and data images may
     render. Active content, nested documents, navigation targets and metadata
     directives are excluded before mounting. Preview is an explicit choice
-    within the same network-isolated sandbox. Source shows the original text.
+    within the same network-isolated sandbox. Preview mounts head styles
+    and body contents once in document order, without serializing the
+    parsed nodes or replaying script tags. Source shows the original text.
     No mode grants workspace access or resolves sibling files.
   - `apps/web/src/features/sidebar-browser/` implements the platform-conditioned
     right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`
