@@ -77,6 +77,7 @@ fn capture_names<'a>(
             }
             if fs::read_link(&target).ok().as_ref() != Some(&link) {
                 if fs::symlink_metadata(&target).is_ok() {
+                    #[cfg(windows)]
                     writable(&target)?;
                     fs::remove_file(&target)?;
                 }
@@ -100,16 +101,8 @@ fn capture_names<'a>(
             if stamp(&input.metadata()?) != *expected {
                 return Err(format!("source changed while opening: {name}").into());
             }
-            let (digest, bytes) = copy_source(&mut input, before.len(), &target)?;
             let executable = is_executable(&before);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(
-                    &target,
-                    fs::Permissions::from_mode(if executable { 0o555 } else { 0o444 }),
-                )?;
-            }
+            let (digest, bytes) = copy_source(&mut input, before.len(), executable, &target)?;
             records.insert(
                 name.to_owned(),
                 json!({"kind":"file","sha256":digest,"bytes":bytes,"executable":executable}),
@@ -130,11 +123,31 @@ fn capture_names<'a>(
     }
     Ok(Value::Object(records))
 }
-fn copy_source(input: &mut (impl Read + Seek), size: u64, target: &Path) -> Result<(String, u64)> {
-    if fs::symlink_metadata(target).is_ok_and(|info| info.is_file() && info.len() == size)
+#[cfg(unix)]
+fn captured_mode(executable: bool) -> u32 {
+    if executable { 0o555 } else { 0o444 }
+}
+
+fn copy_source(
+    input: &mut (impl Read + Seek),
+    size: u64,
+    executable: bool,
+    target: &Path,
+) -> Result<(String, u64)> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(not(unix))]
+    let _ = executable;
+    if let Ok(info) = fs::symlink_metadata(target)
+        && info.is_file()
+        && info.len() == size
         && let Ok(mut cached) = fs::File::open(target)
     {
         if let Some(matched) = compare_source(input, &mut cached, size, target)? {
+            #[cfg(unix)]
+            if info.permissions().mode() & 0o7777 != captured_mode(executable) {
+                cached.set_permissions(fs::Permissions::from_mode(captured_mode(executable)))?;
+            }
             return Ok(matched);
         }
         input.rewind()?;
@@ -142,6 +155,11 @@ fn copy_source(input: &mut (impl Read + Seek), size: u64, target: &Path) -> Resu
     let mut temporary =
         tempfile::NamedTempFile::new_in(target.parent().ok_or("missing capture parent")?)?;
     let record = stream_source(input, &mut temporary, target)?;
+    #[cfg(unix)]
+    temporary
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(captured_mode(executable)))?;
+    #[cfg(windows)]
     if let Ok(info) = fs::symlink_metadata(target) {
         if info.is_symlink() {
             fs::remove_file(target)?;
@@ -436,6 +454,7 @@ pub(super) fn verify(root: &Path, records: &Value) -> Result<()> {
         let record = records
             .get(name)
             .ok_or_else(|| format!("uncaptured source added: {name}"))?;
+        verified += 1;
         if record["kind"] == "symlink" {
             if !kind.is_symlink()
                 || fs::read_link(path)?
@@ -443,24 +462,19 @@ pub(super) fn verify(root: &Path, records: &Value) -> Result<()> {
             {
                 return Err(format!("captured symlink changed: {name}").into());
             }
-        } else {
-            if !kind.is_file() || hash_file(path)? != record["sha256"] {
-                return Err(format!("captured source bytes changed: {name}").into());
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let expected = if record["executable"] == true {
-                    0o555
-                } else {
-                    0o444
-                };
-                if fs::symlink_metadata(path)?.permissions().mode() & 0o777 != expected {
-                    return Err(format!("captured source mode changed: {name}").into());
-                }
+            return Ok(());
+        }
+        if !kind.is_file() || hash_file(path)? != record["sha256"] {
+            return Err(format!("captured source bytes changed: {name}").into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let expected = captured_mode(record["executable"] == true);
+            if fs::symlink_metadata(path)?.permissions().mode() & 0o7777 != expected {
+                return Err(format!("captured source mode changed: {name}").into());
             }
         }
-        verified += 1;
         Ok(())
     })?;
     if verified != records.len() {
@@ -482,7 +496,7 @@ mod tests {
         let manifest = temp.path().join("build-family.json");
         assert_eq!(write_manifest(&manifest, b"one").unwrap(), hash(b"one"));
         let file = fs::OpenOptions::new().write(true).open(&manifest).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(60))
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_mins(1))
             .unwrap();
         let modified = file.metadata().unwrap().modified().unwrap();
         drop(file);
@@ -540,7 +554,7 @@ mod tests {
         let mut growing = tempfile::NamedTempFile::new().unwrap();
         growing.as_file().set_len(MAX_SOURCE_BYTES + 1).unwrap();
         assert!(
-            copy_source(&mut growing, MAX_SOURCE_BYTES, &target)
+            copy_source(&mut growing, MAX_SOURCE_BYTES, false, &target)
                 .unwrap_err()
                 .to_string()
                 .contains("64 MiB")
@@ -576,64 +590,53 @@ mod tests {
         };
         let size = bytes.len() as u64;
         assert_eq!(
-            copy_source(&mut source, size, &target).unwrap(),
+            copy_source(&mut source, size, false, &target).unwrap(),
             (hash(bytes), size)
         );
     }
 
     #[test]
     fn streamed_capture_reuses_large_files_and_detects_same_length_changes() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("source");
-        let mut bytes = vec![b'a'; 1024 * 1024];
-        let size = bytes.len() as u64;
-        let (digest, count) =
-            copy_source(&mut std::io::Cursor::new(&bytes), size, &target).unwrap();
-        assert_eq!(digest, hash(&bytes));
-        assert_eq!(count, bytes.len() as u64);
-        let modified = fs::metadata(&target).unwrap().modified().unwrap();
-        copy_source(&mut std::io::Cursor::new(&bytes), size, &target).unwrap();
-        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
-        bytes[32_768] = b'b';
-        copy_source(&mut std::io::Cursor::new(&bytes), size, &target).unwrap();
-        assert_eq!(fs::read(&target).unwrap(), bytes);
-
-        // Early byte mismatch rewinds without reading the remaining source stream first.
         struct PrefixProbe<'a> {
-            bytes: &'a [u8],
-            pos: usize,
-            max_before_rewind: usize,
+            bytes: std::io::Cursor<&'a [u8]>,
             rewound: bool,
         }
         impl Read for PrefixProbe<'_> {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                let n = (self.bytes.len() - self.pos).min(buf.len());
-                buf[..n].copy_from_slice(&self.bytes[self.pos..self.pos + n]);
-                self.pos += n;
-                if !self.rewound {
-                    self.max_before_rewind = self.max_before_rewind.max(self.pos);
-                }
-                Ok(n)
+                self.bytes.read(buf)
             }
         }
         impl Seek for PrefixProbe<'_> {
             fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
                 assert_eq!(to, std::io::SeekFrom::Start(0));
+                assert!(self.bytes.position() <= 16 * 1024);
                 self.rewound = true;
-                self.pos = 0;
-                Ok(0)
+                self.bytes.seek(to)
             }
         }
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("source");
+        let mut bytes = vec![b'a'; 1024 * 1024];
+        let size = bytes.len() as u64;
+        let (digest, count) =
+            copy_source(&mut std::io::Cursor::new(&bytes), size, false, &target).unwrap();
+        assert_eq!(digest, hash(&bytes));
+        assert_eq!(count, bytes.len() as u64);
+        let modified = fs::metadata(&target).unwrap().modified().unwrap();
+        copy_source(&mut std::io::Cursor::new(&bytes), size, false, &target).unwrap();
+        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+        bytes[32_768] = b'b';
+        copy_source(&mut std::io::Cursor::new(&bytes), size, false, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+
+        // Early byte mismatch rewinds after at most one comparison buffer.
         bytes[0] = b'z';
         let mut probe = PrefixProbe {
-            bytes: &bytes,
-            pos: 0,
-            max_before_rewind: 0,
+            bytes: std::io::Cursor::new(&bytes),
             rewound: false,
         };
-        let (digest, count) = copy_source(&mut probe, size, &target).unwrap();
+        let (digest, count) = copy_source(&mut probe, size, false, &target).unwrap();
         assert!(probe.rewound);
-        assert!(probe.max_before_rewind <= 16 * 1024);
         assert_eq!(digest, hash(&bytes));
         assert_eq!(count, size);
         assert_eq!(fs::read(&target).unwrap(), bytes);
@@ -710,6 +713,54 @@ mod tests {
         fs::write(out.join("keep"), b"changed").unwrap();
         assert!(verify(&out, &second).is_err());
     }
+    #[cfg(unix)]
+    #[test]
+    fn capture_preserves_matching_modes_and_repairs_drift_before_reuse() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("input");
+        fs::create_dir(&root).unwrap();
+        let source = root.join("file");
+        fs::write(&source, b"code").unwrap();
+        let out = t.path().join("output");
+        let cached = out.join("file");
+        let capture = || capture_names(&root, &out, ["file"]).unwrap();
+
+        let initial = capture();
+        let before = fs::metadata(&cached).unwrap();
+        assert_eq!(capture(), initial);
+        assert!(stamp(&fs::metadata(&cached).unwrap()) == stamp(&before));
+
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        let changed = capture();
+        verify(&out, &changed).unwrap();
+        assert_eq!(fs::metadata(&cached).unwrap().ino(), before.ino());
+        fs::set_permissions(&cached, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(verify(&out, &changed).is_err());
+        assert_eq!(capture(), changed);
+        verify(&out, &changed).unwrap();
+        assert_eq!(fs::metadata(&cached).unwrap().ino(), before.ino());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_captured_bytes_leaves_the_old_inode_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("input");
+        fs::create_dir(&root).unwrap();
+        let out = t.path().join("output");
+        fs::write(root.join("file"), b"first").unwrap();
+        capture_names(&root, &out, ["file"]).unwrap();
+        let old = fs::File::open(out.join("file")).unwrap();
+        fs::write(root.join("file"), b"other").unwrap();
+        let files = capture_names(&root, &out, ["file"]).unwrap();
+        verify(&out, &files).unwrap();
+        assert_eq!(old.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+    }
+
     #[cfg(unix)]
     #[test]
     fn verification_distinguishes_literal_backslashes_from_directories() {

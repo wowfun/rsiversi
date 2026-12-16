@@ -116,8 +116,11 @@ Before copying, it clears obsolete inputs from its private staging tree,
 including leftovers from an interrupted build. The Web and Desktop generated
 directories stay separate. Cleanup stays under the selected cache and rejects
 redirected staging directories and source parent links. Capture reuses
-a regular file whose size and bytes match the source.
-Only new or changed contents need a temporary file for atomic replacement.
+a regular file whose size and bytes match the source. On Unix a reused file
+keeps its metadata when its read-only mode already matches the source's
+executable bit. Capture repairs mode drift without recopying the contents.
+New or changed contents receive the target mode before atomic replacement.
+Replacing an entry leaves the displaced Unix inode's permissions alone.
 The final verification still checks the checkout against the captured bytes.
 Before compilation and publication, the verifier walks the captured tree and
 checks each source against the manifest. It visits real directories once per
