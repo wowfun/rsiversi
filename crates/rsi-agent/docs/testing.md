@@ -117,7 +117,8 @@ Separate operational matrices traverse every member of 257- and 512-session
 working sets over repeated cycles and read a fixed one-Fact page against long
 control histories. Report latency distributions and actual API call counts;
 unit tests own exact decode counts and deterministic lane-blocking assertions.
-With `--features test-support`, the optimized `store_scaling` benchmark also
+Use `--features test-support` for the Store's cumulative cold-validation
+metrics. The optimized `store_scaling` benchmark with that feature also
 samples small reads against a near-maximum encoded Fact page and sustained writes,
 retaining lane-separated samples in an explicit `RSI_STORE_BENCH_EVIDENCE` directory.
 The same benchmark measures explicit new/repeated CAS puts; set

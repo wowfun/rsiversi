@@ -829,8 +829,7 @@ async fn online_validation_sql_work() {
             for cycle in 0..3 {
                 VM.store(0, Ordering::Relaxed);
                 SCANS.store(0, Ordering::Relaxed);
-                store.inner.validation_queue_ns.store(0, Ordering::Relaxed);
-                store.inner.validation_work_ns.store(0, Ordering::Relaxed);
+                let before = store.cold_validation_metrics();
                 let previous_runs = store.inner.validation_runs.load(Ordering::Relaxed);
                 let start = std::time::Instant::now();
                 for id in &sessions {
@@ -845,13 +844,14 @@ async fn online_validation_sql_work() {
                         1
                     );
                 }
+                let after = store.cold_validation_metrics();
                 eprintln!(
                     "sqlite sessions={size} facts={facts} controls={controls} cycle={cycle} fact_page_calls={size} validation_runs={} vm_steps={} full_scan_steps={} validation_queue_ns={} validation_work_ns={} elapsed={:?}",
                     store.inner.validation_runs.load(Ordering::Relaxed) - previous_runs,
                     VM.load(Ordering::Relaxed),
                     SCANS.load(Ordering::Relaxed),
-                    store.inner.validation_queue_ns.load(Ordering::Relaxed),
-                    store.inner.validation_work_ns.load(Ordering::Relaxed),
+                    after.queue_dispatch_ns - before.queue_dispatch_ns,
+                    after.work_ns - before.work_ns,
                     start.elapsed()
                 );
             }

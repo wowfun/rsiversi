@@ -7,9 +7,18 @@ use tokio_util::sync::CancellationToken;
 const CAPACITY: usize = 256;
 
 pub(super) struct ColdValidation {
-    callers: Arc<Semaphore>,
+    callers: Semaphore,
     jobs: Arc<Semaphore>,
     pub(super) flights: Mutex<BTreeMap<SessionId, ProofResult>>,
+    #[cfg(any(test, feature = "test-support"))]
+    metrics: Metrics,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct Metrics {
+    queue_ns: AtomicU64,
+    work_ns: AtomicU64,
     cache_hits: AtomicU64,
     shared_flights: AtomicU64,
     refusals: AtomicU64,
@@ -17,33 +26,31 @@ pub(super) struct ColdValidation {
 impl Default for ColdValidation {
     fn default() -> Self {
         Self {
-            callers: Arc::new(Semaphore::new(CAPACITY)),
+            callers: Semaphore::new(CAPACITY),
             jobs: Arc::new(Semaphore::new(CAPACITY)),
             flights: Mutex::new(BTreeMap::new()),
-            cache_hits: AtomicU64::new(0),
-            shared_flights: AtomicU64::new(0),
-            refusals: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            metrics: Metrics::default(),
         }
     }
 }
+
 impl ColdValidation {
-    fn shared(&self) {
-        self.shared_flights.fetch_add(1, Ordering::Relaxed);
+    fn caller(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        self.callers.try_acquire().map_err(|_| self.refused())
     }
-    fn hit(&self) {
-        self.cache_hits.fetch_add(1, Ordering::Relaxed);
-    }
-    fn caller(&self) -> Result<OwnedSemaphorePermit> {
-        self.callers.clone().try_acquire_owned().map_err(|_| {
-            self.refusals.fetch_add(1, Ordering::Relaxed);
-            StoreError::ValidationBusy
-        })
-    }
+
     fn job(&self) -> Result<OwnedSemaphorePermit> {
-        self.jobs.clone().try_acquire_owned().map_err(|_| {
-            self.refusals.fetch_add(1, Ordering::Relaxed);
-            StoreError::ValidationBusy
-        })
+        self.jobs
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| self.refused())
+    }
+
+    fn refused(&self) -> StoreError {
+        #[cfg(any(test, feature = "test-support"))]
+        self.metrics.refusals.fetch_add(1, Ordering::Relaxed);
+        StoreError::ValidationBusy
     }
 }
 
@@ -69,6 +76,8 @@ impl Drop for PendingProof {
 struct ProofJob {
     // On unwind the flight and its resources must retire before the sender closes.
     pending: PendingProof,
+    #[cfg(any(test, feature = "test-support"))]
+    queued: std::time::Instant,
     result: watch::Sender<Result<()>>,
 }
 
@@ -80,7 +89,15 @@ impl ProofJob {
             session,
         };
         let (result, receiver) = watch::channel(Ok(()));
-        Ok((Self { pending, result }, receiver))
+        Ok((
+            Self {
+                pending,
+                #[cfg(any(test, feature = "test-support"))]
+                queued: std::time::Instant::now(),
+                result,
+            },
+            receiver,
+        ))
     }
 
     fn finish(self, result: Result<()>) {
@@ -89,30 +106,30 @@ impl ProofJob {
     }
 
     fn start(self) {
-        let queued = std::time::Instant::now();
         let lane = &self.pending.owner.validation_admission;
         if let Ok(permit) = lane.clone().try_acquire_owned() {
-            self.dispatch(permit, queued);
+            self.dispatch(permit);
         } else {
             // Only a queued proof needs a task to wait independently of its callers.
             let lane = lane.clone();
             tokio::spawn(async move {
                 match lane.acquire_owned().await {
-                    Ok(permit) => self.dispatch(permit, queued),
+                    Ok(permit) => self.dispatch(permit),
                     Err(_) => self.finish(Err(closed())),
                 }
             });
         }
     }
 
-    fn dispatch(self, permit: OwnedSemaphorePermit, queued: std::time::Instant) {
+    fn dispatch(self, permit: OwnedSemaphorePermit) {
         #[cfg(feature = "test-support")]
         let dispatched = std::time::Instant::now();
         tokio::task::spawn_blocking(move || {
             let PendingProof { owner, session, .. } = &self.pending;
             let result = run_validation(
                 owner,
-                queued,
+                #[cfg(any(test, feature = "test-support"))]
+                self.queued,
                 #[cfg(feature = "test-support")]
                 dispatched,
                 ReadMode::Proof,
@@ -192,7 +209,7 @@ impl Drop for ProgressGuard<'_> {
 
 fn run_validation<T, U>(
     owner: &StoreInner,
-    queued: std::time::Instant,
+    #[cfg(any(test, feature = "test-support"))] queued: std::time::Instant,
     #[cfg(feature = "test-support")] dispatched: std::time::Instant,
     mode: ReadMode,
     operation: impl FnOnce(&Transaction<'_>) -> Result<T>,
@@ -206,7 +223,8 @@ fn run_validation<T, U>(
         super::StoreOperation::Validation,
         std::any::type_name::<U>(),
     );
-    owner.validation_queue_ns.fetch_add(
+    #[cfg(any(test, feature = "test-support"))]
+    owner.cold_validation.metrics.queue_ns.fetch_add(
         u64::try_from(queued.elapsed().as_nanos()).unwrap_or(u64::MAX),
         Ordering::Relaxed,
     );
@@ -219,9 +237,11 @@ fn run_validation<T, U>(
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
             let scope = ReadScope::enter(mode);
+            #[cfg(any(test, feature = "test-support"))]
             let started = std::time::Instant::now();
             let result = operation(&transaction);
-            owner.validation_work_ns.fetch_add(
+            #[cfg(any(test, feature = "test-support"))]
+            owner.cold_validation.metrics.work_ns.fetch_add(
                 u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
                 Ordering::Relaxed,
             );
@@ -272,8 +292,10 @@ impl SqliteStore {
         F: FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
         G: FnOnce(T) -> Result<U> + Send + 'static,
     {
-        let _caller = self.inner.cold_validation.caller()?;
-        let job = self.inner.cold_validation.job()?;
+        let cold = &self.inner.cold_validation;
+        let _caller = cold.caller()?;
+        let job = cold.job()?;
+        #[cfg(any(test, feature = "test-support"))]
         let queued = std::time::Instant::now();
         let permit = self
             .inner
@@ -295,6 +317,7 @@ impl SqliteStore {
             }
             run_validation(
                 &owner,
+                #[cfg(any(test, feature = "test-support"))]
                 queued,
                 #[cfg(feature = "test-support")]
                 dispatched,
@@ -315,24 +338,30 @@ impl SqliteStore {
     }
 
     pub(super) async fn ensure_catalog_validated(&self, id: &SessionId) -> Result<()> {
-        if self.inner.touch_validated_session(id) {
-            self.inner.cold_validation.hit();
+        let cold = &self.inner.cold_validation;
+        let cached = || {
+            let hit = self.inner.touch_validated_session(id);
+            #[cfg(any(test, feature = "test-support"))]
+            if hit {
+                cold.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            hit
+        };
+        if cached() {
             return Ok(());
         }
-        let _caller = self.inner.cold_validation.caller()?;
+        let _caller = cold.caller()?;
         let (mut result, job) = {
-            let mut flights = self
-                .inner
-                .cold_validation
+            let mut flights = cold
                 .flights
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.inner.touch_validated_session(id) {
-                self.inner.cold_validation.hit();
+            if cached() {
                 return Ok(());
             }
             if let Some(result) = flights.get(id) {
-                self.inner.cold_validation.shared();
+                #[cfg(any(test, feature = "test-support"))]
+                cold.metrics.shared_flights.fetch_add(1, Ordering::Relaxed);
                 (result.clone(), None)
             } else {
                 let (job, result) = ProofJob::new(&self.inner, id.clone())?;
@@ -576,7 +605,9 @@ mod tests {
         assert!(store.inner.touch_validated_session(&id));
         assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 1);
         drop(drained);
+        let hits = store.cold_validation_metrics().cache_hits;
         store.ensure_session_validated(&id).await.unwrap();
+        assert_eq!(store.cold_validation_metrics().cache_hits, hits + 1);
         assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 1);
     }
 
@@ -837,6 +868,7 @@ mod tests {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Cumulative observations of this Store's bounded cold-validation lane.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct ColdValidationMetrics {
@@ -851,16 +883,17 @@ pub struct ColdValidationMetrics {
     /// Total nanoseconds executing validation operations.
     pub work_ns: u64,
 }
+#[cfg(any(test, feature = "test-support"))]
 impl SqliteStore {
     /// Returns cumulative observations without retaining identities or individual samples.
     pub fn cold_validation_metrics(&self) -> ColdValidationMetrics {
-        let cold = &self.inner.cold_validation;
+        let cold = &self.inner.cold_validation.metrics;
         ColdValidationMetrics {
             cache_hits: cold.cache_hits.load(Ordering::Relaxed),
             shared_flights: cold.shared_flights.load(Ordering::Relaxed),
             admission_refusals: cold.refusals.load(Ordering::Relaxed),
-            queue_dispatch_ns: self.inner.validation_queue_ns.load(Ordering::Relaxed),
-            work_ns: self.inner.validation_work_ns.load(Ordering::Relaxed),
+            queue_dispatch_ns: cold.queue_ns.load(Ordering::Relaxed),
+            work_ns: cold.work_ns.load(Ordering::Relaxed),
         }
     }
 }

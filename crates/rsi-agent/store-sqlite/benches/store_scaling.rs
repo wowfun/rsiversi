@@ -536,6 +536,7 @@ async fn benchmark_operational_working_set(sessions: usize) {
         durations.len()
     );
     report("operational_one_fact_page", &durations);
+    #[cfg(feature = "test-support")]
     println!(
         "cold_metrics={}",
         serde_json::to_string(&store.cold_validation_metrics()).unwrap()

@@ -751,8 +751,9 @@ reader. Readers are read-only and no-create. Foreground admission allows two
 blocking jobs; writer and validation admission each allow one. Queued async
 callers do not occupy blocking threads. Cold validation
 admits at most 256 callers and 256 outstanding jobs without an unbounded outer
-queue. Private validation reads and reusable Session-proof flights share these
-caller and job pools; draining proof flights can temporarily refuse private reads.
+queue. The caller permit lives only in the requesting future. An independent
+job permit covers blocking work even after the future is dropped. Private
+validation reads and reusable Session-proof flights share these pools; draining proof flights can temporarily refuse private reads.
 Session-proof misses share one flight. Each waiter needs caller admission;
 only a new flight needs job admission, so job pressure does not refuse a caller
 joining an existing flight while caller capacity remains. An admitted Session-proof
@@ -895,9 +896,11 @@ Indexed text is checked as a borrowed SQLite value before owned allocation:
 storage type, UTF-8 and owning protocol byte bounds fail as corruption. Existing
 JSON projection and page-lookahead gates remain in force.
 
-`SqliteStore::cold_validation_metrics` exposes cumulative cache hits, shared-flight
-joins, admission refusals, queue/dispatch time and validation work time without
-retaining session identities. The opt-in `test-support` capture separates reader,
+The default Store records no cold-validation counters or timing samples. Unit
+tests and builds with `test-support` expose `SqliteStore::cold_validation_metrics`
+for cumulative cache hits, shared-flight joins, admission refusals, queue/dispatch
+time and validation work time without retaining session identities. The
+opt-in `test-support` capture separates reader,
 writer, validation and CAS admission, blocking-worker dispatch, service and JSON decode
 samples, retaining the first 4096 completed samples per lane and dropping excess
 samples until the capture ends. These observations do not change
@@ -905,8 +908,7 @@ admission or establish a latency guarantee; benchmarks report optimized-build
 measurements separately from correctness tests.
 
 The diagnostic sample remainder includes SQL, row extraction, page checks and
-other worker work; it is not pure SQL CPU time. Default builds retain cumulative
-cold-validation metrics but no individual timing samples.
+other worker work, so it cannot isolate SQL CPU time.
 
 The Agent CI job explicitly lints this feature and runs its ordinary tests,
 including a small warm-reader case with exact sample and validation counts.

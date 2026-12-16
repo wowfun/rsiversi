@@ -315,8 +315,6 @@ struct StoreInner {
     validation_vm_steps: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
     validation_runs: Arc<AtomicU64>,
-    validation_queue_ns: AtomicU64,
-    validation_work_ns: AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     fact_materializations: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
@@ -726,8 +724,6 @@ impl SqliteStore {
                 validation_vm_steps: Arc::new(AtomicU64::new(0)),
                 #[cfg(any(test, feature = "test-support"))]
                 validation_runs: Arc::new(AtomicU64::new(0)),
-                validation_queue_ns: AtomicU64::new(0),
-                validation_work_ns: AtomicU64::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 fact_materializations: Arc::new(AtomicU64::new(0)),
                 #[cfg(any(test, feature = "test-support"))]
@@ -1085,6 +1081,7 @@ mod cas;
 mod cas_gc;
 mod cas_ownership;
 mod cold_validation;
+#[cfg(any(test, feature = "test-support"))]
 pub use cold_validation::ColdValidationMetrics;
 mod domain;
 mod feedback;
