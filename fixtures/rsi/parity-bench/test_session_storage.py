@@ -28,6 +28,23 @@ class StorageSchemaTest(unittest.TestCase):
             self.assertEqual(result["fields"]["log"], 1)
         self.assertFalse(disk.exists())
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing")
+    def test_live_allocation_does_not_require_content_access(self):
+        import _winapi
+
+        with temporary_home("rsi-test-") as home:
+            path = home / "live"
+            path.write_bytes(b"x" * 8192)
+            expected = allocation(home)
+            self.assertGreater(expected["allocated"], 0)
+            held = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+            try:
+                with self.assertRaises(PermissionError):
+                    path.open("rb").close()
+                self.assertEqual(allocation(home), expected)
+            finally:
+                _winapi.CloseHandle(held)
+
     def test_detailed_recovery_inventory_counts_each_file_once_and_omits_supplied_data(self):
         with temporary_home("rsi-test-") as home:
             data = home / "state"

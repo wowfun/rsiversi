@@ -58,7 +58,10 @@ def browser_diagnostics(runs):
 
 if os.name == "nt":
     from ctypes import wintypes
-    import msvcrt
+    import _winapi
+
+    FILE_SHARE_READ_WRITE_DELETE = 0x7
+    FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 
     class FileStandardInfo(ctypes.Structure):
         _fields_ = [("allocation", ctypes.c_int64), ("size", ctypes.c_int64),
@@ -66,12 +69,17 @@ if os.name == "nt":
                     ("directory", ctypes.c_ubyte)]
 
     def allocated_windows(path):
-        with path.open("rb") as file:
+        # Zero desired access permits a metadata query even on an exclusive live file.
+        handle = _winapi.CreateFile(str(path), 0, FILE_SHARE_READ_WRITE_DELETE, 0,
+                                    _winapi.OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, 0)
+        try:
             info = FileStandardInfo()
-            handle = wintypes.HANDLE(msvcrt.get_osfhandle(file.fileno()))
-            if not ctypes.windll.kernel32.GetFileInformationByHandleEx(handle, 1, ctypes.byref(info), ctypes.sizeof(info)):
+            if not ctypes.windll.kernel32.GetFileInformationByHandleEx(
+                    wintypes.HANDLE(handle), 1, ctypes.byref(info), ctypes.sizeof(info)):
                 raise ctypes.WinError()
             return info.allocation
+        finally:
+            _winapi.CloseHandle(handle)
 
 
 def filesystem_at(path):
