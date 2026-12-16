@@ -31,6 +31,8 @@ struct TestControl {
     release: CancellationToken,
     cancel_count: AtomicUsize,
     wait_count: AtomicUsize,
+    start_task: std::sync::OnceLock<tokio::task::Id>,
+    wait_task: std::sync::OnceLock<tokio::task::Id>,
     read_count: [AtomicUsize; 2],
     peek_gate: Option<Arc<(Notify, Mutex<bool>, Condvar)>>,
 }
@@ -45,6 +47,8 @@ impl TestControl {
             release: CancellationToken::new(),
             cancel_count: AtomicUsize::new(0),
             wait_count: AtomicUsize::new(0),
+            start_task: std::sync::OnceLock::new(),
+            wait_task: std::sync::OnceLock::new(),
             read_count: [AtomicUsize::new(0), AtomicUsize::new(0)],
             peek_gate: None,
         })
@@ -107,6 +111,7 @@ impl JobControl for TestControl {
     }
 
     async fn wait(&self) -> Result<JobTerminal> {
+        self.wait_task.get_or_init(tokio::task::id);
         self.wait_count.fetch_add(1, Ordering::AcqRel);
         match self.settlement {
             TestSettlement::Immediate(status) => Ok(Self::terminal(status)),
@@ -1445,6 +1450,7 @@ struct BlockingStartProducer {
 
 impl JobProducer for BlockingStartProducer {
     async fn start(&self, _request: &JobRequest) -> Result<Arc<dyn JobControl>> {
+        self.control.start_task.get_or_init(tokio::task::id);
         self.entered.notify_one();
         let (lock, changed) = &*self.release;
         let mut released = lock.lock().unwrap();
@@ -1467,7 +1473,7 @@ async fn producer_readiness_precedes_publication_but_submit_returns_a_visible_jo
             Arc::new(BlockingStartProducer {
                 entered: entered.clone(),
                 release: release.clone(),
-                control,
+                control: control.clone(),
             }),
         ))
         .unwrap();
@@ -1499,6 +1505,11 @@ async fn producer_readiness_precedes_publication_but_submit_returns_a_visible_jo
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, id);
     jobs.finalize_scope(&authority).await.unwrap();
+    assert_eq!(
+        control.start_task.get().unwrap(),
+        control.wait_task.get().unwrap(),
+        "published work switched tasks"
+    );
     drop(lease);
     assert!(runtime.shutdown().await.is_clean());
 }
@@ -1563,6 +1574,11 @@ async fn racing_scope_revocation_cancels_started_work_without_publishing_an_id()
     control.release.cancel();
     assert_eq!(finalization.await.unwrap().unwrap().unreported, []);
 
+    assert_eq!(
+        control.start_task.get().unwrap(),
+        control.wait_task.get().unwrap(),
+        "unpublished work switched tasks"
+    );
     let replacement = jobs.acquire_scope(scope("race")).unwrap();
     let next = jobs
         .submit(

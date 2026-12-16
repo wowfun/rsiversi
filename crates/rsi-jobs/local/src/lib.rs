@@ -471,7 +471,7 @@ impl Jobs for Service {
             .map_err(|_| JobsError::Execution("Tokio runtime is unavailable".into()))?;
 
         let owner = self.self_weak.upgrade().ok_or(JobsError::ShuttingDown)?;
-        let (producer, producer_generation, reservation) = {
+        let (producer, reservation) = {
             let mut registry = lock(&self.registry);
             self.validate_scope(&registry, scope)?;
             let producer = registry
@@ -482,7 +482,6 @@ impl Jobs for Service {
             self.reserve(&mut registry, scope, producer.generation)?;
             (
                 producer.producer,
-                producer.generation,
                 Reservation {
                     scope_generation: scope.generation(),
                     producer_generation: producer.generation,
@@ -490,20 +489,16 @@ impl Jobs for Service {
             )
         };
 
-        let scope = scope.clone();
-        // This task owns the reservation before the first asynchronous suspension.
-        executor
-            .spawn(async move {
-                owner
-                    .complete_submission(
-                        scope,
-                        submission,
-                        producer,
-                        producer_generation,
-                        reservation,
-                    )
-                    .await
-            })
+        // Dropping the receipt cannot cancel an admitted producer.
+        let (reply, receipt) = tokio::sync::oneshot::channel();
+        executor.spawn(owner.run_submission(
+            scope.clone(),
+            submission,
+            producer,
+            reservation,
+            reply,
+        ));
+        receipt
             .await
             .map_err(|_| JobsError::Execution("job admission task failed".into()))?
     }
@@ -797,8 +792,6 @@ impl Jobs for Service {
         for control in controls {
             let _ = contained_cancel(&control);
         }
-        self.changed.notify_waiters();
-
         let Some(service) = self.self_weak.upgrade() else {
             return Err(JobsError::ShuttingDown);
         };
@@ -870,12 +863,10 @@ impl Service {
         Ok(())
     }
 
-    fn release_reservation(&self, reservation: Reservation, release_active: bool) {
+    fn failed_start(&self, reservation: Reservation) {
         let mut registry = lock(&self.registry);
         release_reservation_count(&mut registry, reservation);
-        if release_active {
-            decrement_active(&mut registry, reservation);
-        }
+        decrement_active(&mut registry, reservation);
         drop(registry);
         self.changed.notify_waiters();
     }
@@ -1020,7 +1011,6 @@ impl Service {
         for control in controls {
             let _ = contained_cancel(&control);
         }
-        self.changed.notify_waiters();
         drop(retired);
     }
 
@@ -1028,12 +1018,9 @@ impl Service {
         let wait = async {
             loop {
                 let notified = self.changed.notified();
-                if lock(&self.registry)
+                if !lock(&self.registry)
                     .active_by_producer
-                    .get(&generation)
-                    .copied()
-                    .unwrap_or(0)
-                    == 0
+                    .contains_key(&generation)
                 {
                     return;
                 }
@@ -1125,7 +1112,6 @@ impl Service {
         for control in controls {
             let _ = contained_cancel(&control);
         }
-        self.changed.notify_waiters();
         drop(retired);
     }
 
@@ -1404,8 +1390,11 @@ fn next_generation(counter: &AtomicU64, exhausted: &str) -> Result<u64> {
         .map_err(|_| JobsError::Execution(exhausted.into()))
 }
 
-async fn contained_wait(control: Arc<dyn JobControl>) -> JobTerminal {
-    match AssertUnwindSafe(control.wait()).catch_unwind().await {
+async fn contained_wait(control: &dyn JobControl) -> JobTerminal {
+    match AssertUnwindSafe(async { control.wait().await })
+        .catch_unwind()
+        .await
+    {
         Ok(Ok(terminal)) if terminal.validate().is_ok() => terminal,
         Ok(Ok(_)) => failed_terminal("job control returned an invalid terminal value"),
         Ok(Err(JobsError::OutcomeUnknown)) => JobTerminal {
@@ -1438,21 +1427,6 @@ fn failed_terminal(message: &str) -> JobTerminal {
     }
 }
 
-fn spawn_unpublished_reaper(
-    executor: &tokio::runtime::Handle,
-    service: Arc<Service>,
-    reservation: Reservation,
-    control: Arc<dyn JobControl>,
-    scope: JobScopeAuthority,
-) {
-    executor.spawn(async move {
-        if contained_wait(control).await.status == JobStatus::OutcomeUnknown {
-            scope.mark_outcome_unknown();
-        }
-        service.settle_unpublished(reservation);
-    });
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1460,124 +1434,113 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Service {
-    async fn complete_submission(
+    fn publish(
         &self,
+        scope: &JobScopeAuthority,
+        submission: JobSubmission,
+        control: &Arc<dyn JobControl>,
+        reservation: Reservation,
+    ) -> Result<(String, rsi_jobs::JobReporting)> {
+        use rsi_jobs::JobReporting;
+        let mut registry = lock(&self.registry);
+        release_reservation_count(&mut registry, reservation);
+        self.validate_scope(&registry, scope)?;
+        let producer_generation = reservation.producer_generation;
+        if registry
+            .producers
+            .get(&submission.producer)
+            .is_none_or(|entry| entry.generation != producer_generation)
+        {
+            return Err(JobsError::UnknownProducer(submission.producer));
+        }
+        let sequence = next_generation(&self.next_id, "job identity exhausted")?;
+        let id = format!("job-{sequence}");
+        registry.insert_record(
+            &id,
+            JobRecord {
+                sequence,
+                scope: scope.clone(),
+                name: submission.name,
+                producer: submission.producer,
+                origin: submission.origin,
+                producer_generation,
+                status: JobStatus::Running,
+                control: Some(control.clone()),
+                terminal: None,
+                retention: match submission.reporting {
+                    JobReporting::Automatic => Retention::Automatic,
+                    JobReporting::Required => Retention::Required,
+                    JobReporting::Notify(_) => Retention::Background(None),
+                },
+                reported: false,
+                announced: false,
+                started_ms: now_ms(),
+                finished_ms: None,
+                readers: 0,
+                stream_ends: [0, 0],
+                settled: Arc::new(Notify::new()),
+            },
+        );
+        Ok((id, submission.reporting))
+    }
+
+    async fn run_submission(
+        self: Arc<Self>,
         scope: JobScopeAuthority,
         submission: JobSubmission,
         producer: Arc<dyn JobProducer>,
-        producer_generation: u64,
         reservation: Reservation,
-    ) -> Result<String> {
-        let executor = tokio::runtime::Handle::current();
+        reply: tokio::sync::oneshot::Sender<Result<String>>,
+    ) {
         let started = AssertUnwindSafe(async { producer.start(&submission.request).await })
             .catch_unwind()
-            .await;
+            .await
+            .unwrap_or_else(|_| Err(JobsError::Execution("job producer panicked".into())));
         let control = match started {
-            Ok(Ok(control)) => control,
-            Ok(Err(error)) => {
+            Ok(control) => control,
+            Err(error) => {
                 if error == JobsError::OutcomeUnknown {
                     scope.mark_outcome_unknown();
                 }
-                self.release_reservation(reservation, true);
-                return Err(error);
-            }
-            Err(_) => {
-                self.release_reservation(reservation, true);
-                return Err(JobsError::Execution("job producer panicked".into()));
+                self.failed_start(reservation);
+                let _ = reply.send(Err(error));
+                return;
             }
         };
-
-        let publication = {
-            let mut registry = lock(&self.registry);
-            release_reservation_count(&mut registry, reservation);
-            let admission_error = if !self.accepting.load(Ordering::Acquire) {
-                Some(JobsError::ShuttingDown)
-            } else if !scope_is_current(&registry, self.provider_id, &scope) {
-                Some(JobsError::ScopeClosed)
-            } else if registry
-                .producers
-                .get(&submission.producer)
-                .is_none_or(|entry| entry.generation != producer_generation)
-            {
-                Some(JobsError::UnknownProducer(submission.producer.clone()))
-            } else {
-                None
-            };
-            if let Some(error) = admission_error {
-                Err(error)
-            } else {
-                next_generation(&self.next_id, "job identity exhausted").map(|sequence| {
-                    let id = format!("job-{sequence}");
-                    registry.insert_record(
-                        &id,
-                        JobRecord {
-                            sequence,
-                            scope: scope.clone(),
-                            name: submission.name,
-                            producer: submission.producer,
-                            origin: submission.origin,
-                            producer_generation,
-                            status: JobStatus::Running,
-                            control: Some(control.clone()),
-                            terminal: None,
-                            retention: match submission.reporting {
-                                rsi_jobs::JobReporting::Automatic => Retention::Automatic,
-                                rsi_jobs::JobReporting::Required => Retention::Required,
-                                rsi_jobs::JobReporting::Notify(_) => Retention::Background(None),
-                            },
-                            reported: false,
-                            announced: false,
-                            started_ms: now_ms(),
-                            finished_ms: None,
-                            readers: 0,
-                            stream_ends: [0, 0],
-                            settled: Arc::new(Notify::new()),
-                        },
-                    );
-                    id
-                })
-            }
-        };
-        self.changed.notify_waiters();
-
-        let id = match publication {
-            Ok(id) => id,
+        let publication = self.publish(&scope, submission, &control, reservation);
+        drop(producer);
+        let (id, reporting) = match publication {
+            Ok(job) => job,
             Err(error) => {
                 let _ = contained_cancel(&control);
-                spawn_unpublished_reaper(
-                    &executor,
-                    self.self_weak
-                        .upgrade()
-                        .expect("live Jobs service owns itself during submission"),
-                    reservation,
-                    control,
-                    scope,
-                );
-                return Err(error);
+                let _ = reply.send(Err(error));
+                if contained_wait(control.as_ref()).await.status == JobStatus::OutcomeUnknown {
+                    scope.mark_outcome_unknown();
+                }
+                self.settle_unpublished(reservation);
+                return;
             }
         };
-        let service = self.self_weak.clone();
-        let watcher_control = control;
-        let watcher_id = id.clone();
-        executor.spawn(async move {
-            let terminal = contained_wait(watcher_control.clone()).await;
-            if let Some(service) = service.upgrade() {
-                service.settle(&watcher_id, &watcher_control, terminal);
-                if let rsi_jobs::JobReporting::Notify(completion) = submission.reporting
-                    && let Some((job, bytes)) = service.uncollected_completion(&watcher_id).await
-                    && completion
-                        .settled(job, bytes, service.as_ref(), &scope)
-                        .await
-                {
-                    let mut registry = lock(&service.registry);
-                    if let Some(record) = registry.jobs.get_mut(&watcher_id) {
-                        record.announced = true;
-                        registry.refresh_eligibility(&watcher_id);
-                    }
-                }
+        let _ = reply.send(Ok(id.clone()));
+        let owner = self.self_weak.clone();
+        drop(self);
+        let terminal = contained_wait(control.as_ref()).await;
+        let Some(service) = owner.upgrade() else {
+            return;
+        };
+        service.settle(&id, &control, terminal);
+        if let rsi_jobs::JobReporting::Notify(completion) = reporting
+            && let Some((job, bytes)) = service.uncollected_completion(&id).await
+            && completion
+                .settled(job, bytes, service.as_ref(), &scope)
+                .await
+        {
+            let mut registry = lock(&service.registry);
+            if let Some(record) = registry.jobs.get_mut(&id) {
+                record.announced = true;
+                registry.refresh_eligibility(&id);
             }
-        });
-        Ok(id)
+        }
     }
 }
 
