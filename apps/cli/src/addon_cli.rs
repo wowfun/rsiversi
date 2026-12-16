@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::{ManagementOutput, Parse, RsiError, report_error};
+use super::{ManagementOutput, Parse, RsiError, boot, report_error};
 #[cfg(unix)]
 use std::{ffi::OsString, path::PathBuf};
 #[cfg(unix)]
@@ -44,8 +44,7 @@ pub(super) fn parse(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Pa
     let mut arguments = arguments.peekable();
     if arguments.peek().is_some_and(|value| value == "refresh") {
         return Ok(Parse::Application(super::ApplicationInvocation {
-            profile: rsi::ApplicationProfileId::new("addons")
-                .map_err(|error| RsiError::Boot(error.to_string()))?,
+            profile: rsi::ApplicationProfileId::new("addons").map_err(boot)?,
             arguments: arguments.collect(),
         }));
     }
@@ -183,8 +182,4 @@ fn execute(command: Command) -> rsi::Result<()> {
                 })
         )),
     }
-}
-#[cfg(unix)]
-fn boot(error: impl std::fmt::Display) -> RsiError {
-    RsiError::Boot(error.to_string())
 }

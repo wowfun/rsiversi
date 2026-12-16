@@ -1,7 +1,8 @@
 #[cfg(any(target_os = "linux", windows))]
 use super::standard_coding_tools;
 use super::{
-    ApplicationInvocation, ProfileCatalog, RsiError, capture_standard_environment, standard_paths,
+    ApplicationInvocation, ProfileCatalog, RsiError, boot, capture_standard_environment,
+    standard_paths,
 };
 
 pub(super) fn print_help(invocation: &ApplicationInvocation) -> bool {
@@ -59,16 +60,13 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
             let id = invocation.profile.clone();
             tokio::task::spawn_blocking(move || configuration.application_profile(&catalog, &id))
                 .await
-                .map_err(|error| RsiError::Boot(error.to_string()))??
+                .map_err(boot)??
         };
         #[cfg(any(target_os = "linux", windows))]
         let coding = standard_coding_tools()?;
         #[cfg(not(any(target_os = "linux", windows)))]
         let coding = None;
-        let program = profile
-            .program()
-            .map_err(|error| RsiError::Boot(error.to_string()))?
-            .with_source_watch(watch);
+        let program = profile.program().map_err(boot)?.with_source_watch(watch);
         let mut composition = rsi::StandardComposition::new(
             paths.clone(),
             capture_standard_environment()?,
@@ -89,7 +87,7 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
             let service =
                 tokio::task::spawn_blocking(move || configuration.service_profile(&catalog))
                     .await
-                    .map_err(|error| RsiError::Boot(error.to_string()))??;
+                    .map_err(boot)??;
             composition = composition.with_launch_service(service);
         }
         let web = web_environment()?;
@@ -106,7 +104,7 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
             std::sync::Arc::new(rsi_app_catalog::Catalog::new(web)),
             rsi::StandardAddonSet::default(),
         )
-        .map_err(|e| RsiError::Boot(e.to_string()))?;
+        .map_err(boot)?;
         let started =
             rsi::start_application(application, invocation.arguments.clone(), program).await;
         let running = started?;
@@ -118,7 +116,7 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
             match active {
                 Ok(None) => Ok(None),
                 Ok(Some(_)) => rsi::acquire_configuration_watch(&paths).await.map(Some),
-                Err(error) => Err(RsiError::Boot(error.to_string())),
+                Err(error) => Err(boot(error)),
             }
         } else {
             Ok(None)
@@ -185,9 +183,7 @@ async fn start(invocation: ApplicationInvocation) -> rsi::Result<u8> {
         drop(observation);
         if let Some(result) = result {
             return result.map_err(|error| match error {
-                rsi_application::ApplicationError::MissingEntry => {
-                    RsiError::Boot(error.to_string())
-                }
+                rsi_application::ApplicationError::MissingEntry => boot(error),
                 _ => RsiError::Run(error.to_string()),
             });
         }
@@ -233,11 +229,11 @@ async fn changed_configuration(
             candidate
                 .application_profile(&catalog, &application)?
                 .program()
-                .map_err(|error| RsiError::Boot(error.to_string()))?;
+                .map_err(boot)?;
             Ok(Some(candidate))
         })
         .await
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
+        .map_err(boot)?;
         match candidate {
             Ok(Some(candidate)) => return Ok(candidate),
             Ok(None) => last_error = None,
@@ -316,14 +312,10 @@ pub(super) async fn web_control(stop: bool) -> u8 {
     let result = async {
         super::launch::maintain()?;
         let paths = rsi_service_host::ServiceHostPaths::from_host_paths(&super::launch::paths()?)
-            .map_err(|e| RsiError::Boot(e.to_string()))?;
-        let owner = paths
-            .read_metadata()
-            .map_err(|e| RsiError::Boot(e.to_string()))?;
+            .map_err(boot)?;
+        let owner = paths.read_metadata().map_err(boot)?;
         let reply = if let Some(owner) = owner {
-            if rsi_service_host::owner_process_is_current(&owner)
-                .map_err(|e| RsiError::Boot(e.to_string()))?
-            {
+            if rsi_service_host::owner_process_is_current(&owner).map_err(boot)? {
                 let command = if stop {
                     rsi_web_control::Command::Stop {}
                 } else {
@@ -339,10 +331,7 @@ pub(super) async fn web_control(stop: bool) -> u8 {
         } else {
             rsi_web_control::Reply::Stopped {}
         };
-        println!(
-            "{}",
-            serde_json::to_string(&reply).map_err(|e| RsiError::Boot(e.to_string()))?
-        );
+        println!("{}", serde_json::to_string(&reply).map_err(boot)?);
         Ok::<(), RsiError>(())
     }
     .await;

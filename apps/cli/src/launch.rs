@@ -1,4 +1,4 @@
-use super::{OsString, PathBuf, RsiError};
+use super::{OsString, PathBuf, RsiError, boot};
 use rsi::{HomeOverrides, LaunchConfiguration};
 use rsi_host::HostPaths;
 use std::sync::OnceLock;
@@ -108,11 +108,8 @@ pub(super) fn validate_command(options: &Options, command: &super::Parse) -> rsi
 }
 
 pub(super) fn initialize(options: Options) -> rsi::Result<()> {
-    let cwd = std::env::current_dir().map_err(|error| RsiError::Boot(error.to_string()))?;
-    let paths = options
-        .homes
-        .resolve(&cwd)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    let cwd = std::env::current_dir().map_err(boot)?;
+    let paths = options.homes.resolve(&cwd).map_err(boot)?;
     STARTUP
         .set(Startup { paths, options })
         .map_err(|_| RsiError::Boot("launch inputs were already resolved".into()))
@@ -198,10 +195,7 @@ pub(super) fn run_config(arguments: &[OsString]) -> u8 {
                 value["legacy_credentials"] =
                     serde_json::json!(rsi_installation::legacy_credentials());
             }
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&value).map_err(|e| RsiError::Boot(e.to_string()))?
-            );
+            println!("{}", serde_json::to_string_pretty(&value).map_err(boot)?);
             return Ok(());
         }
         if arguments.len() > 1 {
@@ -234,11 +228,7 @@ pub(super) fn run_config(arguments: &[OsString]) -> u8 {
                     "tmp_home": startup.paths.tmp(),
                     "configuration": document,
                 });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&value)
-                        .map_err(|error| RsiError::Boot(error.to_string()))?
-                );
+                println!("{}", serde_json::to_string_pretty(&value).map_err(boot)?);
             }
             "validate" => {
                 startup.configuration()?;

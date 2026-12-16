@@ -1,7 +1,7 @@
 use super::{
     AgentPresetManager, BTreeMap, ManagementOutput, ProfileCatalog, ProfileCommand, ProfileKind,
-    ProfileOperationKind, RsiError, StandardComposition, application_profile_id, host_profile_id,
-    report_error, standard_paths, write_json,
+    ProfileOperationKind, RsiError, StandardComposition, application_profile_id, boot,
+    host_profile_id, report_error, standard_paths, write_json,
 };
 use rsi_meta_profile::{
     NodeChange, NodeChangeAspect, NodeChangeKind, ProfileSnapshot, SnapshotNode,
@@ -40,7 +40,7 @@ async fn edit(command: &ProfileCommand) -> rsi::Result<Value> {
     let result = (|| {
         let composition = composition.with_agent_presets(&presets)?;
         let host = match command.kind {
-            ProfileKind::Host => composition.build_for_preview().map_err(edit_error)?,
+            ProfileKind::Host => composition.build_for_preview().map_err(boot)?,
             ProfileKind::Application => {
                 rsi::standard_application_host(rsi_app_catalog::compose(composition)?, Vec::new())?
                     .0
@@ -56,14 +56,14 @@ async fn edit(command: &ProfileCommand) -> rsi::Result<Value> {
                 &proposed,
             ),
         }
-        .map_err(edit_error)?;
+        .map_err(boot)?;
         if command.operation == ProfileOperationKind::CommitEdit {
             if command.ids[2] != edit.review_digest() {
                 return Err(RsiError::Boot(
                     "Profile edit differs from the reviewed digest; preview again".into(),
                 ));
             }
-            let receipt = edit.commit_once().map_err(edit_error)?;
+            let receipt = edit.commit_once().map_err(boot)?;
             return Ok(json!({
                 "version": 1, "type": "profile_edit_receipt", "path": receipt.path,
                 "source": "published", "source_digest": receipt.source_digest,
@@ -102,18 +102,14 @@ async fn edit(command: &ProfileCommand) -> rsi::Result<Value> {
     result
 }
 
-fn edit_error(error: impl std::fmt::Display) -> RsiError {
-    RsiError::Boot(error.to_string())
-}
-
 fn read_source(path: &str) -> rsi::Result<Vec<u8>> {
     let maximum = rsi::MAXIMUM_PROFILE_DOCUMENT_BYTES;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(edit_error)?;
-    let metadata = file.metadata().map_err(edit_error)?;
+        .map_err(boot)?;
+    let metadata = file.metadata().map_err(boot)?;
     if !metadata.is_file() || metadata.len() > maximum as u64 {
         return Err(RsiError::Boot(
             "Profile edit input must be a bounded regular file".into(),
@@ -122,7 +118,7 @@ fn read_source(path: &str) -> rsi::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(edit_error)?;
+        .map_err(boot)?;
     if bytes.len() > maximum {
         return Err(RsiError::Boot(
             "Profile edit input exceeds the document byte limit".into(),

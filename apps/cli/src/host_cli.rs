@@ -2,9 +2,9 @@ use super::{
     CancellationToken, DAEMON_READINESS_TIMEOUT, Duration, FORCE_HOST_STOP_TIMEOUT,
     HOST_DIAGNOSTICS_INTERVAL, HostCommand, HostOperation, HostOwnerMode, HostProfileId,
     JoinHandle, ProfileCatalog, RsiError, ServiceHostDiagnostics, ServiceHostDiagnosticsSnapshot,
-    ServiceHostPaths, StandardServiceDaemon, Stdio, Write, daemon_readiness_timeout_error, launch,
-    owner_process_is_current, prepare_standard_composition, probe_service_host,
-    profile_management_error, report_error, standard_paths,
+    ServiceHostPaths, StandardServiceDaemon, Stdio, Write, boot, daemon_readiness_timeout_error,
+    launch, owner_process_is_current, prepare_standard_composition, probe_service_host,
+    report_error, standard_paths,
 };
 use rsi_service_host::{HostOwnerMetadata, LifecycleIdentity, LifecycleOwner};
 #[cfg(unix)]
@@ -129,10 +129,8 @@ fn acquire_daemon_owner(
     }
     #[cfg(windows)]
     let _ = detached_child;
-    let host_paths = ServiceHostPaths::from_host_paths(paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    let lease = rsi_service_host::HostOwnerLease::try_acquire(host_paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    let host_paths = ServiceHostPaths::from_host_paths(paths).map_err(boot)?;
+    let lease = rsi_service_host::HostOwnerLease::try_acquire(host_paths).map_err(boot)?;
     rsi::reject_pending_import(paths)?;
     Ok(lease)
 }
@@ -246,7 +244,7 @@ fn selected_host_profile(
             .configuration()?
             .service_profile(&catalog)
     } else {
-        catalog.host(profile_id).map_err(profile_management_error)
+        catalog.host(profile_id).map_err(boot)
     }
 }
 
@@ -414,22 +412,20 @@ fn open_daemon_log(host_paths: &ServiceHostPaths) -> rsi::Result<std::fs::File> 
     {
         let directory =
             rsi_files_native_fs::open_absolute_directory_no_follow(host_paths.owner_directory())
-                .map_err(|error| RsiError::Boot(error.to_string()))?;
+                .map_err(boot)?;
         let name = std::path::Path::new("owner.log");
         let file =
             match rsi_files_native_fs::create_relative_private_file_no_follow(&directory, name) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     rsi_files_native_fs::open_relative_file_read_write_no_follow(&directory, name)
-                        .map_err(|error| RsiError::Boot(error.to_string()))?
+                        .map_err(boot)?
                 }
-                Err(error) => return Err(RsiError::Boot(error.to_string())),
+                Err(error) => return Err(boot(error)),
             };
-        rsi_files_native_fs::verify_private_file(&file)
-            .map_err(|error| RsiError::Boot(error.to_string()))?;
+        rsi_files_native_fs::verify_private_file(&file).map_err(boot)?;
         let mut file = file;
-        file.seek(std::io::SeekFrom::End(0))
-            .map_err(|error| RsiError::Boot(error.to_string()))?;
+        file.seek(std::io::SeekFrom::End(0)).map_err(boot)?;
         Ok(file)
     }
     #[cfg(unix)]
@@ -442,11 +438,7 @@ fn open_daemon_log(host_paths: &ServiceHostPaths) -> rsi::Result<std::fs::File> 
         let log = options
             .open(host_paths.owner_log())
             .map_err(|error| RsiError::Boot(format!("open Service Host log: {error}")))?;
-        if !log
-            .metadata()
-            .map_err(|error| RsiError::Boot(error.to_string()))?
-            .is_file()
-        {
+        if !log.metadata().map_err(boot)?.is_file() {
             return Err(RsiError::Boot(
                 "Service Host log is not a regular file".into(),
             ));
@@ -470,8 +462,7 @@ async fn start_host_daemon_inner(
     attach: bool,
 ) -> rsi::Result<HostOwnerMetadata> {
     super::core_cli::ensure_no_pending(false)?;
-    let host_paths = &ServiceHostPaths::from_host_paths(paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    let host_paths = &ServiceHostPaths::from_host_paths(paths).map_err(boot)?;
     let deadline = tokio::time::Instant::now() + DAEMON_READINESS_TIMEOUT;
     let _startup = loop {
         match rsi_service_host::HostStartupLease::try_acquire(host_paths) {
@@ -481,16 +472,14 @@ async fn start_host_daemon_inner(
             {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            Err(error) => return Err(RsiError::Boot(error.to_string())),
+            Err(error) => return Err(boot(error)),
         }
     };
     // A caller may have waited while an upgrade was interrupted.
     super::core_cli::ensure_no_pending(false)?;
     rsi::reject_pending_import(paths)?;
-    if let Some(metadata) = host_paths
-        .read_metadata()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
-        && owner_process_is_current(&metadata).map_err(|error| RsiError::Boot(error.to_string()))?
+    if let Some(metadata) = host_paths.read_metadata().map_err(boot)?
+        && owner_process_is_current(&metadata).map_err(boot)?
     {
         if attach && metadata.mode == HostOwnerMode::Daemon {
             let environment_matches = tokio::time::timeout_at(deadline, async {
@@ -518,17 +507,13 @@ async fn start_host_daemon_inner(
         None,
         deadline,
         |pid| async move {
-            let Some(metadata) = host_paths
-                .read_metadata()
-                .map_err(|error| RsiError::Boot(error.to_string()))?
-            else {
+            let Some(metadata) = host_paths.read_metadata().map_err(boot)? else {
                 return Ok(None);
             };
             if metadata.pid != pid
                 || metadata.mode != HostOwnerMode::Daemon
                 || metadata.socket_path.as_deref() != Some(host_paths.socket())
-                || !owner_process_is_current(&metadata)
-                    .map_err(|error| RsiError::Boot(error.to_string()))?
+                || !owner_process_is_current(&metadata).map_err(boot)?
             {
                 return Ok(None);
             }
@@ -550,14 +535,9 @@ pub(super) async fn start_replacement_host(
     _startup: &rsi_service_host::HostStartupLease,
 ) -> rsi::Result<()> {
     let deadline = tokio::time::Instant::now() + rsi::PRODUCT_TRANSITION_TIMEOUT;
-    let host_paths = &ServiceHostPaths::from_host_paths(paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    if let Some(owner) = host_paths
-        .read_lifecycle_identity()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
-        && owner
-            .is_current()
-            .map_err(|error| RsiError::Boot(error.to_string()))?
+    let host_paths = &ServiceHostPaths::from_host_paths(paths).map_err(boot)?;
+    if let Some(owner) = host_paths.read_lifecycle_identity().map_err(boot)?
+        && owner.is_current().map_err(boot)?
     {
         return Err(RsiError::Boot(
             "a Host became active during core replacement".into(),
@@ -570,18 +550,13 @@ pub(super) async fn start_replacement_host(
         Some(executable),
         deadline,
         |pid| async move {
-            let Some(owner) = host_paths
-                .read_lifecycle_identity()
-                .map_err(|error| RsiError::Boot(error.to_string()))?
-            else {
+            let Some(owner) = host_paths.read_lifecycle_identity().map_err(boot)? else {
                 return Ok(None);
             };
             if owner.pid != pid
                 || owner.mode != HostOwnerMode::Daemon
                 || owner.socket_path.as_deref() != Some(host_paths.socket())
-                || !owner
-                    .is_current()
-                    .map_err(|error| RsiError::Boot(error.to_string()))?
+                || !owner.is_current().map_err(boot)?
             {
                 return Ok(None);
             }
@@ -594,7 +569,7 @@ pub(super) async fn start_replacement_host(
             )
             .await
             .map_err(|_| daemon_readiness_timeout_error())?
-            .map_err(|error| RsiError::Boot(error.to_string()))?;
+            .map_err(boot)?;
             if status.stopping {
                 return Err(RsiError::Boot("new core stopped during readiness".into()));
             }
@@ -620,10 +595,7 @@ where
     selected_host_profile(paths, profile_id)?;
     // The coordinator remains live through readiness. The child owns both leases;
     // no provider is activated in this short acquisition preflight.
-    drop(
-        rsi_service_host::HostOwnerLease::try_acquire(host_paths.clone())
-            .map_err(|error| RsiError::Boot(error.to_string()))?,
-    );
+    drop(rsi_service_host::HostOwnerLease::try_acquire(host_paths.clone()).map_err(boot)?);
     let log = open_daemon_log(host_paths)?;
     let stderr = log
         .try_clone()
@@ -720,11 +692,10 @@ impl Drop for DaemonChildGuard {
 
 async fn stop_host_daemon(force: bool) -> rsi::Result<()> {
     let paths = standard_paths()?;
-    let host_paths = ServiceHostPaths::from_host_paths(&paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    let host_paths = ServiceHostPaths::from_host_paths(&paths).map_err(boot)?;
     let metadata = host_paths
         .read_lifecycle_identity()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
+        .map_err(boot)?
         .ok_or_else(|| RsiError::Boot("no Service Host owner metadata exists".into()))?;
     stop_observed(&metadata, force, false).await
 }
@@ -740,7 +711,7 @@ pub(super) async fn stop_observed(
         rsi_service_host::stop_gracefully(metadata)
             .await
             .map_err(|error| match metadata.mode {
-                HostOwnerMode::Embedded => RsiError::Boot(error.to_string()),
+                HostOwnerMode::Embedded => boot(error),
                 HostOwnerMode::Daemon => RsiError::Boot(format!("{error}; if graceful shutdown cannot complete, explicitly use rsi host stop --force")),
             })?
     };
@@ -758,20 +729,12 @@ pub(super) async fn stop_observed(
 }
 
 async fn force_stop(metadata: &LifecycleIdentity) -> rsi::Result<bool> {
-    if !metadata
-        .is_current()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
-    {
+    if !metadata.is_current().map_err(boot)? {
         return Ok(false);
     }
-    metadata
-        .force_stop()
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    metadata.force_stop().map_err(boot)?;
     let deadline = tokio::time::Instant::now() + FORCE_HOST_STOP_TIMEOUT;
-    while metadata
-        .is_current()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
-    {
+    while metadata.is_current().map_err(boot)? {
         if tokio::time::Instant::now() >= deadline {
             return Err(RsiError::Boot(format!(
                 "Service Host did not exit within {} seconds after force-stop; inspect the verified process before retrying",
@@ -788,14 +751,9 @@ pub(super) async fn restart_host_daemon(
     force: bool,
 ) -> rsi::Result<()> {
     let paths = standard_paths()?;
-    let host_paths = ServiceHostPaths::from_host_paths(&paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    if let Some(owner) = host_paths
-        .read_lifecycle_owner()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
-        && owner
-            .is_current()
-            .map_err(|error| RsiError::Boot(error.to_string()))?
+    let host_paths = ServiceHostPaths::from_host_paths(&paths).map_err(boot)?;
+    if let Some(owner) = host_paths.read_lifecycle_owner().map_err(boot)?
+        && owner.is_current().map_err(boot)?
     {
         let impact = match &owner {
             LifecycleOwner::Compatible(metadata) => {
@@ -820,12 +778,8 @@ pub(super) async fn restart_host_daemon(
 
 pub(super) async fn status_host_daemon() -> rsi::Result<()> {
     let paths = standard_paths()?;
-    let host_paths = ServiceHostPaths::from_host_paths(&paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    let Some(owner) = host_paths
-        .read_lifecycle_owner()
-        .map_err(|error| RsiError::Boot(error.to_string()))?
-    else {
+    let host_paths = ServiceHostPaths::from_host_paths(&paths).map_err(boot)?;
+    let Some(owner) = host_paths.read_lifecycle_owner().map_err(boot)? else {
         println!("stopped");
         return Ok(());
     };
@@ -839,10 +793,7 @@ pub(super) async fn status_host_daemon() -> rsi::Result<()> {
         )
         .await
         .is_ok();
-    let current = responsive
-        || metadata
-            .is_current()
-            .map_err(|error| RsiError::Boot(error.to_string()))?;
+    let current = responsive || metadata.is_current().map_err(boot)?;
     println!(
         "{}\tmode={:?}\tpid={}\tepoch={}\tproduct-compatible={}",
         if current && !compatible {
@@ -864,10 +815,7 @@ pub(super) async fn status_host_daemon() -> rsi::Result<()> {
 
 pub(super) async fn reload_host_daemon() -> rsi::Result<()> {
     let reply = rsi::reload_service_host(&standard_paths()?).await?;
-    println!(
-        "{}",
-        serde_json::to_string(&reply).map_err(|error| RsiError::Boot(error.to_string()))?
-    );
+    println!("{}", serde_json::to_string(&reply).map_err(boot)?);
     Ok(())
 }
 

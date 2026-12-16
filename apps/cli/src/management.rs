@@ -1,9 +1,9 @@
 use super::{
     AgentPresetCommand, AgentPresetHealth, AgentPresetId, AgentPresetManager, AgentPresetOperation,
     AgentPresetRow, AgentPresetSource, AgentPresetTrust, AgentStoreCommand, ApplicationProfileId,
-    BTreeMap, HostProfileId, ManagementOutput, PresetError, ProfileCatalog, ProfileCommand,
-    ProfileKind, ProfileOperationKind, ProfileSource, RsiError, Serialize, SqliteStore,
-    StandardComposition, Write, report_error, standard_paths,
+    BTreeMap, HostProfileId, ManagementOutput, ProfileCatalog, ProfileCommand, ProfileKind,
+    ProfileOperationKind, ProfileSource, RsiError, Serialize, SqliteStore, StandardComposition,
+    Write, boot, report_error, standard_paths,
 };
 use rsi_terminal::write_text_line;
 
@@ -85,9 +85,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
         let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
         match (command.kind, command.operation) {
             (ProfileKind::Application, ProfileOperationKind::List) => {
-                let rows = catalog
-                    .list_applications()
-                    .map_err(profile_management_error)?;
+                let rows = catalog.list_applications().map_err(boot)?;
                 write_profile_rows(
                     command.output,
                     "application_profile_list",
@@ -97,7 +95,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
                 )
             }
             (ProfileKind::Host, ProfileOperationKind::List) => {
-                let rows = catalog.list_hosts().map_err(profile_management_error)?;
+                let rows = catalog.list_hosts().map_err(boot)?;
                 write_profile_rows(
                     command.output,
                     "host_profile_list",
@@ -108,9 +106,8 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             }
             (ProfileKind::Application, ProfileOperationKind::Show) => {
                 let id = application_profile_id(&command.ids[0])?;
-                let document = catalog.application(&id).map_err(profile_management_error)?;
-                let contents = String::from_utf8(document.contents)
-                    .map_err(|error| RsiError::Boot(error.to_string()))?;
+                let document = catalog.application(&id).map_err(boot)?;
+                let contents = String::from_utf8(document.contents).map_err(boot)?;
                 write_profile_document(
                     command.output,
                     "application_profile",
@@ -122,7 +119,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             }
             (ProfileKind::Host, ProfileOperationKind::Show) => {
                 let id = host_profile_id(&command.ids[0])?;
-                let document = catalog.host(&id).map_err(profile_management_error)?;
+                let document = catalog.host(&id).map_err(boot)?;
                 let contents = std::str::from_utf8(&document.contents)
                     .map_err(|_| RsiError::Boot("Host Profile source is not valid UTF-8".into()))?;
                 write_profile_document(
@@ -136,7 +133,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             }
             (ProfileKind::Application, ProfileOperationKind::Path) => {
                 let id = application_profile_id(&command.ids[0])?;
-                let document = catalog.application(&id).map_err(profile_management_error)?;
+                let document = catalog.application(&id).map_err(boot)?;
                 write_profile_path(
                     command.output,
                     "application_profile_path",
@@ -147,7 +144,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             }
             (ProfileKind::Host, ProfileOperationKind::Path) => {
                 let id = host_profile_id(&command.ids[0])?;
-                let document = catalog.host(&id).map_err(profile_management_error)?;
+                let document = catalog.host(&id).map_err(boot)?;
                 write_profile_path(
                     command.output,
                     "host_profile_path",
@@ -159,9 +156,7 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             (ProfileKind::Application, ProfileOperationKind::Copy) => {
                 let source = application_profile_id(&command.ids[0])?;
                 let target = application_profile_id(&command.ids[1])?;
-                let path = catalog
-                    .copy_application(&source, &target)
-                    .map_err(profile_management_error)?;
+                let path = catalog.copy_application(&source, &target).map_err(boot)?;
                 write_profile_mutation(
                     command.output,
                     "application_profile",
@@ -173,23 +168,19 @@ pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
             (ProfileKind::Host, ProfileOperationKind::Copy) => {
                 let source = host_profile_id(&command.ids[0])?;
                 let target = host_profile_id(&command.ids[1])?;
-                let path = catalog
-                    .copy_host(&source, &target)
-                    .map_err(profile_management_error)?;
+                let path = catalog.copy_host(&source, &target).map_err(boot)?;
                 write_profile_mutation(command.output, "host_profile", "copied", &target, &path)
             }
             (ProfileKind::Application, ProfileOperationKind::Delete) => {
                 let id = application_profile_id(&command.ids[0])?;
                 let path = catalog.application_path(&id);
-                catalog
-                    .delete_application(&id)
-                    .map_err(profile_management_error)?;
+                catalog.delete_application(&id).map_err(boot)?;
                 write_profile_mutation(command.output, "application_profile", "deleted", &id, &path)
             }
             (ProfileKind::Host, ProfileOperationKind::Delete) => {
                 let id = host_profile_id(&command.ids[0])?;
                 let path = catalog.host_path(&id);
-                catalog.delete_host(&id).map_err(profile_management_error)?;
+                catalog.delete_host(&id).map_err(boot)?;
                 write_profile_mutation(command.output, "host_profile", "deleted", &id, &path)
             }
             (ProfileKind::Host | ProfileKind::Application, ProfileOperationKind::Preview) => {
@@ -215,7 +206,7 @@ pub(super) async fn run_host_profile_preview(command: &ProfileCommand) -> u8 {
     };
     let document = match ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata()).host(&id) {
         Ok(document) => document,
-        Err(error) => return report_error(&profile_management_error(error)),
+        Err(error) => return report_error(&boot(error)),
     };
     #[cfg(any(target_os = "linux", windows))]
     let coding = match super::standard_coding_tools() {
@@ -275,16 +266,11 @@ pub(super) async fn run_host_profile_preview(command: &ProfileCommand) -> u8 {
 }
 
 pub(super) fn application_profile_id(value: &str) -> rsi::Result<ApplicationProfileId> {
-    ApplicationProfileId::new(value).map_err(profile_management_error)
+    ApplicationProfileId::new(value).map_err(boot)
 }
 
 pub(super) fn host_profile_id(value: &str) -> rsi::Result<HostProfileId> {
-    HostProfileId::new(value).map_err(profile_management_error)
-}
-
-#[allow(clippy::needless_pass_by_value)] // Kept as a direct `map_err` adapter.
-pub(super) fn profile_management_error(error: rsi::ProfileCatalogError) -> RsiError {
-    RsiError::Boot(error.to_string())
+    HostProfileId::new(value).map_err(boot)
 }
 
 pub(super) fn profile_source_name(source: ProfileSource) -> &'static str {
@@ -472,11 +458,11 @@ async fn execute_agent_preset(
             catalog
                 .copy(&source, target.clone(), name)
                 .await
-                .map_err(preset_management_error)?;
+                .map_err(boot)?;
             write_action(command.output, "copied", &target)
         }
         AgentPresetOperation::Delete(id) => {
-            catalog.delete(&id).await.map_err(preset_management_error)?;
+            catalog.delete(&id).await.map_err(boot)?;
             write_action(command.output, "deleted", &id)
         }
     }
@@ -486,7 +472,7 @@ pub(super) async fn list_agent_presets(
     catalog: &rsi_agent_presets::AgentPresetCatalog,
     output: ManagementOutput,
 ) -> rsi::Result<()> {
-    let roster = catalog.roster().await.map_err(preset_management_error)?;
+    let roster = catalog.roster().await.map_err(boot)?;
     let presets = roster
         .presets
         .into_iter()
@@ -511,7 +497,7 @@ pub(super) async fn show_agent_preset(
     let inspection = catalog
         .inspect(&id, matches!(output, ManagementOutput::Json))
         .await
-        .map_err(preset_management_error)?;
+        .map_err(boot)?;
     let preset = PresetOutput::from(inspection.preset);
     match output {
         ManagementOutput::Json => write_json(&ShowOutput {
@@ -530,7 +516,7 @@ pub(super) fn path_agent_preset(
     output: ManagementOutput,
     id: &AgentPresetId,
 ) -> rsi::Result<()> {
-    let path = catalog.location(id).map_err(preset_management_error)?;
+    let path = catalog.location(id).map_err(boot)?;
     let path = path
         .to_str()
         .ok_or_else(|| RsiError::Boot("Agent preset path cannot be represented as UTF-8".into()))?;
@@ -749,9 +735,4 @@ pub(super) fn write_json(value: &impl Serialize) -> rsi::Result<()> {
 #[allow(clippy::needless_pass_by_value)] // Exact `map_err` adapter for owned I/O failures.
 pub(super) fn output_error(error: std::io::Error) -> RsiError {
     RsiError::Boot(format!("stdout write failed: {error}"))
-}
-
-#[allow(clippy::needless_pass_by_value)] // Exact `map_err` adapter for owned catalog failures.
-pub(super) fn preset_management_error(error: PresetError) -> RsiError {
-    RsiError::Boot(error.to_string())
 }

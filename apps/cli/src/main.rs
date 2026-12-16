@@ -9,7 +9,7 @@ use rsi::{
     ProfileCatalog, ProfileSource, RsiError, StandardComposition, capture_standard_environment,
     maybe_run_apply_patch_helper,
 };
-use rsi_agent_presets::{AgentPresetHealth, AgentPresetId, AgentPresetRow, PresetError};
+use rsi_agent_presets::{AgentPresetHealth, AgentPresetId, AgentPresetRow};
 use rsi_agent_store_sqlite::SqliteStore;
 #[cfg(any(target_os = "linux", windows))]
 use rsi_service_host::{
@@ -50,7 +50,7 @@ fn daemon_readiness_timeout_error() -> RsiError {
 fn standard_coding_tools() -> rsi::Result<Option<StandardCodingTools>> {
     StandardCodingTools::new(
         rsi::capture_standard_shell()?,
-        std::env::current_exe().map_err(|e| RsiError::Boot(e.to_string()))?,
+        std::env::current_exe().map_err(boot)?,
         std::env::vars_os().collect(),
         rsi::capture_standard_git(),
     )
@@ -84,9 +84,11 @@ use cli::{
 use cli::{HostCommand, HostOperation};
 #[cfg(any(target_os = "linux", windows))]
 use host_cli::run_host;
-#[cfg(any(target_os = "linux", windows))]
-use management::profile_management_error;
 use management::{run_agent_preset, run_agent_store, run_profile};
+
+fn boot(error: impl std::fmt::Display) -> RsiError {
+    RsiError::Boot(error.to_string())
+}
 
 fn main() -> ExitCode {
     if std::env::args_os()
@@ -179,7 +181,7 @@ async fn run_main() -> u8 {
             }
         }
     }) {
-        return report_error(&RsiError::Boot(error.to_string()));
+        return report_error(&boot(error));
     }
     if matches!(
         &parsed,
@@ -221,7 +223,7 @@ async fn run_command(parsed: Parse, default_application: bool) -> u8 {
             if default_application {
                 command.profile = match ApplicationProfileId::new(configuration.default_application) {
                     Ok(profile) => profile,
-                    Err(error) => return report_error(&RsiError::Boot(error.to_string())),
+                    Err(error) => return report_error(&boot(error)),
                 };
             }
             run_application(command).await

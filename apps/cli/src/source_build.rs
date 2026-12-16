@@ -1,5 +1,6 @@
 //! Caller-owned source leases; both installed and debug CLI use this path.
-use rsi::{BuildRecipe, BuildUpdate, LocalHostLauncher as _, RsiError};
+use super::boot;
+use rsi::{BuildRecipe, BuildUpdate, LocalHostLauncher as _};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 use std::{
@@ -28,7 +29,7 @@ impl WatchSources {
             return Ok(owner);
         }
         if configuration.sources.len() > 8 {
-            return Err(error(
+            return Err(boot(
                 "at most eight simultaneous source recipes are supported",
             ));
         }
@@ -40,9 +41,9 @@ impl WatchSources {
             .map(|(k, v)| {
                 Ok((
                     k.into_string()
-                        .map_err(|_| error("source environment key is not UTF-8"))?,
+                        .map_err(|_| boot("source environment key is not UTF-8"))?,
                     v.into_string()
-                        .map_err(|_| error("source environment value is not UTF-8"))?,
+                        .map_err(|_| boot("source environment value is not UTF-8"))?,
                 ))
             })
             .collect::<rsi::Result<BTreeMap<_, _>>>()?;
@@ -65,7 +66,7 @@ impl WatchSources {
                     Err(rsi::SourceBuildError::Busy) if tokio::time::Instant::now() < deadline => {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
-                    Err(failure) => return Err(error(failure)),
+                    Err(failure) => return Err(boot(failure)),
                 }
             };
             pending.push((name.clone(), lease));
@@ -74,7 +75,7 @@ impl WatchSources {
             loop {
                 let update = tokio::select! {
                     update = lease.next() => update?,
-                    _ = tokio::signal::ctrl_c() => return Err(error("source startup interrupted")),
+                    _ = tokio::signal::ctrl_c() => return Err(boot("source startup interrupted")),
                 };
                 report(&name, &update);
                 match update {
@@ -82,7 +83,7 @@ impl WatchSources {
                     BuildUpdate::Failed { .. } => {
                         let store =
                             rsi_packages::PackageStore::open(&paths.data().join("packages"))
-                                .map_err(error)?;
+                                .map_err(boot)?;
                         if store.acquire(&name).is_ok() {
                             break;
                         }
@@ -123,7 +124,7 @@ impl WatchSources {
                 return Ok(name);
             }
         }
-        Err(error("source build Host disconnected"))
+        Err(boot("source build Host disconnected"))
     }
 }
 // JoinSet Drop aborts only client readers. Their stream EOF releases Host leases;
@@ -145,9 +146,6 @@ fn report(name: &str, update: &BuildUpdate) {
         BuildUpdate::Failed { reason } => eprintln!("Source {name}: {reason}"),
     }
 }
-fn error(value: impl std::fmt::Display) -> RsiError {
-    RsiError::Boot(value.to_string())
-}
 fn resolve_command(
     command: &[String],
     directory: &Path,
@@ -155,7 +153,7 @@ fn resolve_command(
 ) -> rsi::Result<Vec<String>> {
     let name = command
         .first()
-        .ok_or_else(|| error("source command is empty"))?;
+        .ok_or_else(|| boot("source command is empty"))?;
     let path = Path::new(name);
     let candidates = if path.is_absolute() {
         vec![path.to_owned()]
@@ -167,7 +165,7 @@ fn resolve_command(
             .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
             .map(|(_, v)| v);
         std::env::split_paths(&OsString::from(
-            selected.ok_or_else(|| error("source command requires caller PATH"))?,
+            selected.ok_or_else(|| boot("source command requires caller PATH"))?,
         ))
         .filter(|p| p.is_absolute())
         .map(|root| root.join(path))
@@ -187,7 +185,7 @@ fn resolve_command(
             })
         })
         .find(|path| path.is_file())
-        .ok_or_else(|| error("source executable is not available in the caller PATH"))?;
+        .ok_or_else(|| boot("source executable is not available in the caller PATH"))?;
     // Invocation spelling is part of the tool contract (cargo/rustup and
     // BusyBox dispatch on argv[0]); canonicalizing a symlink changes the tool.
     let executable = rsi::normalize_launch_path(&executable, directory)?;
@@ -199,9 +197,9 @@ fn resolve_command(
     {
         result.push(
             std::env::current_exe()
-                .map_err(error)?
+                .map_err(boot)?
                 .to_str()
-                .ok_or_else(|| error("runtime path is not UTF-8"))?
+                .ok_or_else(|| boot("runtime path is not UTF-8"))?
                 .into(),
         );
         result.push("__source-command".into());
@@ -209,7 +207,7 @@ fn resolve_command(
     result.push(
         executable
             .to_str()
-            .ok_or_else(|| error("source executable is not UTF-8"))?
+            .ok_or_else(|| boot("source executable is not UTF-8"))?
             .into(),
     );
     result.extend_from_slice(&command[1..]);
@@ -232,10 +230,10 @@ pub(super) fn frontend(
         .map(|(k, v)| {
             Ok((
                 k.to_str()
-                    .ok_or_else(|| error("frontend environment key is not UTF-8"))?
+                    .ok_or_else(|| boot("frontend environment key is not UTF-8"))?
                     .to_owned(),
                 v.to_str()
-                    .ok_or_else(|| error("frontend environment value is not UTF-8"))?
+                    .ok_or_else(|| boot("frontend environment value is not UTF-8"))?
                     .to_owned(),
             ))
         })
