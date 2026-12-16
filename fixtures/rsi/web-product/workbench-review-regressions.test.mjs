@@ -6089,6 +6089,20 @@ async function checkUsageControls(context, origin, locale) {
     assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
     assert.match(await usage.innerText(), /240.*80%/);
     const initial = await reads();
+    const checkReadings = async (scroll = false) => {
+      assert(await popup.evaluate((el, scroll) => {
+        const readings = el.querySelector("dl");
+        if (scroll) readings.scrollTop = readings.scrollHeight;
+        const rect = el.getBoundingClientRect();
+        const hit = node => {
+          const {x,y,width,height} = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(x + width/2, y + height/2));
+        };
+        return Math.min(rect.left, rect.top, innerWidth - rect.right, innerHeight - rect.bottom) >= 11.5 &&
+          (scroll || (readings.scrollHeight === readings.clientHeight && hit(readings.querySelector("dd")))) &&
+          readings.scrollWidth === readings.clientWidth && hit(el.querySelector("button")) && hit(readings.lastElementChild);
+      }, scroll), "usage readings and Close stay visible and hittable");
+    };
     const bounds = async (scrollTurn = false) => {
       for (const size of [{width:320,height:260}, page.viewportSize()]) {
         await page.setViewportSize(size);
@@ -6097,17 +6111,7 @@ async function checkUsageControls(context, origin, locale) {
           const transcript = button.closest(".rsi-transcript");
           transcript.scrollTop = transcript.scrollHeight;
         });
-        assert(await popup.evaluate(el => {
-          const readings = el.querySelector("dl");
-          readings.scrollTop = readings.scrollHeight;
-          const rect = el.getBoundingClientRect();
-          const hit = node => {
-            const {x,y,width,height} = node.getBoundingClientRect();
-            return node.contains(document.elementFromPoint(x + width/2, y + height/2));
-          };
-          return Math.min(rect.left, rect.top, innerWidth - rect.right, innerHeight - rect.bottom) >= 11.5 &&
-            readings.scrollWidth === readings.clientWidth && hit(el.querySelector("button")) && hit(readings.lastElementChild);
-        }), "usage details and their close button stay inside the resized window");
+        await checkReadings(true);
       }
     };
     for (const button of [activity.getByRole("button"), usage.getByRole("button")]) {
@@ -6240,6 +6244,7 @@ async function checkUsageControls(context, origin, locale) {
     await transcript.evaluate(el => el.scrollTop = el.scrollHeight);
     await turn.press("Enter");
     await popup.waitFor();
+    await checkReadings();
     const previousTurn = await turn.elementHandle();
     await transcript.evaluate(el => el.scrollTop = 0);
     await turn.waitFor({state:"detached"});

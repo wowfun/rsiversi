@@ -2003,7 +2003,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--rsi-hover-bg); color: var(--rsi-text); }
 .rsi-stat:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }
-:is(.rsi-stat, [data-action="turn-usage"])[aria-expanded="true"] { anchor-name: --usage-trigger; }
+.rsi-stat[aria-expanded="true"] { anchor-name: --usage-trigger; }
 .rsi-stat-popup:popover-open {
   position: fixed;
   box-sizing: border-box;
@@ -2134,18 +2134,20 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   --menu-height: min(360px, 100dvh - var(--menu-top) - 12px);
   max-height: var(--menu-height);
 }
+/* One block inset lets WebKit size the readings grid to its contents. */
+.rsi-stat-popup:popover-open {
+  top: calc(50% + var(--rsi-window-bar-height, 0px) / 2);
+  bottom: auto;
+  translate: 0 -50%;
+}
 @supports (position-area: top) {
-  .rsi-stat-popup:popover-open {
-    margin: 0;
-    position-anchor: --usage-trigger;
-    position-visibility: always;
-    align-self: safe center;
-    justify-self: anchor-center;
-  }
   .rsi-stat-dock:has(.rsi-stat[aria-expanded="true"]) + .rsi-stat-popup:popover-open {
+    translate: none;
     inset: auto;
     margin: var(--menu-top) 12px 6px;
+    position-anchor: --usage-trigger;
     position-area: top span-all;
+    justify-self: anchor-center;
     align-self: safe end;
     max-height: calc(100% - var(--menu-top) - 6px);
   }

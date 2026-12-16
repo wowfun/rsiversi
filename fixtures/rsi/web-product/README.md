@@ -36,8 +36,9 @@ itself negotiates the service connection.
   dock control must leave the breakdown open. Replacing its opener must
   dismiss it and make the old control inert. Let the Session panel close and
   dock again before measuring the reads caused by the next completed turn.
-  Scroll far enough to unmount an open Turn reading. Its breakdown must close
-  and clear without bringing the row back into view. Focus moves from the
+  Check the first and last values are visible on opening, before resizing
+  the window or scrolling the breakdown. Scroll far enough to unmount an
+  open Turn reading. Its breakdown must close and clear without bringing the row back into view. Focus moves from the
   dialog to the transcript. A single jump to the end must leave the last row
   visible after layout, before any focus or action could bring it into view.
   Scrolling back allows the reading to open again.
