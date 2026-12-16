@@ -105,8 +105,11 @@ current History worker outside the cache lock. Share the immutable identity,
 coordinates, protection scope and label across reads. A cached horizon still
 needs a matching Store epoch or a fresh read. Neither registration nor grants
 are cached across requests. The exclusive cache writer loads its generation and revision
-when it opens the database. Each metadata-changing transaction publishes the new
-in-memory values and drops the previous catalog only after SQLite commits.
+when it opens the database. Only a successful SQLite commit publishes its
+revision, generation and catalog changes. Registering a new scope invalidates
+the catalog. Indexing and resetting keep its order and update only affected
+positions, without reloading unrelated scopes. A reset hides those positions
+before document cleanup starts.
 Catalog readers load registered scopes in key order with their optional positions.
 Registration skips keys in this snapshot. Direct reads and index publication
 reuse the same validated positions, including a registered scope with no

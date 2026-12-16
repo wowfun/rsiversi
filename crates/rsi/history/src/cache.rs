@@ -99,13 +99,16 @@ struct CacheMeta {
     catalog: Option<Vec<CatalogEntry>>,
 }
 
+fn catalog_index(entries: &[CatalogEntry], key: &str) -> Option<usize> {
+    entries
+        .binary_search_by(|(candidate, _, _)| candidate.as_str().cmp(key))
+        .ok()
+}
+
 impl CacheMeta {
     fn registered(&self, key: &str) -> Option<&CatalogEntry> {
         let entries = self.catalog.as_ref()?;
-        let index = entries
-            .binary_search_by(|(candidate, _, _)| candidate.as_str().cmp(key))
-            .ok()?;
-        Some(&entries[index])
+        Some(&entries[catalog_index(entries, key)?])
     }
 
     fn position<'a>(
@@ -139,10 +142,27 @@ impl CacheMeta {
             revision,
         )?;
         tx.commit().map_err(sql)?;
-        self.catalog = None;
         self.revision = revision;
         if let Some(generation) = generation {
             self.generation = generation;
+        } else {
+            self.catalog = None;
+        }
+        Ok(())
+    }
+
+    fn commit_positions<'a>(
+        &mut self,
+        tx: rusqlite::Transaction<'_>,
+        changes: impl Iterator<Item = (&'a str, Option<&'a Coverage>)>,
+    ) -> Result<()> {
+        self.commit(tx, Some(generation()?))?;
+        if let Some(entries) = &mut self.catalog {
+            for (key, position) in changes {
+                if let Some(index) = catalog_index(entries, key) {
+                    entries[index].2 = position.cloned();
+                }
+            }
         }
         Ok(())
     }
@@ -540,7 +560,7 @@ fn publish_index(
         let mut upsert = tx.prepare_cached(
             "INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
         ).map_err(sql)?;
-        for index in changes {
+        for &index in &changes {
             check(stop)?;
             let (key, coverage, batch) = &mut items[index];
             for document in batch.documents.drain(..) {
@@ -556,7 +576,13 @@ fn publish_index(
                 .map_err(sql)?;
         }
     }
-    db.meta.commit(tx, Some(generation()?))
+    db.meta.commit_positions(
+        tx,
+        changes.into_iter().map(|index| {
+            let (key, position, _) = &items[index];
+            (key.as_str(), Some(position))
+        }),
+    )
 }
 
 impl Cache {
@@ -679,7 +705,8 @@ impl Cache {
                     delete.execute([source_state_key(key)]).map_err(sql)?;
                 }
             }
-            db.meta.commit(tx, Some(generation()?))?;
+            db.meta
+                .commit_positions(tx, keys.iter().map(|key| (key.as_str(), None)))?;
             let filter = source_filter(keys.iter().map(String::as_str));
             clear_documents(db, &filter, &stop)
         })
@@ -777,7 +804,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publication_uses_the_catalog_until_commit_then_rejects_stale_progress() {
+    async fn publication_and_reset_keep_the_warm_catalog_and_reject_stale_progress() {
         use rsi_history_api::QueryScope;
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         let root = tempfile::tempdir().unwrap();
@@ -796,28 +823,28 @@ mod tests {
             .prepare_advance(scope, source.clone(), stop.clone())
             .await
             .unwrap();
+        let catalog = cache
+            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+            .await
+            .unwrap();
+        assert_eq!(catalog[0].2, None);
+        cache
+            .run(stop.clone(), |db| {
+                db.connection.flush_prepared_statement_cache();
+                db.connection
+                    .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                        AuthAction::Read {
+                            table_name: "state",
+                            column_name: "value",
+                            ..
+                        } => Authorization::Deny,
+                        _ => Authorization::Allow,
+                    }))
+                    .map_err(sql)
+            })
+            .await
+            .unwrap();
         for through in 1..=2 {
-            let catalog = cache
-                .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
-                .await
-                .unwrap();
-            assert_eq!(catalog[0].2.as_ref(), (through > 1).then_some(&current));
-            cache
-                .run(stop.clone(), |db| {
-                    db.connection.flush_prepared_statement_cache();
-                    db.connection
-                        .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-                            AuthAction::Read {
-                                table_name: "state",
-                                column_name: "value",
-                                ..
-                            } => Authorization::Deny,
-                            _ => Authorization::Allow,
-                        }))
-                        .map_err(sql)
-                })
-                .await
-                .unwrap();
             let next = cache
                 .advance_batch(
                     vec![(key.clone(), current.clone(), progress_batch(through))],
@@ -825,14 +852,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            cache
-                .run(stop.clone(), |db| {
-                    db.connection
-                        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
-                        .map_err(sql)
-                })
+            let catalog = cache
+                .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
                 .await
                 .unwrap();
+            assert_eq!(catalog[0].2.as_ref(), next.first());
             assert!(matches!(
                 cache
                     .advance(key.clone(), current, progress_batch(through), stop.clone())
@@ -841,7 +865,24 @@ mod tests {
             ));
             current = next.into_iter().next().unwrap();
         }
-        assert_eq!(cache.coverage(key, source, stop).await.unwrap(), current);
+        let direct = cache
+            .coverage(key.clone(), source.clone(), stop.clone())
+            .await
+            .unwrap();
+        assert_eq!(direct, current);
+        cache
+            .rebuild_sources(vec![key.clone()], stop.clone())
+            .await
+            .unwrap();
+        let reset = cache
+            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+            .await
+            .unwrap();
+        assert_eq!(reset, catalog);
+        assert_eq!(
+            cache.coverage(key, source.clone(), stop).await.unwrap(),
+            initial(source)
+        );
     }
 
     #[tokio::test]
