@@ -229,6 +229,7 @@ const wsB = "2".repeat(64);
 const shaV1 = "a".repeat(64);
 
 const rpcLog = [];
+const sessionPresets = new Map([["sess_a",{preset_id:"standard", revision:{kind:"durable",control_seq:5}}]]);
 const streams = new Map();
 const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted:false, reminders:[
   {rule:{id:"review",prompt:"Send the review notes",active:true,consumed:false,due_ms:1885554000000,
@@ -379,6 +380,15 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
+    if (path.endsWith("/session/preset-view/1/read")) {
+      return {target:req.target, body:sessionPresets.get(req.target) ?? {preset_id:"standard", revision:null}};
+    }
+    if (path.endsWith("/session/select-published-preset/1/mutation")) {
+      const view = {preset_id:req.input.preset_id, revision:{kind:"durable",control_seq:req.input.control_seq+1}};
+      if (window.__E2E__.presetCommit) await window.__E2E__.presetCommit.promise;
+      sessionPresets.set(req.target,view);
+      return {target:req.target, body:view.revision.control_seq};
+    }
     if (path.endsWith("/session/is-host-owner/1/read")) return {target:req.target, body:window.__E2E__.owner !== false};
     if (path.endsWith("/session/commands/2/read")) return {target:req.target, body:{revision:{kind:"durable",control_seq:12},
       commands:[{id:"rsi.plan-policy.command",name:"plan",description:"Plan",draft_safe:true,
@@ -970,6 +980,7 @@ window.__E2E__ = {
   slots,
   app,
   rpcLog,
+  sessionPresets,
   streams,
   bridge,
   setExportMode(m) { exportMode = m; },
@@ -1100,6 +1111,7 @@ window.__E2E__ = {
     await checkTurnOutline(page, locale);
     await checkAnswerActions(page, locale);
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
+    await checkSessionPreset(context, serverOrigin, locale);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
@@ -1321,7 +1333,6 @@ window.__E2E__ = {
       await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
       const workspace = touchPage.getByRole('button', {name:locale === 'en' ? /^Choose workspace · / : /^选择工作区 · /});
       assert((await workspace.boundingBox()).height >= 44);
-      assert.equal(await workspace.evaluate(el => getComputedStyle(el).fontSize), '16px');
       const workspaces = await touchPage.evaluate(() => {
         const { store } = window.__E2E__.controller;
         const saved = store.getSnapshot().workspaces;
@@ -1334,7 +1345,8 @@ window.__E2E__ = {
         controller.store.setState(s => ({...s, workspaces: saved.map(ws => ws.id === wsA
           ? {...ws, name:'default-workspace', path:'/home/user/RSIversi/default-workspace'} : ws)}));
       }, workspaces);
-      const choices = touchPage.locator('.rsi-blank-choices > button');
+      const choices = touchPage.locator('.rsi-blank-choices button:is(.rsi-workspace-chip, .rsi-preset-trigger)');
+      assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(b => getComputedStyle(b).fontSize)), ['16px','16px']);
       assert.deepEqual(await choices.locator('span').allTextContents(), locale === 'en'
         ? ['Default workspace', 'Default preset'] : ['默认工作区', '默认预设']);
       assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(button => {
@@ -4594,6 +4606,97 @@ async function checkWorkspaceRefresh(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkSessionPreset(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const picker = page.locator('.rsi-preset-trigger');
+    const choice = page.locator('.rsi-preset-menu [data-preset="notes"]');
+    const privateDraft = () => page.evaluate(() => {
+      const {controller,wsA} = window.__E2E__;
+      controller.selectWorkspace(wsA,'blank');
+    });
+    await privateDraft();
+    await picker.click();
+    await choice.waitFor();
+    const old = await choice.elementHandle();
+    await choice.focus();
+    await page.keyboard.press('Escape');
+    await choice.waitFor({state:'detached'});
+    assert(await picker.evaluate(el => el === document.activeElement));
+    await old.evaluate(el => el.click());
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.preset), null,
+      'A retired preset cannot change the private workspace draft');
+    const log = operation => page.evaluate(operation => window.__E2E__.rpcLog
+      .filter(c => c.path.includes('/'+operation+'/')).map(c => c.req),operation);
+    const catalog = await log('agent-presets/list');
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    await picker.waitFor({timeout:4000});
+    assert.deepEqual(await log('agent-presets/list'), catalog);
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard' : '标准模式');
+    await picker.click();
+    await choice.waitFor();
+    assert.equal(await page.locator('.rsi-preset-menu [data-preset=""]').count(),0);
+    assert.equal(await page.locator('[data-preset="standard"]').getAttribute('aria-pressed'),'true');
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-preset-'+locale+'.png')});
+    await choice.click();
+    await page.waitForFunction(() => document.querySelector('.rsi-preset-trigger')?.textContent === 'Notebook');
+    assert.deepEqual(await log('select-published-preset'),[{target:'sess_a',input:{preset_id:'notes',control_seq:5}}]);
+    assert(await picker.evaluate(el => el === document.activeElement));
+    await picker.click();
+    await choice.click();
+    assert.equal((await log('select-published-preset')).length,1);
+    await page.evaluate(() => { window.__E2E__.presetCommit = Promise.withResolvers(); });
+    await picker.click();
+    await page.locator('[data-preset="standard"]').click();
+    assert(await picker.isDisabled());
+    await privateDraft();
+    await page.evaluate(() => window.__E2E__.presetCommit.resolve());
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Default preset' : '默认预设');
+    assert(await picker.isEnabled());
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    await picker.waitFor();
+    assert.equal((await log('select-published-preset'))[1].input.control_seq, 6);
+    await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(false));
+    assert(await picker.isHidden());
+    await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(true));
+    await picker.click();
+    const detached = await choice.elementHandle();
+    await page.evaluate(() => {
+      const {slots} = window.__E2E__;
+      slots.forGeneration('preset@1','setup').register({id:'choice',slot:'conversation.hero.agentPreset',order:0,
+        render(host,ctx) { window.__binding = ctx; host.textContent = ctx.sessionId ?? 'private'; }});
+    });
+    const slot = page.locator('[data-slot="conversation.hero.agentPreset"]');
+    assert.equal(await slot.textContent(),'sess_a');
+    await detached.evaluate(el => el.click());
+    assert.equal((await log('select-published-preset')).length,2);
+    const retired = await page.evaluateHandle(() => window.__binding);
+    await privateDraft();
+    assert.equal(await retired.evaluate(ctx => ctx.isActionValid()), false);
+    assert.equal(await slot.textContent(),'private');
+    const before = (await log('preset-view')).length;
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    assert.equal((await log('preset-view')).length,before,'A replaced picker needs no view');
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('preset@1'));
+    await picker.click();
+    await page.evaluate(() => { window.__E2E__.presetCommit = Promise.withResolvers(); });
+    await choice.click();
+    await page.evaluate(() => window.__E2E__.presetCommit.reject(new Error('Preset changed elsewhere')));
+    await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().lastError === 'Preset changed elsewhere');
+    assert.equal(await picker.textContent(),locale === 'en' ? 'Standard' : '标准模式');
+    assert(await picker.isEnabled());
+    await privateDraft();
+    await page.evaluate(async () => {
+      const f = window.__E2E__;
+      f.sessionPresets.set('sess_a',{preset_id:'standard', revision:null});
+      await f.controller.selectSession('sess_a');
+    });
+    assert(await picker.isHidden(), 'A locked Session never gets an edit action');
+  } finally { await page.close(); }
 }
 
 async function checkWorkspaceMarks(context, origin, locale) {

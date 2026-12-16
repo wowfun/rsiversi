@@ -115,6 +115,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "preset.conflict": "The default changed in another window. Review the current selection.",
     "preset.unconfirmed": "The change could not be confirmed. Review the current selection.",
     "preset.loading": "Loading presets…",
+    "preset.unknown": "Couldn’t confirm the current preset. Reopen the conversation to check it.",
     "remote.title": "Remote connection",
     "remote.refresh": "Refresh",
     "remote.loading": "Checking available connections…",
@@ -1380,6 +1381,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "preset.conflict": "其他窗口已更改默认预设。请查看当前选项。",
     "preset.unconfirmed": "无法确认更改是否生效。请查看当前选项。",
     "preset.loading": "正在加载预设…",
+    "preset.unknown": "无法确认当前预设。请重新打开会话查看。",
     "remote.title": "远程连接",
     "remote.refresh": "刷新",
     "remote.loading": "正在检查可用连接…",
@@ -2584,6 +2586,11 @@ export function turnFailureReason(code: string): string {
 export function reviewChoiceLabel(choice: {id: string; label: string}): string {
   const key = `question.choice.${choice.id}`;
   return DICTIONARIES.en[key] === choice.label ? t(key) : choice.label;
+}
+
+export function presetName(id: string) {
+  const key = "preset." + id + ".name";
+  return DICTIONARIES.en[key] ? t(key) : id;
 }
 
 export function systemPresetText(id: string, field: "name" | "description", text: string | null) {

@@ -1010,6 +1010,7 @@ export function mountWorkbenchApp(
   function showHome() {
     const visible = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
     switcher.sync(visible);
+    preset.sync(visible);
     showHeroOptions(visible ? slots.activeSessionId ?? undefined : undefined);
     heroMark.show(visible);
     if (visible) {
@@ -1027,14 +1028,14 @@ export function mountWorkbenchApp(
   const archive = createArchiveAction(shell, controller);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden));
   const switcher = workspaceSwitcher(doc, controller, slots, workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
-  const preset = agentPresetPicker(doc, controller);
+  const preset = agentPresetPicker(doc, controller, composition.handles["conversation.hero.agentPreset"]);
   const heroOptions = doc.createElement("div");
   const showHeroOptions = slotList<string>(heroOptions, slots, "conversation.hero.options",
     (item, host) => slots.mountContribution(item, host, `hero-option:${item.pluginId}:${item.id}`),
     {tag:"div", focusOnRemoval:() => switcher.button.focus()});
   const blankChoices = doc.createElement("div");
   blankChoices.className = "rsi-blank-choices";
-  blankChoices.append(switcher.button, switcher.menu, preset.button, preset.menu, heroOptions);
+  blankChoices.append(switcher.button, switcher.menu, preset.element, heroOptions);
   emptyPlaceholderEl.append(emptyHeading, blankChoices);
 
   let composing = false;
@@ -3328,6 +3329,7 @@ export function mountWorkbenchApp(
   }
 
   const stopOwner = controller.hostOwner.subscribe(() => {
+    preset.sync();
     updatePlanMode();
     teamMode.bind(observations);
     updatePermission();
@@ -3369,7 +3371,7 @@ export function mountWorkbenchApp(
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId) renderPromptHint(next);
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
-    if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
+    if (!sessionChanged && next.draft !== prevModel.draft) preset.sync();
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
         next.activeWorkspaceId !== prevModel.activeWorkspaceId)) updatePermission();
     if (sessionChanged) {
@@ -3983,7 +3985,7 @@ export function mountWorkbenchApp(
       searchableModelPicker.dispose();
       permissionPresets.dispose();
       imageLightbox.dispose();
-      if (preset.menu.matches(":popover-open")) preset.menu.hidePopover();
+      preset.dispose();
       suggestions.dispose();
       settingsDialog.close();
       removePluginSettingsLink();

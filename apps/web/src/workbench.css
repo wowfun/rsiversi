@@ -1655,7 +1655,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 2px;
   margin-inline-start: auto;
 }
-.rsi-blank-choices > button {
+button:is(.rsi-workspace-chip, .rsi-preset-trigger) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1672,10 +1672,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 /* A fractional loss on the title is enough to trigger its ellipsis. */
 [data-slot="conversation.hero.workspace.mark"] > span { flex: 0 1000000 auto; min-width: 0; }
 [data-slot="conversation.hero.workspace.mark"] > span:empty { display: none; }
+.rsi-preset-seat, .rsi-preset-picker { display: contents; }
 .rsi-preset-trigger { anchor-name: --agent-preset; }
-.rsi-blank-choices > button .rsi-icon, .rsi-workspace-menu .rsi-icon { flex: none; width: 16px; height: 16px; }
-.rsi-blank-choices > button .rsi-icon:last-child { width: 12px; color: var(--rsi-text-muted); }
-.rsi-blank-choices > button span, .rsi-workspace-menu :is(span,small) {
+button:is(.rsi-workspace-chip, .rsi-preset-trigger) .rsi-icon, .rsi-workspace-menu .rsi-icon { flex: none; width: 16px; height: 16px; }
+button:is(.rsi-workspace-chip, .rsi-preset-trigger) .rsi-icon:last-child { width: 12px; color: var(--rsi-text-muted); }
+button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :is(span,small) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1769,7 +1770,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   /* Balance the extra four pixels of touch header height. */
   .rsi-new-conversation .rsi-conversation-body { padding-block-end: 36px; }
   .rsi-new-conversation .rsi-empty-state { --rsi-workspace-gap: 0px; }
-  .rsi-blank-choices > button { padding-inline: 4px; gap: 3px; }
+  button:is(.rsi-workspace-chip, .rsi-preset-trigger) { padding-inline: 4px; gap: 3px; }
 }
 .rsi-new-conversation .rsi-composer {
   flex: none;
@@ -2277,7 +2278,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-workspace-menu [role="status"] { color: var(--rsi-text-muted); padding: 10px; }
 @media (pointer: coarse) {
   [data-slot="conversation.hero.options"] button { min-width: 44px; min-height: 44px; }
-  .rsi-blank-choices > button, .rsi-preset-menu button, .rsi-workspace-menu :is(.rsi-search-field,button) {
+  button:is(.rsi-workspace-chip, .rsi-preset-trigger), .rsi-preset-menu button, .rsi-workspace-menu :is(.rsi-search-field,button) {
     min-height: 44px;
     font-size: 16px;
   }

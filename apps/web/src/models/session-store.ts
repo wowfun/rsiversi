@@ -398,6 +398,11 @@ export type CommandRevisionWire =
   | { kind: "draft"; revision: number }
   | { kind: "durable"; control_seq: number };
 
+export interface SessionPreset {
+  preset_id: string;
+  revision: CommandRevisionWire | null;
+}
+
 export function uncertainCommandOutcome(error: unknown) {
   return error instanceof MuxCallError && (error.kind === "outcome_unknown" ||
     error.kind === "domain" && (error.detail as {code?:string} | null)?.code === "command_outcome_unknown");
@@ -3648,6 +3653,48 @@ export class WorkbenchController {
     }
   }
 
+  #observeRevision(revision: CommandRevisionWire) {
+    if (revision.kind === "durable") this.#observeControlRevision(revision.control_seq);
+    else if (!this.#commandRevision || (this.#commandRevision.kind === "draft" && this.#commandRevision.revision < revision.revision)) {
+      this.#commandRevision = revision;
+    }
+  }
+
+  async sessionPreset(target: string, signal: AbortSignal) {
+    const reply = await this.mux.call<{target: string; body: SessionPreset}>(
+      `/api/v2/${SESSION_API}/session/preset-view/1/read`, {target, input:null}, signal);
+    const {preset_id, revision} = reply.body;
+    const seq = revision?.kind === "draft" ? revision.revision : revision?.kind === "durable" ? revision.control_seq : -1;
+    if (reply.target !== target || typeof preset_id !== "string" || !preset_id ||
+        (revision !== null && (!Number.isSafeInteger(seq) || seq < 0))) {
+      throw new Error(t("preset.unknown"));
+    }
+    return reply.body;
+  }
+
+  async selectSessionPreset(target: string, preset_id: string, expected: CommandRevisionWire) {
+    const scope = this.#selectionSeq;
+    let next: CommandRevisionWire;
+    if (expected.kind === "draft") {
+      const reply = await this.mux.call<{target:string; body:CreatedConversation["draft"]}>(
+        `/api/v2/${SESSION_API}/session/select-preset/10/mutation`,
+        {target, input:{preset_id, expected_revision:expected.revision}});
+      const {header, revision} = reply.body;
+      if (reply.target !== target || header.session_id !== target || header.agent_preset_id !== preset_id ||
+          !Number.isSafeInteger(revision) || revision !== expected.revision + 1) throw new Error(t("preset.unknown"));
+      next = {kind:"draft", revision};
+    } else {
+      const reply = await this.mux.call<{target:string; body:number}>(
+        `/api/v2/${SESSION_API}/session/select-published-preset/1/mutation`,
+        {target, input:{preset_id, control_seq:expected.control_seq}});
+      if (reply.target !== target || !Number.isSafeInteger(reply.body) ||
+          (reply.body !== expected.control_seq && reply.body !== expected.control_seq + 1)) throw new Error(t("preset.unknown"));
+      next = {kind:"durable", control_seq:reply.body};
+    }
+    if (scope === this.#selectionSeq && target === this.store.getSnapshot().activeSessionId) this.#observeRevision(next);
+    return next;
+  }
+
   async refreshSessionModelAndRevision(
     sessionId: string,
     expectedSeq = this.#selectionSeq,
@@ -3670,11 +3717,7 @@ export class WorkbenchController {
       if (this.setup.store.getSnapshot().configuredModels === catalog && availability.status === "available") {
         this.setup.rememberDescription(availability.description);
       }
-      const revision = body.revision;
-      if (revision.kind === "durable") this.#observeControlRevision(revision.control_seq);
-      else if (!this.#commandRevision || (this.#commandRevision.kind === "draft" && this.#commandRevision.revision < revision.revision)) {
-        this.#commandRevision = revision;
-      }
+      this.#observeRevision(body.revision);
       this.store.setState(s => ({
         ...s,
         sessionModelSelection: selection,

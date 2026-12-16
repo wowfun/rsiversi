@@ -269,8 +269,16 @@ down arrows, Home and End move between available choices and skip broken
 presets. Escape returns focus to the trigger.
 The workspace's private draft holds the choice until creation, including across
 workspace switches. The default choice lets the Host resolve its current
-default at creation. A staged choice
-can be cleared if catalog access changes. A fork inherits its source preset.
+default at creation. A staged choice can be cleared if catalog access
+changes. A fork inherits its source preset.
+
+For a selected empty Session, the Host owner with configuration access sees
+the effective preset when the Host returns an editable revision. The empty
+view reads that binding without loading the catalog. The menu offers explicit
+presets only. Choosing another one compares the observed draft revision or
+published control sequence and shows the accepted choice. A refusal retains
+the Host's choice and reports the error. Closing the menu or changing the
+view retires its actions. No choice follows an unrelated Session.
 Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision
 in one request. Source groups keep system, configured and user entries distinct.

@@ -1757,6 +1757,44 @@ test("workspace selection distinguishes Host and SSH sessions with the same path
   assert.equal(controller.store.getSnapshot().draft.text, "Host draft");
 });
 
+test("Session preset edits compare the observed generation and confirm the binding", async () => {
+  const requests = [];
+  let reply;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, req, signal) {
+      requests.push([path.split("/session/").pop(),req,signal]);
+      return reply;
+    },
+  });
+  const signal = new AbortController().signal;
+  const target = "session-a";
+  const draft = {kind:"draft",revision:3};
+  reply = {target,body:{preset_id:"standard",revision:draft}};
+  assert.deepEqual(await controller.sessionPreset(target,signal),reply.body);
+  assert.deepEqual(requests.pop(),["preset-view/1/read",{target,input:null},signal]);
+  reply = {target,body:{header:{session_id:target,agent_preset_id:"notes"},revision:4}};
+  assert.deepEqual(await controller.selectSessionPreset(target,"notes",draft),{kind:"draft",revision:4});
+  assert.deepEqual(requests.pop(),["select-preset/10/mutation",{target,input:{preset_id:"notes",expected_revision:3}},undefined]);
+  for (const patch of [{revision:3},{revision:5},{header:{session_id:"other",agent_preset_id:"notes"}},
+      {header:{session_id:target,agent_preset_id:"standard"}}]) {
+    reply = {target,body:{revision:4,header:{session_id:target,agent_preset_id:"notes"},...patch}};
+    await assert.rejects(controller.selectSessionPreset(target,"notes",draft), {message:t("preset.unknown")});
+  }
+  const published = {kind:"durable",control_seq:8};
+  for (const body of [8,9]) {
+    reply = {target,body};
+    assert.deepEqual(await controller.selectSessionPreset(target,"notes",published),{kind:"durable",control_seq:body});
+  }
+  for (reply of [{target,body:7},{target,body:10},{target:"other",body:9}]) {
+    await assert.rejects(controller.selectSessionPreset(target,"notes",published), {message:t("preset.unknown")});
+  }
+  for (reply of [{target:"other",body:{preset_id:"notes",revision:draft}},
+      {target,body:{preset_id:"notes",revision:{kind:"draft",revision:-1}}}]) {
+    await assert.rejects(controller.sessionPreset(target,signal), {message:t("preset.unknown")});
+  }
+});
+
 test("a preset-only workspace draft supplies exactly the requested Session creation", async () => {
   const creates = [];
   let accept = false;
