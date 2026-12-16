@@ -586,7 +586,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
       terminal:{id:"pty-2", controller, controller_epoch}, attachment:"att-pty-2",
       stream_epoch:1, reset:false, cursor:0, next_cursor:0,
     }},
-    new Uint8Array(), new Uint8Array(),
+    new Uint8Array(),
   );
   for (const [reason, change] of [
     ["missing", () => ({})],
@@ -628,13 +628,12 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
 
   stream2.handlers.onItem(
     { target: "sess_multi", body: { terminal: { id: "pty-2", controller: "other-att", controller_epoch: epoch + 1 }, attachment: "att-pty-2", stream_epoch: 1, reset: false, cursor: 0, next_cursor: 5 } },
-    new Uint8Array(),
     new TextEncoder().encode("stale"),
   );
+  assert.equal(controller.getActiveTerminalScreen().readVisibleText(), "stale");
   assert.equal(controller.store.getSnapshot().terminalTabs[1].hasControl, false);
   stream2.handlers.onItem(
     { target: "sess_multi", body: { terminal: { id: "pty-2", controller: "other-att", controller_epoch: epoch + 1 }, attachment: "att-pty-2", stream_epoch: 2, reset: true, cursor: 0, next_cursor: 5 } },
-    new Uint8Array(),
     new TextEncoder().encode("fresh"),
   );
   assert.equal(controller.getActiveTerminalScreen().readVisibleText(), "fresh");
@@ -656,7 +655,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
         terminal:{id:"pty-1", controller:"att-pty-1", controller_epoch:writerEpoch},
         attachment:"att-pty-1", stream_epoch:streamEpoch, reset, cursor, next_cursor:cursor += chunk.length,
       },
-    }, new Uint8Array(), chunk);
+    }, chunk);
   };
   const n = writes().length;
   await query("x\x1b[6n\n\r\x1b[6n");
