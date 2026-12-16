@@ -757,7 +757,14 @@ preserves the prior selection. When navigation removes the focused directory
 or Back button, focus moves to the displayed path. A failed read keeps that
 path available for manual entry. On narrow screens or touch devices, fields
 and buttons have a minimum height of 44 pixels.
-Registration selects the returned workspace.
+A [directory picker extension](renderers.md) can supply a local directory.
+The workbench owns confirmation, the busy state, errors and focus recovery.
+After dismissal it restores the opener only if focus has no new destination.
+Changing pickers cancels pending listings and withdraws earlier picker callbacks.
+A registration already sent to the Host may finish there. Its late result
+cannot select a workspace after dismissal or picker replacement.
+The active request selects the returned workspace, or supplies it to
+the Schedule editor when that editor opened the picker.
 [Additional header actions](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
 follow Add workspace and use the New Session flow in the returned workspace.
 A Host rejection opens a dismissible error with no automatic retry.

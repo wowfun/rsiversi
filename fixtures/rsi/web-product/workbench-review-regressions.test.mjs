@@ -1115,6 +1115,7 @@ window.__E2E__ = {
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkWorkspaceMenu(context, serverOrigin, locale);
+    await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
@@ -4661,6 +4662,123 @@ async function checkRemoteEnvironment(context, origin, locale) {
     await folder.click();
     assert.equal(await target.getAttribute('data-session-target'), 'local');
     assert.equal(await folder.locator('span').first().innerText(), 'a');
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkDirectoryFlows(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const activator = name => page.locator('[data-action="'+name+'"]:visible').first();
+    const dialog = page.locator('dialog.rsi-workspace-picker[open]');
+    const add = activator('add-workspace');
+    const title = locale === 'en' ? 'Shared folder' : '共享文件夹';
+    const failure = locale === 'en' ? 'Folder unavailable' : '文件夹不可用';
+    const requests = () => page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/workspace/register/')).map(r => r.req.path));
+    await page.evaluate(title => {
+      const {slots} = window.__E2E__;
+      window.__directoryRequests = [];
+      window.__installDirectory = (name,id) => slots.forGeneration(id,'folders').register({
+        slot:name+'.directoryFlow',id:'choose',order:0,
+        render(host,ctx) {
+          const {props} = ctx;
+          window.__directoryRequests.push(props);
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'rsi-btn';
+          button.autofocus = true;
+          button.textContent = name === 'sidebar.workspaces' ? title : name === 'workspace.picker' ? 'Schedule folder' : 'Draft folder';
+          button.onclick = () => props.onPicked(name === 'sidebar.workspaces' ? '/shared' : '/new');
+          host.append(button);
+        },
+      });
+      window.__installDirectory('sidebar.workspaces','sidebar@1');
+      window.__installDirectory('conversation.hero.workspace','hero@1');
+      window.__installDirectory('workspace.picker','picker@1');
+    },title);
+    await add.click();
+    const shared = dialog.getByRole('button',{name:title});
+    assert(await shared.isVisible(),'The sidebar Add action should use its directory renderer');
+    assert.equal(await dialog.locator('input[name=directory]').count(),0);
+    await page.evaluate(message => window.__directoryRequests[0].onError(message),failure);
+    assert.equal(await dialog.getByRole('status').innerText(),failure);
+    if (process.env.RSI_WEB_REPORT) await dialog.screenshot({path:join(process.env.RSI_WEB_REPORT,'workspace-flow-'+locale+'.png')});
+    await page.evaluate(() => window.__directoryRequests[0].onCancel());
+    await page.waitForFunction(() => document.activeElement?.dataset.action === 'add-workspace');
+    await add.click();
+    await shared.click();
+    await page.waitForFunction(() => Boolean(window.__E2E__.acceptShared));
+    assert(await shared.isDisabled());
+    assert.deepEqual(await page.evaluate(() => {
+      const old = window.__directoryRequests[0];
+      old.onPicked('/old');
+      old.onCancel();
+      const p = window.__directoryRequests[1];
+      p.onPicked('/duplicate');
+      return [p.open,p.busy];
+    }),[true,true]);
+    assert.deepEqual(await requests(),['/shared']);
+    await page.evaluate(() => {
+      const {slots,acceptShared} = window.__E2E__;
+      slots.discardGeneration('sidebar@1');
+      acceptShared();
+    });
+    const path = dialog.locator('[name=directory]');
+    await path.waitFor();
+    await page.waitForFunction(() => !document.querySelector('dialog.rsi-workspace-picker fieldset').disabled);
+    assert(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId === window.__E2E__.wsA));
+    await dialog.locator("select").selectOption("ssh");
+    await dialog.locator('[name="sshTarget"]').fill("demo");
+    await path.fill('/pending');
+    await dialog.getByRole('button',{name:locale === 'en' ? 'Browse directories' : '浏览目录'}).click();
+    await page.waitForFunction(() => Boolean(window.__E2E__.finishBrowse));
+    await page.evaluate(() => {
+      window.__installDirectory('sidebar.workspaces','sidebar@2');
+      window.__E2E__.finishBrowse();
+    });
+    assert(await shared.isVisible());
+    assert(await page.evaluate(() => window.__E2E__.browseSignal.aborted));
+    await page.evaluate(() => window.__directoryRequests.at(-1).onPicked('/denied'));
+    assert.equal(await dialog.getByRole('status').innerText(),'Folder unavailable');
+    assert(await shared.isEnabled());
+    assert(await dialog.evaluate(async picker => {
+      const chip = document.querySelector('.rsi-workspace-chip');
+      const closed = new Promise(resolve => picker.addEventListener('close',resolve,{once:true}));
+      picker.close();
+      chip.focus();
+      await closed;
+      return document.activeElement === chip;
+    }),'Directory dismissal must preserve the next focused control');
+    await page.keyboard.press('Enter');
+    await page.locator('.rsi-workspace-menu').getByRole('button',{name:locale === 'en' ? 'Add workspace' : '添加工作区'}).click();
+    await dialog.getByRole('button',{name:'Draft folder'}).click();
+    await dialog.waitFor({state:'detached'});
+    assert.deepEqual(await requests(),['/shared','/denied','/new']);
+    assert.deepEqual(await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      const {activeWorkspaceId,activeSessionId} = controller.store.getSnapshot();
+      window.holdCatalog = true;
+      controller.store.setState(s => ({...s,activeWorkspaceId:null,workspaces:[],sessions:[]}));
+      return [activeWorkspaceId, activeSessionId];
+    }),['ws_extra',null]);
+    await activator('open-schedules').click();
+    await page.waitForFunction(() => Boolean(window.publishCatalog));
+    await page.evaluate(() => {
+      const catalog = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+      catalog.handlers.onItem({kind:'complete',pages:0});
+    });
+    await activator('reminder-options').click();
+    await activator('manual-reminder').click();
+    await activator('schedule-workspace').click();
+    await dialog.getByRole('button',{name:'Schedule folder'}).click();
+    await dialog.waitFor({state:'detached'});
+    assert.equal(await activator('schedule-workspace').count(),0);
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId),null);
+    assert.deepEqual(await requests(),['/shared','/denied','/new','/new']);
   } finally {
     await page.close();
   }

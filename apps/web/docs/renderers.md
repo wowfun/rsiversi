@@ -310,6 +310,17 @@ renderer inside the open popover. An empty outlet uses the searchable
 workspace list. Losing a focused renderer returns focus to the trigger.
 The trigger opens directory selection directly when there are no workspaces.
 
+Directory selection uses the single root `conversation.hero.workspace.directoryFlow`
+in the empty conversation, `sidebar.workspaces.directoryFlow` in the sidebar
+and New Session action, and `workspace.picker.directoryFlow` for a caller
+choosing a workspace in Schedule. Each request mounts its picker in the
+Add workspace dialog. It supplies `open`, the live `busy` flag,
+`onPicked(path)` for a local directory, `onError(message)` and `onCancel()`.
+The dialog disables the picker while the Host is registering the directory.
+Dismissal and replacement invalidate the previous request's actions.
+Without a renderer the built-in form supports manual entry, browsing
+and the native desktop chooser.
+
 The root list `sidebar.workspaces.header.action` follows Add workspace in the
 expanded sidebar and open drawer. Each entry supplies one named icon button
 and owns any separate chooser it opens. The owner disables the group for
