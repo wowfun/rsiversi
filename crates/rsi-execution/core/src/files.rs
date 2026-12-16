@@ -18,24 +18,54 @@ struct BoundFiles<G> {
 }
 /// Retained Files scope without operation authority; views require a current caller lease.
 #[derive(Clone, Debug)]
-pub struct ExecutionFiles(pub(crate) Arc<Resource>);
+pub struct ExecutionFiles(Arc<Resource>);
 #[derive(Debug)]
-pub(crate) struct Resource {
+struct Resource {
     provider: Arc<Provider>,
-    callers: Callers,
+    callers: Mutex<Vec<Caller>>,
     inner: Arc<dyn Files>,
 }
 impl Drop for Resource {
     fn drop(&mut self) {
-        self.callers.release_all(self.inner.as_ref());
+        for caller in self
+            .callers
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            self.inner.release_caller(&caller.scoped);
+        }
     }
 }
+
+impl ExecutionLease {
+    /// Returns a Files view that pins this lease and shares its default caller scope.
+    pub fn files(&self) -> rsi_process::Result<Arc<dyn Files>> {
+        let pin = ExecutionPin(self.clone());
+        let _permit = pin.publication()?;
+        let resource = self
+            .0
+            .files
+            .get_or_init(|| ExecutionFiles::new(self.0.provider.clone()));
+        Ok(Arc::new(BoundFiles {
+            pin,
+            resource: resource.clone(),
+            guard: (),
+        }))
+    }
+
+    /// Retains a distinct token scope. Future accesses require a current provider-matching view.
+    pub fn retain_files(&self) -> rsi_process::Result<ExecutionFiles> {
+        let _permit = ExecutionPin(self.clone()).publication()?;
+        Ok(ExecutionFiles::new(self.0.provider.clone()))
+    }
+}
+
 impl ExecutionFiles {
-    pub(crate) fn new(provider: Arc<Provider>) -> Self {
+    fn new(provider: Arc<Provider>) -> Self {
         Self(Arc::new(Resource {
             inner: provider.backend.files(),
             provider,
-            callers: Callers::default(),
+            callers: Mutex::default(),
         }))
     }
     /// Checks the exact provider before admission or backend access.
@@ -63,8 +93,6 @@ impl ExecutionFiles {
         })
     }
 }
-#[derive(Debug, Default)]
-pub(crate) struct Callers(Mutex<Vec<Caller>>);
 const MAXIMUM_FILE_CALLERS: usize = 64;
 #[derive(Debug)]
 struct Caller {
@@ -73,12 +101,15 @@ struct Caller {
     opening: usize,
     published: bool,
 }
-impl Callers {
-    fn binding(&self, binding: FilesBinding) -> Result<FilesBinding> {
-        let callers = self
-            .0
+impl Resource {
+    fn callers(&self) -> std::sync::MutexGuard<'_, Vec<Caller>> {
+        self.callers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn binding(&self, binding: FilesBinding) -> Result<FilesBinding> {
+        let callers = self.callers();
         let caller = callers
             .iter()
             .find(|caller| &caller.original == binding.caller())
@@ -86,10 +117,7 @@ impl Callers {
         Ok(binding.with_caller(caller.scoped.clone()))
     }
     fn reserve(&self, binding: FilesBinding) -> Result<FilesBinding> {
-        let mut callers = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut callers = self.callers();
         if let Some(caller) = callers
             .iter_mut()
             .find(|caller| &caller.original == binding.caller())
@@ -110,23 +138,9 @@ impl Callers {
         Ok(binding.with_caller(scoped))
     }
     fn remove(&self, caller: &FilesCaller) -> Option<FilesCaller> {
-        let mut callers = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut callers = self.callers();
         let index = callers.iter().position(|entry| &entry.original == caller)?;
         Some(callers.swap_remove(index).scoped)
-    }
-    pub(super) fn release_all(&self, inner: &dyn Files) {
-        let callers = std::mem::take(
-            &mut *self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for caller in callers {
-            inner.release_caller(&caller.scoped);
-        }
     }
 }
 struct OpenCaller {
@@ -137,13 +151,7 @@ struct OpenCaller {
 impl Drop for OpenCaller {
     fn drop(&mut self) {
         let removed = {
-            let mut callers = self
-                .resource
-                .0
-                .callers
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut callers = self.resource.0.callers();
             let Some(index) = callers
                 .iter()
                 .position(|caller| caller.scoped == self.scoped)
@@ -257,7 +265,7 @@ impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G>
         .await
     }
     fn release_caller(&self, caller: &FilesCaller) {
-        if let Some(scoped) = self.resource.0.callers.remove(caller) {
+        if let Some(scoped) = self.resource.0.remove(caller) {
             self.resource.0.inner.release_caller(&scoped);
         }
     }
@@ -266,7 +274,7 @@ impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G>
         self.resource
             .0
             .inner
-            .describe(&self.resource.0.callers.binding(binding.clone())?, token)
+            .describe(&self.resource.0.binding(binding.clone())?, token)
     }
     async fn open(
         &self,
@@ -276,7 +284,7 @@ impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G>
         cancellation: CancellationToken,
     ) -> Result<OpenedFile> {
         let permit = self.admit()?;
-        let binding = self.resource.0.callers.reserve(binding)?;
+        let binding = self.resource.0.reserve(binding)?;
         let caller = OpenCaller {
             resource: self.resource.clone(),
             scoped: binding.caller().clone(),
@@ -311,7 +319,7 @@ impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G>
         cancellation: CancellationToken,
     ) -> Result<FilePage> {
         let permit = self.admit()?;
-        let binding = self.resource.0.callers.binding(binding)?;
+        let binding = self.resource.0.binding(binding)?;
         self.operation(permit, move |resource| async move {
             resource
                 .0
@@ -330,7 +338,7 @@ impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G>
         cancellation: CancellationToken,
     ) -> Result<DirectoryPage> {
         let permit = self.admit()?;
-        let binding = self.resource.0.callers.binding(binding)?;
+        let binding = self.resource.0.binding(binding)?;
         self.operation(permit, move |resource| async move {
             resource
                 .0
@@ -341,7 +349,7 @@ impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G>
         .await
     }
     fn release(&self, binding: &FilesBinding, token: &FileToken) -> Result<()> {
-        match self.resource.0.callers.binding(binding.clone()) {
+        match self.resource.0.binding(binding.clone()) {
             Ok(binding) => self.resource.0.inner.release(&binding, token),
             // This lease never issued a token to this caller, or already released
             // its entire caller scope. Cleanup has no remaining authority to use.

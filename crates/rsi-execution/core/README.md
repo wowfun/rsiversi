@@ -52,8 +52,10 @@ reserving operation capacity at either check or during an idle wait; otherwise a
 would prevent revocation from draining. Accepted writes, resize and Files
 operations retain their permit independently of the waiter. Files views retain
 the pin and check admission for each access.
-Each lease scopes incoming Files callers to private opaque identities shared by
-that lease's views. At most 64 caller mappings are retained until caller release.
+A lease creates its default Files scope on the first authorized request for a
+Files view. Every clone shares the scope. A separately retained resource has its
+own scope and does not initialize the default. Each scope maps incoming Files
+callers to private opaque identities. At most 64 caller mappings are retained until caller release.
 Equal application bindings in separate leases cannot continue or release each
 other's tokens. Releasing a caller affects only that lease's private identity.
 Final lease release withdraws remaining private caller identities after retained

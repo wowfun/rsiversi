@@ -78,6 +78,7 @@ struct Events {
     written: Notify,
     file_released: Notify,
     callers_released: AtomicUsize,
+    file_scopes: AtomicUsize,
     fail_open: AtomicBool,
 }
 #[derive(Debug)]
@@ -309,9 +310,30 @@ impl ExecutionBackend for Backend {
             .map_err(|_| ProcessError::Unsupported)
     }
     fn files(&self) -> Arc<dyn Files> {
+        self.0.file_scopes.fetch_add(1, Ordering::SeqCst);
         Arc::new(FileReader(self.0.clone()))
     }
 }
+#[test]
+fn only_authorized_file_views_initialize_the_shared_default_scope() {
+    let events = Arc::new(Events::default());
+    let provider = provider(&events, None, 0, 0);
+    let gate = Arc::new(Gate::default());
+    let lease = provider.lease(gate.clone()).unwrap();
+    assert_eq!(events.file_scopes.load(Ordering::SeqCst), 0);
+    gate.revoked.store(true, Ordering::SeqCst);
+    assert!(lease.files().is_err());
+    assert_eq!(events.file_scopes.load(Ordering::SeqCst), 0);
+
+    let lease = provider.lease(Arc::new(Gate::default())).unwrap();
+    let retained = lease.retain_files().unwrap();
+    retained.view(&lease).unwrap();
+    assert_eq!(events.file_scopes.load(Ordering::SeqCst), 1);
+    lease.files().unwrap();
+    lease.clone().files().unwrap();
+    assert_eq!(events.file_scopes.load(Ordering::SeqCst), 2);
+}
+
 #[derive(Debug)]
 struct FileReader(Arc<Events>);
 #[async_trait]

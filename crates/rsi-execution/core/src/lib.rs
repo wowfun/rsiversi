@@ -34,7 +34,7 @@ use std::{
     fmt,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -300,7 +300,7 @@ impl ExecutionProvider {
             )
             .map_err(|_| ProcessError::InvalidInput("invalid execution binding".into()))?,
             next_plan: AtomicU64::new(1),
-            files: ExecutionFiles::new(self.0.clone()),
+            files: OnceLock::new(),
         })))
     }
 }
@@ -311,7 +311,7 @@ struct Lease {
     admission: Arc<dyn ExecutionAdmission>,
     binding: ExecutionBinding,
     next_plan: AtomicU64,
-    files: ExecutionFiles,
+    files: OnceLock<ExecutionFiles>,
 }
 /// Cloneable exact provider tuple and admission owner; never serialized or resolved again.
 #[derive(Clone, Debug)]
@@ -663,14 +663,5 @@ impl ExecutionLease {
             backend.workspace_read(request).await
         })
         .await
-    }
-    /// Returns a Files view that pins the same tuple and consults this admission owner.
-    pub fn files(&self) -> Result<Arc<dyn Files>> {
-        self.0.files.view(self)
-    }
-    /// Retains a distinct token scope; future accesses require a current provider-matching view.
-    pub fn retain_files(&self) -> Result<ExecutionFiles> {
-        let _operation = ExecutionPin(self.clone()).publication()?;
-        Ok(ExecutionFiles::new(self.0.provider.clone()))
     }
 }
