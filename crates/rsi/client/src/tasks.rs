@@ -80,14 +80,7 @@ impl SessionController {
         &self,
         page: Option<rsi_agent_turn_protocol::TurnJobsRequest>,
     ) -> Result<Option<JobsSnapshot>> {
-        if self.stop.is_cancelled() {
-            return Err(SessionError::ShuttingDown);
-        }
-        let _permit = self
-            .submissions
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SessionError::Capacity)?;
+        let _permit = self.read_permit()?;
         tokio::select! { biased;
             () = self.stop.cancelled() => Err(SessionError::ShuttingDown),
             result = async {
@@ -102,22 +95,13 @@ impl SessionController {
     }
 
     /// Submits once or checks an exact command receipt without consulting the driver.
-    ///
-    /// # Panics
-    /// Panics if a prior panic poisoned controller admission.
     pub fn goal_operation(
         self: &Arc<Self>,
         operation: GoalOperation,
     ) -> BoxFuture<'static, Result<SessionCommandReceipt>> {
-        let _admission = self
-            .admission
-            .lock()
-            .expect("controller admission poisoned");
-        if self.stop.is_cancelled() {
-            return Box::pin(async { Err(SessionError::ShuttingDown) });
-        }
-        let Ok(permit) = self.submissions.clone().try_acquire_owned() else {
-            return Box::pin(async { Err(SessionError::Capacity) });
+        let admission = match self.admit_task() {
+            Ok(permit) => permit,
+            Err(error) => return Box::pin(async move { Err(error) }),
         };
         let (request, check) = match operation {
             GoalOperation::Submit(request) => {
@@ -154,8 +138,8 @@ impl SessionController {
         let fallback = SessionError::CommandOutcomeUnknown {
             request_id: request_id.clone(),
         };
-        let task = self.execution.spawn(self.tasks.track_future(async move {
-            let _permit = permit;
+        let task = self.execution.spawn(async move {
+            let _admission = admission;
             let work = async {
                 if check {
                     let invocation = request.invocation().map_err(|error| SessionError::Invalid(error.to_string()))?;
@@ -183,7 +167,7 @@ impl SessionController {
             }
             if result.is_ok() || uncertain { controller.start_observing(ObservationCursor::default()); }
             result
-        }));
+        });
         Box::pin(async move { task.await.unwrap_or(Err(fallback)) })
     }
 }

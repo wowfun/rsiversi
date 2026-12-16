@@ -67,19 +67,13 @@ impl SessionController {
         if source.seq == 0 {
             return Box::pin(async { Err(SourceReadError::Unavailable) });
         }
-        let admission = self
-            .admission
-            .lock()
-            .expect("controller admission poisoned");
-        if self.stop.is_cancelled() {
-            return Box::pin(async { Err(SessionError::ShuttingDown.into()) });
-        }
-        let Ok(permit) = self.submissions.clone().try_acquire_owned() else {
-            return Box::pin(async { Err(SessionError::Capacity.into()) });
+        let admission = match self.admit_task() {
+            Ok(permit) => permit,
+            Err(error) => return Box::pin(async move { Err(error.into()) }),
         };
         let controller = self.clone();
-        let task = self.execution.spawn(self.tasks.track_future(async move {
-            let _permit = permit;
+        let task = self.execution.spawn(async move {
+            let _admission = admission;
             let read = async {
                 if matches!(
                     source.field,
@@ -154,8 +148,7 @@ impl SessionController {
                 () = stop.cancelled() => Err(SourceReadError::Cancelled),
                 result = read => result,
             }
-        }));
-        drop(admission);
+        });
         Box::pin(async move { task.await.unwrap_or(Err(SourceReadError::Cancelled)) })
     }
 }

@@ -171,8 +171,30 @@ pub async fn owned_source_window_reads(execution: Execution) {
         client.commands().await,
         Err(SessionError::Capacity)
     ));
+    let sources =
+        || client.read_resource(rsi_agent_session_protocol::SessionResourceRequest::Sources);
+    let reference = || {
+        client.read_recorded_reference(
+            rsi_agent_session_protocol::ReferenceReadRequest {
+                recorded_session_id: handle.id.clone(),
+                fact_seq: 9,
+                content_index: 0,
+                offset: 0,
+                maximum: 64,
+            },
+            CancellationToken::new(),
+        )
+    };
+    assert!(matches!(sources().await, Err(SessionError::Capacity)));
+    assert!(matches!(reference().await, Err(SessionError::Capacity)));
     assert!(handle.submissions.lock().unwrap().is_empty());
     assert!(runtime.shutdown().await.is_clean());
+    assert!(matches!(sources().await, Err(SessionError::ShuttingDown)));
+    assert!(matches!(reference().await, Err(SessionError::ShuttingDown)));
+    assert!(matches!(
+        client.jobs(None).await,
+        Err(SessionError::ShuttingDown)
+    ));
     assert_eq!(handle.source_reads.active.load(Ordering::SeqCst), 0);
     assert!(matches!(
         client

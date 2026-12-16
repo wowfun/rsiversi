@@ -179,11 +179,7 @@ impl SessionController {
         request
             .validate()
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let _permit = self
-            .submissions
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SessionError::Capacity)?;
+        let _permit = self.read_permit()?;
         tokio::select! { biased;
             () = self.stop.cancelled() => Err(SessionError::ShuttingDown),
             () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
@@ -192,11 +188,7 @@ impl SessionController {
     }
     /// Reads one bounded resource using controller admission and retirement.
     pub async fn read_resource(&self, request: SessionResourceRequest) -> Result<ResourceSnapshot> {
-        let _permit = self
-            .submissions
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SessionError::Capacity)?;
+        let _permit = self.read_permit()?;
         tokio::select! { biased;
             () = self.stop.cancelled() => Err(SessionError::ShuttingDown),
             result = crate::read_with_capacity_retry(&self.execution, || self.handle.read_resource(request.clone())) => result,

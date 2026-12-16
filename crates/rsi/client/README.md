@@ -74,9 +74,13 @@ Each surface isolates its controller and sink contracts while inheriting its
 connection/domain capabilities. Session-free application compositions omit these
 plugins entirely.
 
-The controller owns at most four non-queued message submissions and one task per active observation feed. Calling submit admits and schedules reconciliation before
-returning a waiter. Dropping the waiter leaves that work owned; controller
-retirement fences submissions, cancels all observations and drains submitted work.
+The controller shares four non-queued work slots across submissions,
+commands and detail reads. A full controller reports `Capacity`. Once retired
+it reports `ShuttingDown`. Caller-owned reads borrow a slot until completion
+or cancellation. A submitted task registers for draining before it may start.
+Calling submit schedules reconciliation before returning a waiter. Dropping
+the waiter leaves the work owned. Retirement closes admission, cancels
+observations and drains admitted tasks.
 An application may explicitly supply a reconciliation-stop token with
 `submit_cancellable`. Cancelling it ends client reconciliation with the original
 Session/Message unknown-outcome identity; it cannot cancel an admitted domain

@@ -9,7 +9,8 @@ use rsi_meta::{
 use rsi_session_protocol::{Result, SessionContract, SessionError, SessionHandle, SubmitInput};
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
+use tokio_util::task::task_tracker::TaskTrackerToken;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[path = "commands.rs"]
@@ -59,7 +60,30 @@ pub struct SessionController {
     admission: Mutex<Admission>,
 }
 
+fn admitted<T>(attempt: std::result::Result<T, TryAcquireError>) -> Result<T> {
+    match attempt {
+        Ok(permit) => Ok(permit),
+        Err(TryAcquireError::Closed) => Err(SessionError::ShuttingDown),
+        Err(TryAcquireError::NoPermits) => Err(SessionError::Capacity),
+    }
+}
+
 impl SessionController {
+    fn read_permit(&self) -> Result<SemaphorePermit<'_>> {
+        admitted(self.submissions.try_acquire())
+    }
+
+    fn admit_task(&self) -> Result<(OwnedSemaphorePermit, TaskTrackerToken)> {
+        let permit = admitted(self.submissions.clone().try_acquire_owned())?;
+        // Register before checking closure. Retirement either waits for this
+        // token or has closed the tracker and no task can start.
+        let token = self.tasks.token();
+        if self.tasks.is_closed() {
+            return Err(SessionError::ShuttingDown);
+        }
+        Ok((permit, token))
+    }
+
     /// Exact Session identity; changing selection creates a new plugin generation.
     pub fn session_id(&self) -> &SessionId {
         &self.session_id
@@ -116,15 +140,9 @@ impl SessionController {
         retry: bool,
         stop: Option<CancellationToken>,
     ) -> BoxFuture<'static, Result<MessageReceipt>> {
-        let admission = self
-            .admission
-            .lock()
-            .expect("controller admission poisoned");
-        if self.stop.is_cancelled() {
-            return Box::pin(async { Err(SessionError::ShuttingDown) });
-        }
-        let Ok(permit) = self.submissions.clone().try_acquire_owned() else {
-            return Box::pin(async { Err(SessionError::Capacity) });
+        let admission = match self.admit_task() {
+            Ok(permit) => permit,
+            Err(error) => return Box::pin(async move { Err(error) }),
         };
         let unknown = SessionError::MessageOutcomeUnknown {
             session: self.session_id.to_string(),
@@ -132,8 +150,8 @@ impl SessionController {
         };
         let controller = self.clone();
         let unresolved = unknown.clone();
-        let task = self.execution.spawn(self.tasks.track_future(async move {
-            let _permit = permit;
+        let task = self.execution.spawn(async move {
+            let _admission = admission;
             let reconcile = async { if retry {
                 match crate::read_with_capacity_retry(&controller.execution, || {
                     controller.handle.message_status(&request.message_id)
@@ -157,8 +175,7 @@ impl SessionController {
                 controller.observe_durable_session();
             }
             result
-        }));
-        drop(admission);
+        });
         Box::pin(async move { task.await.unwrap_or(Err(unknown)) })
     }
 
@@ -234,10 +251,10 @@ impl SessionController {
                 .admission
                 .lock()
                 .expect("controller admission poisoned");
-            self.stop.cancel();
-            self.projections.send_replace(None);
             self.submissions.close();
             self.tasks.close();
+            self.stop.cancel();
+            self.projections.send_replace(None);
         }
         self.publish_goal(None);
     }

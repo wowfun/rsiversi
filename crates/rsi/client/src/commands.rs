@@ -127,14 +127,7 @@ impl SessionController {
 
     /// Reads the current pinned descriptors and predecessor under bounded read admission.
     pub async fn commands(&self) -> Result<SessionCommandsView> {
-        if self.stop.is_cancelled() {
-            return Err(SessionError::ShuttingDown);
-        }
-        let _permit = self
-            .submissions
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SessionError::Capacity)?;
+        let _permit = self.read_permit()?;
         tokio::select! { biased;
             () = self.stop.cancelled() => Err(SessionError::ShuttingDown),
             result = crate::read_with_capacity_retry(&self.execution, || self.handle.commands()) => result,
@@ -179,20 +172,14 @@ impl SessionController {
         unresolved: SessionError,
         work: impl std::future::Future<Output = Result<SessionCommandReceipt>> + Send + 'static,
     ) -> BoxFuture<'static, Result<SessionCommandReceipt>> {
-        let admission = self
-            .admission
-            .lock()
-            .expect("controller admission poisoned");
-        if self.stop.is_cancelled() {
-            return Box::pin(async { Err(SessionError::ShuttingDown) });
-        }
-        let Ok(permit) = self.submissions.clone().try_acquire_owned() else {
-            return Box::pin(async { Err(SessionError::Capacity) });
+        let admission = match self.admit_task() {
+            Ok(permit) => permit,
+            Err(error) => return Box::pin(async move { Err(error) }),
         };
         let fallback = unresolved.clone();
         let controller = self.clone();
-        let task = self.execution.spawn(self.tasks.track_future(async move {
-            let _permit = permit;
+        let task = self.execution.spawn(async move {
+            let _admission = admission;
             tokio::select! { biased;
                 () = controller.stop.cancelled() => Err(unresolved),
                 result = work => {
@@ -203,8 +190,7 @@ impl SessionController {
                     result
                 },
             }
-        }));
-        drop(admission);
+        });
         Box::pin(async move { task.await.unwrap_or(Err(fallback)) })
     }
 }
