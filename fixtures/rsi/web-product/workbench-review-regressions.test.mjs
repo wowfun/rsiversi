@@ -6110,6 +6110,19 @@ async function checkUsageControls(context, origin, locale) {
         }), "usage details and their close button stay inside the resized window");
       }
     };
+    for (const button of [activity.getByRole("button"), usage.getByRole("button")]) {
+      await button.click();
+      assert.equal(await button.getAttribute("aria-expanded"), "true");
+      assert(await popup.locator("button").evaluate(el => el === document.activeElement));
+      await button.click();
+      assert.equal(await button.getAttribute("aria-expanded"), "false");
+      assert.equal(await popup.count(), 0);
+    }
+    await turn.click();
+    assert(await popup.locator("button").evaluate(el => el === document.activeElement));
+    await turn.press("Enter");
+    assert.equal(await turn.getAttribute("aria-expanded"), "false");
+    assert.equal(await popup.count(), 0);
     await turn.press("Enter");
     await popup.waitFor();
     assert.match(await popup.evaluate(el => getComputedStyle(el).backgroundColor), /^rgb\(/, "opaque readings");
@@ -6125,6 +6138,8 @@ async function checkUsageControls(context, origin, locale) {
       ? ["2","2","40 tok/s","1400 ms","200 ms"]
       : ["2","2","40 Token/秒","1400 毫秒","200 毫秒"]);
     await usage.getByRole("button").click();
+    assert.equal(await activity.getByRole("button").getAttribute("aria-expanded"), "false");
+    assert(await popup.locator("button").evaluate(el => el === document.activeElement));
     await bounds();
     assert.equal(await popup.count(),1);
     assert.equal((await popup.locator('dd').allTextContents())[0],"240");

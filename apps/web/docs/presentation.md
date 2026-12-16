@@ -1626,7 +1626,9 @@ and focus clearance leave the final item fully visible. Empty draft sessions
 retain the larger centered layout.
 Menus, active terminal tabs and usage breakdowns use the opaque theme surface
 so background content cannot obscure their text. Detailed opens one breakdown
-at a time with exact available readings. Keep the breakdown inside the window
+at a time with exact available readings. Activating the same reading again
+closes its breakdown. Choosing another reading switches directly to its
+breakdown and moves focus to Close. Keep the breakdown inside the window
 with 12 CSS pixels of clearance from the edges and the application menu,
 including during a resize. Dock readings open above their control when
 there is room. Turn readings stay in the window as their message scrolls.

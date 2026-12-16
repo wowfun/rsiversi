@@ -27,7 +27,10 @@ itself negotiates the service connection.
 
 ## Architecture & Invariants
 
-- Keep each usage breakdown open while resizing the workbench. Verify its
+- Click a dock reading twice and reactivate a Turn reading by keyboard.
+  Check that the second activation closes the breakdown. Switching directly
+  between readings must move focus to the new Close control.
+  Keep each usage breakdown open while resizing the workbench. Verify its
   window clearance, close target and exact readings, including after scrolling
   the message out of view and reaching the last reading. Replacing an unrelated
   dock control must leave the breakdown open. Replacing its opener must

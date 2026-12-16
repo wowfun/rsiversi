@@ -98,20 +98,20 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   function bind(button: HTMLButtonElement, label: string, title: string, rows: () => Reading[]) {
     const description = title + " · " + label;
     button.type = "button";
+    button.popoverTargetElement = popup;
     button.title = description;
     button.setAttribute("aria-label", description);
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-expanded", String(button === opener));
     if (button === opener) renderReadings(popup.querySelector("dl")!, rows());
     button.onclick = () => {
-      if (!button.isConnected) return;
-      const same = opener === button;
+      if (!button.isConnected || opener === button) return;
       if (opener) popup.hidePopover();
-      if (same) return;
       const heading = doc.createElement("strong");
       heading.textContent = title;
       const close = doc.createElement("button");
       close.type = "button";
+      close.autofocus = true;
       close.className = "rsi-btn-ghost";
       close.setAttribute("aria-label", t("surface.close"));
       close.append(icon(doc, "close"));
@@ -122,8 +122,6 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       popup.setAttribute("aria-label", title);
       opener = button;
       button.setAttribute("aria-expanded", "true");
-      popup.showPopover();
-      close.focus({preventScroll:true});
     };
   }
 
