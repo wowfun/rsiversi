@@ -1,6 +1,6 @@
 //! Bounded semantic model blocks shared by durable and live renderers.
 use crate::{FactField, FieldWindow};
-use rsi_agent_session_protocol::{EffectId, TurnId};
+use rsi_agent_session_protocol::{EffectId, ModelAttemptLog, ModelStreamRecord, TurnId};
 use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
 use std::collections::BTreeMap;
 
@@ -64,24 +64,7 @@ impl ModelPreviewState {
             LanguageEvent::ContentDelta {
                 index,
                 delta: ContentDelta::Text(text) | ContentDelta::Reasoning(text),
-            } => {
-                let Ok(index) = u16::try_from(*index) else {
-                    return;
-                };
-                if let Some(block) = self.blocks.get_mut(&index)
-                    && !block.window.more
-                {
-                    let take = self
-                        .remaining
-                        .min(self.maximum_block.saturating_sub(block.window.text.len()))
-                        .min(text.len());
-                    let take = text.floor_char_boundary(take);
-                    block.window.text.push_str(&text[..take]);
-                    block.window.end += take;
-                    self.remaining -= take;
-                    block.window.more = take < text.len();
-                }
-            }
+            } => self.append(*index, [text.as_str()]),
             LanguageEvent::ContentFinished { index } => {
                 if let Ok(index) = u16::try_from(*index)
                     && let Some(block) = self.blocks.get_mut(&index)
@@ -101,56 +84,47 @@ impl ModelPreviewState {
     pub fn blocks(&self) -> impl Iterator<Item = &ModelBlockPreview> {
         self.blocks.values()
     }
-    /// Consumes the ordered preview, reusing the first block's text allocation.
-    pub fn into_text(self) -> (String, bool) {
-        let mut text = String::new();
-        for part in self.blocks.into_values() {
-            if text.is_empty() {
-                text = part.window.text;
-            } else {
-                text.push_str(&part.window.text);
-            }
-            if part.window.more {
-                return (text, true);
+    fn append<'a>(&mut self, index: u32, parts: impl IntoIterator<Item = &'a str>) {
+        let Ok(index) = u16::try_from(index) else {
+            return;
+        };
+        let Some(block) = self.blocks.get_mut(&index) else {
+            return;
+        };
+        let window = &mut block.window;
+        if window.more {
+            return;
+        }
+        for text in parts {
+            let left = self.remaining.min(self.maximum_block - window.end);
+            let take = text.floor_char_boundary(left.min(text.len()));
+            window.text.push_str(&text[..take]);
+            window.end += take;
+            self.remaining -= take;
+            if take < text.len() {
+                window.more = true;
+                break;
             }
         }
-        (text, false)
     }
 }
 /// Projects one durable compact attempt with the same reducer as live output.
 pub fn model_previews(
-    attempt: &rsi_agent_session_protocol::ModelAttemptLog,
+    attempt: &ModelAttemptLog,
     maximum_block: usize,
     maximum_total: usize,
 ) -> ModelPreviewState {
     let mut state = ModelPreviewState::new(maximum_block, maximum_total);
-    for (elapsed, event) in attempt.events().filter_map(Result::ok) {
-        state.push(elapsed, &event);
-    }
-    state
-}
-
-/// Reads visible summary text in content-block order. Reasoning never spends the display budget.
-pub fn compaction_preview(
-    attempt: &rsi_agent_session_protocol::ModelAttemptLog,
-    maximum: usize,
-) -> (String, bool) {
-    let mut state = ModelPreviewState::new(maximum, maximum);
-    for (elapsed, event) in attempt.events().flatten() {
-        if matches!(
-            &event,
-            LanguageEvent::ContentStarted {
-                content: ContentStart::Text,
-                ..
-            } | LanguageEvent::ContentDelta {
-                delta: ContentDelta::Text(_),
-                ..
+    for record in attempt.records() {
+        match record {
+            ModelStreamRecord::Event { t, e } => state.push(*t, e),
+            ModelStreamRecord::Text { i, s, .. } | ModelStreamRecord::Reasoning { i, s, .. } => {
+                state.append(*i, s.iter().map(AsRef::as_ref));
             }
-        ) {
-            state.push(elapsed, &event);
+            ModelStreamRecord::ToolArgs { .. } => {}
         }
     }
-    state.into_text()
+    state
 }
 
 /// One admitted projection and one bounded candidate awaiting its durable start.
@@ -339,6 +313,75 @@ mod tests {
             revision: 1,
             prefix: builder.prefix(),
             status: ModelLiveStatus::Streaming,
+        }
+    }
+
+    #[test]
+    fn packed_runs_preserve_live_block_windows_and_separate_inherited_fields() {
+        use rsi_ai_protocol::FinishReason;
+        let mut builder = ModelAttemptBuilder::new();
+        let mut time = 0;
+        for (index, content, parts) in [
+            (0, ContentStart::Reasoning, ["first", "界", "thought"]),
+            (1, ContentStart::Text, ["a", "🤝", "bc"]),
+            (2, ContentStart::Text, ["界", "x", "done"]),
+        ] {
+            let thought = matches!(content, ContentStart::Reasoning);
+            builder
+                .push(time, LanguageEvent::ContentStarted { index, content })
+                .unwrap();
+            for part in parts {
+                time += 1;
+                let delta = if thought {
+                    ContentDelta::Reasoning(part.into())
+                } else {
+                    ContentDelta::Text(part.into())
+                };
+                builder
+                    .push(time, LanguageEvent::ContentDelta { index, delta })
+                    .unwrap();
+            }
+            time += 1;
+            builder
+                .push(time, LanguageEvent::ContentFinished { index })
+                .unwrap();
+        }
+        builder
+            .push(
+                time,
+                LanguageEvent::Finished {
+                    reason: FinishReason::Stop,
+                    replay: None,
+                },
+            )
+            .unwrap();
+        let attempt = builder.finish(true).unwrap();
+        for cap in [0, 1, 4, 5, 7, 8, 10, 15, 16, 32] {
+            let mut live = ModelPreviewState::new(cap, 16);
+            for item in attempt.events() {
+                let (elapsed, event) = item.unwrap();
+                live.push(elapsed, &event);
+            }
+            let packed = model_previews(&attempt, cap, 16);
+            assert_eq!(packed.blocks().count(), 3);
+            for (before, after) in live.blocks().zip(packed.blocks()) {
+                assert_eq!(before.index, after.index);
+                assert_eq!(before.field, after.field);
+                assert_eq!(before.window, after.window);
+                assert_eq!(before.started_ms, after.started_ms);
+                assert_eq!(before.ended_ms, after.ended_ms);
+            }
+            let (answer, reasoning, truncated) = attempt.visible_text_prefixes(cap);
+            let (full, thoughts) = attempt.extract_visible_text_and_reasoning();
+            assert_eq!(
+                answer,
+                &full[..full.floor_char_boundary(cap.min(full.len()))]
+            );
+            assert_eq!(
+                reasoning,
+                &thoughts[..thoughts.floor_char_boundary(cap.min(thoughts.len()))]
+            );
+            assert_eq!(truncated, full.len() > cap || thoughts.len() > cap);
         }
     }
 

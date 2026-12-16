@@ -325,7 +325,10 @@ index. Its final structural record owns the terminal event and elapsed time.
 Usage and the first nonempty output offset are available directly from packed
 records without replaying individual deltas. Text, reasoning and tool arguments
 all count as output. Visible answer and reasoning text are infallible projections
-of validated blocks in index order. Tool arguments remain outside both fields.
+of validated blocks in index order. A bounded read gives each field its own
+UTF-8 prefix, even when a later block received fragments first. The reader
+borrows runs in their recorded order where possible and reorders references
+only for interleaved output. Tool arguments remain outside both fields.
 Cross-language consumers decode the typed JSON records directly.
 
 The attempt builder takes ownership of each normalized event and checks stream

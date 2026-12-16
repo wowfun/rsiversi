@@ -1,11 +1,10 @@
 //! Read-only transcript windows from the exact ancestors selected by a child.
 use super::{Result, SessionError, SessionHeader, SessionStore, map_store_error};
-use rsi_agent_session_protocol::{ModelEventPurpose, SessionFact, SessionFactBody};
+use rsi_agent_session_protocol::{ImportedReply, ModelEventPurpose, SessionFact, SessionFactBody};
 use rsi_agent_store_protocol::{
     InheritedReadError, MAXIMUM_STORE_FACT_PAGE_BYTES, capture_inherited_intervals,
 };
-use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
-use rsi_conversation::{InputPart, ModelPreviewState};
+use rsi_conversation::InputPart;
 use rsi_session_protocol::{
     ImportedRow, InheritedCursor, InheritedMessage, InheritedPage, InheritedRole,
 };
@@ -49,7 +48,8 @@ pub(super) async fn read(
     if before > end || before <= origin.resolved_after_seq + 1 {
         return Err(invalid());
     }
-    let count = (before - origin.resolved_after_seq - 1).min(PAGE_FACTS as u64) as usize;
+    let count = usize::try_from((before - origin.resolved_after_seq - 1).min(PAGE_FACTS as u64))
+        .expect("page count fits usize");
     let id = &origin.parent_session_id;
     let page = store
         .read_facts_before(id, before, count, MAXIMUM_STORE_FACT_PAGE_BYTES)
@@ -81,33 +81,7 @@ pub(super) async fn read(
             question, reply, ..
         } = fact.body()
         {
-            let mut push = |kind: ImportedRow, text: &str, reasoning: &str| {
-                let mut entry = InheritedMessage {
-                    seq: fact.seq(),
-                    role: if kind == ImportedRow::Question {
-                        InheritedRole::User
-                    } else {
-                        InheritedRole::Assistant
-                    },
-                    text: String::new(),
-                    reasoning: String::new(),
-                    truncated: false,
-                    imported: Some(kind),
-                    is_error: kind.notice().is_some(),
-                };
-                entry.truncated = append_part(&mut entry.text, text);
-                entry.truncated |= append_part(&mut entry.reasoning, reasoning);
-                messages.push(entry);
-            };
-            push(ImportedRow::Question, question, "");
-            if let Some(kind) = ImportedRow::reply(reply) {
-                match reply {
-                    rsi_agent_session_protocol::ImportedReply::Answer { text, reasoning } => {
-                        push(kind, text, reasoning.as_deref().unwrap_or_default())
-                    }
-                    _ => push(kind, kind.notice().expect("omitted reply"), ""),
-                }
-            }
+            imported(&mut messages, fact.seq(), question, reply);
         } else if let Some(message) =
             message(store, id, origin.resolved_after_seq, fact, &page.facts).await?
         {
@@ -119,6 +93,36 @@ pub(super) async fn read(
         messages,
         earlier,
     })
+}
+
+fn imported(messages: &mut Vec<InheritedMessage>, seq: u64, question: &str, reply: &ImportedReply) {
+    let mut push = |kind: ImportedRow, text: &str, reasoning: &str| {
+        let mut entry = InheritedMessage {
+            seq,
+            role: if kind == ImportedRow::Question {
+                InheritedRole::User
+            } else {
+                InheritedRole::Assistant
+            },
+            text: String::new(),
+            reasoning: String::new(),
+            truncated: false,
+            imported: Some(kind),
+            is_error: kind.notice().is_some(),
+        };
+        entry.truncated = append_part(&mut entry.text, text);
+        entry.truncated |= append_part(&mut entry.reasoning, reasoning);
+        messages.push(entry);
+    };
+    push(ImportedRow::Question, question, "");
+    if let Some(kind) = ImportedRow::reply(reply) {
+        match reply {
+            ImportedReply::Answer { text, reasoning } => {
+                push(kind, text, reasoning.as_deref().unwrap_or_default());
+            }
+            _ => push(kind, kind.notice().expect("omitted reply"), ""),
+        }
+    }
 }
 
 async fn message(
@@ -182,36 +186,7 @@ async fn message(
             purpose: ModelEventPurpose::Conversation,
             ..
         } => {
-            let mut answer = ModelPreviewState::new(DISPLAY_BYTES, DISPLAY_BYTES);
-            let mut thoughts = ModelPreviewState::new(DISPLAY_BYTES, DISPLAY_BYTES);
-            for event in attempt.events() {
-                let (elapsed, event) =
-                    event.map_err(|error| SessionError::Backend(error.to_string()))?;
-                match &event {
-                    LanguageEvent::ContentStarted {
-                        content: ContentStart::Text,
-                        ..
-                    }
-                    | LanguageEvent::ContentDelta {
-                        delta: ContentDelta::Text(_),
-                        ..
-                    } => answer.push(elapsed, &event),
-                    LanguageEvent::ContentStarted {
-                        content: ContentStart::Reasoning,
-                        ..
-                    }
-                    | LanguageEvent::ContentDelta {
-                        delta: ContentDelta::Reasoning(_),
-                        ..
-                    } => thoughts.push(elapsed, &event),
-                    _ => {}
-                }
-            }
-            let (answer, answer_more) = answer.into_text();
-            let (thoughts, thoughts_more) = thoughts.into_text();
-            text = answer;
-            reasoning = thoughts;
-            truncated = answer_more || thoughts_more;
+            (text, reasoning, truncated) = attempt.visible_text_prefixes(DISPLAY_BYTES);
             InheritedRole::Assistant
         }
         SessionFactBody::ToolResult { result, .. } => {

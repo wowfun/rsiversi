@@ -21,9 +21,7 @@ pub use metrics::{
     sum_token_usage,
 };
 mod model_preview;
-pub use model_preview::{
-    LiveModelPreview, ModelBlockPreview, ModelPreviewState, compaction_preview, model_previews,
-};
+pub use model_preview::{LiveModelPreview, ModelBlockPreview, ModelPreviewState, model_previews};
 mod source;
 mod source_path;
 pub use source_path::{SourcePathError, ToolValuePath, select_tool_value_path};

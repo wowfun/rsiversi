@@ -50,7 +50,11 @@ location. Revoking the creating device cancels preparation. The draft captures a
 domain baseline without publishing a Session. Creation retries keep that exact
 draft cut. Its first input publishes an independent root with historical provenance;
 the source's active execution, child controls and completion notices are not
-inherited. Plugin record reads use the child's selected descriptors and retained
+inherited. Each inherited transcript page stays inside one captured interval.
+The [recorded attempt](../../rsi-agent/session-protocol/README.md) supplies
+the two bounded assistant fields. A page aligns claims with their prepared input
+and omits any entry without visible content except Tool results and imported
+rows. Plugin record reads use the child's selected descriptors and retained
 CAS objects before its first input. The view reports the prepared domain's first
 revision and a zero local Fact watermark. An absent domain has revision zero.
 Reading its records leaves the draft unpublished.

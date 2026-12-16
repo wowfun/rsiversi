@@ -202,8 +202,11 @@ either order, the reducer retains at most one additional bounded candidate ahead
 of its ModelStarted Fact. That exact Fact makes the candidate visible without
 waiting for another model delta; history backfills cannot admit stale candidates.
 Start, update and settlement identify a model by Turn and effect.
-Committed history replaces the preview by that pair and original content index;
-abandoned previews and candidates are discarded.
+Committed history replaces the preview by that pair and original content index.
+Abandoned previews and candidates are discarded. A settled preview reads
+borrowed text and reasoning runs directly from the admitted attempt. Block
+previews preserve the live reducer's byte limits and timestamps. Once a run has exhausted its block's display window the preview skips
+remaining fragments of that block. The underlying records stay intact.
 
 Session timing is an ordered, bounded reduction alongside token usage. It retains
 one start per nonterminal Turn, bounded by the session protocol's

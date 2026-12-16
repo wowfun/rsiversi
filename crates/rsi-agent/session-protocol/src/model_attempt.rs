@@ -7,7 +7,7 @@ use rsi_ai_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{io, sync::Arc};
 
 /// Complete encoded settlement body ceiling, including identities and terminal reserve.
 pub const MAXIMUM_MODEL_ATTEMPT_BYTES: usize = 32 * 1024 * 1024;
@@ -495,35 +495,52 @@ impl ModelAttemptLog {
         assembler.finish()
     }
 
-    /// Extracts visible assistant text and reasoning in ascending content-block
-    /// index order in one pass directly from packed UTF-8 records.
+    /// Extracts the complete visible answer and reasoning in content-block order.
     #[must_use]
     pub fn extract_visible_text_and_reasoning(&self) -> (String, String) {
-        let mut blocks = BTreeMap::new();
-        for record in &self.0.data.records {
-            let (index, reasoning, fragments) = match record {
-                ModelStreamRecord::Text { i, s, .. } => (*i, false, s),
-                ModelStreamRecord::Reasoning { i, s, .. } => (*i, true, s),
-                _ => continue,
-            };
-            let (_, content) = blocks
-                .entry(index)
-                .or_insert_with(|| (reasoning, String::new()));
-            for fragment in fragments {
-                content.push_str(fragment);
-            }
-        }
+        let (text, reasoning, _) = self.visible_text_prefixes(usize::MAX);
+        (text, reasoning)
+    }
+
+    /// Reads up to `maximum` UTF-8 bytes per field and reports any omitted text.
+    #[must_use]
+    pub fn visible_text_prefixes(&self, maximum: usize) -> (String, String, bool) {
+        let runs = self.records().iter().filter_map(|record| match record {
+            ModelStreamRecord::Text { i, s, .. } => Some((*i, false, s.as_slice())),
+            ModelStreamRecord::Reasoning { i, s, .. } => Some((*i, true, s.as_slice())),
+            _ => None,
+        });
         let mut text = String::new();
         let mut reasoning = String::new();
-        for (thought, content) in blocks.into_values() {
-            let target = if thought { &mut reasoning } else { &mut text };
-            if target.is_empty() {
-                *target = content;
+        let mut text_more = false;
+        let mut reasoning_more = false;
+        let append = |(_, thought, parts): (u32, bool, &[SmolStr])| {
+            let (field, more) = if thought {
+                (&mut reasoning, &mut reasoning_more)
             } else {
-                target.push_str(&content);
+                (&mut text, &mut text_more)
+            };
+            if *more {
+                return;
             }
+            for part in parts {
+                let left = maximum - field.len();
+                if part.len() > left {
+                    field.push_str(&part[..part.floor_char_boundary(left)]);
+                    *more = true;
+                    break;
+                }
+                field.push_str(part);
+            }
+        };
+        if runs.clone().is_sorted_by_key(|run| run.0) {
+            runs.for_each(append);
+        } else {
+            let mut ordered: Vec<_> = runs.collect();
+            ordered.sort_by_key(|run| run.0);
+            ordered.into_iter().for_each(append);
         }
-        (text, reasoning)
+        (text, reasoning, text_more || reasoning_more)
     }
 
     fn from_validated_stream(data: StreamData, starts: Vec<u64>) -> Result<Self> {
@@ -2061,6 +2078,56 @@ mod tests {
             decoded.events().collect::<Result<Vec<_>>>().unwrap(),
             tool_events
         );
+    }
+
+    #[test]
+    fn bounded_prefix_uses_block_order_for_interleaved_output() {
+        use rsi_ai_protocol::FinishReason;
+        let mut builder = ModelAttemptBuilder::new();
+        for index in 0..2 {
+            builder
+                .push(
+                    index.into(),
+                    LanguageEvent::ContentStarted {
+                        index,
+                        content: ContentStart::Text,
+                    },
+                )
+                .unwrap();
+        }
+        for (index, part) in [(1, "last"), (0, "界"), (1, "part"), (0, "a")] {
+            builder
+                .push(
+                    2,
+                    LanguageEvent::ContentDelta {
+                        index,
+                        delta: ContentDelta::Text(part.into()),
+                    },
+                )
+                .unwrap();
+        }
+        for index in 0..2 {
+            builder
+                .push(3, LanguageEvent::ContentFinished { index })
+                .unwrap();
+        }
+        builder
+            .push(
+                4,
+                LanguageEvent::Finished {
+                    reason: FinishReason::Stop,
+                    replay: None,
+                },
+            )
+            .unwrap();
+        let attempt = builder.finish(true).unwrap();
+        assert_eq!(
+            attempt.extract_visible_text_and_reasoning().0,
+            "界alastpart"
+        );
+        let (answer, _, more) = attempt.visible_text_prefixes(5);
+        assert_eq!(answer, "界al");
+        assert!(more);
     }
 
     #[test]
