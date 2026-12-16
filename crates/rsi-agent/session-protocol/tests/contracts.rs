@@ -1219,27 +1219,44 @@ fn entered_agent_and_completion_messages_keep_the_agent_text_bound() {
 }
 
 #[test]
-fn fork_selection_and_lineage_are_exact_and_tamper_evident() {
-    assert_eq!(
-        ForkTurnSelection::parse("none").unwrap(),
-        ForkTurnSelection::None
-    );
-    assert_eq!(
-        ForkTurnSelection::parse("all").unwrap(),
-        ForkTurnSelection::All
-    );
-    assert_eq!(
-        ForkTurnSelection::parse("18446744073709551615").unwrap(),
-        ForkTurnSelection::Last(u64::MAX)
-    );
-    for invalid in ["", "0", "01x", "18446744073709551616"] {
+fn fork_selection_checks_the_count_when_parsing_and_decoding() {
+    for (text, encoded) in [
+        ("none", json!("none")),
+        ("all", json!("all")),
+        ("00000000000000000001", json!({"last": 1})),
+        ("18446744073709551615", json!({"last": u64::MAX})),
+    ] {
+        let selection = ForkTurnSelection::parse(text).unwrap();
+        assert_eq!(serde_json::to_value(selection).unwrap(), encoded);
+        assert_eq!(
+            serde_json::from_value::<ForkTurnSelection>(encoded).unwrap(),
+            selection
+        );
+    }
+    for invalid in [
+        "",
+        "0",
+        "00",
+        "01x",
+        "+1",
+        "-1",
+        " 1",
+        "1 ",
+        "000000000000000000001",
+        "18446744073709551616",
+    ] {
         assert!(
             ForkTurnSelection::parse(invalid).is_err(),
             "accepted {invalid:?}"
         );
     }
-    assert!(ForkTurnSelection::Last(0).validate().is_err());
+    for invalid in [json!(0), json!(-1), json!("1"), json!(1.5)] {
+        assert!(serde_json::from_value::<ForkTurnSelection>(json!({"last": invalid})).is_err());
+    }
+}
 
+#[test]
+fn fork_lineage_is_exact_and_tamper_evident() {
     ForkOrigin {
         parent: rsi_agent_session_protocol::HistoryOrigin {
             parent_session_id: SessionId::new("session-parent").unwrap(),
@@ -1340,7 +1357,6 @@ fn durable_agent_tree_values_revalidate_nested_bounds() {
     assert!(
         serde_json::from_value::<AgentPath>(json!(vec![1; MAXIMUM_AGENT_TREE_DEPTH + 1])).is_err()
     );
-    assert!(serde_json::from_value::<ForkTurnSelection>(json!({"last": 0})).is_err());
 
     assert!(
         AgentControlRecord::new(

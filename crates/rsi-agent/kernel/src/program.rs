@@ -64,7 +64,7 @@ impl AgentKernel {
             .resolve_fork_boundary(
                 header.session_id(),
                 &rsi_agent_session_protocol::ForkPoint::before(request.caller.turn_id()),
-                request.fork_turns.clone(),
+                request.fork_turns,
             )
             .await
             .map_err(turn_store_error)?;

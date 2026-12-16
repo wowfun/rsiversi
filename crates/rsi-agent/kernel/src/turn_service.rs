@@ -2279,7 +2279,7 @@ impl AgentKernel {
             .resolve_fork_boundary(
                 parent_session_id,
                 &rsi_agent_session_protocol::ForkPoint::before(request.caller.turn_id()),
-                request.fork_turns.clone(),
+                request.fork_turns,
             )
             .await
             .map_err(turn_store_error)?;
@@ -2293,7 +2293,7 @@ impl AgentKernel {
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
-                requested_turns: request.fork_turns.clone(),
+                requested_turns: request.fork_turns,
                 effective_turns: boundary.effective_turns,
             }
             .into(),

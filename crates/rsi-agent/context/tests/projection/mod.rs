@@ -1058,7 +1058,10 @@ fn nested_full_seed_keeps_ancestor_sources_and_last_refuses_the_ancestor_window(
     };
     let ancestors = page("ancestor-turn", "ANCESTOR_INPUT");
     let local = page("local-turn", "PARENT_INPUT");
-    for selection in [ForkTurnSelection::All, ForkTurnSelection::Last(1)] {
+    for selection in [
+        ForkTurnSelection::All,
+        ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+    ] {
         let mut origin = parent.fork_origin().unwrap().clone();
         let rsi_agent_session_protocol::AgentParent::History(history) = &mut origin.parent else {
             panic!("expected inherited history")
@@ -1066,7 +1069,7 @@ fn nested_full_seed_keeps_ancestor_sources_and_last_refuses_the_ancestor_window(
         history.parent_session_id = parent.session_id().clone();
         history.parent_header_fingerprint = parent.fingerprint().to_owned();
         origin.path = AgentPath::new(vec![1, 1]).unwrap();
-        history.requested_turns = selection.clone();
+        history.requested_turns = selection;
         let child = parent
             .forked_child(
                 SessionId::new("nested-child").unwrap(),

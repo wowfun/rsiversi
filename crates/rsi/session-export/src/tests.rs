@@ -745,7 +745,11 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
     .await;
     for (name, selection, inherits_ancestor) in [
         ("full", ForkTurnSelection::All, true),
-        ("last", ForkTurnSelection::Last(1), false),
+        (
+            "last",
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+            false,
+        ),
     ] {
         let boundary = store
             .resolve_fork_boundary(
@@ -753,7 +757,7 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
                 &rsi_agent_session_protocol::ForkPoint::before(
                     &TurnId::new("nested-spawn").unwrap(),
                 ),
-                selection.clone(),
+                selection,
             )
             .await
             .unwrap();
@@ -861,12 +865,12 @@ async fn inherited_last_request_does_not_replay_before_the_selected_interval() {
         ],
     )
     .await;
-    let selection = ForkTurnSelection::Last(1);
+    let selection = ForkTurnSelection::Last(std::num::NonZeroU64::MIN);
     let boundary = store
         .resolve_fork_boundary(
             parent.session_id(),
             &rsi_agent_session_protocol::ForkPoint::before(&TurnId::new("spawn").unwrap()),
-            selection.clone(),
+            selection,
         )
         .await
         .unwrap();

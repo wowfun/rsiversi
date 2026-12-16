@@ -335,7 +335,7 @@ async fn fork_boundary_rejects_an_unselected_turn_interleaved_in_the_interval() 
     .unwrap();
     assert!(matches!(
         store
-            .resolve_fork_boundary(&session_id, &rsi_agent_session_protocol::ForkPoint::before(&invoking), ForkTurnSelection::Last(1))
+            .resolve_fork_boundary(&session_id, &rsi_agent_session_protocol::ForkPoint::before(&invoking), ForkTurnSelection::Last(std::num::NonZeroU64::MIN))
             .await,
         Err(StoreError::Invalid(message))
             if message.contains("balanced contiguous completed-turn interval")

@@ -46,7 +46,7 @@ pub async fn capture_inherited_intervals(
             .resolve_fork_boundary(
                 &origin.parent_session_id,
                 &origin.point,
-                origin.requested_turns.clone(),
+                origin.requested_turns,
             )
             .await?;
         if parent.fingerprint() != origin.parent_header_fingerprint

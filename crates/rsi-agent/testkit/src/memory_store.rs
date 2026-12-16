@@ -1433,9 +1433,6 @@ impl SessionStore for MemoryStore {
         point: &rsi_agent_session_protocol::ForkPoint,
         selection: ForkTurnSelection,
     ) -> Result<StoreForkBoundary> {
-        selection
-            .validate()
-            .map_err(|error| StoreError::Invalid(error.to_string()))?;
         self.fork_boundary_resolutions
             .fetch_add(1, Ordering::AcqRel);
         let state = self
@@ -1481,7 +1478,7 @@ impl SessionStore for MemoryStore {
         let effective = match selection {
             ForkTurnSelection::None => 0,
             ForkTurnSelection::All => available,
-            ForkTurnSelection::Last(count) => available.min(count),
+            ForkTurnSelection::Last(count) => available.min(count.get()),
         };
         let selected_count = usize::try_from(effective).map_err(|_| {
             StoreError::Corrupt("effective fork turn count does not fit memory".into())

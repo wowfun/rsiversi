@@ -1165,7 +1165,7 @@ pub async fn assert_mechanical_store_contract(
         .resolve_fork_boundary(
             &session_id,
             &rsi_agent_session_protocol::ForkPoint::before(&invoking_turn),
-            ForkTurnSelection::Last(8),
+            ForkTurnSelection::Last(std::num::NonZeroU64::new(8).unwrap()),
         )
         .await
         .unwrap();

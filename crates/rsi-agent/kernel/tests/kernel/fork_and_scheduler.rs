@@ -651,7 +651,11 @@ async fn fork_reader_authenticates_once_and_reuses_its_immutable_boundary() {
     // parent has completed a local Turn. A Last window contains only local Turns.
     for (name, selection, expected) in [
         ("grand-full", ForkTurnSelection::All, 2),
-        ("grand-last", ForkTurnSelection::Last(1), 1),
+        (
+            "grand-last",
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+            1,
+        ),
     ] {
         kernel
             .spawn_agent(SpawnAgentRequest {

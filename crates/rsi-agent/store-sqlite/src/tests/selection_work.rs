@@ -209,16 +209,12 @@ async fn interleaved_fork_windows_match_the_memory_store_at_each_cut() {
         for point in points {
             for selection in [
                 ForkTurnSelection::All,
-                ForkTurnSelection::Last(1),
-                ForkTurnSelection::Last(2),
+                ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+                ForkTurnSelection::Last(std::num::NonZeroU64::new(2).unwrap()),
             ] {
-                let expected = memory
-                    .resolve_fork_boundary(&id, &point, selection.clone())
-                    .await;
+                let expected = memory.resolve_fork_boundary(&id, &point, selection).await;
                 assert_eq!(
-                    sqlite
-                        .resolve_fork_boundary(&id, &point, selection.clone())
-                        .await,
+                    sqlite.resolve_fork_boundary(&id, &point, selection).await,
                     expected,
                     "{order:?} {point:?} {selection:?}"
                 );
@@ -248,8 +244,8 @@ async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
         let mut samples = Vec::new();
         for selection in [
             ForkTurnSelection::None,
-            ForkTurnSelection::Last(1),
-            ForkTurnSelection::Last(3),
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+            ForkTurnSelection::Last(std::num::NonZeroU64::new(3).unwrap()),
         ] {
             VM.store(0, Ordering::Relaxed);
             COMPLETED_QUERIES.store(0, Ordering::Relaxed);
@@ -257,7 +253,7 @@ async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
                 .resolve_fork_boundary(
                     &id,
                     &rsi_agent_session_protocol::ForkPoint::before(&turn),
-                    selection.clone(),
+                    selection,
                 )
                 .await
                 .unwrap();
@@ -290,7 +286,7 @@ async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
                 .resolve_fork_boundary(
                     &id,
                     &rsi_agent_session_protocol::ForkPoint::before(&turn),
-                    ForkTurnSelection::Last(u64::MAX)
+                    ForkTurnSelection::Last(std::num::NonZeroU64::MAX)
                 )
                 .await
                 .unwrap()
@@ -507,7 +503,7 @@ async fn fork_boundaries_reuse_exact_identities_across_append_but_not_reopen() {
         .resolve_fork_boundary(
             &id,
             &rsi_agent_session_protocol::ForkPoint::before(&turn),
-            ForkTurnSelection::Last(1),
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
         )
         .await
         .unwrap();
@@ -528,7 +524,7 @@ async fn fork_boundaries_reuse_exact_identities_across_append_but_not_reopen() {
                 .resolve_fork_boundary(
                     &id,
                     &rsi_agent_session_protocol::ForkPoint::before(&turn),
-                    ForkTurnSelection::Last(1)
+                    ForkTurnSelection::Last(std::num::NonZeroU64::MIN)
                 )
                 .await
                 .unwrap(),
@@ -630,7 +626,7 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
             .resolve_fork_boundary(
                 &id,
                 &rsi_agent_session_protocol::ForkPoint::before(&turn(index)),
-                ForkTurnSelection::Last(1),
+                ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
             )
             .await
             .unwrap();
@@ -642,7 +638,7 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
         .resolve_fork_boundary(
             &id,
             &rsi_agent_session_protocol::ForkPoint::before(&turn(257)),
-            ForkTurnSelection::Last(1),
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
         )
         .await
         .unwrap();
@@ -651,7 +647,7 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
         .resolve_fork_boundary(
             &id,
             &rsi_agent_session_protocol::ForkPoint::before(&turn(1)),
-            ForkTurnSelection::Last(1),
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
         )
         .await
         .unwrap();
@@ -660,16 +656,6 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
         before + 1
     );
     assert_eq!(store.inner.fork_boundaries.0.lock().unwrap().len(), 256);
-    assert!(
-        store
-            .resolve_fork_boundary(
-                &id,
-                &rsi_agent_session_protocol::ForkPoint::before(&turn(1)),
-                ForkTurnSelection::Last(0)
-            )
-            .await
-            .is_err()
-    );
     assert!(
         store
             .resolve_fork_boundary(

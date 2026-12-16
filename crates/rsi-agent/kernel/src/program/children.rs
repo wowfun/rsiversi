@@ -145,7 +145,7 @@ impl LiveRun {
                 resolved_after_seq: fork.resolved_after_seq,
                 resolved_terminal_seq: fork.resolved_terminal_seq,
                 resolved_terminal_control_seq: fork.resolved_terminal_control_seq,
-                requested_turns: fork.requested_turns.clone(),
+                requested_turns: fork.requested_turns,
                 effective_turns: fork.effective_turns,
             }
             .into(),

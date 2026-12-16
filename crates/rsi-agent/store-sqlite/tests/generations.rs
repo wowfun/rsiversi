@@ -676,7 +676,10 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
     };
     for (selection, expected) in [
         (ForkTurnSelection::All, (0, 2, 1, 2)),
-        (ForkTurnSelection::Last(1), (1, 2, 1, 1)),
+        (
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+            (1, 2, 1, 1),
+        ),
         (ForkTurnSelection::None, (0, 0, 0, 0)),
     ] {
         let b = store

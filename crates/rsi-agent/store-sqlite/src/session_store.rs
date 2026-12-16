@@ -265,7 +265,7 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
     let limit = match key.selection {
         ForkTurnSelection::None => return Ok(EMPTY_FORK),
         ForkTurnSelection::All => usize::MAX,
-        ForkTurnSelection::Last(count) => usize::try_from(count).unwrap_or(usize::MAX),
+        ForkTurnSelection::Last(count) => usize::try_from(count.get()).unwrap_or(usize::MAX),
     };
 
     let mut available = 0;
@@ -1770,9 +1770,6 @@ impl SessionStore for SqliteStore {
         point: &rsi_agent_session_protocol::ForkPoint,
         selection: ForkTurnSelection,
     ) -> Result<StoreForkBoundary> {
-        selection
-            .validate()
-            .map_err(|error| StoreError::Invalid(error.to_string()))?;
         if self.is_blank(session_id)? {
             return Err(StoreError::TurnNotFound {
                 session: session_id.to_string(),

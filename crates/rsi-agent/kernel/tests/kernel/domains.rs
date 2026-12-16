@@ -1835,7 +1835,7 @@ async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults(
             task_name: name.into(),
             message_id: MessageId::new(format!("child-{name}")).unwrap(),
             message: "inherit once".into(),
-            fork_turns: selection.clone(),
+            fork_turns: selection,
         };
         let first = reopened.spawn_agent(request()).await.unwrap();
         let retry = reopened.spawn_agent(request()).await.unwrap();
@@ -1860,7 +1860,11 @@ async fn fork_domain_baseline_uses_terminal_state_and_none_uses_target_defaults(
     assert_eq!(child_claim.session_id().as_str(), "domain-child-all");
     for (name, selection, expected) in [
         ("nested-all", ForkTurnSelection::All, true),
-        ("nested-last", ForkTurnSelection::Last(1), true),
+        (
+            "nested-last",
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+            true,
+        ),
         ("nested-none", ForkTurnSelection::None, false),
     ] {
         let child = SessionId::new(name).unwrap();
@@ -2391,7 +2395,11 @@ async fn manual_fork_is_unpublished_and_uses_terminal_domains_with_independent_o
     let source_cut = store.read_watermarks(source.session_id()).await.unwrap();
     for (name, turns, expected) in [
         ("manual-full", ForkTurnSelection::All, true),
-        ("manual-last", ForkTurnSelection::Last(1), true),
+        (
+            "manual-last",
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+            true,
+        ),
         ("manual-none", ForkTurnSelection::None, false),
     ] {
         let prepared = run.kernel.prepare_fork(request(name, turns)).await.unwrap();

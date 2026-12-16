@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smol_str::SmolStr;
 use std::fmt;
+use std::num::NonZeroU64;
 use thiserror::Error;
 
 /// Computes a process-local comparison digest without encoding the value.
@@ -316,7 +317,7 @@ impl AgentPath {
 }
 
 /// Requested completed-turn selection for one subagent fork.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(schemars::JsonSchema, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForkTurnSelection {
     /// Start without parent turns.
@@ -324,72 +325,26 @@ pub enum ForkTurnSelection {
     /// Retain every available completed parent turn.
     All,
     /// Retain at most the newest positive number of completed turns.
-    Last(u64),
-}
-
-impl<'de> Deserialize<'de> for ForkTurnSelection {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        enum WireSelection {
-            None,
-            All,
-            Last(u64),
-        }
-
-        match WireSelection::deserialize(deserializer)? {
-            WireSelection::None => Ok(Self::None),
-            WireSelection::All => Ok(Self::All),
-            WireSelection::Last(count) if count > 0 => Ok(Self::Last(count)),
-            WireSelection::Last(_) => Err(serde::de::Error::custom(
-                "fork last-turn selection must be positive",
-            )),
-        }
-    }
+    Last(#[schemars(with = "u64")] NonZeroU64),
 }
 
 impl ForkTurnSelection {
-    /// Revalidates a programmatically constructed selection.
-    pub fn validate(&self) -> Result<()> {
-        if matches!(self, Self::Last(0)) {
-            return Err(SessionError::Invalid(
-                "fork last-turn selection must be positive".into(),
-            ));
-        }
-        Ok(())
-    }
-
     /// Parses the model-facing `fork_turns` value; omission is represented by [`Self::All`].
     pub fn parse(value: &str) -> Result<Self> {
-        match value {
-            "none" => Ok(Self::None),
-            "all" => Ok(Self::All),
-            _ if value.is_empty()
-                || value.len() > 20
-                || !value.bytes().all(|byte| byte.is_ascii_digit()) =>
-            {
-                Err(SessionError::Invalid(
-                    "fork_turns must be `none`, `all`, or a positive decimal u64".into(),
-                ))
-            }
-            _ => value
-                .parse::<u64>()
-                .ok()
-                .filter(|count| *count > 0)
-                .map(Self::Last)
-                .ok_or_else(|| {
-                    SessionError::Invalid(
-                        "fork_turns must be `none`, `all`, or a positive decimal u64".into(),
-                    )
-                }),
-        }
+        let count = match value {
+            "none" => return Ok(Self::None),
+            "all" => return Ok(Self::All),
+            _ if value.len() <= 20 && !value.starts_with('+') => value.parse().ok(),
+            _ => None,
+        };
+        count.map(Self::Last).ok_or_else(|| {
+            SessionError::Invalid(
+                "fork_turns must be `none`, `all`, or a positive decimal u64".into(),
+            )
+        })
     }
 
     fn validate_interval(&self, after: u64, terminal: u64, control: u64, turns: u64) -> Result<()> {
-        self.validate()?;
         let valid = if turns == 0 {
             after == 0 && terminal == 0 && control == 0
         } else {

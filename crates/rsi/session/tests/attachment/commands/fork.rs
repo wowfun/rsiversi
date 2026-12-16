@@ -316,7 +316,7 @@ async fn inherited_history_pages_only_the_selected_completed_turns() {
     request.fork = Some(ForkDraft {
         source_session_id: header.session_id().clone(),
         point: ForkPoint::through(&TurnId::new("turn-13").unwrap()),
-        turns: ForkTurnSelection::Last(12),
+        turns: ForkTurnSelection::Last(std::num::NonZeroU64::new(12).unwrap()),
     });
     let child = fixture.service.create(request.clone()).await.unwrap();
     let start = InheritedCursor {

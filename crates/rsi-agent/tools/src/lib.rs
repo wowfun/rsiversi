@@ -795,7 +795,7 @@ mod tests {
         assert!(validate_wait_timeout(Some(MAXIMUM_WAIT_MS + 1)).is_err());
         assert_eq!(
             ForkTurnSelection::parse("7").unwrap(),
-            ForkTurnSelection::Last(7)
+            ForkTurnSelection::Last(std::num::NonZeroU64::new(7).unwrap())
         );
         assert!(ForkTurnSelection::parse("0").is_err());
         assert!(SessionId::new("contains whitespace").is_err());

@@ -1756,7 +1756,7 @@ impl StoreForkBoundary {
         let count = match selection {
             ForkTurnSelection::None => 0,
             ForkTurnSelection::All => prefix,
-            ForkTurnSelection::Last(n) => prefix.min(n.saturating_sub(self.effective_turns)),
+            ForkTurnSelection::Last(n) => prefix.min(n.get().saturating_sub(self.effective_turns)),
         };
         if count == 0 {
             return Ok(self);

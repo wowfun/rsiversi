@@ -372,7 +372,11 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
     finish(&store, &header).await;
     let point = ForkPoint::through(&TurnId::new("turn").unwrap());
     let boundary = store
-        .resolve_fork_boundary(header.session_id(), &point, ForkTurnSelection::Last(1))
+        .resolve_fork_boundary(
+            header.session_id(),
+            &point,
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+        )
         .await
         .unwrap();
     let facts = store
@@ -392,7 +396,7 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
                 resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
-                requested_turns: ForkTurnSelection::Last(1),
+                requested_turns: ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
                 effective_turns: boundary.effective_turns,
             },
         )

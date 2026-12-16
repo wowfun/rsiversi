@@ -635,6 +635,14 @@ borrows both from its Agent origin. A Session without an Agent origin is
 its own root with an empty path, even when an independent fork inherits
 history. These coordinates do not authorize an action.
 
+A fork can select no completed Turns, all of them or the last positive
+number of Turns. The wire and durable forms are `"none"`, `"all"` and
+`{"last": N}` with a nonzero unsigned 64-bit integer. The model supplies
+`none`, `all` or one to twenty decimal digits in `fork_turns`. Omission
+selects all. The persistence schema describes the unsigned integer encoding.
+The decoder enforces positivity. Both input paths produce the same typed
+selection. Store adapters consume it directly.
+
 Fork lineage records the parent Header fingerprint, tree path, invoking Turn,
 resolved balanced completed-turn interval, and exact terminal Fact/control
 sequences. The [Store contract](../store-protocol/README.md)

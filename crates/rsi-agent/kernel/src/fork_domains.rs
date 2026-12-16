@@ -31,7 +31,7 @@ impl AgentKernel {
         let boundary = self
             .inner
             .store
-            .resolve_fork_boundary(source.session_id(), &point, request.turns.clone())
+            .resolve_fork_boundary(source.session_id(), &point, request.turns)
             .await
             .map_err(turn_store_error)?;
         let history = rsi_agent_session_protocol::HistoryOrigin {
@@ -41,7 +41,7 @@ impl AgentKernel {
             resolved_after_seq: boundary.resolved_after_seq,
             resolved_terminal_seq: boundary.resolved_terminal_seq,
             resolved_terminal_control_seq: boundary.resolved_terminal_control_seq,
-            requested_turns: request.turns.clone(),
+            requested_turns: request.turns,
             effective_turns: boundary.effective_turns,
         };
         let header = source
@@ -151,7 +151,7 @@ impl AgentKernel {
         let _close = cancellation.clone().drop_guard();
         let context = ForkTransformContext {
             source: Arc::new(source.clone()),
-            selection: selection.clone(),
+            selection: *selection,
             after_seq: boundary.resolved_after_seq,
             through_seq: boundary.resolved_terminal_seq,
             through_control_seq: control_seq,

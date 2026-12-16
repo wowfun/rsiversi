@@ -2125,7 +2125,7 @@ fn assert_fork_summary_visibility(
         inherited.requested_turns = if reused {
             ForkTurnSelection::All
         } else {
-            ForkTurnSelection::Last(1)
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN)
         };
         let child_header = parent_header
             .forked_child(
@@ -2479,7 +2479,7 @@ fn fork_checks_prior_chain_after_transitive_bindings_are_released() {
         inherited.requested_turns = if reuse {
             ForkTurnSelection::All
         } else {
-            ForkTurnSelection::Last(1)
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN)
         };
         let child_header = header("instructions")
             .forked_child(
