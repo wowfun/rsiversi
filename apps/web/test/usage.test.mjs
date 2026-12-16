@@ -151,6 +151,26 @@ test("partial Session metrics never turn reported subsets into exact totals", as
   assert.equal(calls,3);
 });
 
+test("a visible metrics scan stops when the shared cursor stops advancing or the request is retired", async t => {
+  const cancel = new AbortController();
+  const pages = [128, 256, 256, 384, 512];
+  const controller = new WorkbenchController({
+    connected:true, close() {}, onStatusChange:() => () => {},
+    async call() {
+      const through_seq = pages.shift();
+      if (through_seq === 384) cancel.abort();
+      return {body:{complete:false, watermark:512, summary:{through_seq}}};
+    },
+  });
+  t.after(() => controller.dispose());
+  const read = () => controller.readSessionMetrics("selected", cancel.signal, () => true);
+  assert.deepEqual(await read(), {sessionId:"selected",incomplete:true});
+  assert.deepEqual(pages, [384, 512]);
+  assert.deepEqual(await read(), {sessionId:"selected",incomplete:true});
+  assert(cancel.signal.aborted);
+  assert.deepEqual(pages, [512]);
+});
+
 test("local display changes in separate workbenches preserve unrelated choices", async t => {
   const saved = new Map();
   const writes = [];

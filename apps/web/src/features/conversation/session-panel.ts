@@ -105,6 +105,7 @@ export interface SessionPanelController {
   dismissOverlay(): void;
   refreshTools(): void;
   getLayoutMode(): "closed" | "docked" | "overlay";
+  detailsVisible(): boolean;
   setFoldMode(mode: TranscriptViewMode): void;
   setSandbox(mode: SandboxMode): void;
   setTeam(target: string | undefined, board?: TeamSummary): void;
@@ -123,6 +124,7 @@ export interface SessionPanelOptions {
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
   onEndInsetChange?: (insetPx: number) => void;
   onVisibilityChange?: (visible: boolean) => void;
+  onDetailsOpen?: () => void;
   readTeamTask: WorkbenchController["readTeamTask"];
   readMcpSummary?: (signal: AbortSignal) => Promise<McpSummary | null>;
 }
@@ -300,6 +302,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if (!details.hidden) return closeDetails();
     if (layoutMode === "closed") setOpen(true);
     details.hidden = false;
+    options.onDetailsOpen?.();
     folder.setAttribute("aria-expanded", "true");
     contextMeterPill.setAttribute("aria-expanded", "true");
     renderDetails();
@@ -599,6 +602,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     dismissOverlay,
     refreshTools,
     getLayoutMode: () => layoutMode,
+    detailsVisible: () => !details.hidden,
     setFoldMode,
     setSandbox(mode) {
       if (mode === sandboxMode) return;

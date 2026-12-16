@@ -552,6 +552,11 @@ export function mountWorkbenchApp(
       controller.preferences.setDisplay("transcript_view", mode);
     },
     onEndInsetChange: readingWidth.setEndInset,
+    onDetailsOpen() {
+      if (activeTelemetry?.incomplete && !telemetryAbort) {
+        void refreshActiveTelemetry(activeTelemetry.sessionId);
+      }
+    },
     onVisibilityChange(open) {
       if (open) void refreshPanelDetails();
       else panelAbort?.abort();
@@ -742,8 +747,9 @@ export function mountWorkbenchApp(
   async function refreshActiveTelemetry(sid: string) {
     telemetryAbort?.abort();
     const abort = telemetryAbort = new AbortController();
-    const metrics = await controller.readSessionMetrics(sid, abort.signal);
+    const metrics = await controller.readSessionMetrics(sid, abort.signal, sessionPanel.detailsVisible);
     if (abort.signal.aborted) return;
+    telemetryAbort = undefined;
     activeTelemetry = metrics;
     syncStatistics();
     syncStagePanels();

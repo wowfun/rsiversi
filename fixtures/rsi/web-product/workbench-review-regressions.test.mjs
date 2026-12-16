@@ -758,6 +758,12 @@ const mockMux = {
       return {target:req.target, body:{active_turn_id:null, tree:{descendants:[]}}};
     }
     if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
+      const progress = window.__E2E__.metricPages?.shift();
+      if (progress) {
+        await progress.ready;
+        return {target:req.target,body:{complete:false, watermark:4096,
+          summary:{through_seq:progress.through, attempts:1, reported_attempts:1, tokens:{input_tokens:10,output_tokens:2}}}};
+      }
       const turns = window.__E2E__.completedTurns ?? 2;
       return {target:req.target,body:{complete:true, summary:{
         attempts:turns, reported_attempts:turns, failed_attempts:0,
@@ -7383,6 +7389,37 @@ async function checkUsageControls(context, origin, locale) {
     await popup.waitFor({state:'hidden'});
     await usage.waitFor({state:'hidden'});
     assert.equal(await turn.count(),0);
+
+    await page.setViewportSize({width:1600,height:900});
+    await page.evaluate(() => {
+      const state = window.__E2E__;
+      state.metricPages = [{through:1024}, {through:2048,ready:new Promise(resolve => state.resumeMetrics = resolve)}, {through:3072}];
+      return state.controller.selectSession("usage-fixture");
+    });
+    const details = page.locator('[data-action=session-details]');
+    await details.waitFor();
+    const metrics = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.endsWith('/session/metrics/1/read') && c.req.target === 'usage-fixture').length);
+    await page.waitForFunction(() => window.__E2E__.metricPages.length === 2);
+    const first = await metrics();
+    assert.equal(await usage.isVisible(), false, "a partial scan must not expose a subset as the total");
+    await details.press('Enter');
+    await contextUsage.waitFor();
+    assert.equal(await metrics(), first + 1, "opening details must resume a partial metrics scan");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'metrics-partial-'+locale+'.png')});
+    await details.press('Enter');
+    await page.evaluate(() => window.__E2E__.resumeMetrics());
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await metrics(), first + 1, "collapsed details stop after the current read");
+    await details.press('Enter');
+    await totals.waitFor();
+    assert.deepEqual(await totals.locator(".rsi-session-panel-val").allTextContents(), ["500","100","20","400"]);
+    assert.equal(await metrics(), first + 3, "resume until the last bounded page");
+    assert(await details.evaluate(el => el === document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'metrics-final-'+locale+'.png')});
+    await details.press('Enter');
+    await details.press('Enter');
+    assert.equal(await metrics(), first + 3, "completed readings are reused");
   } finally { await page.close(); }
 }
 

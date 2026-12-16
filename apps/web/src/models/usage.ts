@@ -131,6 +131,7 @@ export interface SessionMetrics {
 export interface MetricsRead {
   complete: boolean;
   summary: {
+    through_seq: number;
     attempts: number;
     reported_attempts: number;
     failed_attempts: number;

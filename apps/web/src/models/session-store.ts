@@ -2746,11 +2746,19 @@ export class WorkbenchController {
     this.store.getSnapshot().draft.references.setState(list => list.filter(item => item !== ref));
   }
 
-  async readSessionMetrics(sessionId: string, signal?: AbortSignal): Promise<SessionMetrics> {
+  async readSessionMetrics(sessionId: string, signal?: AbortSignal, continueScan?: () => boolean): Promise<SessionMetrics> {
     const snapshot: SessionMetrics = { sessionId };
-    const metricsRes = await this.mux.call<{body?: MetricsRead}>(`/api/v2/${SESSION_API}/session/metrics/1/read`,
-      {target: sessionId, input: null}, signal).catch(() => null);
-    const metrics = metricsRes?.body;
+    let metrics: MetricsRead | undefined;
+    let through = 0;
+    for (;;) {
+      const response = await this.mux.call<{body?: MetricsRead}>(`/api/v2/${SESSION_API}/session/metrics/1/read`,
+        {target: sessionId, input: null}, signal).catch(() => null);
+      metrics = response?.body;
+      if (metrics?.complete !== false || signal?.aborted || !continueScan?.()) break;
+      const next = metrics.summary?.through_seq;
+      if (!isCount(next) || next <= through) break;
+      through = next;
+    }
     if (metrics?.complete && metrics.summary) {
       const {attempts, reported_attempts, failed_attempts, timing, tokens, last_context} = metrics.summary;
       if (isCount(attempts)) {

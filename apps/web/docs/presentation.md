@@ -1771,12 +1771,20 @@ current context.
 
 The meter refreshes when the selected session reports a completed turn,
 including one delivered in its initial history page. Changes to token totals
-alone update the open details while keeping the context reading in place. A partial metrics scan is marked as incomplete. It cannot
-replace a current reading with a partial total. A visible panel reads
+alone update the open details while keeping the context reading in place.
+Use one [bounded metrics read](../../../crates/rsi/session/README.md) by
+default. If it returns a partial scan, withhold totals. Only expanded Session
+details request the next part, one read at a time while the scan advances.
+Closing details lets the current read finish and stops further requests.
+Reopening can resume an incomplete scan. A new completed turn supersedes the
+read and switching Sessions cancels it. A complete reading needs no further
+request on expansion or resize.
+
+A visible panel reads
 descendant activity once the Session history is available. The completed
 turn in its first page belongs to this initial read. Closing the panel
 cancels the activity read. Only expanding details requests MCP status.
-Neither action repeats or interrupts the meter read. Later completed
+Activity and MCP status reads are independent of the meter. Later completed
 turns refresh each visible section independently. Closing details cancels
 its status read.
 Streaming text and width changes within
