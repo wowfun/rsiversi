@@ -90,12 +90,17 @@ profile, even on a failed run.
 The WebKit runtime uses a private directory under the system temporary root.
 If the driver exits before readiness, startup reports its exit immediately
 and cleans up the companion Host.
-Failures record their startup/product phase and child exit codes, and print at
-most 64 KiB from the daemon and WebDriver logs after replacing the exact live key.
+Each run creates a fresh report directory. A failure records its phase and
+child exit codes in a new file without overwriting an existing entry. It
+prints at most 64 KiB from each daemon and WebDriver log. Both error messages
+and log tails redact literal and JSON-escaped live keys.
+
 The final sweep redacts decoded JSON strings and literal or JSON-escaped key
 occurrences in text, log and HTML evidence. It rejects symlinks and Windows
-directory junctions before traversal. It still scrubs regular evidence files
-when a link is present. The sweep excludes images and arbitrary encodings.
+directory junctions before traversal. The sweep and log tails read only
+regular files with a single name. A hard link to text evidence fails the
+sweep without modifying that file or preventing redaction of other files.
+The sweep excludes images and arbitrary encodings.
 A detected key or link fails an otherwise successful run. During failure it
 adds a note to the original exception.
 CI exercises the native close deadline independently of the deterministic

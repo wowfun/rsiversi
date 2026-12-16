@@ -56,6 +56,10 @@ def scrub_file(path, secret):
     return True
 
 
+def private_file(info):
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
 def redact_evidence(directory, secret, failure=None):
     """Scrub regular evidence without descending into linked directories."""
     if not secret:
@@ -70,14 +74,18 @@ def redact_evidence(directory, secret, failure=None):
                     linked = True
                 elif entry.is_dir(follow_symlinks=False):
                     pending.append(entry.path)
-                elif entry.name.endswith(('.json', '.txt', '.log', '.html')) and entry.is_file(follow_symlinks=False):
-                    leaked |= scrub_file(Path(entry.path), secret)
+                elif entry.name.endswith(('.json', '.txt', '.log', '.html')):
+                    path = Path(entry.path)
+                    if private_file(path.lstat()):
+                        leaked |= scrub_file(path, secret)
+                    else:
+                        linked = True
     if leaked or linked:
         notes = []
         if leaked:
             notes.append('Live evidence contained a credential and was redacted')
         if linked:
-            notes.append('Evidence contains a symlink or junction. Its target was left untouched')
+            notes.append('Evidence contains a symlink, junction, hard link or special file. It was left untouched')
         message = '. '.join(notes)
         if failure is None:
             raise RuntimeError(message)
@@ -90,19 +98,25 @@ def record_failure(directory, phase, error, daemon, webdriver, secret=None):
 
     failure = {
         'phase': phase,
-        'error': str(error).replace(secret, '[REDACTED]') if secret else str(error),
+        'error': redact(str(error)),
         'daemonExitCode': daemon.poll() if daemon else None,
         'webdriverExitCode': webdriver.poll() if webdriver else None,
     }
     text = json.dumps(failure, ensure_ascii=False, indent=2)
-    if (directory / 'failure.json').is_symlink():
-        raise ValueError('Refusing a symlinked failure report')
-    (directory / 'failure.json').write_text(text)
+    try:
+        with (directory / 'failure.json').open('x', encoding='utf-8') as report:
+            report.write(text)
+    except FileExistsError:
+        error.add_note('Skipped existing failure.json')
     print(text, file=sys.stderr)
     for name in ('daemon.log', 'webdriver.log'):
         path = directory / name
-        if path.exists() and not path.is_symlink():
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if private_file(info):
             with path.open('rb') as evidence:
-                evidence.seek(max(0, path.stat().st_size - 65536))
+                evidence.seek(max(0, info.st_size - 65536))
                 tail = evidence.read(65536).decode('utf-8', errors='replace')
             print(f'{name} (bounded tail):\n{redact(tail)}', file=sys.stderr)

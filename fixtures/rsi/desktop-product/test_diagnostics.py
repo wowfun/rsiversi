@@ -73,8 +73,8 @@ class DiagnosticsTest(unittest.TestCase):
                     redact_evidence(root, secret)
                 self.assertEqual(json.loads(path.read_text()), {'nested': ['[REDACTED]']})
             with contextlib.redirect_stderr(io.StringIO()):
-                record_failure(root, 'failure', RuntimeError(secret), None, None, secret)
-            self.assertEqual(json.loads((root / 'failure.json').read_text())['error'], '[REDACTED]')
+                record_failure(root, 'failure', RuntimeError(secret + ' ' + json.dumps(secret)), None, None, secret)
+            self.assertEqual(json.loads((root / 'failure.json').read_text())['error'], '[REDACTED] "[REDACTED]"')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows directory junction')
     def test_redaction_prunes_junctions_and_scrubs_nested_files(self):
@@ -108,6 +108,41 @@ class DiagnosticsTest(unittest.TestCase):
                 redact_evidence(evidence, 'secret')
             self.assertEqual(outside.read_text(), 'secret')
             self.assertEqual((evidence / 'regular.log').read_text(), '[REDACTED]')
+    def test_sweep_rejects_shared_logs_and_still_redacts_private_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence = root / 'evidence'
+            evidence.mkdir()
+            outside = root / 'outside.log'
+            outside.write_text('secret')
+            (evidence / 'linked.log').hardlink_to(outside)
+            private = evidence / 'regular.log'
+            private.write_text('secret')
+            with self.assertRaisesRegex(RuntimeError, 'hard link'):
+                redact_evidence(evidence, 'secret')
+            self.assertEqual(outside.read_text(), 'secret')
+            self.assertEqual(private.read_text(), '[REDACTED]')
+
+    def test_failure_leaves_existing_report_and_shared_log_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence = root / 'evidence'
+            evidence.mkdir()
+            outside = root / 'outside'
+            outside.write_text('unrelated')
+            for name in ('failure.json', 'daemon.log'):
+                (evidence / name).hardlink_to(outside)
+            (evidence / 'webdriver.log').write_text('driver detail')
+            error = RuntimeError('primary failure')
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                record_failure(evidence, 'startup', error, None, None)
+            self.assertEqual(outside.read_text(), 'unrelated')
+            self.assertNotIn('unrelated', output.getvalue())
+            self.assertNotIn('daemon.log', output.getvalue())
+            self.assertIn('driver detail', output.getvalue())
+            self.assertIn('failure.json', error.__notes__[0])
+
     def test_successful_run_still_fails_after_redacting_every_text_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
