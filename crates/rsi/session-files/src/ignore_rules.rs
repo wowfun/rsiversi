@@ -1,7 +1,7 @@
 //! Confined `.gitignore`, `.ignore` and `.git/info/exclude` evaluation with
 //! zero-allocation stack-bitset glob matching and shared immutable rule layers.
 
-use rsi_files_protocol::{Files, FilesBinding, RelativePath};
+use rsi_files_protocol::{DirectoryEntry, FileKind, Files, FilesBinding, RelativePath};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -67,42 +67,41 @@ pub(crate) struct IgnoreStack {
 }
 
 impl IgnoreStack {
-    pub async fn from_workspace_root(
-        files: &dyn Files,
-        binding: &FilesBinding,
-        respect_gitignore: bool,
-        cancellation: &CancellationToken,
-    ) -> Self {
-        if !respect_gitignore {
-            return Self::default();
-        }
-        let mut stack = Self::default();
-        for name in [".git/info/exclude", ".gitignore", ".ignore"] {
-            if let Ok(path) = RelativePath::new(name.as_bytes())
-                && let Some(text) =
-                    read_confined_ignore_file(files, binding, path, cancellation).await
-            {
-                stack.push_layer("", &text);
-            }
-        }
-        stack
-    }
-
-    pub async fn extend_subdir(
+    /// An unlisted ancestor still contributes its rules to a nested request.
+    pub async fn extend(
         mut self,
         files: &dyn Files,
         binding: &FilesBinding,
-        rel_dir: &RelativePath,
-        rel_dir_str: &str,
-        names: impl IntoIterator<Item = &'static str>,
+        dir: &RelativePath,
+        listed: Option<&[DirectoryEntry]>,
         cancellation: &CancellationToken,
     ) -> Self {
-        for name in names {
-            if let Ok(path) = rel_dir.join(name.as_bytes())
+        let root = dir.as_bytes().is_empty();
+        for (name, kind, source) in [
+            (".git", FileKind::Directory, ".git/info/exclude"),
+            (".gitignore", FileKind::File, ".gitignore"),
+            (".ignore", FileKind::File, ".ignore"),
+        ] {
+            if !root && kind == FileKind::Directory {
+                continue;
+            }
+            if let Some(entries) = listed
+                && !entries
+                    .iter()
+                    .any(|e| e.kind == Some(kind) && e.name.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            let path = if root {
+                RelativePath::new(source.as_bytes())
+            } else {
+                dir.join(source.as_bytes())
+            };
+            if let Ok(path) = path
                 && let Some(text) =
                     read_confined_ignore_file(files, binding, path, cancellation).await
             {
-                self.push_layer(rel_dir_str, &text);
+                self.push_layer(&String::from_utf8_lossy(dir.as_bytes()), &text);
             }
         }
         self
@@ -127,7 +126,12 @@ impl IgnoreStack {
         stack
     }
 
-    pub fn is_ignored(&self, rel_path: &str, is_dir: bool) -> bool {
+    pub fn ignores_path(&self, path: &RelativePath, is_dir: bool) -> bool {
+        !self.layers.is_empty()
+            && self.is_ignored(&String::from_utf8_lossy(path.as_bytes()), is_dir)
+    }
+
+    fn is_ignored(&self, rel_path: &str, is_dir: bool) -> bool {
         for layer in self.layers.iter().rev() {
             let scoped = if layer.base_rel.is_empty() {
                 rel_path

@@ -129,9 +129,13 @@ same Session read lease and fresh `ExecutionLease` check:
   `(ExecutionLocation, provider_generation, canonical_cwd)`, and checks live
   Session and SSH `Use` permissions before consulting any cached entry.
 
-Search and reference indexing walk pending directories breadth first. A search
-started inside the workspace inherits the rules from its ancestors. Each visited
-directory applies its own ignore files once, with the last applicable rule winning.
+Tree, search and reference indexing use the same visibility rules. Search and
+indexing visit pending directories breadth first. Starting in a subdirectory
+inherits ancestor rules even when those ancestors are not listed. In a listed
+directory, only present ignore files and the root Git directory can trigger
+rule reads. Apply each rule source once in precedence order, with the last
+applicable rule winning. Tree counts all visible entries but retains only
+the requested page.
 Glob matching compares literal endings directly. Wildcards match the remaining
 prefix under the same slash, Unicode and anchoring rules.
 

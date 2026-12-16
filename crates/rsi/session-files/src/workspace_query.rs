@@ -4,7 +4,7 @@
 use crate::ignore_rules::{DEFAULT_EXCLUDED_DIRS, IgnoreStack, VCS_METADATA_DIRS};
 use rsi_execution::ExecutionLocation;
 use rsi_files_protocol::{
-    FileKind, Files, FilesBinding, FilesError, MAXIMUM_DIRECTORY_ENTRIES,
+    DirectoryEntry, FileKind, Files, FilesBinding, FilesError, MAXIMUM_DIRECTORY_ENTRIES,
     MAXIMUM_DIRECTORY_PAGE_ENTRIES, MAXIMUM_FILE_PAGE_BYTES, MAXIMUM_FILE_PATH_BYTES, RelativePath,
     Result,
 };
@@ -380,7 +380,7 @@ async fn list_confined_directory(
     binding: &FilesBinding,
     path: &RelativePath,
     cancellation: &CancellationToken,
-) -> Result<Vec<rsi_files_protocol::DirectoryEntry>> {
+) -> Result<Vec<DirectoryEntry>> {
     let opened = files
         .open(
             binding.clone(),
@@ -395,84 +395,96 @@ async fn list_confined_directory(
         token: opened.token,
     };
     let mut entries = Vec::new();
-    let mut offset = 0usize;
-    loop {
+    while (entries.len() as u64) < opened.length {
         if cancellation.is_cancelled() {
             return Err(FilesError::Cancelled);
         }
-        if opened.length == 0 {
-            break;
-        }
         let page = files
             .list(
-                guard.binding.clone(),
+                binding.clone(),
                 guard.token,
-                offset,
+                entries.len(),
                 MAXIMUM_DIRECTORY_PAGE_ENTRIES,
                 cancellation.clone(),
             )
             .await?;
-        let count = page.entries.len();
-        if count == 0 {
-            break;
-        }
-        entries.extend(page.entries);
-        offset += count;
-        if offset >= page.total {
-            break;
+        if entries.is_empty() {
+            entries = page.entries;
+            entries.reserve_exact(page.total - entries.len());
+        } else {
+            entries.extend(page.entries);
         }
     }
     Ok(entries)
 }
 
-const DIRECTORY_IGNORE_FILES: [&str; 2] = [".gitignore", ".ignore"];
-
-fn listed_ignore_files(
-    entries: &[rsi_files_protocol::DirectoryEntry],
-) -> impl Iterator<Item = &'static str> {
-    DIRECTORY_IGNORE_FILES.into_iter().filter(move |name| {
-        entries
-            .iter()
-            .any(|entry| entry.name == *name && entry.kind == Some(FileKind::File))
-    })
+struct Visibility {
+    include_hidden: bool,
+    respect_gitignore: bool,
 }
 
-async fn build_ignore_stack_for_dir(
-    files: &dyn Files,
-    binding: &FilesBinding,
-    dir: &[u8],
-    respect_gitignore: bool,
-    cancellation: &CancellationToken,
-) -> IgnoreStack {
-    let mut stack =
-        IgnoreStack::from_workspace_root(files, binding, respect_gitignore, cancellation).await;
-    if !respect_gitignore || dir.is_empty() {
-        return stack;
-    }
-    let mut current = RelativePath::default();
-    let mut current_str = String::new();
-    for part in dir.split(|&b| b == b'/') {
-        let Ok(next) = current.join(part) else {
-            break;
-        };
-        let seg_lossy = String::from_utf8_lossy(part);
-        if !current_str.is_empty() {
-            current_str.push('/');
+impl Visibility {
+    fn visible(
+        &self,
+        name: &str,
+        path: &RelativePath,
+        kind: FileKind,
+        rules: &IgnoreStack,
+    ) -> bool {
+        if VCS_METADATA_DIRS.contains(&name) || (!self.include_hidden && name.starts_with('.')) {
+            return false;
         }
-        current_str.push_str(&seg_lossy);
-        stack = stack
-            .extend_subdir(
-                files,
-                binding,
-                &next,
-                &current_str,
-                DIRECTORY_IGNORE_FILES,
-                cancellation,
-            )
-            .await;
-        current = next;
+        if !self.respect_gitignore {
+            return true;
+        }
+        let directory = kind == FileKind::Directory;
+        if directory && DEFAULT_EXCLUDED_DIRS.contains(&name) {
+            return false;
+        }
+        !rules.ignores_path(path, directory)
     }
-    stack
+
+    async fn ancestors(
+        &self,
+        files: &dyn Files,
+        binding: &FilesBinding,
+        dir: &RelativePath,
+        cancellation: &CancellationToken,
+    ) -> Result<IgnoreStack> {
+        let mut rules = IgnoreStack::default();
+        if self.respect_gitignore && !dir.as_bytes().is_empty() {
+            let mut ancestor = RelativePath::default();
+            let mut parts = dir.as_bytes().split(|&b| b == b'/').peekable();
+            while let Some(part) = parts.next() {
+                rules = rules
+                    .extend(files, binding, &ancestor, None, cancellation)
+                    .await;
+                if parts.peek().is_some() {
+                    ancestor = ancestor.join(part)?;
+                }
+            }
+        }
+        Ok(rules)
+    }
+
+    async fn directory(
+        &self,
+        files: &dyn Files,
+        binding: &FilesBinding,
+        path: &RelativePath,
+        inherited: IgnoreStack,
+        cancellation: &CancellationToken,
+    ) -> Result<(Vec<DirectoryEntry>, IgnoreStack)> {
+        let children = list_confined_directory(files, binding, path, cancellation).await?;
+        let rules = if self.respect_gitignore {
+            inherited
+                .extend(files, binding, path, Some(&children), cancellation)
+                .await
+        } else {
+            inherited
+        };
+        Ok((children, rules))
+    }
 }
 
 pub(crate) async fn execute_tree(
@@ -481,59 +493,34 @@ pub(crate) async fn execute_tree(
     options: TreeOptions,
     cancellation: CancellationToken,
 ) -> Result<TreePage> {
-    let stack = build_ignore_stack_for_dir(
-        files,
-        &binding,
-        options.path.as_bytes(),
-        options.respect_gitignore,
-        &cancellation,
-    )
-    .await;
-    let raw_entries =
-        list_confined_directory(files, &binding, &options.path, &cancellation).await?;
-    let base_str = String::from_utf8_lossy(options.path.as_bytes()).into_owned();
-
-    let mut filtered = Vec::with_capacity(raw_entries.len());
-    for item in raw_entries {
-        let Some(kind) = item.kind else {
-            continue;
-        };
-        let name = item.name;
-        if VCS_METADATA_DIRS.contains(&name.as_str()) {
-            continue;
+    let visibility = Visibility {
+        include_hidden: options.include_hidden,
+        respect_gitignore: options.respect_gitignore,
+    };
+    let inherited = visibility
+        .ancestors(files, &binding, &options.path, &cancellation)
+        .await?;
+    let (children, rules) = visibility
+        .directory(files, &binding, &options.path, inherited, &cancellation)
+        .await?;
+    let mut entries = Vec::with_capacity(options.maximum.min(children.len()));
+    let mut total = 0;
+    for child in children {
+        let Some(kind) = child.kind else { continue };
+        if visibility.visible(&child.name, &child.path, kind, &rules) {
+            if total >= options.offset && entries.len() < options.maximum {
+                entries.push(TreeEntry {
+                    name: child.name,
+                    path: child.path,
+                    kind,
+                });
+            }
+            total += 1;
         }
-        if !options.include_hidden && name.starts_with('.') {
-            continue;
-        }
-        let is_dir = kind == FileKind::Directory;
-        if options.respect_gitignore && is_dir && DEFAULT_EXCLUDED_DIRS.contains(&name.as_str()) {
-            continue;
-        }
-        let rel_str = if base_str.is_empty() {
-            name.clone()
-        } else {
-            format!("{base_str}/{name}")
-        };
-        if options.respect_gitignore && stack.is_ignored(&rel_str, is_dir) {
-            continue;
-        }
-        filtered.push(TreeEntry {
-            name,
-            path: item.path,
-            kind,
-        });
     }
-
-    let total = filtered.len();
     if options.offset > total {
         return Err(FilesError::Invalid);
     }
-    let end = options.offset.saturating_add(options.maximum).min(total);
-    let entries = filtered
-        .into_iter()
-        .skip(options.offset)
-        .take(end - options.offset)
-        .collect();
     Ok(TreePage {
         offset: options.offset,
         total,
@@ -542,142 +529,135 @@ pub(crate) async fn execute_tree(
     })
 }
 
+enum Scan<'a> {
+    Search(SearchPattern, &'a mut SearchPage),
+    Index(&'a mut Vec<IndexedCandidate>),
+}
+
+async fn walk_workspace(
+    files: &dyn Files,
+    binding: &FilesBinding,
+    root: RelativePath,
+    visibility: Visibility,
+    mut scan: Scan<'_>,
+    cancellation: &CancellationToken,
+) -> Result<bool> {
+    let initial = visibility
+        .ancestors(files, binding, &root, cancellation)
+        .await?;
+    let root_len = root.as_bytes().len();
+    let mut pending = VecDeque::from([(root, initial)]);
+    let mut visited = 0;
+    let mut incomplete = false;
+    while let Some((dir, inherited)) = pending.pop_front() {
+        if cancellation.is_cancelled() {
+            return Err(FilesError::Cancelled);
+        }
+        let (children, rules) = match visibility
+            .directory(files, binding, &dir, inherited, cancellation)
+            .await
+        {
+            Ok(pair) => pair,
+            Err(err) if dir.as_bytes().len() == root_len || err == FilesError::Cancelled => {
+                return Err(err);
+            }
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
+        for child in children {
+            if cancellation.is_cancelled() {
+                return Err(FilesError::Cancelled);
+            }
+            let Some(kind) = child.kind else { continue };
+            visited += 1;
+            if visited > MAX_VISITED_ENTRIES {
+                return Ok(true);
+            }
+            if !visibility.visible(&child.name, &child.path, kind, &rules) {
+                continue;
+            }
+            match &mut scan {
+                Scan::Search(pattern, page) => {
+                    if kind == FileKind::Directory {
+                        pending.push_back((child.path, rules.clone()));
+                        continue;
+                    }
+                    if page.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
+                        || page.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
+                        || page.matches.len() >= MAXIMUM_SEARCH_MATCHES
+                    {
+                        return Ok(true);
+                    }
+                    page.scanned_files += 1;
+                    if scan_single_file(
+                        files,
+                        binding,
+                        &child.path,
+                        &String::from_utf8_lossy(child.path.as_bytes()),
+                        pattern,
+                        page,
+                        cancellation,
+                    )
+                    .await?
+                    {
+                        return Ok(true);
+                    }
+                }
+                Scan::Index(entries) => {
+                    let display_path = if dir.as_bytes().is_empty() {
+                        child.name
+                    } else {
+                        String::from_utf8_lossy(child.path.as_bytes()).into_owned()
+                    };
+                    let has_hidden_segment =
+                        display_path.starts_with('.') || display_path.contains("/.");
+                    if kind == FileKind::Directory {
+                        pending.push_back((child.path.clone(), rules.clone()));
+                    }
+                    entries.push(IndexedCandidate {
+                        path: child.path,
+                        display_path,
+                        kind,
+                        has_hidden_segment,
+                    });
+                    if entries.len() >= MAX_INDEXED_CANDIDATES {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(incomplete)
+}
+
 pub(crate) async fn execute_search(
     files: &dyn Files,
     binding: FilesBinding,
     options: SearchOptions,
     cancellation: CancellationToken,
 ) -> Result<SearchPage> {
-    let mut pattern = SearchPattern::new(options.query, options.case_sensitive);
-    let prefix = options.path_prefix.as_bytes();
-    let parent = prefix
-        .rsplitn(2, |&byte| byte == b'/')
-        .nth(1)
-        .unwrap_or_default();
-    let initial_stack = build_ignore_stack_for_dir(
-        files,
-        &binding,
-        parent,
-        options.respect_gitignore,
-        &cancellation,
-    )
-    .await;
-    let initial_rel = String::from_utf8_lossy(prefix).into_owned();
-    // Every descendant has a longer exact path than the requested directory.
-    let prefix_len = prefix.len();
-
-    let mut queue = VecDeque::from([(options.path_prefix, initial_rel, initial_stack)]);
-    let mut visited_entries = 0usize;
-    let mut result = SearchPage {
+    let mut page = SearchPage {
         matches: Vec::new(),
         scanned_files: 0,
         scanned_bytes: 0,
         incomplete: false,
     };
-
-    while let Some((dir_path, dir_str, dir_stack)) = queue.pop_front() {
-        if cancellation.is_cancelled() {
-            return Err(FilesError::Cancelled);
-        }
-
-        let children =
-            match list_confined_directory(files, &binding, &dir_path, &cancellation).await {
-                Ok(v) => v,
-                Err(err) if dir_path.as_bytes().len() == prefix_len => return Err(err),
-                Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
-                Err(_) => {
-                    result.incomplete = true;
-                    continue;
-                }
-            };
-
-        let active_stack = if options.respect_gitignore && !dir_str.is_empty() {
-            dir_stack
-                .extend_subdir(
-                    files,
-                    &binding,
-                    &dir_path,
-                    &dir_str,
-                    listed_ignore_files(&children),
-                    &cancellation,
-                )
-                .await
-        } else {
-            dir_stack
-        };
-
-        for child in children {
-            if cancellation.is_cancelled() {
-                return Err(FilesError::Cancelled);
-            }
-            let Some(kind) = child.kind else {
-                // Symlinks and special files have `kind == None` and are strictly skipped.
-                continue;
-            };
-            visited_entries += 1;
-            if visited_entries > MAX_VISITED_ENTRIES {
-                result.incomplete = true;
-                break;
-            }
-            let name = child.name;
-            if VCS_METADATA_DIRS.contains(&name.as_str()) {
-                continue;
-            }
-            if !options.include_hidden && name.starts_with('.') {
-                continue;
-            }
-            let is_dir = kind == FileKind::Directory;
-            if options.respect_gitignore && is_dir && DEFAULT_EXCLUDED_DIRS.contains(&name.as_str())
-            {
-                continue;
-            }
-            let rel_str = if dir_str.is_empty() {
-                name
-            } else {
-                format!("{dir_str}/{name}")
-            };
-            if options.respect_gitignore && active_stack.is_ignored(&rel_str, is_dir) {
-                continue;
-            }
-            if is_dir {
-                queue.push_back((child.path, rel_str, active_stack.clone()));
-                continue;
-            }
-
-            if result.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
-                || result.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
-                || result.matches.len() >= MAXIMUM_SEARCH_MATCHES
-            {
-                result.incomplete = true;
-                break;
-            }
-            result.scanned_files += 1;
-            let hit_cap = scan_single_file(
-                files,
-                &binding,
-                &child.path,
-                &rel_str,
-                &mut pattern,
-                &mut result,
-                &cancellation,
-            )
-            .await?;
-            if hit_cap {
-                result.incomplete = true;
-                break;
-            }
-        }
-        if result.incomplete
-            && (result.scanned_files >= MAXIMUM_SEARCH_SCAN_FILES
-                || result.scanned_bytes >= MAXIMUM_SEARCH_SCAN_BYTES
-                || result.matches.len() >= MAXIMUM_SEARCH_MATCHES
-                || visited_entries > MAX_VISITED_ENTRIES)
-        {
-            break;
-        }
-    }
-
-    Ok(result)
+    let pattern = SearchPattern::new(options.query, options.case_sensitive);
+    page.incomplete = walk_workspace(
+        files,
+        &binding,
+        options.path_prefix,
+        Visibility {
+            include_hidden: options.include_hidden,
+            respect_gitignore: options.respect_gitignore,
+        },
+        Scan::Search(pattern, &mut page),
+        &cancellation,
+    )
+    .await?;
+    Ok(page)
 }
 
 async fn scan_single_file(
@@ -966,86 +946,20 @@ async fn scan_workspace_candidates(
     binding: &FilesBinding,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<IndexedCandidate>, bool)> {
-    let root_stack = IgnoreStack::from_workspace_root(files, binding, true, cancellation).await;
-    let mut queue = VecDeque::from([(RelativePath::default(), String::new(), root_stack)]);
-    let mut visited = 0usize;
-    let mut out = Vec::new();
-    let mut incomplete = false;
-
-    'walk: while let Some((dir_path, dir_str, dir_stack)) = queue.pop_front() {
-        if cancellation.is_cancelled() {
-            return Err(FilesError::Cancelled);
-        }
-
-        let children = match list_confined_directory(files, binding, &dir_path, cancellation).await
-        {
-            Ok(v) => v,
-            Err(err) if dir_path.as_bytes().is_empty() => return Err(err),
-            Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
-            Err(_) => {
-                incomplete = true;
-                continue;
-            }
-        };
-
-        let active_stack = if dir_str.is_empty() {
-            dir_stack
-        } else {
-            dir_stack
-                .extend_subdir(
-                    files,
-                    binding,
-                    &dir_path,
-                    &dir_str,
-                    listed_ignore_files(&children),
-                    cancellation,
-                )
-                .await
-        };
-
-        for child in children {
-            let Some(kind) = child.kind else {
-                continue;
-            };
-            visited += 1;
-            if visited > MAX_VISITED_ENTRIES {
-                incomplete = true;
-                break 'walk;
-            }
-            let name = child.name;
-            if VCS_METADATA_DIRS.contains(&name.as_str()) {
-                continue;
-            }
-            let is_dir = kind == FileKind::Directory;
-            if is_dir && DEFAULT_EXCLUDED_DIRS.contains(&name.as_str()) {
-                continue;
-            }
-            let rel_str = if dir_str.is_empty() {
-                name
-            } else {
-                format!("{dir_str}/{name}")
-            };
-            if active_stack.is_ignored(&rel_str, is_dir) {
-                continue;
-            }
-            let has_hidden_segment = rel_str.split('/').any(|seg| seg.starts_with('.'));
-            if is_dir {
-                queue.push_back((child.path.clone(), rel_str.clone(), active_stack.clone()));
-            }
-            out.push(IndexedCandidate {
-                path: child.path,
-                display_path: rel_str,
-                kind,
-                has_hidden_segment,
-            });
-            if out.len() >= MAX_INDEXED_CANDIDATES {
-                incomplete = true;
-                break 'walk;
-            }
-        }
-    }
-
-    Ok((out, incomplete))
+    let mut entries = Vec::new();
+    let incomplete = walk_workspace(
+        files,
+        binding,
+        RelativePath::default(),
+        Visibility {
+            include_hidden: true,
+            respect_gitignore: true,
+        },
+        Scan::Index(&mut entries),
+        cancellation,
+    )
+    .await?;
+    Ok((entries, incomplete))
 }
 
 #[derive(Clone, Copy)]
@@ -1436,6 +1350,68 @@ mod tests {
             assert_eq!(matches[0].preview, build_preview(&text, prefix.len()));
             assert_eq!((matches[1].line, matches[1].column), (3, 1));
         }
+    }
+
+    #[tokio::test]
+    async fn tree_pages_count_visible_entries_after_inherited_and_local_exclusions() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let dir = root.join("src");
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "*.tmp\n*.old").unwrap();
+        std::fs::write(root.join(".gitignore"), "!src/open.tmp\n*.txt").unwrap();
+        std::fs::write(root.join(".ignore"), "!src/*.txt").unwrap();
+        std::fs::write(dir.join(".ignore"), "001.txt").unwrap();
+        for name in ["open.tmp", "skip.old", "skip.tmp", ".hidden"] {
+            std::fs::write(dir.join(name), "hit").unwrap();
+        }
+        for i in 0..300 {
+            std::fs::write(dir.join(format!("{i:03}.txt")), "hit").unwrap();
+        }
+        let files = LocalFiles::new().unwrap();
+        let binding = FilesBinding::new(
+            FilesCaller::default(),
+            "visibility",
+            "",
+            canonical_native_path(root.canonicalize().unwrap()),
+        )
+        .unwrap();
+        let cancel = CancellationToken::new();
+        let page = execute_tree(
+            &files,
+            binding.clone(),
+            TreeOptions {
+                path: RelativePath::new(b"src").unwrap(),
+                offset: 298,
+                maximum: 2,
+                include_hidden: false,
+                respect_gitignore: true,
+            },
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.total, 300);
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["299.txt", "open.tmp"]
+        );
+        let (entries, partial) = scan_workspace_candidates(&files, &binding, &cancel)
+            .await
+            .unwrap();
+        assert!(!partial);
+        let visible = entries
+            .iter()
+            .filter(|e| !e.has_hidden_segment && e.kind == FileKind::File)
+            .collect::<Vec<_>>();
+        assert_eq!(visible.len(), page.total);
+        assert_eq!(visible.last().unwrap().display_path, "src/open.tmp");
+        assert!(!entries.iter().any(|e| e.display_path == "src/001.txt"));
+        files.close().await;
     }
 
     #[tokio::test]
