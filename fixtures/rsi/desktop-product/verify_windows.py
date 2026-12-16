@@ -1,18 +1,17 @@
 """Native Windows Tauri/WebView2 product workbench, bridge, iframe refusal, and restart evidence."""
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
-import threading
 import time
 
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
-from provider_input import LIVE_MARKER, live_prompt, live_receipt
+from provider_input import LIVE_MARKER, configure_provider, live_prompt, live_receipt, provider_cleanup, provider_credentials
 from diagnostics import record_failure, redact_evidence, run_cleanup
 from native_bridge import prepare_sandbox, seed_windows_clipboard_image
 
@@ -131,15 +130,11 @@ def main():
                 done['choices'][0]['finish_reason'] = 'tool_calls'
             self.wfile.write(('data: ' + json.dumps(delta) + '\n\ndata: ' + json.dumps(done) + '\n\ndata: [DONE]\n\n').encode())
 
-    provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
-    threading.Thread(target=provider.serve_forever, daemon=True).start()
-
     env = {key: value for key, value in os.environ.items() if key.upper() in {
         'PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'LANG',
         'PROGRAMFILES', 'PROGRAMFILES(X86)',
     }}
     env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
-    env['RSI_OPENAI_COMPATIBLE_API_KEY'] = 'isolated-desktop-fixture'
 
     product_home, root = create_product_home(args.report.parent)
     dirs = {'workspace': (args.report / 'workspace').resolve()}
@@ -156,9 +151,7 @@ def main():
         path = home / 'AppData' / folder
         path.mkdir(parents=True)
         env[name] = str(path)
-    host_env = dict(env, USERPROFILE=str(home))
-    if secret:
-        host_env['DEEPSEEK_API_KEY'] = secret
+    host_env = dict(env, USERPROFILE=str(home), **provider_credentials(secret))
     if active_workspace:
         workspace = documents / 'RSIversi' / 'default-workspace'
         workspace.mkdir(parents=True)
@@ -184,30 +177,9 @@ def main():
             env=dict(env, RSI_FIXTURE_DIRECTORY=str(config)),
             check=True,
         )
-    host = config / 'host-profiles/fixture'
-    host.mkdir(parents=True, exist_ok=True)
-    model = args.live_model or 'fixture-model'
-    provider_id = 'rsi.ai.provider.deepseek' if secret else 'rsi.ai.provider.openai-compatible'
-    endpoint = 'https://api.deepseek.com' if secret else f'http://127.0.0.1:{provider.server_port}'
-    options = 'protocol = "chat-completions"' if secret else 'path = "/v1/chat/completions"\nallow_image_input = true'
-    capacity = limits or dict(context_window_tokens=128000, default_output_reserve_tokens=4096, max_output_reserve_tokens=16384)
-    (host / 'host.profile.toml').write_text(
-        f'format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "{provider_id}"\n'
-        f'[steps.config]\ndeployment = "desktop-provider"\nendpoint = "{endpoint}"\n{options}\n'
-        f'credential = {{ owner = "{provider_id}", slot = "default" }}\n'
-        f'[steps.config.language_models.{json.dumps(model)}]\n'
-        + ''.join(f'{k} = {v}\n' for k, v in capacity.items()),
-        encoding='utf-8',
-    )
-    (config / 'rsi.toml').write_text('format=1\n[service]\nkind="catalog"\nid="fixture"\n', encoding='utf-8')
-    agent_settings = {'default_model': {'deployment': 'desktop-provider', 'model': model}}
-    if secret:
-        agent_settings['output_budgets'] = [{'model': agent_settings['default_model'], 'max_output_tokens': capacity['default_output_reserve_tokens']}]
-    if args.attention:
-        agent_settings['require_approval'] = True
-    (config / 'settings.json').write_text(json.dumps({'rsi.agent': agent_settings}), encoding='utf-8')
+    profile, provider = configure_provider(config, args, limits, Provider)
     if args.workflows:
-        workflow.configure(config, host / 'host.profile.toml')
+        workflow.configure(config, profile)
     protocol = json.loads(BRIDGE_CONTRACT.read_text(encoding='utf-8'))
     if args.sandbox_slice:
         prepare_sandbox(dirs['workspace'], protocol)
@@ -370,7 +342,7 @@ def main():
             'reopened': reopened,
             'requests': requests,
             'live': bool(secret),
-            'live_result': live_receipt(dirs['workspace'], model, requests) if secret else None,
+            'live_result': live_receipt(dirs['workspace'], args.live_model, requests, provider) if secret else None,
             'action_cards': args.action_cards,
             'borrowedDaemonPreserved': True,
         }
@@ -411,8 +383,7 @@ def main():
             [
                 ('desktop stop', stop_desktop),
                 ('desktop log', desktop_log.close),
-                ('provider shutdown', provider.shutdown),
-                ('provider socket', provider.server_close),
+                *provider_cleanup(provider),
                 ('daemon stop', stop_daemon),
                 ('daemon wait', wait_daemon),
                 ('daemon log', daemon_log.close),

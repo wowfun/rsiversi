@@ -6,23 +6,10 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import subprocess
 import sys
 from diagnostics import record_failure, redact_evidence, run_cleanup
-
-
-def run_scripted_driver():
-    """Both children are Python programs, including the Host stop invocation."""
-    spawn = subprocess.Popen
-
-    def launch(argv, **opts):
-        if os.name == 'nt':
-            opts['env']['SystemRoot'] = os.environ['SystemRoot']
-        return spawn([sys.executable, *argv], **opts)
-
-    with patch.object(subprocess, 'Popen', launch):
-        runpy.run_path('verify.py', run_name='__main__')
 
 
 class DiagnosticsTest(unittest.TestCase):
@@ -183,72 +170,80 @@ class DiagnosticsTest(unittest.TestCase):
             self.assertEqual(failure['error'], 'driver')
 
     def test_live_redaction_preserves_the_original_product_failure(self):
+        secret = 'isolated-redaction-test-secret'
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            driver = root / 'driver'
-            driver.write_text('''import os, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *_): pass
-    def do_GET(self):
-        self.send_response(200); self.end_headers()
-        self.wfile.write(b'{"value":{"ready":true}}')
-    def do_POST(self):
-        self.send_response(500); self.end_headers()
-        self.wfile.write(b'{"value":{"message":"fixture primary failure"}}')
-assert 'DEEPSEEK_API_KEY' not in os.environ
-print('isolated-redaction-test-secret', flush=True)
-port = int(next(arg.split('=')[1] for arg in sys.argv if arg.startswith('--port=')))
-HTTPServer(('127.0.0.1', port), Handler).serve_forever()
-''')
-            companion = root / 'rsi'
-            companion.write_text('''import json, os, signal, sys, time
-from pathlib import Path
-state=Path(sys.argv[sys.argv.index('--state-home')+1])
-owner=state/'owner.json'
-if sys.argv[-1]=='stop':
-    os.kill(json.loads(owner.read_text())['pid'],signal.SIGTERM)
-    sys.exit(0)
-assert os.environ['DEEPSEEK_API_KEY'] == 'isolated-redaction-test-secret'
-state.mkdir(parents=True,exist_ok=True)
-owner.write_text(json.dumps({'pid':os.getpid(),'endpoint_id':'fixture','host_epoch':'fixture'}))
-while True: time.sleep(1)
-''')
+            root = Path(directory).resolve()
+            (root / 'rsi').write_bytes(b'fixture Host')
             (root / 'unused-binary').write_bytes(b'fixture Desktop')
             (root / 'document').mkdir()
             (root / 'document' / 'index.html').write_text('<title>fixture</title>')
             env_file = root / 'env'
-            env_file.write_text('DEEPSEEK_API_KEY=isolated-redaction-test-secret\n')
-            report = root / 'report'
-            def run(directory):
-                result = subprocess.run([
-                    sys.executable, '-c', 'from test_diagnostics import run_scripted_driver; run_scripted_driver()',
-                    '--binary', str(root / 'unused-binary'), '--assets', str(root),
-                    '--driver', str(driver), '--report', str(directory),
+            env_file.write_text(f'DEEPSEEK_API_KEY={secret}\n')
+            limits = {
+                'DEEPSEEK_CONTEXT_WINDOW_TOKENS': '32000',
+                'DEEPSEEK_DEFAULT_OUTPUT_RESERVE_TOKENS': '4096',
+                'DEEPSEEK_MAX_OUTPUT_RESERVE_TOKENS': '8192',
+            }
+
+            def run(report, exit_code=None):
+                daemon = Mock()
+                daemon.poll.return_value = None
+                driver = Mock(returncode=exit_code)
+                driver.poll.return_value = exit_code
+
+                def launch(argv, *, env, stdout, stderr):
+                    self.assertNotIn('RSI_OPENAI_COMPATIBLE_API_KEY', env)
+                    if argv[0] == str(root / 'rsi'):
+                        self.assertEqual(env['DEEPSEEK_API_KEY'], secret)
+                        state = Path(argv[argv.index('--state-home') + 1])
+                        state.mkdir(parents=True, exist_ok=True)
+                        (state / 'owner.json').write_text('{"endpoint_id":"fixture","host_epoch":"fixture"}')
+                        return daemon
+                    self.assertNotIn('DEEPSEEK_API_KEY', env)
+                    if exit_code is None:
+                        os.write(stdout.fileno(), secret.encode())
+                    return driver
+
+                script = Path(__file__).with_name('verify.py')
+                argv = [
+                    str(script), '--binary', str(root / 'unused-binary'), '--assets', str(root),
+                    '--driver', str(root / 'driver'), '--report', str(report),
                     '--live-env-file', str(env_file), '--live-model', 'unused-model',
-                ], cwd=Path(__file__).parent, capture_output=True, text=True, timeout=10, env={
-                    **os.environ,
-                    "DEEPSEEK_CONTEXT_WINDOW_TOKENS": "32000",
-                    "DEEPSEEK_DEFAULT_OUTPUT_RESERVE_TOKENS": "4096",
-                    "DEEPSEEK_MAX_OUTPUT_RESERVE_TOKENS": "8192",
-                })
-                self.assertNotEqual(result.returncode, 0)
-                self.assertTrue((directory / 'failure.json').is_file(), result.stderr)
+                ]
+                with (
+                    patch.object(sys, 'argv', argv),
+                    patch.object(sys, 'path', sys.path.copy()),
+                    patch.dict(os.environ, limits),
+                    patch.object(subprocess, 'Popen', launch),
+                    patch.object(subprocess, 'run') as stop,
+                    patch('provider_input.ThreadingHTTPServer', side_effect=AssertionError('live mock listener')),
+                    patch('http.client.HTTPConnection') as connection,
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    connection.return_value.getresponse.side_effect = [
+                        Mock(status=200, read=lambda _: b'{"value":{"ready":true}}'),
+                        Mock(status=500, read=lambda _: b'{"value":{"message":"fixture primary failure"}}'),
+                    ]
+                    with self.assertRaises(RuntimeError) as raised:
+                        runpy.run_path(str(script), run_name='__main__')
+                self.assertEqual(stop.call_args.args[0][-2:], ['host', 'stop'])
+                daemon.wait.assert_called_once()
+                driver.wait.assert_called_once()
                 self.assertEqual([], list(root.glob('rsi-home-*')))
-                self.assertFalse((directory / 'xdg_state_home').exists())
-                return result, json.loads((directory / 'failure.json').read_text())
+                self.assertFalse((report / 'xdg_state_home').exists())
+                self.assertNotIn(secret, stderr.getvalue())
+                self.assertNotIn(secret, (report / 'webdriver.log').read_text())
+                failure = json.loads((report / 'failure.json').read_text())
+                self.assertEqual(str(raised.exception), failure['error'])
+                return failure, raised.exception, stderr.getvalue()
 
-            result, failure = run(report)
+            failure, error, stderr = run(root / 'report')
             self.assertIn('fixture primary failure', failure['error'])
-            # The child wrote directly through the still-open parent's log descriptor.
-            self.assertIn('[REDACTED]', result.stderr)
-            self.assertNotIn('isolated-redaction-test-secret', result.stderr)
-            self.assertNotIn('isolated-redaction-test-secret', (report / 'webdriver.log').read_text())
-            exception_lines = [line for line in result.stderr.splitlines() if line.startswith('RuntimeError:')]
-            self.assertIn('fixture primary failure', exception_lines[-1])
+            self.assertIn('[REDACTED]', stderr)
+            self.assertEqual((root / 'report' / 'webdriver.log').read_text(), '[REDACTED]')
+            self.assertIn('credential', error.__notes__[0])
 
-            driver.write_text('raise SystemExit(7)')
-            _, failure = run(root / 'early-exit')
+            failure, _, _ = run(root / 'early-exit', exit_code=7)
             self.assertEqual(failure['phase'], 'webdriver-startup')
             self.assertEqual(failure['webdriverExitCode'], 7)
             self.assertIn('WebDriver exited during startup', failure['error'])

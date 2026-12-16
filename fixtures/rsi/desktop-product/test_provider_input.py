@@ -4,13 +4,15 @@ import os
 import json
 from pathlib import Path
 import tempfile
+import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
 from attention import COMMAND, check as check_attention, provider_reply as attention
 from external import provider_reply as external
 from plan_review import FEEDBACK, PROMPT, provider_reply as plan_review
-from provider_input import LIVE_MARKER, current_input, live_prompt, live_receipt
+from provider_input import LIVE_MARKER, configure_provider, current_input, live_prompt, live_receipt
 from tasks import COMMAND as JOB_COMMAND, FILE, SHELL, TOOL, ProviderControl
 from typed_results import provider_reply as typed_results
 from workflow import provider_reply as workflow
@@ -18,6 +20,21 @@ from workspace_review import reply as workspace_review
 
 
 class ProviderInputTest(unittest.TestCase):
+    def test_live_deployment_uses_the_requested_model_and_reserve_without_a_mock(self):
+        args = SimpleNamespace(live_model='fixture.live', attention=False)
+        limits = dict(context_window_tokens=32000, default_output_reserve_tokens=4096, max_output_reserve_tokens=8192)
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            profile, mock = configure_provider(config, args, limits, None)
+            self.assertIsNone(mock)
+            step, = tomllib.loads(profile.read_text(encoding='utf-8'))['steps']
+            self.assertEqual(step['plugin'], 'rsi.ai.provider.deepseek')
+            self.assertEqual(step['config']['protocol'], 'chat-completions')
+            self.assertEqual(step['config']['language_models'], {args.live_model: limits})
+            settings = json.loads((config / 'settings.json').read_text(encoding='utf-8'))['rsi.agent']
+            self.assertEqual(settings['default_model'], {'deployment': step['config']['deployment'], 'model': args.live_model})
+            self.assertEqual(settings['output_budgets'], [{'model': settings['default_model'], 'max_output_tokens': 4096}])
+
     def test_live_marker_requires_exact_tool_output_and_no_fixture_requests(self):
         for cards in (False, True):
             prompt = live_prompt(cards)
@@ -29,11 +46,13 @@ class ProviderInputTest(unittest.TestCase):
             for data in (b'rsi-live-ok', b'rsi-live-ok\r\n', b'rsi-live-ok\nmore'):
                 target.write_bytes(data)
                 with self.assertRaises(AssertionError):
-                    live_receipt(workspace, 'test', [])
+                    live_receipt(workspace, 'test', [], None)
             target.write_bytes(b'rsi-live-ok\n')
             with self.assertRaises(AssertionError):
-                live_receipt(workspace, 'test', [{}])
-            self.assertEqual(live_receipt(workspace, 'test', [])['file_bytes'], 12)
+                live_receipt(workspace, 'test', [{}], None)
+            with self.assertRaises(AssertionError):
+                live_receipt(workspace, 'test', [], object())
+            self.assertEqual(live_receipt(workspace, 'test', [], None)['file_bytes'], 12)
 
     def messages(self, prompt):
         return [{'role': 'user', 'content': 'earlier completed input'},

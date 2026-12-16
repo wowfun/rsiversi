@@ -2,7 +2,7 @@
 import argparse
 import base64
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
@@ -11,12 +11,11 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
-from provider_input import LIVE_MARKER, live_prompt, live_receipt
+from provider_input import LIVE_MARKER, configure_provider, live_prompt, live_receipt, provider_cleanup, provider_credentials
 from diagnostics import record_failure, redact_evidence, run_cleanup
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -164,10 +163,8 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(('data: ' + json.dumps(delta) + '\n\ndata: ' + json.dumps(done) + '\n\ndata: [DONE]\n\n').encode())
 
 
-provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
-threading.Thread(target=provider.serve_forever, daemon=True).start()
 env = {key: value for key, value in os.environ.items() if key in ('PATH', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'XAUTHORITY', 'FONTCONFIG_FILE')}
-env.update(TAURI_WEBVIEW_AUTOMATION='true', RSI_OPENAI_COMPATIBLE_API_KEY='isolated-desktop-fixture')
+env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
 if args.system_theme:
     env['GTK_THEME'] = 'Adwaita:dark' if args.system_theme == 'dark' else 'Adwaita'
 product_home, product_root = create_product_home(args.report.parent)
@@ -181,21 +178,7 @@ if args.idle_memory or active_workspace:
     (Path(env['HOME']) / 'Documents').mkdir()
     (Path(env['XDG_CONFIG_HOME']) / 'user-dirs.dirs').write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
 config = Path(env['XDG_CONFIG_HOME']) / 'rsiversi'
-host = config / 'host-profiles/fixture'
-host.mkdir(parents=True)
-model = args.live_model or 'fixture-model'
-provider_id = 'rsi.ai.provider.deepseek' if secret else 'rsi.ai.provider.openai-compatible'
-endpoint = 'https://api.deepseek.com' if secret else f'http://127.0.0.1:{provider.server_port}'
-options = 'protocol = "chat-completions"' if secret else 'path = "/v1/chat/completions"\nallow_image_input = true'
-capacity = limits or dict(context_window_tokens=128000, default_output_reserve_tokens=4096, max_output_reserve_tokens=16384)
-(host / 'host.profile.toml').write_text(
-    f'format = 1\n[[steps]]\nkind = "plugin"\nid = "provider"\nplugin = "{provider_id}"\n'
-    f'[steps.config]\ndeployment = "desktop-provider"\nendpoint = "{endpoint}"\n{options}\n'
-    f'credential = {{ owner = "{provider_id}", slot = "default" }}\n'
-    f'[steps.config.language_models.{json.dumps(model)}]\n'
-    + ''.join(f'{key} = {value}\n' for key, value in capacity.items())
-)
-(config / 'rsi.toml').write_text('format=1\n[service]\nkind="catalog"\nid="fixture"\n')
+profile, provider = configure_provider(config, args, limits, Provider)
 homes = [
     '--data-home', str((Path(env['XDG_DATA_HOME']) / 'rsiversi').resolve()),
     '--tmp-home', runtime_directory.name,
@@ -206,21 +189,15 @@ homes = [
 desktop_arguments = homes + ['--assets', str(args.assets.resolve())]
 if args.automation_fixture:
     from automation import configure as configure_automation
-    configure_automation(host / 'host.profile.toml', args.automation_fixture)
+    configure_automation(profile, args.automation_fixture)
 if args.profiles:
     editable = config / 'host-profiles/editable'
     editable.mkdir()
     editable_source = editable / 'host.profile.toml'
     editable_source.write_text('format = 1\nsteps = []\n')
-agent_settings = {'default_model': {'deployment': 'desktop-provider', 'model': model}}
-if secret:
-    agent_settings['output_budgets'] = [{'model': agent_settings['default_model'], 'max_output_tokens': capacity['default_output_reserve_tokens']}]
-if args.attention:
-    agent_settings['require_approval'] = True
-(config / 'settings.json').write_text(json.dumps({'rsi.agent': agent_settings}))
 if args.workflows:
     from workflow import configure as configure_workflow
-    configure_workflow(config, host / 'host.profile.toml')
+    configure_workflow(config, profile)
 workspace = args.report / 'workspace'
 workspace.mkdir()
 if args.sandbox_slice:
@@ -229,7 +206,7 @@ if args.sandbox_slice:
 if args.language:
     language_position = json.loads(
         subprocess.check_output(
-            ['python3', str(Path(__file__).parent.parent / 'lsp/prepare.py'), str(workspace), str(host / 'host.profile.toml'), str(args.language)],
+            ['python3', str(Path(__file__).parent.parent / 'lsp/prepare.py'), str(workspace), str(profile), str(args.language)],
             text=True,
         )
     )
@@ -244,7 +221,7 @@ if args.workspace_review or args.tasks:
     (workspace / 'card.txt').write_text('before\n')
 if args.external:
     from external import configure as configure_external
-    configure_external(host / 'host.profile.toml', workspace.resolve(), Path(env['XDG_STATE_HOME']) / 'rsiversi')
+    configure_external(profile, workspace.resolve(), Path(env['XDG_STATE_HOME']) / 'rsiversi')
 
 daemon = None
 daemon_metadata = None
@@ -295,7 +272,7 @@ try:
 
     def start_daemon():
         return subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'],
-                                env=dict(env, DEEPSEEK_API_KEY=secret) if secret else env,
+                                env=dict(env, **provider_credentials(secret)),
                                 stdout=daemon_log, stderr=subprocess.STDOUT)
 
     def daemon_ready(previous_epoch=None):
@@ -697,7 +674,7 @@ try:
                       [...document.querySelectorAll('.rsi-entry-assistant')].some(row => row.textContent.includes(arguments[0]));
                 """, [LIVE_MARKER])
             until(live_complete, 420)
-            live_result = live_receipt(workspace, model, requests)
+            live_result = live_receipt(workspace, args.live_model, requests, provider)
         else:
             until(lambda: len(requests) >= 1, 45)
             if args.plan_review:
@@ -1070,8 +1047,7 @@ finally:
             ('WebDriver session', close_session),
             ('WebDriver process', stop_webdriver),
             ('WebDriver log', log.close),
-            ('provider shutdown', provider.shutdown),
-            ('provider socket', provider.server_close),
+            *provider_cleanup(provider),
             ('daemon stop', stop_daemon),
             ('daemon wait', wait_daemon),
             ('daemon log', lambda: daemon_log.close() if daemon_log else None),

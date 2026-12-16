@@ -102,7 +102,10 @@ regular files with a single name. A hard link to text evidence fails the
 sweep without modifying that file or preventing redaction of other files.
 The sweep excludes images and arbitrary encodings.
 A detected key or link fails an otherwise successful run. During failure it
-adds a note to the original exception.
+adds a note to the original exception. The startup regression test drives
+both a session failure and an early WebDriver exit with in-process child
+handles and HTTP responses. It exercises the real log descriptors, primary
+exception and home cleanup without spawning a long-running fixture.
 CI exercises the native close deadline independently of the deterministic
 conversation and sandbox scenarios. It attempts artifact upload even on failure.
 A scenario that never starts cannot produce product evidence.
@@ -122,8 +125,10 @@ Live mode requires explicit `DEEPSEEK_CONTEXT_WINDOW_TOKENS`,
 `DEEPSEEK_DEFAULT_OUTPUT_RESERVE_TOKENS` and `DEEPSEEK_MAX_OUTPUT_RESERVE_TOKENS`.
 The fixture writes those limits to the isolated DeepSeek deployment before
 launch. It selects Chat Completions, submits through the native window, and
-requires the assistant's completion marker, exact file bytes, and zero calls
-to the deterministic provider. The maximum reserve must accommodate the default reserve.
+requires the assistant's completion marker and exact file bytes. Neither
+native driver starts the deterministic HTTP provider or supplies its fixture
+credential in live mode. The live receipt checks that there was no listener
+and no fixture request. The maximum reserve must accommodate the default reserve.
 The bounded credential file rejects empty or whitespace-only keys after unquoting.
 `--window-close` exercises the platform window close request and retained drain.
 `--restart` reopens the same private state and checks the submitted message.
