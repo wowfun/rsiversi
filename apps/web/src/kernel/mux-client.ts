@@ -163,21 +163,26 @@ export interface MuxSubscriptionHandlers<T = unknown> {
   onEnd?: () => void | Promise<void>;
 }
 
-interface PendingCall {
+interface PendingReply {
+  partial?: PendingTextAssembly | PendingBinaryAssembly;
+}
+
+interface PendingCall extends PendingReply {
   detachAbort?: () => void;
   isMutation: boolean;
-  dispatched: boolean;
   resolve: (res: { jsonText?: string; jsonBytes: Uint8Array; binaryBytes: Uint8Array }) => void;
   reject: (err: MuxCallError) => void;
 }
 
-interface ActiveStream {
+interface ActiveStream extends PendingReply {
   deliveredSinceReplenish: number;
   pendingAsync: number;
   chain: Promise<void>;
   closed: boolean;
   handlers: MuxSubscriptionHandlers<unknown>;
 }
+
+type Operation = PendingCall | ActiveStream;
 
 interface PendingTextAssembly {
   kind: MuxFrameKindByte;
@@ -223,10 +228,7 @@ export class MuxClient {
   #deviceId: string | null = null;
   #hostEpoch: string | null = null;
   #seededIdentity = false;
-  readonly #pending = new Map<number, PendingCall>();
-  readonly #streams = new Map<number, ActiveStream>();
-  readonly #inText = new Map<number, PendingTextAssembly>();
-  readonly #inBin = new Map<number, PendingBinaryAssembly>();
+  readonly #operations = new Map<number, Operation>();
   readonly #statusListeners = new Set<(connected: boolean) => void>();
 
   get connected(): boolean {
@@ -312,6 +314,7 @@ export class MuxClient {
             return;
           }
           this.#reconnectAttempt = 0;
+          if (this.#ws) this.#disconnect();
           this.#ws = ws;
           this.#bindSocket(ws);
           this.#notifyStatus(true);
@@ -357,6 +360,7 @@ export class MuxClient {
 
   #bindSocket(ws: WebSocket): void {
     ws.addEventListener("message", ev => {
+      if (ws !== this.#ws) return;
       if (typeof ev.data === "string") {
         this.#handleTextMessage(ev.data);
       } else if (ev.data instanceof ArrayBuffer) {
@@ -364,117 +368,100 @@ export class MuxClient {
       }
     });
     ws.addEventListener("close", () => {
-      const wasActive = this.#ws === ws;
-      if (wasActive) {
-        this.#ws = null;
-      }
-      this.#inText.clear();
-      this.#inBin.clear();
-      for (const [, call] of this.#pending) {
-        call.detachAbort?.();
-        if (call.isMutation && call.dispatched) {
+      if (ws !== this.#ws) return;
+      this.#disconnect();
+      this.#notifyStatus(false);
+      this.#scheduleReconnect();
+    });
+  }
+
+  #disconnect(): void {
+    this.#ws = null;
+    for (const op of this.#operations.values()) {
+      op.partial = undefined;
+      if ("handlers" in op) {
+        op.closed = true;
+        op.handlers.onError?.(new MuxCallError("disconnected", "Mux stream disconnected"));
+      } else {
+        op.detachAbort?.();
+        if (op.isMutation) {
           this.diagnostics?.record("outcome_unknown");
-          call.reject(
-            new MuxCallError(
-              "outcome_unknown",
-              "Connection closed after mutation dispatch; reconcile domain state before retrying.",
-            ),
-          );
+          op.reject(new MuxCallError(
+            "outcome_unknown",
+            "Connection closed after mutation dispatch; reconcile domain state before retrying.",
+          ));
         } else {
-          call.reject(new MuxCallError("disconnected", "Mux connection closed"));
+          op.reject(new MuxCallError("disconnected", "Mux connection closed"));
         }
       }
-      this.#pending.clear();
-      for (const [, stream] of this.#streams) {
-        stream.closed = true;
-        stream.handlers.onError?.(new MuxCallError("disconnected", "Mux stream disconnected"));
-      }
-      this.#streams.clear();
-      if (wasActive) {
-        this.#notifyStatus(false);
-        this.#scheduleReconnect();
-      }
-    });
+    }
+    this.#operations.clear();
   }
 
   #handleTextMessage(raw: string): void {
     const nl = raw.indexOf("\n");
     if (nl < 4) return;
-    const head = raw.slice(0, nl);
-    const body = raw.slice(nl + 1);
-    const sep = head.indexOf(":");
-    if (sep !== 2) return;
-    const kind = Number.parseInt(head.slice(0, 2), 16) as MuxFrameKindByte;
-    const rest = head.slice(3);
-
+    if (raw[2] !== ":") return;
+    const kind = Number.parseInt(raw.slice(0, 2), 16) as MuxFrameKindByte;
+    const head = raw.slice(3, nl);
     if (kind === MuxFrameKind.TextBegin) {
-      const parts = rest.split(":");
+      const parts = head.split(":");
       if (parts.length !== 3) return;
-      const origKind = Number.parseInt(parts[0]!, 16) as MuxFrameKindByte;
-      const muxId = Number(parts[1]);
-      const binaryLen = Number(parts[2]);
-      if (!Number.isInteger(muxId) || muxId <= 0 || !Number.isInteger(binaryLen) || binaryLen < 0) return;
-      this.#inText.set(muxId, { kind: origKind, binaryLen, chunks: [body] });
-      return;
-    }
-    if (kind === MuxFrameKind.TextMore) {
-      const muxId = Number(rest);
-      const pending = this.#inText.get(muxId);
-      if (pending) pending.chunks.push(body);
-      return;
-    }
-    if (kind === MuxFrameKind.TextEnd) {
-      const muxId = Number(rest);
-      const pending = this.#inText.get(muxId);
-      if (!pending) return;
-      this.#inText.delete(muxId);
-      pending.chunks.push(body);
-      this.#completeTextPhase(pending.kind, muxId, pending.binaryLen, pending.chunks.join(""));
+      const op = this.#operations.get(Number(parts[1]));
+      if (!op) return;
+      op.partial = {
+        kind: Number.parseInt(parts[0]!, 16) as MuxFrameKindByte,
+        binaryLen: Number(parts[2]),
+        chunks: [raw.slice(nl + 1)],
+      };
       return;
     }
 
-    const colon = rest.indexOf(":");
-    const muxId = Number(colon === -1 ? rest : rest.slice(0, colon));
-    const binaryLen = colon === -1 ? 0 : Number(rest.slice(colon + 1));
-    if (!Number.isInteger(muxId) || muxId <= 0 || !Number.isInteger(binaryLen) || binaryLen < 0) return;
-    this.#completeTextPhase(kind, muxId, binaryLen, body);
+    const colon = head.indexOf(":");
+    const muxId = Number(colon === -1 ? head : head.slice(0, colon));
+    const op = this.#operations.get(muxId);
+    if (!op) return;
+    const body = raw.slice(nl + 1);
+    if (kind === MuxFrameKind.TextMore || kind === MuxFrameKind.TextEnd) {
+      const text = op.partial;
+      if (!text || !("chunks" in text)) return;
+      text.chunks.push(body);
+      if (kind === MuxFrameKind.TextEnd) {
+        op.partial = undefined;
+        this.#completeTextPhase(op, text.kind, muxId, text.binaryLen, text.chunks.join(""));
+      }
+      return;
+    }
+    const binaryLen = colon === -1 ? 0 : Number(head.slice(colon + 1));
+    this.#completeTextPhase(op, kind, muxId, binaryLen, body);
   }
 
   #completeTextPhase(
+    op: Operation,
     kind: MuxFrameKindByte,
     muxId: number,
     binaryLen: number,
     jsonText: string,
   ): void {
     if (binaryLen === 0) {
-      this.#handleFrame({
-        kind,
-        muxId,
-        jsonText,
-        jsonBytes: emptyPayload,
-        binaryBytes: emptyPayload,
-      });
+      this.#handleFrame(op, {kind, muxId, jsonText, jsonBytes: emptyPayload, binaryBytes: emptyPayload});
       return;
     }
-    this.#inBin.set(muxId, {
-      kind,
-      jsonText,
-      expectedBytes: binaryLen,
-      receivedBytes: 0,
-      buffer: null,
-    });
+    if (!Number.isInteger(binaryLen) || binaryLen < 0) return;
+    op.partial = {kind, jsonText, expectedBytes: binaryLen, receivedBytes: 0, buffer: null};
   }
 
   #handleBinaryMessage(raw: ArrayBuffer): void {
     const view = new DataView(raw);
     if (view.byteLength < MUX_BINARY_CHUNK_HEADER_BYTES || view.getUint8(0) !== MuxFrameKind.BinaryChunk) return;
     const muxId = view.getUint32(1, false);
-    const pending = this.#inBin.get(muxId);
-    if (!pending) return;
+    const op = this.#operations.get(muxId);
+    const pending = op?.partial;
+    if (!pending || !("expectedBytes" in pending)) return;
     let binaryBytes = new Uint8Array(raw, MUX_BINARY_CHUNK_HEADER_BYTES);
     const next = pending.receivedBytes + binaryBytes.byteLength;
     if (next > pending.expectedBytes) {
-      this.#inBin.delete(muxId);
+      op.partial = undefined;
       return;
     }
     if (binaryBytes.byteLength !== pending.expectedBytes) {
@@ -486,8 +473,8 @@ export class MuxClient {
       }
       binaryBytes = buffer;
     }
-    this.#inBin.delete(muxId);
-    this.#handleFrame({
+    op.partial = undefined;
+    this.#handleFrame(op, {
       kind: pending.kind,
       muxId,
       jsonText: pending.jsonText,
@@ -496,31 +483,29 @@ export class MuxClient {
     });
   }
 
-  #allocId(): number {
-    const id = this.#nextId;
-    this.#nextId = id >= 0x7fff_fffe ? 1 : id + 1;
-    return id;
-  }
-
   #replenishStreamCredit(muxId: number, stream: ActiveStream): void {
     if (stream.closed) return;
     stream.deliveredSinceReplenish += 1;
     if (stream.deliveredSinceReplenish >= MUX_CREDIT_REPLENISH_ITEMS) {
       const credits = stream.deliveredSinceReplenish;
       stream.deliveredSinceReplenish = 0;
-      if (this.#streams.get(muxId) === stream) {
+      if (this.#operations.get(muxId) === stream) {
         this.#sendText(`06:${muxId}\n{"credits":${credits}}`);
       }
     }
   }
 
-  #failStream(muxId: number, stream: ActiveStream, err: unknown): void {
-    if (stream.closed) return;
+  #stopStream(muxId: number, stream: ActiveStream): boolean {
+    if (stream.closed) return false;
     stream.closed = true;
+    stream.partial = undefined;
+    if (this.#operations.delete(muxId)) this.#sendText(`07:${muxId}\n`);
+    return true;
+  }
+
+  #failStream(muxId: number, stream: ActiveStream, err: unknown): void {
+    if (!this.#stopStream(muxId, stream)) return;
     this.diagnostics?.record("stream");
-    if (this.#streams.delete(muxId)) {
-      this.#sendText(`07:${muxId}\n`);
-    }
     stream.handlers.onError?.(
       err instanceof MuxCallError
         ? err
@@ -528,10 +513,10 @@ export class MuxClient {
     );
   }
 
-  #handleFrame(frame: DecodedMuxFrame): void {
-    const pending = this.#pending.get(frame.muxId);
-    if (pending) {
-      this.#pending.delete(frame.muxId);
+  #handleFrame(op: Operation, frame: DecodedMuxFrame): void {
+    if (!("handlers" in op)) {
+      const pending = op;
+      this.#operations.delete(frame.muxId);
       pending.detachAbort?.();
       if (frame.kind === MuxFrameKind.ReplyOk) {
         pending.resolve({
@@ -574,8 +559,7 @@ export class MuxClient {
       return;
     }
 
-    const stream = this.#streams.get(frame.muxId);
-    if (!stream || stream.closed) return;
+    const stream = op;
     const muxId = frame.muxId;
     const rawJson = frame.jsonBytes;
     const rawBin = frame.binaryBytes;
@@ -635,7 +619,7 @@ export class MuxClient {
       case MuxFrameKind.StreamDomainError:
       case MuxFrameKind.ReplyApiError:
       case MuxFrameKind.StreamApiError: {
-        this.#streams.delete(muxId);
+        this.#operations.delete(muxId);
         this.diagnostics?.record("stream");
         const domain = frame.kind === MuxFrameKind.ReplyDomainError || frame.kind === MuxFrameKind.StreamDomainError;
         const detail = hasFrameJson(frame) ? parseFrameJson<{ code?: string }>(frame) : null;
@@ -654,7 +638,7 @@ export class MuxClient {
         break;
       }
       case MuxFrameKind.StreamEnd: {
-        this.#streams.delete(muxId);
+        this.#operations.delete(muxId);
         if (stream.pendingAsync === 0) {
           stream.closed = true;
           try {
@@ -703,10 +687,15 @@ export class MuxClient {
     }
   }
 
-  #sendRaw(bytes: Uint8Array<ArrayBuffer>): void {
-    if (this.#ws?.readyState === WebSocket.OPEN) {
-      this.#ws.send(bytes);
-    }
+  #open(path: string, payload: unknown, op: Operation): number {
+    const muxId = this.#nextId;
+    this.#nextId = muxId >= 0x7fff_fffe ? 1 : muxId + 1;
+    const frame = payload instanceof Uint8Array
+      ? encodeMuxFrame(MuxFrameKind.OpenCall, muxId, encodeJsonPayload({ path }), payload)
+      : `01:${muxId}:${path}\n${JSON.stringify(payload === undefined ? {} : payload)}`;
+    this.#ws!.send(frame);
+    this.#operations.set(muxId, op);
+    return muxId;
   }
 
   async callRaw(
@@ -720,29 +709,17 @@ export class MuxClient {
       const jsonBytes = await this.httpCallRaw(path, payload, signal, true, isMutation);
       return { jsonBytes, binaryBytes: emptyPayload };
     }
-    const muxId = this.#allocId();
     return new Promise((resolve, reject) => {
-      const entry: PendingCall = {
-        isMutation,
-        dispatched: true,
-        resolve,
-        reject,
-      };
-      this.#pending.set(muxId, entry);
+      const entry: PendingCall = {isMutation, resolve, reject};
+      const muxId = this.#open(path, payload, entry);
       if (signal) {
         const abort = () => {
-          this.#pending.delete(muxId);
+          this.#operations.delete(muxId);
           this.#sendText(`05:${muxId}\n`);
           reject(new MuxCallError("api", "Call aborted"));
         };
         signal.addEventListener("abort", abort, { once: true });
         entry.detachAbort = () => signal.removeEventListener("abort", abort);
-      }
-      if (payload instanceof Uint8Array) {
-        this.#sendRaw(encodeMuxFrame(MuxFrameKind.OpenCall, muxId, encodeJsonPayload({ path }), payload));
-      } else {
-        const bodyText = payload === undefined ? "{}" : JSON.stringify(payload);
-        this.#sendText(`01:${muxId}:${path}\n${bodyText}`);
       }
     });
   }
@@ -763,29 +740,15 @@ export class MuxClient {
     if (!this.connected) {
       throw new MuxCallError("disconnected", "Mux WebSocket must be connected before subscribing");
     }
-    const muxId = this.#allocId();
-    const entry: ActiveStream = {
+    const entry: Operation = {
       deliveredSinceReplenish: 0,
       pendingAsync: 0,
       chain: Promise.resolve(),
       closed: false,
       handlers: handlers as MuxSubscriptionHandlers<unknown>,
     };
-    this.#streams.set(muxId, entry);
-    if (payload instanceof Uint8Array) {
-      this.#sendRaw(
-        encodeMuxFrame(MuxFrameKind.OpenCall, muxId, encodeJsonPayload({ path }), payload),
-      );
-    } else {
-      const bodyText = payload === undefined ? "{}" : JSON.stringify(payload);
-      this.#sendText(`01:${muxId}:${path}\n${bodyText}`);
-    }
-    return () => {
-      entry.closed = true;
-      if (this.#streams.delete(muxId)) {
-        this.#sendText(`07:${muxId}\n`);
-      }
-    };
+    const muxId = this.#open(path, payload, entry);
+    return () => { this.#stopStream(muxId, entry); };
   }
 
   async httpCallRaw(
@@ -896,7 +859,8 @@ export class MuxClient {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;
     }
-    this.#ws?.close();
-    this.#ws = null;
+    const socket = this.#ws;
+    if (socket) this.#disconnect();
+    socket?.close();
   }
 }

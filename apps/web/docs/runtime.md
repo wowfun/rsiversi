@@ -100,7 +100,18 @@ the five-byte header. Multiple chunks assemble into one file-sized buffer.
 Consumers use the view's range. Only whole buffers may be handed off as
 raw file contents. Server replies always start with Text, including replies
 with no body. The [13-byte header](../../../crates/rsi-api/protocol/README.md)
-belongs to binary requests only. Subscriptions execute synchronous handlers inline
+belongs to binary requests only.
+
+A dispatched call or subscription owns its partial reply on the active
+socket. A synchronous failure to encode or send creates no outstanding
+operation. Cancellation releases the partial reply. Settlement removes the
+abort listener even if the caller reuses the signal. The client ignores
+later chunks for an absent operation. Closing or replacing a socket
+settles its pending reads as disconnected and its dispatched mutations as
+outcome unknown. A late frame or close event from that socket cannot
+deliver to or cancel operations on its successor.
+
+Subscriptions execute synchronous handlers inline
 and replenish 32 item credits after the corresponding sinks finish. Receiving a terminal frame stops credit grants while
 previously received items finish in order. Calls, subscriptions and raw
 file replies use the same JSON decoder. It accepts the text envelope directly
@@ -188,8 +199,6 @@ observation.
 
 The mux retires an export subscription on completion, disconnect or handler
 failure. The export consumer owns cleanup of its file sink or native reservation.
-Aborting a pending mux call cancels that call. Settlement releases its abort
-listener, including when the caller keeps its signal for subsequent reads.
 Desktop lifecycle and clipboard operations use the top-document bridge injected
 by the carrier. Copy resolves after the native or browser clipboard accepts
 the write. A missing browser clipboard rejects the request just like a

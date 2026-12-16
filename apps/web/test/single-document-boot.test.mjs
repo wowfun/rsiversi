@@ -1,51 +1,118 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {getEventListeners} from "node:events";
 import { MuxClient } from "../src/kernel/mux-client.ts";
 
-test("MuxClient.seedIdentity skips connection/describe and connection/caller on initial connect and renegotiates on reconnect", async () => {
-  const originalFetch = globalThis.fetch;
+function sockets(t) {
   const originalWebSocket = globalThis.WebSocket;
   const originalLocation = globalThis.location;
-
-  const fetchCalls = [];
-  const wsSubprotocols = [];
-
-  class FakeWebSocket {
+  const opened = [];
+  globalThis.WebSocket = class extends EventTarget {
     static OPEN = 1;
-    readyState = 0;
-    binaryType = "";
-    #listeners = new Map();
-    constructor(url, protocols) {
-      this.url = url;
-      wsSubprotocols.push(protocols);
-      queueMicrotask(() => {
-        this.readyState = FakeWebSocket.OPEN;
-        this.#emit("open", {});
-      });
+    readyState = 1;
+    sent = [];
+    constructor(_url, protocols) {
+      super();
+      this.protocols = protocols;
+      opened.push(this);
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
     }
-    addEventListener(type, fn) {
-      let set = this.#listeners.get(type);
-      if (!set) {
-        set = new Set();
-        this.#listeners.set(type, set);
-      }
-      set.add(fn);
-    }
-    removeEventListener(type, fn) {
-      this.#listeners.get(type)?.delete(fn);
-    }
-    #emit(type, ev) {
-      for (const fn of this.#listeners.get(type) ?? []) fn(ev);
-    }
-    close() {
-      this.readyState = 3;
-      this.#emit("close", {});
-    }
-    send() {}
-  }
-
+    send(frame) { this.sent.push(frame); }
+    receive(data) { this.dispatchEvent(new MessageEvent("message", {data})); }
+    close() { this.readyState = 3; }
+  };
   globalThis.location = { protocol: "http:", host: "127.0.0.1:8787" };
-  globalThis.WebSocket = FakeWebSocket;
+  const mux = new MuxClient();
+  t.after(() => {
+    mux.close();
+    globalThis.WebSocket = originalWebSocket;
+    globalThis.location = originalLocation;
+  });
+  return {mux, opened};
+}
+
+async function seeded(t) {
+  const {mux, opened} = sockets(t);
+  mux.bootstrapIdentity = async () => ({deviceId:"1".repeat(32),hostEpoch:"a".repeat(32)});
+  await mux.connect();
+  return {mux, opened};
+}
+
+test("a delayed socket close and buffered messages cannot reach operations after reconnect", async t => {
+  const {mux, opened} = await seeded(t);
+  const [old] = opened;
+  const events = [];
+  const mutation = mux.call("/save/mutation").catch(error => error.kind);
+  const read = mux.call("/read").catch(error => error.kind);
+  old.readyState = 2;
+  await mux.connect();
+  const current = mux.call("/read").catch(error => error.kind);
+  const stop = mux.subscribe("/observe", {}, {
+    onItem: item => { events.push(item); },
+    onError: error => { events.push(error.kind); },
+  });
+  const pending = mux.call("/read").catch(error => error.kind);
+  old.receive('81:3\n"stale"');
+  old.receive('85:4\n"stale"');
+  old.dispatchEvent(new Event("close"));
+  opened[1].receive('81:3\n"current"');
+  opened[1].receive('85:4\n"current"');
+  opened[1].receive('81:5\n"survived"');
+  stop();
+  assert.deepEqual(await Promise.all([mutation, read, current, pending]),
+    ["outcome_unknown", "disconnected", "current", "survived"]);
+  assert.deepEqual(events, ["current"]);
+  assert.deepEqual(opened[1].sent.slice(3), ["07:4\n"]);
+});
+
+test("failed sends leave no abort listener, operation or subscription", async t => {
+  const {mux, opened:[ws]} = await seeded(t);
+  const signal = new AbortController().signal;
+  let notified = 0;
+  const cycle = {};
+  cycle.self = cycle;
+  await assert.rejects(mux.call("/read", cycle, signal), TypeError);
+  ws.send = () => { throw Error("send failed"); };
+  assert.throws(() => mux.subscribe("/observe", {}, {
+    onItem: () => {}, onError: () => { notified++; },
+  }), /send failed/);
+  const listeners = getEventListeners(signal, "abort").length;
+  ws.dispatchEvent(new Event("close"));
+  assert.deepEqual({listeners, notified}, {listeners:0, notified:0});
+});
+
+test("late fragments allocate no attachment for an aborted call or stopped stream", async t => {
+  const {mux, opened:[ws]} = await seeded(t);
+  const controller = new AbortController();
+  const call = mux.callRaw("/read", {}, controller.signal);
+  ws.receive('81:1:65537\n"file"');
+  controller.abort();
+  await assert.rejects(call, /aborted/);
+  const stop = mux.subscribe("/observe", {}, {onItem: () => assert.fail("stopped")});
+  ws.receive('90:85:2:65537\n{"page":');
+  stop();
+  const Bytes = Uint8Array;
+  let large = 0;
+  globalThis.Uint8Array = new Proxy(Bytes, {
+    construct(target, args) {
+      if (args[0] === 65537) large++;
+      return Reflect.construct(target, args);
+    },
+  });
+  try {
+    ws.receive('92:2\n1}');
+    for (const id of [1, 2]) ws.receive(Bytes.of(0x8a, 0, 0, 0, id, 42).buffer);
+  } finally {
+    globalThis.Uint8Array = Bytes;
+  }
+  assert.equal(large, 0);
+});
+
+test("MuxClient.seedIdentity skips identity reads on initial connect and renegotiates on reconnect", async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const {mux, opened} = sockets(t);
+  const fetchCalls = [];
   const originalEpoch = "a".repeat(32);
   const nextEpoch = "b".repeat(32);
   const seedDevice = "1".repeat(32);
@@ -65,29 +132,21 @@ test("MuxClient.seedIdentity skips connection/describe and connection/caller on 
     throw new Error(`Unexpected fetch: ${url}`);
   };
 
-  const mux = new MuxClient();
-  try {
-    mux.seedIdentity({deviceId:seedDevice, hostEpoch:originalEpoch});
-    await mux.connect();
-    assert.deepEqual(fetchCalls, []);
-    assert.deepEqual(wsSubprotocols, [[`rsi-mux-v2.${seedDevice}.${originalEpoch}`]]);
+  mux.seedIdentity({deviceId:seedDevice, hostEpoch:originalEpoch});
+  await mux.connect();
+  assert.deepEqual(fetchCalls, []);
+  assert.deepEqual(opened[0].protocols, [`rsi-mux-v2.${seedDevice}.${originalEpoch}`]);
 
-    mux.close();
-    await mux.connect();
-    assert.deepEqual(fetchCalls.splice(0), ["caller"]);
-    assert.deepEqual(wsSubprotocols[1], [`rsi-mux-v2.${actualDevice}.${originalEpoch}`]);
+  mux.close();
+  await mux.connect();
+  assert.deepEqual(fetchCalls.splice(0), ["caller"]);
+  assert.deepEqual(opened[1].protocols, [`rsi-mux-v2.${actualDevice}.${originalEpoch}`]);
 
-    mux.close();
-    current = nextEpoch;
-    await mux.connect();
-    assert.deepEqual(fetchCalls, ["stale", "describe", "caller"]);
-    assert.deepEqual(wsSubprotocols[2], [`rsi-mux-v2.${actualDevice}.${nextEpoch}`]);
-  } finally {
-    mux.close();
-    globalThis.fetch = originalFetch;
-    globalThis.WebSocket = originalWebSocket;
-    globalThis.location = originalLocation;
-  }
+  mux.close();
+  current = nextEpoch;
+  await mux.connect();
+  assert.deepEqual(fetchCalls, ["stale", "describe", "caller"]);
+  assert.deepEqual(opened[2].protocols, [`rsi-mux-v2.${actualDevice}.${nextEpoch}`]);
 });
 
 test("the caller retry supplies the accepted epoch even if the Host changed after discovery", async t => {
