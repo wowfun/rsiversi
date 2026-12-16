@@ -34,8 +34,6 @@ interface CachedPreview extends WorkspaceFileSelection {
   parser?: Blob;
 }
 
-type LoadedPreview = CachedPreview & {bytes: Uint8Array};
-
 interface TreeEntry {
   name: string;
   path: string;
@@ -138,10 +136,10 @@ export function mountWorkspaceFiles(
   preview.className = "rsi-file-preview";
   content.append(preview);
 
-  let readTask: BoundedPreviewTask<LoadedPreview> | undefined;
+  let readTask: BoundedPreviewTask<CachedPreview> | undefined;
   let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
   let displayed: string | undefined;
-  let viewerFrame: {frame: HTMLIFrameElement; ready: Promise<void>; html: boolean} | undefined;
+  let viewerFrame: {frame: HTMLIFrameElement; ready: boolean; html: boolean} | undefined;
   const workerBlobs: Partial<Record<"xls" | "delimited", Blob>> = {};
 
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
@@ -196,13 +194,24 @@ export function mountWorkspaceFiles(
     const frame = doc.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.hidden = true;
-    const ready = new Promise<void>(resolve => {
-      frame.addEventListener("load", () => resolve(), { once: true });
-    });
+    const view = {frame, ready:false, html:false};
+    frame.addEventListener("load", () => { view.ready = true; }, {once:true});
     frame.src = "/preview-local.html";
     viewer.append(frame);
-    viewerFrame = {frame, ready, html: false};
-    return viewerFrame;
+    viewerFrame = view;
+    return view;
+  }
+
+  function waitForViewer(frame: HTMLIFrameElement, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, {once:true});
+      frame.addEventListener("load", () => {
+        signal.removeEventListener("abort", abort);
+        resolve();
+      }, {once:true, signal});
+    });
   }
 
   function teardownFrame() {
@@ -385,6 +394,7 @@ export function mountWorkspaceFiles(
       viewerPool.delete(selected.path);
       stopPreviewWatch(selected.path);
     }
+    if (viewerFrame && !viewerFrame.ready) teardownFrame();
     resetActivePreview();
     viewer.hidden = true;
     toolbar.hidden = true;
@@ -552,7 +562,7 @@ export function mountWorkspaceFiles(
     return blob;
   }
 
-  async function readPreview(path: string, name: string, signal: AbortSignal): Promise<LoadedPreview> {
+  async function readPreview(path: string, name: string, signal: AbortSignal): Promise<CachedPreview> {
     const ready = observePreview(path);
     if (ready) {
       const stop = () => stopPreviewWatch(path);
@@ -571,7 +581,10 @@ export function mountWorkspaceFiles(
     let reply;
     if (kind && !parser) [reply, parser] = await Promise.all([file, loadParser(kind, signal)]);
     else reply = await file;
-    return { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser };
+    signal.throwIfAborted();
+    const entry = { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser };
+    if (entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) viewerPool.set(path, entry);
+    return entry;
   }
 
   tree.addEventListener("click", event => {
@@ -611,13 +624,13 @@ export function mountWorkspaceFiles(
     );
   });
 
-  function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview, cacheable: boolean) {
+  function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview) {
     const {frame} = view;
     const {bytes, name, path, mime, format, parser} = entry;
     const transfer = bytes && bytes.byteLength >= 128 * 1024 && bytes.byteLength === bytes.buffer.byteLength;
     const payload = {
       name, mime, format, parser, bytes,
-      pathKey: !bytes || (cacheable && transfer) ? path : undefined,
+      pathKey: !bytes || (transfer && viewerPool.has(path)) ? path : undefined,
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),
     };
@@ -670,10 +683,11 @@ export function mountWorkspaceFiles(
     const view = ensureFrame();
     if (forceReload) viewerPool.delete(path);
     const cached = viewerPool.get(path);
-    const task = cached ? undefined : createBoundedPreviewTask(
-      signal => readPreview(path, name, signal),
-      lifetime.signal,
-    );
+    const task = cached && view.ready ? undefined : createBoundedPreviewTask(async signal => {
+      const entry = cached ?? await readPreview(path, name, signal);
+      if (!view.ready) await waitForViewer(view.frame, signal);
+      return entry;
+    }, lifetime.signal);
     readTask = task;
 
     const current = () => readTask === task && selected === file && !lifetime.signal.aborted;
@@ -688,16 +702,14 @@ export function mountWorkspaceFiles(
       if (current()) showStatus(t("files.loading"));
     }, 80);
     try {
-      const entry = cached ?? await task!.promise;
-      await view.ready;
+      const entry = task ? await task.promise : cached!;
       if (!current()) return;
-      const cacheable = previewWatches.has(path) && (!entry.bytes || entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES);
-      if (!cached && cacheable) viewerPool.set(path, entry);
-      displayPreview(view, entry, cacheable);
+      displayPreview(view, entry);
       revealLayout();
     } catch (error) {
       if (current()) {
         task?.abort();
+        if (!view.ready) teardownFrame();
         showStatus(error instanceof DOMException && error.name === "TimeoutError"
           ? t("files.previewTimeout")
           : `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
@@ -706,7 +718,7 @@ export function mountWorkspaceFiles(
         retry.addEventListener("click", () => {
           if (selected !== file) return;
           toggle.focus();
-          void open(file, true);
+          void open(file);
         }, { once: true, signal: lifetime.signal });
         previewStatus.append(" ", retry);
       }

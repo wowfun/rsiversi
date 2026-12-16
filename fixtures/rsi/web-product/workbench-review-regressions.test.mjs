@@ -18,31 +18,52 @@ for (const locale of ['en', 'zh-CN']) {
   test(`Chromium workbench interactions (${locale})`, () => checkWorkbench(locale));
 }
 
-async function checkPreviewDeadline(browser, origin, locale) {
+async function checkPreviewDeadline(browser, origin, locale, stall) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:1440,height:900}});
   await page.clock.install();
   await page.goto(origin + '/workbench');
   await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
   await chooseConversationAction(page, 'button[data-dock-tab="files"]');
   await page.locator('.rsi-file-list summary').filter({hasText:'docs'}).click();
-  await page.evaluate(() => { window.__E2E__.stallWatch = 'docs/notes.txt'; });
   const reads = () => page.evaluate(() =>
     window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/document/2/read')).length);
   const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
+  const frame = Promise.withResolvers();
+  if (stall === 'watch') await page.evaluate(() => { window.__E2E__.stallWatch = 'docs/notes.txt'; });
+  else await page.route('**/preview-local.html', route => frame.resolve(route), {times:1});
   await page.getByRole('button', {name:'notes.txt', exact:true}).click();
   assert.deepEqual(await watches(), ['', 'docs', 'docs/notes.txt']);
+  if (stall !== 'watch') {
+    await frame.promise;
+    assert.equal(await reads(), 1);
+  }
   await page.clock.fastForward(15_000);
-  assert.deepEqual(await watches(), ['', 'docs']);
-  assert.equal(await reads(), 0);
   const status = page.locator('.rsi-file-viewer [role="status"]');
   assert.match(await status.innerText(), locale === 'en' ? /timed out/ : /超时/);
-  await page.evaluate(() => { delete window.__E2E__.stallWatch; });
+  if (stall === 'watch') {
+    assert.deepEqual(await watches(), ['', 'docs']);
+    assert.equal(await reads(), 0);
+    await page.evaluate(() => { delete window.__E2E__.stallWatch; });
+  } else {
+    assert.equal(await page.locator('.rsi-file-viewer iframe').count(), 0);
+    await (await frame.promise).abort();
+    if (stall === 'changed') await page.evaluate(() => {
+      const mock = window.__E2E__;
+      mock.fileBody = 'Replaced after the timeout';
+      [...mock.fileWatches].find(w => w.input.path === 'docs/notes.txt').disconnect();
+    });
+  }
   const retry = status.getByRole('button', {name:locale === 'en' ? 'Try again' : '重试'});
   const box = await retry.boundingBox();
   assert(box.width >= 44 && box.height >= 44);
+  if (process.env.RSI_WEB_REPORT && stall === 'frame') {
+    await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'viewer-retry-'+locale+'.png')});
+  }
   await retry.press('Enter');
-  await page.frameLocator('.rsi-file-preview iframe').locator('pre').waitFor();
-  assert.equal(await reads(), 1);
+  const body = page.frameLocator('.rsi-file-preview iframe').locator('pre');
+  await body.waitFor();
+  if (stall === 'changed') assert.equal(await body.innerText(), 'Replaced after the timeout');
+  assert.equal(await reads(), stall === 'changed' ? 2 : 1, 'retry should reuse only a still watched read');
   assert.deepEqual(await watches(), ['', 'docs', 'docs/notes.txt']);
   assert(await status.isHidden());
   assert(await page.evaluate(() => document.activeElement.closest('.rsi-file-preview > header') !== null));
@@ -1026,7 +1047,7 @@ window.__E2E__ = {
   try {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
-    await checkPreviewDeadline(browser,serverOrigin,locale);
+    for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
     await checkCompactMacLayout(context,serverOrigin,locale);

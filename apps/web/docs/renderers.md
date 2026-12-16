@@ -189,13 +189,16 @@ and enforce the complete client composition contract:
     first preview, overlapping the read with loading `/preview-local.html`.
     A file opens on activation. A pointer press alone starts neither a
     preview read nor a watch. Repeated activation of a pending file shares
-    its read. Each open has a 15 s read timeout including the wait for
-    the file watch. Timing out
-    releases a watch that has not reported readiness. Loading feedback is
-    deferred by 80 ms. The attached
+    its read. Each open has one 15 s deadline for the watch, file read and
+    initial viewer load together. A timeout releases an unready watch,
+    discards a stalled frame and offers a retry. A completed, watched read
+    within the cache limits remains usable for that retry. An invalidation
+    still forces a new read. A cache hit with a loaded viewer needs no
+    deadline. Loading feedback is deferred by 80 ms. The attached
     navigator and viewer alternate visibility. A closed pane returns focus to
-    the chosen file. Its reusable frame stays laid out, invisible and outside
-    pointer and keyboard interaction. Closing resets the viewer, releasing per-document listeners, observers,
+    the chosen file. A frame still loading is removed. A loaded, reusable
+    frame stays laid out, invisible and outside pointer and keyboard
+    interaction. Closing resets the viewer, releasing per-document listeners, observers,
     workers, highlights and Blob URLs. Leaving HTML retires the entire frame
     and all of its retained bytes. A later preview creates its replacement.
     Preview controls and text follow the workbench color scheme while open,
