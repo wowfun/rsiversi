@@ -20,6 +20,10 @@ prompt resend. Unknown send, peer loss or uncertain cancellation remains Unknown
 
 The incoming route exists before any new/load/resume request. Every accepted
 update is journaled under its local connection generation and replay epoch.
+Build [journal batches](../journal/README.md) from borrowed update values.
+Keep incoming message byte leases until the corresponding commit settles.
+Carry an update that starts the next batch with its encoded bytes. A request
+or another notification ends the current batch before it is handled.
 Response completion waits until the consumer has processed its exact preceding
 incoming-message horizon. Full load publishes a replacement epoch only after
 that barrier and in the same journal transaction as the confirmed binding;

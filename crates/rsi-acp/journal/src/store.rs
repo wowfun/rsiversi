@@ -418,8 +418,7 @@ pub(super) fn append_batch(
     limits: Limits,
     id: &ConversationId,
     generation: u64,
-    records: &[(RecordKind, Vec<u8>)],
-    payload_bytes: usize,
+    batch: &crate::RecordBatch,
 ) -> Result<std::ops::RangeInclusive<u64>> {
     let transaction = connection.transaction().map_err(|error| sql(&error))?;
     let (sequence, epoch, retained, actual, total) = transaction
@@ -445,7 +444,8 @@ pub(super) fn append_batch(
     }
     // Both retained totals are bounded by the 1 GiB owner limit. A batch adds
     // at most 1 MiB and 64 identity/index charges.
-    let charged = payload_bytes + 128 * records.len();
+    let records = &batch.records;
+    let charged = batch.payload_bytes + 128 * records.len();
     if retained + charged > limits.session_bytes || total + charged > limits.owner_bytes {
         return Err(Error::Quota);
     }
@@ -839,9 +839,16 @@ mod tests {
             })
             .await
             .unwrap();
-        let values = (0..64)
-            .map(|n| (RecordKind::Update, serde_json::json!(n)))
-            .collect();
+        let mut values =
+            crate::RecordBatch::new(RecordKind::Update, &serde_json::json!(0)).unwrap();
+        for n in 1..64 {
+            assert!(
+                values
+                    .push_or_split(RecordKind::Update, &serde_json::json!(n))
+                    .unwrap()
+                    .is_none()
+            );
+        }
         let sequences = owner
             .append_batch(&id(0), generation, values)
             .await
@@ -870,7 +877,7 @@ mod tests {
         let value = serde_json::json!("next");
         assert_eq!(
             owner
-                .append(&id(0), generation, RecordKind::Update, value.clone())
+                .append(&id(0), generation, RecordKind::Update, &value)
                 .await,
             Err(Error::Io)
         );
@@ -887,7 +894,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             owner
-                .append(&id(0), generation, RecordKind::Update, value)
+                .append(&id(0), generation, RecordKind::Update, &value)
                 .await
                 .unwrap(),
             65

@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-pub use types::Limits;
+pub use types::{Limits, RecordBatch};
 
 /// Cloneable handle retaining the exclusive journal lease through in-flight work.
 #[derive(Clone)]
@@ -222,35 +222,22 @@ impl Journal {
         id: &ConversationId,
         generation: u64,
         kind: RecordKind,
-        value: serde_json::Value,
+        value: &serde_json::Value,
     ) -> Result<u64> {
-        self.append_batch(id, generation, vec![(kind, value)])
+        self.append_batch(id, generation, RecordBatch::new(kind, value)?)
             .await
             .map(|sequences| *sequences.start())
     }
-    /// Atomically stores up to 64 observations and 1 MiB encoded payload in order.
+    /// Commits one admitted batch and returns its exact inclusive sequence range.
     pub async fn append_batch(
         &self,
         id: &ConversationId,
         generation: u64,
-        records: Vec<(RecordKind, serde_json::Value)>,
+        batch: RecordBatch,
     ) -> Result<std::ops::RangeInclusive<u64>> {
-        if records.is_empty() || records.len() > 64 {
-            return Err(Error::Input);
-        }
-        let mut remaining = rsi_acp_protocol::MAX_FRAME_BYTES;
-        let records = records
-            .into_iter()
-            .map(|(kind, value)| {
-                let bytes = types::encode(&value, remaining)?;
-                remaining -= bytes.len();
-                Ok((kind, bytes))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let payload_bytes = rsi_acp_protocol::MAX_FRAME_BYTES - remaining;
         let id = id.clone();
         self.mutate(move |connection, limits| {
-            store::append_batch(connection, limits, &id, generation, &records, payload_bytes)
+            store::append_batch(connection, limits, &id, generation, &batch)
         })
         .await
     }

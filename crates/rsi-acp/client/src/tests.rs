@@ -204,7 +204,7 @@ async fn fixture() -> (tempfile::TempDir, Client, Peer, Arc<Gate>) {
     let (read, write) = tokio::io::split(b);
     (
         root,
-        Client::attach(local, journal, snapshot, Default::default()).unwrap(),
+        Client::attach(local, journal, snapshot, LivePromptCompletions::default()).unwrap(),
         Peer::start(StreamTransport::new(read, write)),
         gate,
     )
@@ -521,7 +521,7 @@ async fn disconnect_discards_unpublished_replay_before_rollback_waiter_runs() {
             &state.id,
             state.generation,
             rsi_acp_journal::RecordKind::Update,
-            json!({"text":"unpublished"}),
+            &json!({"text":"unpublished"}),
         )
         .await
         .unwrap();
@@ -564,7 +564,7 @@ async fn replay_lost_during_durable_publication_refunds_unpublished_records() {
             &state.id,
             state.generation,
             rsi_acp_journal::RecordKind::Update,
-            json!({"text":"unpublished"}),
+            &json!({"text":"unpublished"}),
         )
         .await
         .unwrap();
@@ -684,7 +684,7 @@ async fn binding_publishes_replay_and_identity_together() {
             &state.id,
             state.generation,
             rsi_acp_journal::RecordKind::Update,
-            json!({"text":"replacement"}),
+            &json!({"text":"replacement"}),
         )
         .await
         .unwrap();

@@ -39,7 +39,13 @@ async fn fixture(resume: bool) -> (tempfile::TempDir, Journal, Client, Peer) {
     let client = Peer::start(StreamTransport::new(read, write));
     let (read, write) = tokio::io::split(right);
     let peer = Peer::start(StreamTransport::new(read, write));
-    let client = Client::attach(client, journal.clone(), snapshot, Default::default()).unwrap();
+    let client = Client::attach(
+        client,
+        journal.clone(),
+        snapshot,
+        rsi_acp_client::LivePromptCompletions::default(),
+    )
+    .unwrap();
     (root, journal, client, peer)
 }
 
@@ -128,7 +134,7 @@ async fn failed_load_preserves_visible_epoch_without_publishing_partial_replay()
             &original.id,
             original.generation,
             rsi_acp_journal::RecordKind::User,
-            json!({"prompt":[{"type":"text","text":"retained original"}]}),
+            &json!({"prompt":[{"type":"text","text":"retained original"}]}),
         )
         .await
         .unwrap();

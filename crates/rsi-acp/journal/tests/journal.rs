@@ -25,7 +25,7 @@ async fn reading_a_fresh_journal_keeps_it_empty_until_the_first_mutation() {
         .unwrap();
     let generation = create(&journal).await;
     journal
-        .append(&id(), generation, RecordKind::User, json!("first"))
+        .append(&id(), generation, RecordKind::User, &json!("first"))
         .await
         .unwrap();
     journal.close().await.unwrap();
@@ -45,12 +45,12 @@ async fn corrupt_later_snapshot_cannot_partially_commit_startup_recovery() {
         .unwrap();
     let generation = create(&journal).await;
     let visible = journal
-        .append(&id(), generation, RecordKind::Update, json!("visible"))
+        .append(&id(), generation, RecordKind::Update, &json!("visible"))
         .await
         .unwrap();
     let replay = journal.begin_replay(&id(), generation).await.unwrap();
     journal
-        .append(&id(), generation, RecordKind::Update, json!("unpublished"))
+        .append(&id(), generation, RecordKind::Update, &json!("unpublished"))
         .await
         .unwrap();
     let corrupt = ConversationId::new("z-corrupt").unwrap();
@@ -169,7 +169,7 @@ async fn existing_page_geometry_and_freelist_are_rejected_without_startup_rewrit
                 &id(),
                 generation,
                 RecordKind::Update,
-                json!("x".repeat(800_000)),
+                &json!("x".repeat(800_000)),
             )
             .await
             .unwrap();
@@ -263,7 +263,7 @@ async fn replay_replaces_only_after_success_and_reconnect_fences_old_peers() {
                 &id(),
                 generation,
                 RecordKind::Update,
-                json!({"text":format!("old-{index}")}),
+                &json!({"text":format!("old-{index}")}),
             )
             .await
             .unwrap();
@@ -288,7 +288,7 @@ async fn replay_replaces_only_after_success_and_reconnect_fences_old_peers() {
             &id(),
             generation,
             RecordKind::Update,
-            json!({"text":"failed replacement"}),
+            &json!({"text":"failed replacement"}),
         )
         .await
         .unwrap();
@@ -312,7 +312,7 @@ async fn replay_replaces_only_after_success_and_reconnect_fences_old_peers() {
             &id(),
             generation,
             RecordKind::Update,
-            json!({"text":"complete replacement"}),
+            &json!({"text":"complete replacement"}),
         )
         .await
         .unwrap();
@@ -332,7 +332,7 @@ async fn replay_replaces_only_after_success_and_reconnect_fences_old_peers() {
     assert!(next > generation);
     assert_eq!(
         journal
-            .append(&id(), generation, RecordKind::User, json!("stale"))
+            .append(&id(), generation, RecordKind::User, &json!("stale"))
             .await
             .unwrap_err(),
         Error::Stale
@@ -363,7 +363,7 @@ async fn quota_preserves_settlement_and_large_records_use_bounded_exact_windows(
     let generation = create(&journal).await;
     let text = "界".repeat(150_000);
     let seq = journal
-        .append(&id(), generation, RecordKind::Update, json!({"text":text}))
+        .append(&id(), generation, RecordKind::Update, &json!({"text":text}))
         .await
         .unwrap();
     let page = journal.page(&id(), 1, 0).await.unwrap();
@@ -386,7 +386,7 @@ async fn quota_preserves_settlement_and_large_records_use_bounded_exact_windows(
             &id(),
             generation,
             RecordKind::Update,
-            json!({"text":"x".repeat(400_000)}),
+            &json!({"text":"x".repeat(400_000)}),
         )
         .await
         .is_ok()
@@ -402,7 +402,7 @@ async fn quota_preserves_settlement_and_large_records_use_bounded_exact_windows(
                 &id(),
                 generation,
                 RecordKind::Update,
-                json!("x".repeat(1_048_577))
+                &json!("x".repeat(1_048_577))
             )
             .await
             .unwrap_err(),
@@ -455,7 +455,7 @@ async fn durable_accounting_tampering_cannot_bypass_observation_quotas() {
         .unwrap();
     let generation = create(&journal).await;
     journal
-        .append(&id(), generation, RecordKind::User, json!("observed"))
+        .append(&id(), generation, RecordKind::User, &json!("observed"))
         .await
         .unwrap();
     drop(journal);
@@ -525,7 +525,7 @@ async fn failed_and_interrupted_replay_refunds_quota_without_reusing_coordinates
     let journal = Journal::open(root.path().to_owned(), limits).await.unwrap();
     let generation = create(&journal).await;
     let original = journal
-        .append(&id(), generation, RecordKind::Update, json!("visible"))
+        .append(&id(), generation, RecordKind::Update, &json!("visible"))
         .await
         .unwrap();
     let mut last = original;
@@ -536,7 +536,7 @@ async fn failed_and_interrupted_replay_refunds_quota_without_reusing_coordinates
                 &id(),
                 generation,
                 RecordKind::Update,
-                json!("x".repeat(8000)),
+                &json!("x".repeat(8000)),
             )
             .await
             .unwrap();
@@ -554,7 +554,7 @@ async fn failed_and_interrupted_replay_refunds_quota_without_reusing_coordinates
             &id(),
             generation,
             RecordKind::Update,
-            json!("x".repeat(8000)),
+            &json!("x".repeat(8000)),
         )
         .await
         .unwrap();
@@ -569,7 +569,7 @@ async fn failed_and_interrupted_replay_refunds_quota_without_reusing_coordinates
             &id(),
             generation,
             RecordKind::Update,
-            json!("x".repeat(8000)),
+            &json!("x".repeat(8000)),
         )
         .await
         .unwrap();
@@ -581,7 +581,7 @@ async fn failed_and_interrupted_replay_refunds_quota_without_reusing_coordinates
             &id(),
             generation,
             RecordKind::Update,
-            json!("x".repeat(8000)),
+            &json!("x".repeat(8000)),
         )
         .await
         .unwrap();
@@ -610,10 +610,16 @@ async fn batch_is_atomic_at_quota_and_stale_generation_and_preserves_order() {
     .unwrap();
     let generation = create(&journal).await;
     let records = || {
-        vec![
-            (RecordKind::Update, json!("a".repeat(10000))),
-            (RecordKind::Update, json!("b".repeat(10000))),
-        ]
+        let mut batch =
+            rsi_acp_journal::RecordBatch::new(RecordKind::Update, &json!("a".repeat(10000)))
+                .unwrap();
+        assert!(
+            batch
+                .push_or_split(RecordKind::Update, &json!("b".repeat(10000)))
+                .unwrap()
+                .is_none()
+        );
+        batch
     };
     assert_eq!(
         journal
@@ -630,18 +636,37 @@ async fn batch_is_atomic_at_quota_and_stale_generation_and_preserves_order() {
             .unwrap_err(),
         Error::Stale
     );
-    let sequences = journal
-        .append_batch(
-            &id(),
-            generation,
-            (0..64)
-                .map(|i| (RecordKind::Update, json!({"i":i})))
-                .collect(),
-        )
-        .await
+    let mut batch = rsi_acp_journal::RecordBatch::new(RecordKind::Update, &json!({"i":0})).unwrap();
+    for i in 1..64 {
+        assert!(
+            batch
+                .push_or_split(RecordKind::Update, &json!({"i":i}))
+                .unwrap()
+                .is_none()
+        );
+    }
+    let next = batch
+        .push_or_split(RecordKind::User, &json!({"i":64}))
+        .unwrap()
         .unwrap();
-    assert_eq!(sequences, 1..=64);
+    assert_eq!(
+        journal
+            .append_batch(&id(), generation, batch)
+            .await
+            .unwrap(),
+        1..=64
+    );
+    assert_eq!(
+        journal.append_batch(&id(), generation, next).await.unwrap(),
+        65..=65
+    );
     let page = journal.page(&id(), 1, 0).await.unwrap();
+    assert_eq!(page.records.len(), 64);
+    assert!(page.has_more);
+    assert_eq!(
+        journal.page(&id(), 1, 64).await.unwrap().records[0].value,
+        Some(json!({"i":64}))
+    );
     for (i, record) in page.records.iter().enumerate() {
         assert_eq!(record.value, Some(json!({"i":i})));
     }

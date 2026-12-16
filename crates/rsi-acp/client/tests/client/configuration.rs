@@ -99,6 +99,27 @@ async fn setup_applies_advertised_options_in_order_and_waits_for_confirmation() 
     }
 }
 
+fn offered_options(scenario: &str) -> Value {
+    let mut initial = options("fixture/default", "low", false);
+    match scenario {
+        "absent" => initial = json!([]),
+        "unknown-choice" => initial[0]["options"] = json!([]),
+        "duplicate" => {
+            let duplicate = initial[0].clone();
+            initial.as_array_mut().unwrap().push(duplicate);
+        }
+        "too-many" => {
+            initial[0]["options"] = json!(
+                (0..4097)
+                    .map(|i| json!({"name":"choice","value":i.to_string()}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        _ => {}
+    }
+    initial
+}
+
 #[tokio::test]
 async fn missing_or_unconfirmed_configuration_never_admits_a_prompt() {
     for scenario in [
@@ -114,24 +135,7 @@ async fn missing_or_unconfirmed_configuration_never_admits_a_prompt() {
         let (_root, _journal, client, mut peer) = fixture(false).await;
         let requested = selections();
         let remote = async {
-            let mut initial = options("fixture/default", "low", false);
-            match scenario {
-                "absent" => initial = json!([]),
-                "unknown-choice" => initial[0]["options"] = json!([]),
-                "duplicate" => {
-                    let duplicate = initial[0].clone();
-                    initial.as_array_mut().unwrap().push(duplicate);
-                }
-                "too-many" => {
-                    initial[0]["options"] = json!(
-                        (0..4097)
-                            .map(|i| json!({"name":"choice","value":i.to_string()}))
-                            .collect::<Vec<_>>()
-                    );
-                }
-                _ => {}
-            }
-            respond_setup(&mut peer, initial, false).await;
+            respond_setup(&mut peer, offered_options(scenario), false).await;
             if matches!(
                 scenario,
                 "absent" | "unknown-choice" | "duplicate" | "too-many"

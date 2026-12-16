@@ -20,7 +20,10 @@ A position still requires the current visible epoch. Reading an exact saved
 record or byte window retains the requested epoch.
 
 The owner admits two blocking jobs. Each append batch retains at most 64 records
-and 1 MiB of encoded payload total. Admit the complete batch against the current
+and 1 MiB of encoded payload total. Build a nonempty batch from borrowed
+values. Each record is encoded once. A record that would cross either
+batch limit starts the next batch with its existing encoding. Reject any
+individual record exceeding the byte limit. Admit the complete batch against the current
 generation and both quotas in one read. Insert in order with a single statement
 and advance the session sequence and charges once in the same transaction.
 Return the inclusive sequence range only after commit. Discarding a staged

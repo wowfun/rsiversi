@@ -162,7 +162,7 @@ async fn run_prompt(
             &state.id,
             state.generation,
             RecordKind::User,
-            parameters["prompt"].clone(),
+            &parameters["prompt"],
         )
         .await
         .map_err(|_| Error::Journal)?;

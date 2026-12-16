@@ -1,6 +1,6 @@
 use crate::{Error, PendingPermission, Permission, PermissionOption, Result, State, Transition};
 use rsi_acp::{Incoming, Peer};
-use rsi_acp_journal::{RecordKind, Status};
+use rsi_acp_journal::{RecordBatch, RecordKind, Status};
 use rsi_acp_protocol::Message;
 use serde_json::json;
 use std::sync::Arc;
@@ -8,51 +8,50 @@ use std::sync::Arc;
 pub(super) async fn run(mut peer: Peer, state: Arc<State>) -> Result<()> {
     let result: Result<()> = async {
         let mut pending = None;
+        let mut held = Vec::new();
         loop {
-            let incoming = if let Some(incoming) = pending.take() {
-                incoming
+            let (incoming, first) = if let Some(next) = pending.take() {
+                next
             } else {
                 tokio::select! { biased;
                     () = state.stop.cancelled() => return Ok(()),
-                    incoming = peer.next() => incoming.ok_or(Error::Unknown)?,
+                    incoming = peer.next() => (incoming.ok_or(Error::Unknown)?, None),
                 }
             };
-            if is_update(&incoming) {
-                let mut bytes = update_size(&incoming)?;
-                let mut batch = vec![incoming];
-                while batch.len() < 64 {
-                    let Some(next) = peer.try_next() else {
+            if let Some(params) = update_params(&incoming) {
+                let mut batch = match first {
+                    Some(batch) => batch,
+                    None => RecordBatch::new(RecordKind::Update, &params["update"])
+                        .map_err(|_| Error::Journal)?,
+                };
+                admit_update(&state, params)?;
+                let mut through = incoming.ordinal;
+                held.push(incoming);
+                while !batch.is_full()
+                    && let Some(next) = peer.try_next()
+                {
+                    let Some(params) = update_params(&next) else {
+                        pending = Some((next, None));
                         break;
                     };
-                    if !is_update(&next) {
-                        pending = Some(next);
+                    if let Some(spill) = batch
+                        .push_or_split(RecordKind::Update, &params["update"])
+                        .map_err(|_| Error::Journal)?
+                    {
+                        pending = Some((next, Some(spill)));
                         break;
                     }
-                    let size = update_size(&next)?;
-                    if bytes + size > rsi_acp_protocol::MAX_FRAME_BYTES {
-                        pending = Some(next);
-                        break;
-                    }
-                    bytes += size;
-                    batch.push(next);
-                }
-                let mut records = Vec::with_capacity(batch.len());
-                for incoming in &batch {
-                    let Message::Notification { params, .. } = &incoming.message else {
-                        unreachable!()
-                    };
-                    rsi_acp_protocol::validate_session_update(params).map_err(|_| Error::Input)?;
-                    state.bind_target(params["sessionId"].as_str().ok_or(Error::Input)?)?;
-                    records.push((RecordKind::Update, params["update"].clone()));
+                    admit_update(&state, params)?;
+                    through = next.ordinal;
+                    held.push(next);
                 }
                 state
                     .journal
-                    .append_batch(&state.id, state.generation, records)
+                    .append_batch(&state.id, state.generation, batch)
                     .await
                     .map_err(|_| Error::Journal)?;
-                state
-                    .processed
-                    .send_replace(batch.last().expect("nonempty incoming batch").ordinal);
+                state.processed.send_replace(through);
+                held.clear();
             } else {
                 let ordinal = incoming.ordinal;
                 accept(&state, incoming).await?;
@@ -72,21 +71,16 @@ pub(super) async fn run(mut peer: Peer, state: Arc<State>) -> Result<()> {
     closed
 }
 
-fn update_size(incoming: &Incoming) -> Result<usize> {
-    let Message::Notification { params, .. } = &incoming.message else {
-        return Err(Error::Input);
-    };
-    encoded_size(&params["update"])
+fn update_params(incoming: &Incoming) -> Option<&serde_json::Value> {
+    match &incoming.message {
+        Message::Notification { method, params } if method == "session/update" => Some(params),
+        _ => None,
+    }
 }
 
-fn encoded_size(value: &serde_json::Value) -> Result<usize> {
-    // Canonical JSON can be larger than the wire spelling (notably numbers).
-    rsi_acp_protocol::measure_json(value, rsi_acp_protocol::MAX_FRAME_BYTES)
-        .map_err(|_| Error::Journal)
-}
-
-fn is_update(incoming: &Incoming) -> bool {
-    matches!(&incoming.message, Message::Notification { method, .. } if method == "session/update")
+fn admit_update(state: &State, params: &serde_json::Value) -> Result<()> {
+    rsi_acp_protocol::validate_session_update(params).map_err(|_| Error::Input)?;
+    state.bind_target(params["sessionId"].as_str().ok_or(Error::Input)?)
 }
 
 async fn accept(state: &Arc<State>, incoming: Incoming) -> Result<()> {
@@ -96,12 +90,7 @@ async fn accept(state: &Arc<State>, incoming: Incoming) -> Result<()> {
             state.bind_target(params["sessionId"].as_str().ok_or(Error::Input)?)?;
             let sequence = state
                 .journal
-                .append(
-                    &state.id,
-                    state.generation,
-                    RecordKind::Permission,
-                    params.clone(),
-                )
+                .append(&state.id, state.generation, RecordKind::Permission, params)
                 .await
                 .map_err(|_| Error::Journal)?;
             let mut title = params["toolCall"]["title"]
@@ -301,25 +290,4 @@ pub(super) async fn unsupported_answer(
     .await
     .map_err(|_| Error::Unknown)?
     .map_err(|_| Error::Unknown)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn batch_admission_counts_canonical_bytes_and_enforces_frame_bound() {
-        let wire = br#"{"number":1e9,"text":"\u0001"}"#;
-        let value: serde_json::Value = serde_json::from_slice(wire).unwrap();
-        let canonical = serde_json::to_vec(&value).unwrap();
-        assert!(canonical.len() > wire.len());
-        assert_eq!(encoded_size(&value).unwrap(), canonical.len());
-        let exact = json!("x".repeat(rsi_acp_protocol::MAX_FRAME_BYTES - 2));
-        assert_eq!(
-            encoded_size(&exact).unwrap(),
-            rsi_acp_protocol::MAX_FRAME_BYTES
-        );
-        let oversized = json!("x".repeat(rsi_acp_protocol::MAX_FRAME_BYTES - 1));
-        assert_eq!(encoded_size(&oversized), Err(Error::Journal));
-    }
 }
