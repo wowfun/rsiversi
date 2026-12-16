@@ -26,6 +26,7 @@ export type WorkbenchIcon =
   | "file-plus"
   | "file-diff"
   | "tokens"
+  | "gauge"
   | "folder-plus"
   | "folder-open"
   | "open-external"
@@ -200,6 +201,13 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
     viewBox: "0 0 24 24",
     nodes: [
       ["path", "M13 2.75H6.25a2 2 0 0 0-2 2v14.5a2 2 0 0 0 2 2h11.5a2 2 0 0 0 2-2V9.5L13 2.75V8a1.5 1.5 0 0 0 1.5 1.5h5.25M7.75 11h4m-2-2v4m-2 3.25h8.5"],
+    ],
+  },
+  gauge: {
+    viewBox: "0 0 24 24",
+    nodes: [
+      ["path", "M5 19a10 10 0 1 1 14 0M12 4v2M5 11h2m10 0h2M13.2 12.8 17 8"],
+      ["circle", 12, 14, 1.5],
     ],
   },
   tokens: {

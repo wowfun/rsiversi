@@ -1631,7 +1631,12 @@ of the transcript fades as content scrolls toward the composer. End padding
 and focus clearance leave the final item fully visible. Empty draft sessions
 retain the larger centered layout.
 Menus, active terminal tabs and usage breakdowns use the opaque theme surface
-so background content cannot obscure their text. Detailed opens one breakdown
+so background content cannot obscure their text. In Detailed, a gauge
+identifies activity and the same token icon identifies usage for Sessions
+and Turns. Keep the icons with their primary readings when space is tight.
+Show the secondary speed or cache ratio alongside them only when it fits in
+full.
+The full reading remains in the button name. Detailed opens one breakdown
 at a time with exact available readings. Activating the same reading again
 closes its breakdown. Choosing another reading switches directly to its
 breakdown and moves focus to Close. Keep the breakdown inside the window

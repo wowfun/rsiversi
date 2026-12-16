@@ -1982,13 +1982,25 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) { margin-block-end: 2px; }
 .rsi-stat-dock > [data-composer-stat="context"] { flex: none; }
 .rsi-stat-dock > [data-composer-stat],
-.rsi-stat {
+.rsi-stat > span {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* Wrap a secondary reading as a unit, keeping only the first line visible. */
+.rsi-stat > span {
+  display: flex;
+  flex-wrap: wrap;
+  line-height: 1.5;
+  max-height: 1lh;
+}
+.rsi-stat > span > span { flex: none; white-space: pre; }
+.rsi-stat .rsi-icon { width: 14px; height: 14px; }
 .rsi-stat {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   width: fit-content;
   max-width: 100%;
   min-height: 24px;
@@ -2000,6 +2012,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+}
+@media (width < 420px) {
+  .rsi-stat-dock { gap: 2px; }
+  .rsi-stat-dock :is(.rsi-stat, .rsi-context-meter-pill) { padding-inline: 5px; }
 }
 .rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--rsi-hover-bg); color: var(--rsi-text); }
 .rsi-stat:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }

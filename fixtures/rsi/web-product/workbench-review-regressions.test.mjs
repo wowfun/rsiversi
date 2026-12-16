@@ -6069,6 +6069,31 @@ async function checkUsageControls(context, origin, locale) {
       c.path.includes('/session/metrics/') || c.path.includes('/conversation-history/')).length);
     await activity.getByRole('button').waitFor();
     await turn.waitFor();
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:844});
+      const readings = await dock.locator("button").evaluateAll(buttons => {
+        const size = matchMedia("(pointer:coarse)").matches ? 44 : 24;
+        return buttons.map(button => {
+          const box = button.getBoundingClientRect();
+          const icon = button.querySelector("svg");
+          const label = button.querySelector("span");
+          const extra = label?.querySelector("span")?.getBoundingClientRect();
+          const text = label?.getBoundingClientRect();
+          return {
+            symbol:icon?.dataset.icon ?? "context",
+            fits:box.width >= size && box.height >= size && box.left >= 0 && box.right <= innerWidth &&
+              box.bottom <= innerHeight && icon?.getBoundingClientRect().width === 14 &&
+              button.contains(document.elementFromPoint(box.x + box.width / 2,box.y + box.height / 2)),
+            readable:!label || (label.clientWidth > 44 && !!extra &&
+              (extra.right <= text.right + 0.5 && extra.bottom <= text.bottom + 0.5 ||
+               innerWidth === 320 && extra.top >= text.bottom - 0.5) &&
+              button.getAttribute("aria-label").includes(label.textContent)),
+          };
+        });
+      });
+      assert.deepEqual(readings, ["gauge","tokens","context"].map(symbol => ({symbol,fits:true,readable:true})));
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'readings-'+width+'-'+locale+'.png')});
+    }
     const outcomes = page.locator('.rsi-turn-outcome');
     assert.deepEqual(await outcomes.allTextContents(), locale === 'en'
       ? ['Completed', 'Completed in 1s'] : ['已完成', '已完成，用时 1 秒']);
@@ -6087,7 +6112,7 @@ async function checkUsageControls(context, origin, locale) {
     await page.setViewportSize({width:390, height:844});
     await turn.locator('span').waitFor({state:'hidden'});
     assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
-    assert.match(await usage.innerText(), /240.*80%/);
+    assert.equal(await usage.textContent(), locale === "en" ? "240 tokens · 80% cached" : "240 Token · 命中 80%");
     const initial = await reads();
     const checkReadings = async (scroll = false) => {
       assert(await popup.evaluate((el, scroll) => {
@@ -6221,7 +6246,13 @@ async function checkUsageControls(context, origin, locale) {
     };
     const activeButton = await activity.getByRole("button").elementHandle();
     const closeButton = await popup.getByRole("button").elementHandle();
+    const activation = await activeButton.evaluateHandle(button => button.onclick);
+    const symbol = await activeButton.evaluateHandle(button => button.querySelector("svg"));
     await nextTurn(3);
+    assert.ok(await activeButton.evaluate((node, previous) => node.onclick === previous, activation),
+      "a new reading rebound a mounted button");
+    assert.ok(await activeButton.evaluate((node, previous) => previous && node.querySelector("svg") === previous, symbol),
+      "the mounted gauge must survive new readings");
     assert.equal(await popup.count(), 1, "receiving a new Session reading must not dismiss the open breakdown");
     assert.equal(await closeButton.evaluate(node => node === document.activeElement), true);
     assert.equal(await popup.locator("dd").first().textContent(), "3");

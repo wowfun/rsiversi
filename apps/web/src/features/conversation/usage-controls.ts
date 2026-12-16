@@ -8,6 +8,13 @@ import { formatTokenCount } from "./session-panel.ts";
 
 type Reading = [string, number | string | null | undefined];
 type Stat = "activity" | "usage";
+type Source = Stat | {turnNumber: number; tokens: TokenCounts};
+
+function headingFor(source: Source) {
+  if (source === "activity") return t("stats.activity");
+  if (source === "usage") return t("stats.sessionUsage");
+  return t("stats.turnUsage", {n:source.turnNumber});
+}
 
 function speedText(snapshot: SessionMetrics) {
   const speed = outputSpeed(snapshot.timing);
@@ -102,19 +109,41 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     }
   }
 
-  function bind(button: HTMLButtonElement, label: string, title: string, rows: () => Reading[]) {
-    const description = title + " · " + label;
+  function rowsFor(source: Source) {
+    if (source === "activity") return activityRows(snapshot!);
+    if (source === "usage") return tokenRows(snapshot!.tokens!);
+    return tokenRows(source.tokens, 1);
+  }
+
+  function updateButton(button: HTMLButtonElement, source: Source, label: string, extra = "") {
+    const suffix = extra && " · " + extra;
+    const description = headingFor(source) + " · " + label + suffix;
+    if (button.title !== description) {
+      const amount = button.lastElementChild!;
+      amount.textContent = label;
+      if (suffix) {
+        const secondary = doc.createElement("span");
+        secondary.textContent = suffix;
+        amount.append(secondary);
+      }
+      button.title = description;
+      button.setAttribute("aria-label", description);
+    }
+    if (button === opener) renderReadings(popup.querySelector("dl")!, rowsFor(source));
+  }
+
+  function readingButton(source: Source) {
+    const button = doc.createElement("button");
     button.type = "button";
+    button.append(icon(doc, source === "activity" ? "gauge" : "tokens"), doc.createElement("span"));
     button.popoverTargetElement = popup;
-    button.title = description;
-    button.setAttribute("aria-label", description);
     button.setAttribute("aria-haspopup", "dialog");
-    button.setAttribute("aria-expanded", String(button === opener));
-    if (button === opener) renderReadings(popup.querySelector("dl")!, rows());
+    button.setAttribute("aria-expanded", "false");
     button.onclick = () => {
       if (!button.isConnected || opener === button) return;
       if (opener) popup.hidePopover();
       const heading = doc.createElement("strong");
+      const title = headingFor(source);
       heading.textContent = title;
       const close = doc.createElement("button");
       close.type = "button";
@@ -124,12 +153,13 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       close.append(icon(doc, "close"));
       close.onclick = dismiss;
       const details = doc.createElement("dl");
-      renderReadings(details, rows());
+      renderReadings(details, rowsFor(source));
       popup.replaceChildren(heading, close, details);
       popup.setAttribute("aria-label", title);
       opener = button;
       button.setAttribute("aria-expanded", "true");
     };
+    return button;
   }
 
   let session: string | null = null;
@@ -141,17 +171,18 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   function showReading(id: Stat, host: HTMLElement) {
     const data = snapshot;
     const compact = mode === "compact";
-    let label = "";
+    let primary = "";
+    let rate = "";
     if (data && id === "activity") {
-      label = speedText(data);
+      rate = speedText(data);
       if (!compact && data.attempts && isCount(data.timing?.turns)) {
-        const turns = t(data.timing.turns === 1 ? "stats.turn" : "stats.turns", {n:data.timing.turns});
-        label = label ? turns + " · " + label : turns;
+        primary = t(data.timing.turns === 1 ? "stats.turn" : "stats.turns", {n:data.timing.turns});
       }
     } else if (data?.tokens) {
-      label = cacheText(data.tokens);
-      if (!compact) label = label ? tokenLabel(data.tokens) + " · " + label : tokenLabel(data.tokens);
+      rate = cacheText(data.tokens);
+      if (!compact) primary = tokenLabel(data.tokens);
     }
+    const label = primary || rate;
     host.hidden = !label;
     if (!label || compact) {
       release(host);
@@ -160,14 +191,12 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     }
     let button = host.querySelector("button");
     if (!button) {
-      button = doc.createElement("button");
+      button = readingButton(id);
       button.className = "rsi-stat";
       host.removeAttribute("title");
       host.replaceChildren(button);
     }
-    button.textContent = label;
-    if (id === "activity") bind(button, label, t("stats.activity"), () => activityRows(data!));
-    else bind(button, label, t("stats.sessionUsage"), () => tokenRows(data!.tokens!));
+    updateButton(button, id, label, primary && rate);
   }
 
   const plugin = "rsi.chat.statistics";
@@ -196,15 +225,12 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   return {
     dock, popup, release,
     turnButton(tokens: TokenCounts, turnNumber: number) {
-      const label = tokenLabel(tokens);
-      const button = doc.createElement("button");
+      const source = {turnNumber, tokens};
+      const button = readingButton(source);
       button.className = "rsi-message-action";
       button.dataset.action = "turn-usage";
       button.dataset.messageAction = "tokens";
-      const amount = doc.createElement("span");
-      amount.textContent = label;
-      button.append(icon(doc, "tokens"), amount);
-      bind(button, label, t("stats.turnUsage", {n:turnNumber}), () => tokenRows(tokens, 1));
+      updateButton(button, source, tokenLabel(tokens));
       return button;
     },
     update(id: string | null, data: SessionMetrics | null, nextMode: PerformanceUsageMode) {
