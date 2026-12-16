@@ -1,10 +1,10 @@
 //! Product-only bootstrap admission; renderer publication remains independent.
+use super::StoredAsset;
 use super::{
     AssetDirectory, AssetError, AssetResult, Config, WebAssetsFactory, open_file,
     publication::BOOTSTRAP,
 };
 use async_trait::async_trait;
-use rsi_api_http::HttpAsset;
 use rsi_application::{ApplicationDiagnostic, RsiError};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
@@ -220,7 +220,7 @@ pub(super) fn read(
 
 pub(super) fn verify(
     receipt: Receipt,
-    files: &BTreeMap<String, HttpAsset>,
+    files: &BTreeMap<String, StoredAsset>,
 ) -> AssetResult<rsi_api_protocol::ProtocolDescriptor> {
     let failure = |detail: String| AssetError::Invalid(format!("Web bundle: {detail}. {REBUILD}"));
     let bootstrap = receipt.native_bootstrap();
@@ -332,13 +332,7 @@ fn build_receipt(
     config
         .validate()
         .map_err(|e| AssetError::Invalid(e.to_string()))?;
-    let files = super::load(
-        config,
-        None,
-        &rsi_api_protocol::ByteBudget::default(),
-        None,
-        None,
-    )?;
+    let files = super::load(config, None, &super::SharedAssetPool::new())?;
     if bootstrap_files
         .iter()
         .any(|name| !files.files.contains_key(&format!("/{name}")))

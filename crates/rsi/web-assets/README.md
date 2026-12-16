@@ -123,12 +123,19 @@ Unchanged files are checked against their exact retained bytes in bounded chunks
 and reuse the same last-reader allocation and charge across generations, including
 when the new response carries a different document policy. Identical files served
 across `WebAssetControl` (`/assets/...`) and `WebModuleGraph`
-(`/document/assets/...`) share content-addressed immutable `RetainedBytes` buffers
-via an explicit digest seed table so duplicate workbench bundles never double-buffer
-in Host memory while preserving `MAX_RETIRING_GENERATIONS = 2` lease lifetimes and
-failed-candidate rollback. Changed files still reserve their full new capacity
-before allocation; no digest or metadata-only equality substitutes for byte
-verification.
+(`/document/assets/...`) share immutable `RetainedBytes` through weak references
+grouped by length. Compare the exact bytes against all live candidates of
+that length before charging for new content. A matching file still fits
+when there is no room for another copy, regardless of how many files have
+that size. Read each file once, including when only the last chunk differs.
+Each generation holds the shared bytes directly in its file entries, with
+the policy for each path. A standalone module graph uses its own pool with
+the supplied budget. Closing a generation drops its pool references.
+HTTP responses retain their bytes independently.
+Sharing does not require a separate digest. Product receipt, tree and renderer
+integrity checks still cover all declared contents. Changed files reserve
+their full capacity before allocation. Leases and rollback retain the
+original charges until the last reader releases them.
 
 ## Product bundle admission
 

@@ -1,7 +1,7 @@
 //! `HostProfile`- and `PackageLease`-governed `WebModuleGraph` (`1 current + up to 2 retiring + 1 candidate`).
 
-use crate::{AssetError, AssetResult, SharedAssetEntry, SharedAssetPool, kind};
-use rsi_api_http::{AssetType, DocumentPolicy, HttpAsset};
+use crate::{AssetError, AssetResult, SharedAssetPool, StoredAsset, kind};
+use rsi_api_http::{AssetType, HttpAsset};
 use rsi_api_protocol::{ApiError, ByteBudget, ProtocolDescriptor};
 use rsi_packages::{ExportKind, PackageLease, PackageStore};
 pub use rsi_ui_protocol::{WebBootManifest, WebBootModuleEntry, WebModuleAbi};
@@ -96,18 +96,16 @@ struct LoadedModule {
     module_digest: String,
     style_rels: Vec<String>,
     config: Option<Value>,
-    files: BTreeMap<String, HttpAsset>,
-    _shared_atoms: Vec<Arc<SharedAssetEntry>>,
+    files: BTreeMap<String, StoredAsset>,
     lease_digest: String,
 }
 
 type EnabledModules = BTreeMap<String, Arc<LoadedModule>>;
-type WorkbenchFiles = (BTreeMap<String, HttpAsset>, Vec<Arc<SharedAssetEntry>>);
+type WorkbenchFiles = BTreeMap<String, StoredAsset>;
 
 #[derive(Debug)]
 struct WorkbenchCore {
-    files: BTreeMap<String, HttpAsset>,
-    _shared_atoms: Vec<Arc<SharedAssetEntry>>,
+    files: BTreeMap<String, StoredAsset>,
     sha256: String,
     package_digest: Option<String>,
     trusted_inline_styles: bool,
@@ -206,7 +204,7 @@ fn build_boot_manifest_from_parts(
 
 fn render_and_reserve_bootstrap_html(
     budget: &ByteBudget,
-    index_asset: &HttpAsset,
+    index_asset: &StoredAsset,
     manifest: &WebBootManifest,
 ) -> AssetResult<HttpAsset> {
     const OPEN: &str = r#"<script id="rsi-web-boot" type="application/json">"#;
@@ -259,8 +257,7 @@ fn prune_unleased_retiring(retiring: &mut Vec<Weak<ModuleGraphGeneration>>) {
 #[derive(Debug)]
 pub struct WebModuleGraph {
     desktop_bridge: ProtocolDescriptor,
-    budget: ByteBudget,
-    shared_pool: Option<SharedAssetPool>,
+    shared_pool: SharedAssetPool,
     state: Mutex<GraphState>,
     changed: watch::Sender<Option<PublishedModuleGraph>>,
     lease_released: Arc<Notify>,
@@ -289,43 +286,6 @@ fn validate_portable_rel(path: &str) -> AssetResult<()> {
     Ok(())
 }
 
-fn admit_bytes(
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
-    raw: &[u8],
-    sha256: [u8; 32],
-    asset_kind: AssetType,
-    policy: DocumentPolicy,
-    previous: Option<&HttpAsset>,
-) -> AssetResult<(HttpAsset, Option<Arc<SharedAssetEntry>>)> {
-    let (retained, atom) = if let Some(prev) = previous.filter(|asset| asset.bytes.as_bytes() == raw)
-    {
-        let atom = shared_pool.map(|pool| {
-            pool.find_by_ptr(&prev.bytes)
-                .unwrap_or_else(|| pool.register(prev.bytes.clone(), sha256))
-        });
-        (prev.bytes.clone(), atom)
-    } else if let Some(pool) = shared_pool {
-        if let Some(existing) = pool.find_by_digest_and_slice(&sha256, raw) {
-            (existing.bytes.clone(), Some(existing))
-        } else {
-            let retained = budget.copy(raw).map_err(|_| AssetError::Capacity)?;
-            let entry = pool.register(retained.clone(), sha256);
-            (retained, Some(entry))
-        }
-    } else {
-        (budget.copy(raw).map_err(|_| AssetError::Capacity)?, None)
-    };
-    Ok((
-        HttpAsset {
-            kind: asset_kind,
-            bytes: retained,
-            policy,
-        },
-        atom,
-    ))
-}
-
 fn parse_tree_index(index_bytes: &[u8]) -> AssetResult<(TreeHeader, usize)> {
     if index_bytes.len() < 12 || &index_bytes[..8] != WORKBENCH_TREE_MAGIC {
         return Err(AssetError::Invalid("invalid workbench.tree magic".into()));
@@ -349,15 +309,12 @@ fn parse_tree_index(index_bytes: &[u8]) -> AssetResult<(TreeHeader, usize)> {
 
 fn parse_workbench_tree(
     tree_bytes: &[u8],
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
+    shared_pool: &SharedAssetPool,
     trusted_inline_styles: bool,
-    previous: Option<&BTreeMap<String, HttpAsset>>,
 ) -> AssetResult<WorkbenchFiles> {
     let (header, mut offset) = parse_tree_index(tree_bytes)?;
     let mut out = BTreeMap::new();
-    let mut shared_atoms = Vec::new();
-    for entry in &header.files {
+    for entry in header.files {
         if entry.executable {
             return Err(AssetError::Invalid(
                 "workbench.tree cannot contain executables".into(),
@@ -378,26 +335,18 @@ fn parse_workbench_tree(
             })?;
         let slice = &tree_bytes[offset..end];
         offset = end;
-        let digest_bytes: [u8; 32] = Sha256::digest(slice).into();
-        if hex::encode(digest_bytes) != entry.digest {
+        if hex::encode(Sha256::digest(slice)) != entry.digest {
             return Err(AssetError::Invalid(format!(
                 "workbench.tree SHA-256 digest mismatch for {}",
                 entry.path
             )));
         }
-        let (asset, atom) = admit_bytes(
-            budget,
-            shared_pool,
-            slice,
-            digest_bytes,
-            asset_kind,
-            super::workbench_policy(&entry.path, trusted_inline_styles),
-            previous.and_then(|map| map.get(&entry.path)),
-        )?;
-        if let Some(atom) = atom {
-            shared_atoms.push(atom);
-        }
-        if out.insert(entry.path.clone(), asset).is_some() {
+        let asset = StoredAsset {
+            kind: asset_kind,
+            policy: super::workbench_policy(&entry.path, trusted_inline_styles),
+            bytes: shared_pool.copy(slice)?,
+        };
+        if out.insert(entry.path, asset).is_some() {
             return Err(AssetError::Invalid(
                 "duplicate path in workbench.tree".into(),
             ));
@@ -413,7 +362,7 @@ fn parse_workbench_tree(
             "workbench.tree must contain index.html".into(),
         ));
     }
-    Ok((out, shared_atoms))
+    Ok(out)
 }
 
 fn validate_dir_segment(seg: &str) -> AssetResult<()> {
@@ -444,12 +393,9 @@ fn collect_directory_assets(
     prefix: &str,
     depth: usize,
     visited: &mut usize,
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
+    shared_pool: &SharedAssetPool,
     workbench_inline_styles: Option<bool>,
-    previous: Option<&BTreeMap<String, HttpAsset>>,
-    out: &mut BTreeMap<String, HttpAsset>,
-    shared_atoms: &mut Vec<Arc<SharedAssetEntry>>,
+    out: &mut BTreeMap<String, StoredAsset>,
 ) -> AssetResult<()> {
     if depth > MAXIMUM_DIRECTORY_DEPTH {
         return Err(AssetError::Invalid(
@@ -502,12 +448,9 @@ fn collect_directory_assets(
                 &rel,
                 depth + 1,
                 visited,
-                budget,
                 shared_pool,
                 workbench_inline_styles,
-                previous,
                 out,
-                shared_atoms,
             )?;
             continue;
         }
@@ -525,24 +468,15 @@ fn collect_directory_assets(
         }
         let file =
             super::open_file(dir_handle, current_path, file_name).map_err(super::io_error)?;
-        let (retained, atom) = super::read_asset_bytes(
-            file,
-            previous.and_then(|map| map.get(&rel)),
-            shared_pool,
-            budget,
-            None,
-        )?;
-        if let Some(atom) = atom {
-            shared_atoms.push(atom);
-        }
+        let bytes = super::read_asset_bytes(file, shared_pool, None)?;
         let policy = workbench_inline_styles
             .map(|inline| super::workbench_policy(&rel, inline))
             .unwrap_or_default();
         out.insert(
             rel,
-            HttpAsset {
+            StoredAsset {
                 kind: asset_kind,
-                bytes: retained,
+                bytes,
                 policy,
             },
         );
@@ -552,65 +486,45 @@ fn collect_directory_assets(
 
 fn load_directory_workbench(
     root: &Path,
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
+    shared_pool: &SharedAssetPool,
     trusted_inline_styles: bool,
-    previous: Option<&BTreeMap<String, HttpAsset>>,
 ) -> AssetResult<WorkbenchFiles> {
     let dir_handle = super::open_directory(root).map_err(|_| {
         AssetError::Invalid("workbench directory must be a non-symlink directory".into())
     })?;
     let mut visited = 0usize;
     let mut out = BTreeMap::new();
-    let mut shared_atoms = Vec::new();
     collect_directory_assets(
         &dir_handle,
         root,
         "",
         0,
         &mut visited,
-        budget,
         shared_pool,
         Some(trusted_inline_styles),
-        previous,
         &mut out,
-        &mut shared_atoms,
     )?;
     if !out.contains_key("index.html") {
         return Err(AssetError::Invalid(
             "workbench directory must contain index.html".into(),
         ));
     }
-    Ok((out, shared_atoms))
+    Ok(out)
 }
 
 fn load_workbench(
     source: WorkbenchSource<'_>,
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
+    shared_pool: &SharedAssetPool,
     trusted_inline_styles: bool,
     previous: Option<&Arc<WorkbenchCore>>,
 ) -> AssetResult<(Arc<WorkbenchCore>, Option<Arc<PackageLease>>)> {
-    let previous_files = previous.map(|core| &core.files);
-    let ((files, shared_atoms), lease) = match source {
+    let (files, lease) = match source {
         WorkbenchSource::Directory(dir) => (
-            load_directory_workbench(
-                dir,
-                budget,
-                shared_pool,
-                trusted_inline_styles,
-                previous_files,
-            )?,
+            load_directory_workbench(dir, shared_pool, trusted_inline_styles)?,
             None,
         ),
         WorkbenchSource::Archive(bytes) => (
-            parse_workbench_tree(
-                bytes,
-                budget,
-                shared_pool,
-                trusted_inline_styles,
-                previous_files,
-            )?,
+            parse_workbench_tree(bytes, shared_pool, trusted_inline_styles)?,
             None,
         ),
         WorkbenchSource::LeasedPackage(lease) => {
@@ -634,13 +548,7 @@ fn load_workbench(
                 .export("workbench", kind)
                 .map_err(|e| AssetError::Invalid(format!("resolve workbench export: {e}")))?;
             (
-                load_directory_workbench(
-                    &directory,
-                    budget,
-                    shared_pool,
-                    trusted_inline_styles,
-                    previous_files,
-                )?,
+                load_directory_workbench(&directory, shared_pool, trusted_inline_styles)?,
                 Some(Arc::clone(lease)),
             )
         }
@@ -649,7 +557,6 @@ fn load_workbench(
         sha256: compute_core_sha256(trusted_inline_styles, &files),
         package_digest: lease.as_ref().map(|package| package.digest().to_owned()),
         files,
-        _shared_atoms: shared_atoms,
         trusted_inline_styles,
     };
     Ok((Arc::new(core), lease))
@@ -659,7 +566,7 @@ fn compute_module_digest(
     abi: WebModuleAbi,
     entry_rel: &str,
     style_rels: &[String],
-    files: &BTreeMap<String, HttpAsset>,
+    files: &BTreeMap<String, StoredAsset>,
     config_bytes: Option<&[u8]>,
 ) -> String {
     let mut hasher = Sha256::new();
@@ -697,7 +604,7 @@ fn compute_module_digest(
 
 fn compute_core_sha256(
     trusted_inline_styles: bool,
-    workbench_files: &BTreeMap<String, HttpAsset>,
+    workbench_files: &BTreeMap<String, StoredAsset>,
 ) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"rsi-web-core-v1\0");
@@ -759,9 +666,7 @@ fn validate_module_spec(spec: &EnabledWebModuleSpec) -> AssetResult<Option<Vec<u
 fn load_module(
     spec: &EnabledWebModuleSpec,
     lease: &PackageLease,
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
-    previous_files: Option<&BTreeMap<String, HttpAsset>>,
+    shared_pool: &SharedAssetPool,
 ) -> AssetResult<LoadedModule> {
     let encoded_cfg = validate_module_spec(spec)?;
     let export_dir = lease
@@ -778,19 +683,15 @@ fn load_module(
     })?;
     let mut visited = 0usize;
     let mut files = BTreeMap::new();
-    let mut shared_atoms = Vec::new();
     collect_directory_assets(
         &dir_handle,
         &export_dir,
         "",
         0,
         &mut visited,
-        budget,
         shared_pool,
         None,
-        previous_files,
         &mut files,
-        &mut shared_atoms,
     )?;
     let entry_asset = files.get(&spec.entry).ok_or_else(|| {
         AssetError::Invalid(format!(
@@ -823,7 +724,6 @@ fn load_module(
         style_rels: spec.styles.clone(),
         config: spec.config.clone(),
         files,
-        _shared_atoms: shared_atoms,
         lease_digest: lease.digest().to_owned(),
     })
 }
@@ -831,8 +731,7 @@ fn load_module(
 fn load_enabled_modules(
     store: Option<&PackageStore>,
     specs: &[EnabledWebModuleSpec],
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
+    shared_pool: &SharedAssetPool,
     previous_gen: Option<&ModuleGraphGeneration>,
 ) -> AssetResult<(EnabledModules, Vec<Arc<PackageLease>>)> {
     if specs.len() > MAXIMUM_ENABLED_MODULES {
@@ -876,13 +775,7 @@ fn load_enabled_modules(
             continue;
         }
 
-        let module = load_module(
-            spec,
-            &lease,
-            budget,
-            shared_pool,
-            prev_mod.map(|module| &module.files),
-        )?;
+        let module = load_module(spec, &lease, shared_pool)?;
         modules.insert(spec.package.clone(), Arc::new(module));
         module_leases.push(lease);
     }
@@ -913,17 +806,7 @@ impl WebModuleGraph {
         budget: ByteBudget,
         desktop_bridge: ProtocolDescriptor,
     ) -> AssetResult<Self> {
-        desktop_bridge
-            .validate()
-            .map_err(|e| AssetError::Invalid(format!("invalid desktop bridge descriptor: {e}")))?;
-        Ok(Self {
-            desktop_bridge,
-            budget,
-            shared_pool: None,
-            state: Mutex::new(GraphState::default()),
-            changed: watch::channel(None).0,
-            lease_released: Arc::new(Notify::new()),
-        })
+        Self::with_shared_pool(SharedAssetPool::with_budget(budget), desktop_bridge)
     }
 
     /// Creates a `WebModuleGraph` sharing a `SharedAssetPool` (`ByteBudget` + deduplicated buffers) with `WebAssetControl`.
@@ -934,11 +817,9 @@ impl WebModuleGraph {
         desktop_bridge
             .validate()
             .map_err(|e| AssetError::Invalid(format!("invalid desktop bridge descriptor: {e}")))?;
-        let budget = pool.budget().clone();
         Ok(Self {
             desktop_bridge,
-            budget,
-            shared_pool: Some(pool),
+            shared_pool: pool,
             state: Mutex::new(GraphState::default()),
             changed: watch::channel(None).0,
             lease_released: Arc::new(Notify::new()),
@@ -948,7 +829,7 @@ impl WebModuleGraph {
     /// Current retained bytes across `current`, `retiring`, `candidate`, and escaped responses.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
-        self.budget.used()
+        self.shared_pool.used()
     }
 
     /// Subscribes to published generation transitions (including `reload_required`).
@@ -1048,18 +929,12 @@ impl WebModuleGraph {
 
         let (core, workbench_lease) = load_workbench(
             source,
-            &self.budget,
-            self.shared_pool.as_ref(),
+            &self.shared_pool,
             trusted_inline_styles,
             previous.as_ref().map(|generation| &generation.core),
         )?;
-        let (modules, module_leases) = load_enabled_modules(
-            store,
-            enabled_specs,
-            &self.budget,
-            self.shared_pool.as_ref(),
-            previous.as_deref(),
-        )?;
+        let (modules, module_leases) =
+            load_enabled_modules(store, enabled_specs, &self.shared_pool, previous.as_deref())?;
         let revision = compute_generation_revision(&core.sha256, &modules);
 
         let rendered_index = if let Some(generation) = previous
@@ -1079,7 +954,7 @@ impl WebModuleGraph {
                 &self.desktop_bridge,
                 &modules,
             );
-            render_and_reserve_bootstrap_html(&self.budget, index_asset, &manifest)?
+            render_and_reserve_bootstrap_html(self.shared_pool.budget(), index_asset, &manifest)?
         };
 
         let mut guard = self
@@ -1218,7 +1093,7 @@ impl WebModuleGraph {
                 .get(pkg)
                 .filter(|m| m.module_digest == mod_digest)
             {
-                return Ok(m.files.get(rel).cloned());
+                return Ok(m.files.get(rel).map(StoredAsset::response));
             }
             for retiring_gen in guard
                 .retiring
@@ -1231,16 +1106,20 @@ impl WebModuleGraph {
                     .get(pkg)
                     .filter(|m| m.module_digest == mod_digest)
                 {
-                    return Ok(m.files.get(rel).cloned());
+                    return Ok(m.files.get(rel).map(StoredAsset::response));
                 }
             }
             return Ok(None);
         }
         if let Some(rel) = path.strip_prefix("/document/") {
             if rel.is_empty() || rel == "index.html" {
-                return Ok(current.core.files.get("index.html").cloned());
+                return Ok(current
+                    .core
+                    .files
+                    .get("index.html")
+                    .map(StoredAsset::response));
             }
-            return Ok(current.core.files.get(rel).cloned());
+            return Ok(current.core.files.get(rel).map(StoredAsset::response));
         }
         Ok(None)
     }

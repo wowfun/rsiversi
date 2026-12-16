@@ -1,6 +1,6 @@
-use super::{Config, SharedAssetEntry, SharedAssetPool, load};
+use super::{Config, SharedAssetPool, StoredAsset, load};
 use rsi_api_http::{HttpAsset, HttpAssets};
-use rsi_api_protocol::{ApiError, ByteBudget};
+use rsi_api_protocol::ApiError;
 use rsi_meta::{Execution, LocalContract};
 use rsi_ui_protocol::RendererCatalog;
 use sha2::{Digest as _, Sha256};
@@ -43,7 +43,7 @@ pub enum AssetError {
 /// Renderer publication result.
 pub type AssetResult<T> = std::result::Result<T, AssetError>;
 
-pub(super) fn renderer_catalog(manifest: &HttpAsset) -> AssetResult<RendererCatalog> {
+pub(super) fn renderer_catalog(manifest: &StoredAsset) -> AssetResult<RendererCatalog> {
     if manifest.bytes.len() > rsi_ui_protocol::MAXIMUM_VIEW_BYTES {
         return Err(AssetError::Invalid(
             "renderer manifest exceeds limit".into(),
@@ -61,16 +61,14 @@ pub(super) fn renderer_catalog(manifest: &HttpAsset) -> AssetResult<RendererCata
 struct Bundle {
     revision: String,
     desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
-    files: BTreeMap<String, HttpAsset>,
-    _shared_atoms: Vec<Arc<SharedAssetEntry>>,
+    files: BTreeMap<String, StoredAsset>,
     renderer_files: BTreeSet<String>,
     catalog: Option<RendererCatalog>,
     leases: AtomicUsize,
 }
 impl Bundle {
     fn new(
-        files: BTreeMap<String, HttpAsset>,
-        shared_atoms: Vec<Arc<SharedAssetEntry>>,
+        files: BTreeMap<String, StoredAsset>,
         desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
     ) -> AssetResult<Arc<Self>> {
         let mut digest = Sha256::new();
@@ -114,7 +112,6 @@ impl Bundle {
             revision: hex::encode(digest.finalize()),
             desktop_bridge,
             files,
-            _shared_atoms: shared_atoms,
             renderer_files,
             catalog,
             leases: AtomicUsize::new(0),
@@ -135,7 +132,6 @@ struct State {
 pub struct WebAssetControl {
     state: Mutex<State>,
     shared_pool: SharedAssetPool,
-    budget: ByteBudget,
     stop: CancellationToken,
     tasks: TaskTracker,
     execution: Execution,
@@ -153,12 +149,13 @@ impl WebAssetControl {
     pub(super) fn new(execution: Execution) -> Arc<Self> {
         Self::with_shared_pool(execution, SharedAssetPool::new())
     }
-    pub(super) fn with_shared_pool(execution: Execution, shared_pool: SharedAssetPool) -> Arc<Self> {
-        let budget = shared_pool.budget().clone();
+    pub(super) fn with_shared_pool(
+        execution: Execution,
+        shared_pool: SharedAssetPool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             shared_pool,
-            budget,
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
             execution,
@@ -194,23 +191,11 @@ impl WebAssetControl {
     async fn read(self: &Arc<Self>, config: Config) -> AssetResult<Arc<Bundle>> {
         let token = self.tasks.token();
         let owner = self.clone();
-        let previous = self
-            .state
-            .lock()
-            .expect("Web assets poisoned")
-            .current
-            .clone();
         self.execution
             .prepare(move || {
                 let _token = token;
-                let files = load(
-                    config,
-                    Some(&owner.stop),
-                    &owner.budget,
-                    Some(&owner.shared_pool),
-                    previous.as_ref().map(|bundle| &bundle.files),
-                )?;
-                Bundle::new(files.files, files.shared_atoms, files.desktop_bridge)
+                let files = load(config, Some(&owner.stop), &owner.shared_pool)?;
+                Bundle::new(files.files, files.desktop_bridge)
             })
             .await
             .map_err(|_| AssetError::Invalid("bundle reader stopped".into()))?
@@ -268,7 +253,7 @@ impl WebAssetControl {
     }
     /// Shared retained file capacity, including escaped responses and complete leases.
     pub fn retained_bytes(&self) -> usize {
-        self.budget.used()
+        self.shared_pool.used()
     }
     /// Acquires a complete graph before the caller fetches any module or manifest.
     ///
@@ -423,13 +408,13 @@ impl HttpAssets for WebAssetControl {
             let name = format!("/{file}");
             return Ok(bundle
                 .filter(|bundle| bundle.renderer_files.contains(&name))
-                .and_then(|bundle| bundle.files.get(&name).cloned()));
+                .and_then(|bundle| bundle.files.get(&name).map(StoredAsset::response)));
         }
         let name = if path == "/" { "/index.html" } else { path };
         if current.renderer_files.contains(name) {
             return Ok(None);
         }
-        Ok(current.files.get(name).cloned())
+        Ok(current.files.get(name).map(StoredAsset::response))
     }
 }
 /// Complete immutable renderer graph, independently of individual HTTP response bytes.
@@ -669,30 +654,29 @@ mod tests {
                 BTreeMap::from([
                     (
                         "/preview-local.html".into(),
-                        HttpAsset {
+                        StoredAsset {
                             kind: rsi_api_http::AssetType::Html,
                             policy,
-                            bytes: owner.budget.copy(b"same document bytes").unwrap(),
+                            bytes: owner.shared_pool.copy(b"same document bytes").unwrap(),
                         },
                     ),
                     (
                         "/renderer.js".into(),
-                        HttpAsset {
+                        StoredAsset {
                             kind: rsi_api_http::AssetType::JavaScript,
                             policy: rsi_api_http::DocumentPolicy::default(),
-                            bytes: owner.budget.copy(renderer).unwrap(),
+                            bytes: owner.shared_pool.copy(renderer).unwrap(),
                         },
                     ),
                     (
                         "/ui-renderers.json".into(),
-                        HttpAsset {
+                        StoredAsset {
                             kind: rsi_api_http::AssetType::Json,
                             policy: rsi_api_http::DocumentPolicy::default(),
-                            bytes: owner.budget.copy(&catalog).unwrap(),
+                            bytes: owner.shared_pool.copy(&catalog).unwrap(),
                         },
                     ),
                 ]),
-                Vec::new(),
                 None,
             )
             .unwrap()
@@ -727,13 +711,12 @@ mod tests {
             desktop_bridge: None,
             files: BTreeMap::from([(
                 "/renderer.js".into(),
-                HttpAsset {
+                StoredAsset {
                     policy: rsi_api_http::DocumentPolicy::default(),
                     kind: rsi_api_http::AssetType::JavaScript,
-                    bytes: owner.budget.copy(b"renderer").unwrap(),
+                    bytes: owner.shared_pool.copy(b"renderer").unwrap(),
                 },
             )]),
-            _shared_atoms: Vec::new(),
             renderer_files: BTreeSet::from(["/renderer.js".into()]),
             catalog: None,
             leases: AtomicUsize::new(0),
@@ -749,7 +732,7 @@ mod tests {
         {
             let mut state = owner.state.lock().unwrap();
             state.retiring = Some(Arc::downgrade(&bundle));
-            state.current = Some(Bundle::new(BTreeMap::new(), Vec::new(), None).unwrap());
+            state.current = Some(Bundle::new(BTreeMap::new(), None).unwrap());
         }
         assert!(owner.get(&url).unwrap().is_none());
         assert_eq!(response.bytes.as_bytes(), b"renderer");

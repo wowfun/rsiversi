@@ -10,28 +10,39 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::{Read, Seek as _},
+    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
 };
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
-pub(crate) struct SharedAssetEntry {
-    pub(crate) bytes: RetainedBytes,
-    pub(crate) sha256: [u8; 32],
+struct StoredAsset {
+    bytes: Arc<RetainedBytes>,
+    kind: AssetType,
+    policy: DocumentPolicy,
 }
 
-/// Shared `ByteBudget` and content-addressed weak seed table deduplicating identical
-/// immutable files across `WebAssetControl` and `WebModuleGraph`.
+impl StoredAsset {
+    fn response(&self) -> HttpAsset {
+        HttpAsset {
+            bytes: (*self.bytes).clone(),
+            kind: self.kind,
+            policy: self.policy.clone(),
+        }
+    }
+}
+
+type AssetSizes = BTreeMap<usize, Vec<Weak<RetainedBytes>>>;
+
+/// One budget and a weak byte index shared by the document and its modules.
 #[derive(Clone, Debug)]
 pub struct SharedAssetPool {
     budget: ByteBudget,
-    by_size: Arc<Mutex<BTreeMap<usize, Vec<Weak<SharedAssetEntry>>>>>,
+    by_size: Arc<Mutex<AssetSizes>>,
 }
 
 impl Default for SharedAssetPool {
@@ -68,7 +79,7 @@ impl SharedAssetPool {
         self.budget.used()
     }
 
-    pub(crate) fn candidates_of_size(&self, size: usize) -> Vec<Arc<SharedAssetEntry>> {
+    fn candidates(&self, size: usize) -> Vec<Arc<RetainedBytes>> {
         let mut table = self
             .by_size
             .lock()
@@ -76,12 +87,10 @@ impl SharedAssetPool {
         let Some(entries) = table.get_mut(&size) else {
             return Vec::new();
         };
-        let mut live = Vec::with_capacity(entries.len().min(8));
-        entries.retain(|weak| {
-            if let Some(strong) = weak.upgrade() {
-                if live.len() < 8 {
-                    live.push(strong);
-                }
+        let mut live = Vec::with_capacity(entries.len());
+        entries.retain(|entry| {
+            if let Some(bytes) = entry.upgrade() {
+                live.push(bytes);
                 true
             } else {
                 false
@@ -93,60 +102,38 @@ impl SharedAssetPool {
         live
     }
 
-    pub(crate) fn find_by_ptr(&self, bytes: &RetainedBytes) -> Option<Arc<SharedAssetEntry>> {
-        let ptr = bytes.as_bytes().as_ptr();
-        self.candidates_of_size(bytes.len())
-            .into_iter()
-            .find(|entry| entry.bytes.as_bytes().as_ptr() == ptr)
+    fn copy(&self, raw: &[u8]) -> AssetResult<Arc<RetainedBytes>> {
+        for existing in self.candidates(raw.len()) {
+            if existing.as_bytes() == raw {
+                return Ok(existing);
+            }
+        }
+        Ok(self.register(self.budget.copy(raw).map_err(|_| AssetError::Capacity)?))
     }
 
-    pub(crate) fn find_by_digest_and_slice(
-        &self,
-        sha256: &[u8; 32],
-        raw: &[u8],
-    ) -> Option<Arc<SharedAssetEntry>> {
-        self.candidates_of_size(raw.len())
-            .into_iter()
-            .find(|entry| &entry.sha256 == sha256 && entry.bytes.as_bytes() == raw)
-    }
-
-    pub(crate) fn register(
-        &self,
-        bytes: RetainedBytes,
-        sha256: [u8; 32],
-    ) -> Arc<SharedAssetEntry> {
-        let size = bytes.len();
+    fn register(&self, bytes: RetainedBytes) -> Arc<RetainedBytes> {
         let mut table = self
             .by_size
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if table.len() > 4096 {
             table.retain(|_, entries| {
-                entries.retain(|weak| weak.strong_count() > 0);
+                entries.retain(|entry| entry.strong_count() != 0);
                 !entries.is_empty()
             });
         }
-        let entries = table.entry(size).or_default();
-        let mut existing = None;
-        entries.retain(|weak| {
-            if let Some(strong) = weak.upgrade() {
-                if existing.is_none()
-                    && strong.sha256 == sha256
-                    && strong.bytes.as_bytes() == bytes.as_bytes()
-                {
-                    existing = Some(strong);
-                }
-                true
-            } else {
-                false
-            }
-        });
-        if let Some(strong) = existing {
-            return strong;
+        // Another owner may have published the same bytes while we read.
+        let entries = table.entry(bytes.len()).or_default();
+        if let Some(existing) = entries
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|b| b.as_bytes() == bytes.as_bytes())
+        {
+            return existing;
         }
-        let entry = Arc::new(SharedAssetEntry { bytes, sha256 });
-        entries.push(Arc::downgrade(&entry));
-        entry
+        let shared = Arc::new(bytes);
+        entries.push(Arc::downgrade(&shared));
+        shared
     }
 }
 
@@ -313,16 +300,13 @@ impl PluginFactory for WebAssetsFactory {
 }
 
 struct LoadedAssets {
-    files: BTreeMap<String, HttpAsset>,
-    shared_atoms: Vec<Arc<SharedAssetEntry>>,
+    files: BTreeMap<String, StoredAsset>,
     desktop_bridge: Option<rsi_api_protocol::ProtocolDescriptor>,
 }
 fn load(
     mut config: Config,
     stop: Option<&CancellationToken>,
-    budget: &ByteBudget,
-    shared_pool: Option<&SharedAssetPool>,
-    previous: Option<&BTreeMap<String, HttpAsset>>,
+    shared_pool: &SharedAssetPool,
 ) -> AssetResult<LoadedAssets> {
     let directory = open_directory(&config.directory).map_err(io_error)?;
     let receipt = config
@@ -346,7 +330,6 @@ fn load(
         }
     }
     let mut files = BTreeMap::new();
-    let mut shared_atoms = Vec::new();
     let mut next = 0;
     while let Some(name) = config.files.get(next) {
         if stop.is_some_and(CancellationToken::is_cancelled) {
@@ -355,17 +338,8 @@ fn load(
         next += 1;
         let path = format!("/{name}");
         let file = open_file(&directory, &config.directory, name).map_err(io_error)?;
-        let (bytes, atom) = read_asset_bytes(
-            file,
-            previous.and_then(|files| files.get(&path)),
-            shared_pool,
-            budget,
-            stop,
-        )?;
-        if let Some(atom) = atom {
-            shared_atoms.push(atom);
-        }
-        let asset = HttpAsset {
+        let bytes = read_asset_bytes(file, shared_pool, stop)?;
+        let asset = StoredAsset {
             policy: workbench_policy(name, config.trusted_inline_styles),
             kind: kind(name).expect("validated extension"),
             bytes,
@@ -382,13 +356,12 @@ fn load(
     };
     Ok(LoadedAssets {
         files,
-        shared_atoms,
         desktop_bridge,
     })
 }
 
 fn parse_desktop_bridge_meta(
-    index_html: Option<&HttpAsset>,
+    index_html: Option<&StoredAsset>,
 ) -> AssetResult<Option<rsi_api_protocol::ProtocolDescriptor>> {
     let Some(asset) = index_html else {
         return Ok(None);
@@ -459,7 +432,7 @@ fn workbench_policy(name: &str, inline: bool) -> DocumentPolicy {
         }
     }
 }
-fn discover_renderer_files(config: &mut Config, asset: &HttpAsset) -> AssetResult<()> {
+fn discover_renderer_files(config: &mut Config, asset: &StoredAsset) -> AssetResult<()> {
     let catalog = publication::renderer_catalog(asset)?;
     for renderer in catalog.renderers {
         for file in renderer.files {
@@ -474,11 +447,9 @@ fn discover_renderer_files(config: &mut Config, asset: &HttpAsset) -> AssetResul
 }
 fn read_asset_bytes(
     mut file: File,
-    previous: Option<&HttpAsset>,
-    shared_pool: Option<&SharedAssetPool>,
-    budget: &ByteBudget,
+    pool: &SharedAssetPool,
     stop: Option<&CancellationToken>,
-) -> AssetResult<(RetainedBytes, Option<Arc<SharedAssetEntry>>)> {
+) -> AssetResult<Arc<RetainedBytes>> {
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file() || metadata.len() > MAXIMUM_API_BYTES as u64 {
         return Err(AssetError::Invalid(
@@ -486,69 +457,68 @@ fn read_asset_bytes(
         ));
     }
     let size = usize::try_from(metadata.len()).expect("bounded asset length");
-    if let Some(previous) = previous.filter(|asset| asset.bytes.len() == size) {
-        if identical(&mut file, previous.bytes.as_bytes(), stop)? {
-            let atom = shared_pool.map(|pool| {
-                pool.find_by_ptr(&previous.bytes).unwrap_or_else(|| {
-                    let digest: [u8; 32] = Sha256::digest(previous.bytes.as_bytes()).into();
-                    pool.register(previous.bytes.clone(), digest)
-                })
-            });
-            return Ok((previous.bytes.clone(), atom));
+    let mut candidates = pool.candidates(size);
+    let Some(mut first) = candidates.pop() else {
+        return read_new_asset(file, pool, stop, size, &[], &[]);
+    };
+
+    // All remaining candidates match every byte before this block.
+    let mut buffer = [0_u8; 16 * 1024];
+    for start in (0..size).step_by(buffer.len()) {
+        if stop.is_some_and(CancellationToken::is_cancelled) {
+            return Err(AssetError::Closed);
         }
-        file.rewind().map_err(io_error)?;
-    }
-    if let Some(pool) = shared_pool {
-        let candidates = pool.candidates_of_size(size);
-        if !candidates.is_empty() && candidates.len() <= 4 {
-            for candidate in candidates {
-                if identical(&mut file, candidate.bytes.as_bytes(), stop)? {
-                    return Ok((candidate.bytes.clone(), Some(candidate)));
-                }
-                file.rewind().map_err(io_error)?;
-            }
+        let end = (start + buffer.len()).min(size);
+        let block = &mut buffer[..end - start];
+        file.read_exact(block).map_err(io_error)?;
+        candidates.retain(|bytes| bytes[start..end] == *block);
+        if first[start..end] != *block {
+            let Some(next) = candidates.pop() else {
+                return read_new_asset(file, pool, stop, size, &first[..start], block);
+            };
+            first = next;
         }
     }
-    let reserved = budget.reserve(size).map_err(|_| AssetError::Capacity)?;
-    let mut bytes = vec![0; size];
-    for chunk in bytes.chunks_mut(128 * 1024) {
+    check_eof(&mut file)?;
+    Ok(first)
+}
+
+fn read_new_asset(
+    mut file: File,
+    pool: &SharedAssetPool,
+    stop: Option<&CancellationToken>,
+    size: usize,
+    prefix: &[u8],
+    mismatch: &[u8],
+) -> AssetResult<Arc<RetainedBytes>> {
+    let reserved = pool
+        .budget
+        .reserve(size)
+        .map_err(|_| AssetError::Capacity)?;
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend_from_slice(prefix);
+    bytes.extend_from_slice(mismatch);
+    let read = bytes.len();
+    bytes.resize(size, 0);
+    for chunk in bytes[read..].chunks_mut(128 * 1024) {
         if stop.is_some_and(CancellationToken::is_cancelled) {
             return Err(AssetError::Closed);
         }
         file.read_exact(chunk).map_err(io_error)?;
     }
+    check_eof(&mut file)?;
+    Ok(pool.register(
+        reserved
+            .retain_vec(bytes)
+            .map_err(|_| AssetError::Capacity)?,
+    ))
+}
+
+fn check_eof(file: &mut File) -> AssetResult<()> {
     if file.read(&mut [0; 1]).map_err(io_error)? != 0 {
         return Err(AssetError::Invalid("Web asset grew while loading".into()));
     }
-    if let Some(pool) = shared_pool {
-        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
-        if let Some(existing) = pool.find_by_digest_and_slice(&sha256, &bytes) {
-            return Ok((existing.bytes.clone(), Some(existing)));
-        }
-        let retained = reserved.retain_vec(bytes).map_err(|_| AssetError::Capacity)?;
-        let entry = pool.register(retained.clone(), sha256);
-        return Ok((retained, Some(entry)));
-    }
-    let retained = reserved.retain_vec(bytes).map_err(|_| AssetError::Capacity)?;
-    Ok((retained, None))
-}
-fn identical(
-    file: &mut File,
-    expected: &[u8],
-    stop: Option<&CancellationToken>,
-) -> AssetResult<bool> {
-    let mut buffer = [0_u8; 8192];
-    for chunk in expected.chunks(buffer.len()) {
-        if stop.is_some_and(CancellationToken::is_cancelled) {
-            return Err(AssetError::Closed);
-        }
-        file.read_exact(&mut buffer[..chunk.len()])
-            .map_err(io_error)?;
-        if &buffer[..chunk.len()] != chunk {
-            return Ok(false);
-        }
-    }
-    Ok(file.read(&mut [0; 1]).map_err(io_error)? == 0)
+    Ok(())
 }
 fn io_error(_: std::io::Error) -> AssetError {
     AssetError::Invalid("cannot read a regular Web bundle asset".into())

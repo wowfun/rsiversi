@@ -108,6 +108,91 @@ fn install_web_module_package(
     resolution.packages[name].digest.clone()
 }
 
+fn check_same_size_reuse(from_directory: bool) {
+    use rsi_web_assets::{SharedAssetPool, WorkbenchSource};
+
+    const SIZE: usize = 32 * 1024 + 1;
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = (0..9)
+        .map(|i| {
+            let mut bytes = vec![b'x'; SIZE];
+            bytes[SIZE - 1] = b'0' + i;
+            (format!("entry-{i}.js"), bytes)
+        })
+        .collect();
+    let mut parts = vec![(
+        "index.html",
+        b"<html><head></head><body></body></html>".as_slice(),
+    )];
+    parts.extend(
+        files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+    );
+    let tree = pack_workbench_tree(&parts);
+    for (name, data) in parts {
+        std::fs::write(dir.path().join(name), data).unwrap();
+    }
+
+    // Allow two rendered indexes, but no second copy of any script.
+    let pool = SharedAssetPool::with_budget(ByteBudget::new(9 * SIZE + 16 * 1024).unwrap());
+    let new_graph = || {
+        Arc::new(
+            WebModuleGraph::with_shared_pool(
+                pool.clone(),
+                ProtocolDescriptor {
+                    name: "rsi.desktop.bridge".into(),
+                    version: 10,
+                },
+            )
+            .unwrap(),
+        )
+    };
+    let first = new_graph();
+    first
+        .stage_workbench(WorkbenchSource::Directory(dir.path()), None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    let second = new_graph();
+    let source = if from_directory {
+        WorkbenchSource::Directory(dir.path())
+    } else {
+        WorkbenchSource::Archive(&tree)
+    };
+    second
+        .stage_workbench(source, None, &[], false)
+        .unwrap()
+        .publish(None)
+        .unwrap();
+    let mut different = files[0].1.clone();
+    different[SIZE - 1] = b'z';
+    std::fs::write(dir.path().join(&files[0].0), different).unwrap();
+    assert!(matches!(
+        first.stage_workbench(WorkbenchSource::Directory(dir.path()), None, &[], false),
+        Err(AssetError::Capacity)
+    ));
+    for (name, expected) in files {
+        let path = format!("/document/{name}");
+        let a = first.get_asset(&path).unwrap().unwrap().bytes;
+        let b = second.get_asset(&path).unwrap().unwrap().bytes;
+        assert_eq!(b.as_bytes(), expected);
+        assert_eq!(a.as_bytes().as_ptr(), b.as_bytes().as_ptr());
+    }
+    drop((first, second));
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn same_size_directory_assets_reuse_every_matching_buffer() {
+    check_same_size_reuse(true);
+}
+
+#[test]
+fn same_size_archive_assets_reuse_every_matching_buffer() {
+    check_same_size_reuse(false);
+}
+
 #[test]
 fn workbench_document_policy_stays_with_its_document() {
     use rsi_api_http::DocumentPolicy;
@@ -1015,8 +1100,9 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     );
 
     // R29: Oversized directory asset (> remaining budget) is rejected at pre-read reservation!
-    let tight_graph =
-        Arc::new(WebModuleGraph::with_budget(ByteBudget::new(4096).unwrap(), bridge.clone()).unwrap());
+    let tight_graph = Arc::new(
+        WebModuleGraph::with_budget(ByteBudget::new(4096).unwrap(), bridge.clone()).unwrap(),
+    );
     let big_dir = temp.path().join("big-wb");
     std::fs::create_dir_all(&big_dir).unwrap();
     std::fs::write(big_dir.join("index.html"), vec![b'a'; 16 * 1024]).unwrap();
@@ -1035,6 +1121,29 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
         SharedAssetPool, SharedAssetPoolContract, WebAssetControlContract, WebAssetsFactory,
         WorkbenchSource,
     };
+
+    #[derive(Debug)]
+    struct PoolProvider(SharedAssetPool);
+    #[async_trait::async_trait]
+    impl rsi_meta::PluginFactory for PoolProvider {
+        fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<rsi_meta::PreparedActivation> {
+            Ok(rsi_meta::PreparedActivation::new(ConfigValue::Null))
+        }
+        async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
+            let supply = plan
+                .context()
+                .provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))?;
+            plan.defer(
+                "drop pool",
+                Box::new(move || {
+                    Box::pin(async move {
+                        drop(supply);
+                        Ok(())
+                    })
+                }),
+            )
+        }
+    }
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bundle");
@@ -1076,28 +1185,6 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
         "graph must account for its admitted buffers"
     );
 
-    #[derive(Debug)]
-    struct PoolProvider(SharedAssetPool);
-    #[async_trait::async_trait]
-    impl rsi_meta::PluginFactory for PoolProvider {
-        fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<rsi_meta::PreparedActivation> {
-            Ok(rsi_meta::PreparedActivation::new(ConfigValue::Null))
-        }
-        async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-            let supply = plan
-                .context()
-                .provide_local::<SharedAssetPoolContract>(Arc::new(self.0.clone()))?;
-            plan.defer(
-                "drop pool",
-                Box::new(move || {
-                    Box::pin(async move {
-                        drop(supply);
-                        Ok(())
-                    })
-                }),
-            )
-        }
-    }
     let mut builder = HostBuilder::without_paths("native");
     builder
         .register_local_contract::<HttpAssetsContract>()
@@ -1141,13 +1228,19 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
 
     // Identical files in WebAssetControl and WebModuleGraph MUST share the exact same backing buffer pointer!
     let ctrl_js = http_assets.get("/assets/workbench.js").unwrap().unwrap();
-    let graph_js = graph.get_asset("/document/assets/workbench.js").unwrap().unwrap();
+    let graph_js = graph
+        .get_asset("/document/assets/workbench.js")
+        .unwrap()
+        .unwrap();
     assert_eq!(
         ctrl_js.bytes.as_bytes().as_ptr(),
         graph_js.bytes.as_bytes().as_ptr(),
         "identical /assets/workbench.js and /document/assets/workbench.js must share one RetainedBytes buffer"
     );
-    let ctrl_map = http_assets.get("/assets/workbench.js.map").unwrap().unwrap();
+    let ctrl_map = http_assets
+        .get("/assets/workbench.js.map")
+        .unwrap()
+        .unwrap();
     let graph_map = graph
         .get_asset("/document/assets/workbench.js.map")
         .unwrap()
@@ -1218,7 +1311,13 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
         Err(AssetError::RetiringGenerationsFull)
     ));
 
-    drop((ctrl_js, graph_js, ctrl_map, graph_map, lease1, lease2, lease3, graph));
+    drop((
+        ctrl_js, graph_js, ctrl_map, graph_map, lease1, lease2, lease3, graph,
+    ));
     assert!(running.shutdown().await.is_clean());
-    assert_eq!(pool.used(), 0, "dropping all generations and closing WebAssetControl must return pool to 0");
+    assert_eq!(
+        pool.used(),
+        0,
+        "dropping all generations and closing WebAssetControl must return pool to 0"
+    );
 }
