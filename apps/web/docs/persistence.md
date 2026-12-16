@@ -21,8 +21,10 @@ one, and a local edit also takes precedence over a pending read.
 
 An editor takes the origin's shortcut Web Lock, reads the current file,
 checks the expected binding and any conflicts, and commits before releasing
-the lock. Other workbenches on the origin receive a broadcast and reread the
-file. Restoring all defaults compares the saved overrides with those shown
+the lock. It compares physical keys on this platform, including equivalent
+spellings of the primary modifier. A conflicting edit returns the current
+owners without writing or broadcasting a change. After a write, other
+workbenches on the origin receive a broadcast and reread the file. Restoring all defaults compares the saved overrides with those shown
 at confirmation before removing the file. A concurrent change leaves the
 newly committed preferences intact.
 Keyboard dispatch uses the in-memory bindings. An unreadable,

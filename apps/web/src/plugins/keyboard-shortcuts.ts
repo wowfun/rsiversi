@@ -260,7 +260,7 @@ export function toggleKeyboardShortcuts(
         continue;
       }
 
-      const labels = row.fixedKeys ? [...row.fixedKeys] : shortcuts.keyLabels(value);
+      const labels = row.fixedKeys ? [...row.fixedKeys] : shortcuts.keyLabels(row);
       const entry = doc.createElement("li");
       entry.className = "rsi-shortcut-row";
       const name = doc.createElement("span");
@@ -400,14 +400,13 @@ export function toggleKeyboardShortcuts(
   async function save(id: string, expected: string, value: string) {
     if (saving) return;
     saving = true;
-    const conflicts = value ? shortcuts.conflictsFor(id, value) : [];
     const result = await shortcuts.change(id, expected, value);
     saving = false;
     if (result === "saved" || result === "changed" || recording?.id !== id) recording = undefined;
     if (!dialog.open) return;
-    if (result === "conflict") {
-      const names = conflicts.map(row => row.label()).join(", ");
-      status.textContent = t("shortcuts.conflict", { commands: names || t("shortcuts.title") });
+    if (Array.isArray(result)) {
+      const commands = result.map(row => row.label()).join(", ");
+      status.textContent = t("shortcuts.conflict", {commands});
     } else {
       status.textContent = t("shortcuts." + result);
     }

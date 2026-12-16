@@ -1098,6 +1098,7 @@ window.__E2E__ = {
     await checkReadingColumn(page);
     await checkTurnOutline(page, locale);
     await checkAnswerActions(page, locale);
+    await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -4341,6 +4342,40 @@ async function checkSidebarPanels(context, origin, locale) {
     await page.keyboard.press('Enter');
     assert(await focused(page.locator('#rsi-schedules-title')));
     await page.evaluate(() => window.__panelAction.removePeer());
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkShortcutConflict(browser, origin, locale, userAgent) {
+  const page = await browser.newPage({locale, userAgent, viewport:{width:1100,height:820}});
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await page.locator('textarea[name="prompt"]').press('Control+/');
+    const dialog = page.locator('dialog.rsi-shortcuts[open]');
+    const command = dialog.locator('[data-shortcut="search-history"]');
+    await command.click();
+    // A peer committed this binding after the editor opened, before its broadcast arrived.
+    const initial = await page.evaluate(async () => {
+      const dir = await navigator.storage.getDirectory();
+      const file = await dir.getFileHandle('rsi-shortcuts.json',{create:true});
+      const writer = await file.createWritable();
+      const saved = JSON.stringify({'add-workspace':'Control+Alt+KeyJ'});
+      await writer.write(saved);
+      await writer.close();
+      return saved;
+    });
+    await page.keyboard.press('Control+Alt+j');
+    const status = dialog.locator('.rsi-shortcut-status');
+    await status.filter({hasText:/\S/}).waitFor();
+    assert.equal(await status.textContent(), locale === 'en' ? 'Already used by “Add workspace”' : '已被「添加工作区」占用');
+    assert(await command.evaluate(el => el === document.activeElement && el.getAttribute('aria-pressed') === 'true'));
+    assert.equal(await page.evaluate(async () => {
+      const file = await (await navigator.storage.getDirectory()).getFileHandle('rsi-shortcuts.json');
+      return (await file.getFile()).text();
+    }), initial);
+    if (process.env.RSI_WEB_REPORT) await dialog.screenshot({path:join(process.env.RSI_WEB_REPORT,'shortcut-conflict-'+locale+'.png')});
   } finally {
     await page.close();
   }

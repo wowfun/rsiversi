@@ -4,7 +4,6 @@ import {
   ShortcutRegistry,
   bindingIssue,
   isWebBindingAllowed,
-  keyLabelsFor,
 } from "../src/kernel/shortcuts.ts";
 
 test("6-profile defaults resolve web:linux unassigned except Mod+Slash while desktop and web:windows/macos bind defaults", () => {
@@ -73,9 +72,80 @@ test("isWebBindingAllowed and bindingIssue enforce platform rules", () => {
   assert.equal(bindingIssue("Mod+BogusKey", "desktop", "linux"), "unsupported-key");
 });
 
-test("keyLabelsFor formats platform-native glyphs", () => {
-  assert.deepEqual(keyLabelsFor("Mod+Slash", "linux"), ["Ctrl", "/"]);
-  assert.deepEqual(keyLabelsFor("Mod+Alt+KeyK", "windows"), ["Ctrl", "Alt", "K"]);
-  assert.deepEqual(keyLabelsFor("Mod+Alt+KeyK", "macos"), ["⌥", "⌘", "K"]);
-  assert.deepEqual(keyLabelsFor("Mod+Shift+Comma", "macos"), ["⇧", "⌘", ","]);
+test("registered shortcuts format platform-native glyphs", () => {
+  function labels(combo, platform) {
+    const registry = new ShortcutRegistry({platform});
+    registry.register({id:"named", label:() => "Named", combo});
+    return registry.keyLabels([...registry.bindings()][0]);
+  }
+  assert.deepEqual(labels("Mod+Slash", "linux"), ["Ctrl", "/"]);
+  assert.deepEqual(labels("Mod+Alt+KeyK", "windows"), ["Ctrl", "Alt", "K"]);
+  assert.deepEqual(labels("Mod+Alt+KeyK", "macos"), ["⌥", "⌘", "K"]);
+  assert.deepEqual(labels("Mod+Shift+Comma", "macos"), ["⇧", "⌘", ","]);
+});
+
+function shortcutStorage(t, values) {
+  const operations = [];
+  const directory = {
+    async getFileHandle() {
+      operations.push("read");
+      return {
+        getFile: async () => new Blob([JSON.stringify(values)]),
+        createWritable: async () => ({
+          async write(body) { operations.push("write"); values = JSON.parse(await body.text()); },
+          async close() {},
+        }),
+      };
+    },
+    async removeEntry() {
+      operations.push("remove");
+      values = {};
+    },
+  };
+  t.mock.getter(globalThis, "navigator", () => ({
+    storage: {getDirectory: async () => directory},
+    locks: {request: (_name, action) => action()},
+  }));
+  return operations;
+}
+
+test("a shortcut edit checks the current physical keys, including the fixed Shift variant", async t => {
+  const operations = shortcutStorage(t, {peer:"Control+KeyJ"});
+  const registry = new ShortcutRegistry({runtime:"desktop", platform:"windows"});
+  registry.register({id:"zoom", label:() => "Zoom", combo:"Mod+Equal", fixed:"also-shifted"});
+  registry.register({id:"peer", label:() => "Peer", combo:"Mod+KeyP"});
+  registry.register({id:"open", label:() => "Open", combo:"Mod+KeyO"});
+  for (const [binding, owner] of [
+    ["Control+Shift+Equal", "zoom"], ["Control+Equal", "zoom"], ["Mod+KeyJ", "peer"],
+  ]) {
+    const result = await registry.change("open", "Mod+KeyO", binding);
+    assert.deepEqual(Array.isArray(result) ? result.map(row => row.id) : result, [owner]);
+  }
+  assert.deepEqual(operations, ["read", "read", "read"]);
+  assert.deepEqual([...registry.bindings()].map(row => row.binding), ["Mod+Equal", "Control+KeyJ", "Mod+KeyO"]);
+});
+
+test("a saved primary alias hides a later default and yields to fixed keys without rewriting the file", async t => {
+  const operations = shortcutStorage(t, {saved:"Control+Shift+Equal"});
+  const registry = new ShortcutRegistry({runtime:"desktop", platform:"linux"});
+  registry.register({id:"saved", label:() => "Saved", combo:"Mod+KeyS"});
+  assert.equal(await registry.change("saved", "Mod+KeyS", ""), "changed");
+  const state = () => [...registry.bindings()].map(row => row.binding);
+  registry.register({id:"late", label:() => "Late", combo:"Mod+Shift+Equal"});
+  assert.deepEqual(state(), ["Control+Shift+Equal", ""]);
+  const release = registry.register({id:"zoom", label:() => "Zoom", combo:"Mod+Equal", fixed:"also-shifted"});
+  assert.deepEqual(state(), ["", "", "Mod+Equal"]);
+  registry.register({id:"other", label:() => "Other", combo:"Mod+KeyT"});
+  async function checkOwner(owner) {
+    const result = await registry.change("other", "Mod+KeyT", "Mod+Shift+Equal");
+    assert.deepEqual(Array.isArray(result) ? result.map(row => row.id) : result, [owner]);
+  }
+  await checkOwner("zoom");
+  release();
+  assert.deepEqual(state(), ["Control+Shift+Equal", "", "Mod+KeyT"]);
+  await checkOwner("saved");
+  assert.deepEqual(operations, ["read", "read", "read"]);
+  assert.equal(await registry.restoreDefaults(registry.overrides), "saved");
+  assert.deepEqual(operations, ["read", "read", "read", "read", "remove"]);
+  assert.deepEqual(state(), ["Mod+KeyS", "Mod+Shift+Equal", "Mod+KeyT"]);
 });

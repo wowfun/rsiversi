@@ -1234,8 +1234,13 @@ code and terminal font sizes together. The primary modifier with Minus decreases
 them. Each role stops at its own limit. A gesture saves the changed sizes in
 one Profile edit. These fixed keys leave composition and terminal input alone.
 In an ordinary browser these gestures retain browser zoom.
-The recorder
-reserves Escape for cancellation and keeps text entry, composition and Tab
+Commands and the recorder resolve the primary modifier on the current
+platform. Dispatch, keycaps, accessible shortcut labels and conflict
+checks use those same physical keys. A conflict names only the commands
+using those keys at save time. Suppressed bindings stay out of the message.
+Shift variants of
+fixed commands reserve both forms.
+The recorder reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. Reserved or browser-unsupported combinations, conflicts
 with another command, or write failures show status feedback and keep the
 recorder focused so another combination can be recorded. If a peer has changed

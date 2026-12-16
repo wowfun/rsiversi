@@ -7,7 +7,7 @@ export type ShortcutIssue = "reserved" | "unsupported-browser" | "modifier-requi
 export type ShortcutChangeResult =
   | "saved"
   | "changed"
-  | "conflict"
+  | ShortcutCommand[] // Conflicting owners from the snapshot read under the edit lock.
   | "unavailable"
   | "invalid"
   | ShortcutIssue;
@@ -41,10 +41,10 @@ const SUPPORTED_CODE = /^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1\d|2[0-4]))$/;
 const RESERVED_SINGLE_KEYS = new Set([
   "Escape", "Tab", "Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
 ]);
-const RESERVED_PRIMARY_KEYS = new Set(["KeyC", "KeyV", "KeyX", "KeyZ", "KeyY", "KeyQ", "KeyH"]);
+const RESERVED_PRIMARY_KEYS = new Set(["KeyA", "KeyC", "KeyV", "KeyX", "KeyZ", "KeyY", "KeyQ", "KeyH"]);
 
 interface ParsedBinding {
-  mod: boolean;
+  binding: string;
   ctrl: boolean;
   alt: boolean;
   shift: boolean;
@@ -57,14 +57,12 @@ function parseBindingString(binding: string, platform: ShortcutPlatform): Parsed
   const parts = binding.split("+");
   const code = parts.pop();
   if (!code || (!SUPPORTED_CODE.test(code) && !Object.hasOwn(KEY_NAMES, code))) return null;
-  let mod = false;
   let ctrl = false;
   let alt = false;
   let shift = false;
   let meta = false;
   for (const part of parts) {
     if (part === "Mod") {
-      mod = true;
       if (platform === "macos") meta = true;
       else ctrl = true;
     } else if (part === "Control" || part === "Ctrl") {
@@ -79,7 +77,7 @@ function parseBindingString(binding: string, platform: ShortcutPlatform): Parsed
       return null;
     }
   }
-  return { mod, ctrl, alt, shift, meta, code };
+  return { binding, ctrl, alt, shift, meta, code };
 }
 
 function recordable(binding: string): boolean {
@@ -94,7 +92,14 @@ function recordable(binding: string): boolean {
 export function isWebBindingAllowed(binding: string, platform: ShortcutPlatform): boolean {
   const parsed = parseBindingString(binding, platform);
   if (!parsed) return false;
-  const modifierCount = Number(parsed.ctrl) + Number(parsed.alt) + Number(parsed.shift) + Number(parsed.meta);
+  return allowedOnWeb(parsed, platform, countModifiers(parsed));
+}
+
+function countModifiers(keys: ParsedBinding) {
+  return Number(keys.ctrl) + Number(keys.alt) + Number(keys.shift) + Number(keys.meta);
+}
+
+function allowedOnWeb(parsed: ParsedBinding, platform: ShortcutPlatform, modifierCount: number): boolean {
   const primary = platform === "macos" ? parsed.meta : parsed.ctrl;
   if (platform === "windows" || platform === "macos") {
     if (modifierCount >= 3) return true;
@@ -114,26 +119,27 @@ export function isWebBindingAllowed(binding: string, platform: ShortcutPlatform)
 
 export function bindingIssue(binding: string, runtime: ShortcutRuntime, platform: ShortcutPlatform): ShortcutIssue | null {
   const parsed = parseBindingString(binding, platform);
+  return issueFor(parsed, runtime, platform);
+}
+
+function issueFor(parsed: ParsedBinding | null, runtime: ShortcutRuntime, platform: ShortcutPlatform): ShortcutIssue | null {
   if (!parsed) return "unsupported-key";
   if (runtime === "desktop" && (platform === "windows" || platform === "macos")) return null;
-  const modifierCount = Number(parsed.ctrl) + Number(parsed.alt) + Number(parsed.shift) + Number(parsed.meta);
+  const modifierCount = countModifiers(parsed);
   const onlyShift = modifierCount === 1 && parsed.shift;
   if (modifierCount === 0 || onlyShift) return "modifier-required";
-  if ((platform === "windows" || platform === "macos") && modifierCount >= 3) return null;
-  if (runtime === "web" && (platform === "windows" || platform === "macos") && isWebBindingAllowed(binding, platform)) {
-    return null;
-  }
+  const allowed = runtime === "web" && allowedOnWeb(parsed, platform, modifierCount);
+  if (allowed && platform !== "linux") return null;
   const primary = platform === "macos" ? parsed.meta : parsed.ctrl;
   if (RESERVED_SINGLE_KEYS.has(parsed.code)
     || (parsed.code === "Enter" && !parsed.alt)
     || (primary && modifierCount === 1 && RESERVED_PRIMARY_KEYS.has(parsed.code))
-    || (primary && modifierCount === 1 && parsed.code === "KeyA")
     || (platform !== "macos" && (parsed.meta || (parsed.alt && (parsed.code === "F4" || parsed.code === "F2"))))
     || (platform === "macos" && parsed.ctrl && parsed.meta)
     || (platform === "macos" && parsed.alt && !primary)) {
     return "reserved";
   }
-  if (runtime === "web" && !isWebBindingAllowed(binding, platform)) return "unsupported-browser";
+  if (runtime === "web" && !allowed) return "unsupported-browser";
   return null;
 }
 
@@ -148,18 +154,12 @@ export function detectPlatform(): ShortcutPlatform {
 type Item = ShortcutSpec & {
   combo: string;
   group: ShortcutGroup;
-  shiftedCombo?: string;
   binding: string;
-  code: string | null;
-  mod: boolean;
-  ctrl: boolean;
-  alt: boolean;
-  shift: boolean;
-  meta: boolean;
+  keys: ParsedBinding | null;
 };
 
 export type ShortcutCommand = Readonly<
-  Pick<Item, "id" | "label" | "alias" | "combo" | "binding" | "fixed" | "fixedKeys" | "group" | "order">
+  Pick<Item, "id" | "label" | "alias" | "combo" | "binding" | "keys" | "fixed" | "fixedKeys" | "group" | "order">
 >;
 
 type Overrides = Record<string, string>;
@@ -194,15 +194,8 @@ async function writeOverrides(dir: FileSystemDirectoryHandle, values: Overrides)
   await writer.close();
 }
 
-export function keyLabelsFor(binding: string, platform: ShortcutPlatform): string[] {
-  if (!binding) return [];
-  const parsed = parseBindingString(binding, platform);
-  if (!parsed) {
-    const apple = platform === "macos";
-    return binding.split("+").map(key =>
-      key === "Mod" ? (apple ? "⌘" : "Ctrl") : KEY_NAMES[key] ?? key.replace(/^(?:Key|Digit)/, ""),
-    );
-  }
+function keyLabelsFor(parsed: ParsedBinding | null, platform: ShortcutPlatform): string[] {
+  if (!parsed) return [];
   const symbols = platform === "macos"
     ? { ctrl: "⌃", alt: "⌥", shift: "⇧", meta: "⌘" }
     : { ctrl: "Ctrl", alt: "Alt", shift: "Shift", meta: "Meta" };
@@ -215,9 +208,7 @@ export function keyLabelsFor(binding: string, platform: ShortcutPlatform): strin
   return keys;
 }
 
-function ariaShortcutFor(binding: string, platform: ShortcutPlatform): string | null {
-  const parsed = parseBindingString(binding, platform);
-  if (!parsed) return null;
+function ariaShortcutFor(parsed: ParsedBinding): string {
   const parts: string[] = [];
   if (parsed.ctrl) parts.push("Control");
   if (parsed.alt) parts.push("Alt");
@@ -230,32 +221,24 @@ function ariaShortcutFor(binding: string, platform: ShortcutPlatform): string | 
   return parts.join("+");
 }
 
-function bind(item: Item, binding: string, platform: ShortcutPlatform) {
-  if (binding === item.binding) return;
-  item.binding = binding;
-  const parsed = parseBindingString(binding, platform);
-  item.code = parsed?.code ?? null;
-  item.mod = parsed?.mod ?? false;
-  item.ctrl = parsed?.ctrl ?? false;
-  item.alt = parsed?.alt ?? false;
-  item.shift = parsed?.shift ?? false;
-  item.meta = parsed?.meta ?? false;
-  if (item.button) {
-    const hint = item.button.querySelector("kbd");
-    if (binding) {
-      const keys = keyLabelsFor(binding, platform);
-      const label = keys.join(platform === "windows" ? " + " : " ");
-      if (hint) hint.textContent = label;
-      else item.button.title = label;
-      const aria = ariaShortcutFor(binding, platform);
-      if (aria) item.button.setAttribute("aria-keyshortcuts", aria);
-      else item.button.removeAttribute("aria-keyshortcuts");
-    } else {
-      if (hint) hint.textContent = "";
-      else item.button.removeAttribute("title");
-      item.button.removeAttribute("aria-keyshortcuts");
-    }
-  }
+function overlaps(item: Item, keys: ParsedBinding | null, other: ParsedBinding) {
+  return keys !== null && keys.code === other.code && keys.ctrl === other.ctrl && keys.meta === other.meta
+    && keys.alt === other.alt && (keys.shift === other.shift || item.fixed === "also-shifted");
+}
+
+function bind(item: Item, keys: ParsedBinding | null, platform: ShortcutPlatform) {
+  if (keys === item.keys) return;
+  item.keys = keys;
+  item.binding = keys?.binding ?? "";
+  const button = item.button;
+  if (!button) return;
+  const hint = button.querySelector("kbd");
+  const label = keyLabelsFor(keys, platform).join(platform === "windows" ? " + " : " ");
+  if (hint) hint.textContent = label;
+  else if (label) button.title = label;
+  else button.removeAttribute("title");
+  if (keys) button.setAttribute("aria-keyshortcuts", ariaShortcutFor(keys));
+  else button.removeAttribute("aria-keyshortcuts");
 }
 
 export class ShortcutRegistry {
@@ -285,14 +268,8 @@ export class ShortcutRegistry {
       combo,
       group: spec.group ?? "application",
       binding: "",
-      code: null,
-      mod: false,
-      ctrl: false,
-      alt: false,
-      shift: false,
-      meta: false,
+      keys: null,
     };
-    if (spec.fixed === "also-shifted" && combo) item.shiftedCombo = combo.replace(/[^+]+$/, "Shift+$&");
     this.#items.set(spec.id, item);
     if (spec.id in this.#overrides || (spec.fixed && this.#ready)) this.#apply(this.#overrides);
     else bind(item, this.#effective(item, this.#overrides), this.#platform);
@@ -308,7 +285,7 @@ export class ShortcutRegistry {
     return this.#items.values();
   }
 
-  keyLabels(binding: string): string[] { return keyLabelsFor(binding, this.#platform); }
+  keyLabels(row: ShortcutCommand): string[] { return keyLabelsFor(row.keys, this.#platform); }
 
   recorded(event: KeyboardEvent): string | null {
     if (event.getModifierState("AltGraph")) return null;
@@ -325,51 +302,30 @@ export class ShortcutRegistry {
     return parts.join("+");
   }
 
-  issueFor(binding: string): ShortcutIssue | null {
-    return bindingIssue(binding, this.#runtime, this.#platform);
+  // A peer may have changed this file before the edit acquired the lock.
+  #claim(item: Item, values: Overrides) {
+    const binding = item.fixed ? item.combo : values[item.id] ?? item.combo;
+    return binding === item.binding ? item.keys : parseBindingString(binding, this.#platform);
   }
 
-  conflictsFor(id: string, binding: string): ShortcutCommand[] {
-    if (!binding) return [];
-    const target = parseBindingString(binding, this.#platform);
-    if (!target) return [];
-    const matches: ShortcutCommand[] = [];
-    for (const row of this.#items.values()) {
-      if (row.id === id) continue;
-      const claimed = row.fixed ? row.combo : (this.#overrides[row.id] ?? row.combo);
-      const claimedParsed = claimed ? parseBindingString(claimed, this.#platform) : null;
-      const shiftedParsed = row.shiftedCombo ? parseBindingString(row.shiftedCombo, this.#platform) : null;
-      const eq = (other: ParsedBinding | null) => other !== null
-        && other.code === target.code && other.ctrl === target.ctrl
-        && other.alt === target.alt && other.shift === target.shift && other.meta === target.meta;
-      if (eq(claimedParsed) || eq(shiftedParsed)) matches.push(row);
-    }
-    return matches;
-  }
-
-  #effective(item: Item, values: Overrides): string {
-    if (item.fixed) return item.combo;
+  #effective(item: Item, values: Overrides, keys = this.#claim(item, values)) {
+    if (!keys || item.fixed) return keys;
     if (item.id in values) {
-      const binding = values[item.id]!;
-      if (binding) {
-        for (const row of this.#items.values()) {
-          if (row.fixed && (row.combo === binding || row.shiftedCombo === binding)) return "";
-        }
+      for (const row of this.#items.values()) {
+        if (row.fixed && overlaps(row, this.#claim(row, values), keys)) return null;
       }
-      return binding;
-    }
-    if (item.combo) {
+    } else {
       for (const id in values) {
-        if (values[id] !== item.combo) continue;
         const owner = this.#items.get(id);
-        if (owner && !owner.fixed) return "";
+        if (owner && !owner.fixed && overlaps(owner, this.#claim(owner, values), keys)) return null;
       }
     }
-    return item.combo;
+    return keys;
   }
 
   #apply(values: Overrides) {
     this.#overrides = values;
+    this.#ready = true;
     for (const item of this.#items.values()) bind(item, this.#effective(item, values), this.#platform);
   }
 
@@ -415,7 +371,7 @@ export class ShortcutRegistry {
       return await navigator.locks.request(FILE, async () => {
         const values: Overrides = await this.#snapshot() ?? Object.create(null);
         const result = edit(values);
-        if (typeof result === "string") {
+        if (typeof result === "string" || Array.isArray(result)) {
           this.#apply(values);
           return result;
         }
@@ -432,20 +388,24 @@ export class ShortcutRegistry {
   async change(id: string, expected: string, binding: string): Promise<ShortcutChangeResult> {
     const item = this.#items.get(id);
     if (!item || item.fixed) return "invalid";
-    if (binding !== "") {
-      const issue = this.issueFor(binding);
+    const keys = parseBindingString(binding, this.#platform);
+    if (binding) {
+      const issue = issueFor(keys, this.#runtime, this.#platform);
       if (issue) return issue;
       if (!recordable(binding)) return "invalid";
     }
     return this.#edit(values => {
-      const current = this.#effective(item, values);
+      const current = this.#effective(item, values)?.binding ?? "";
       if (current !== expected) return "changed";
       if (binding === current) return "saved";
-      if (binding) {
+      if (keys) {
+        let conflicts: ShortcutCommand[] | undefined;
         for (const row of this.#items.values()) {
-          const claimed = row.fixed ? row.combo : (values[row.id] ?? row.combo);
-          if (row !== item && (claimed === binding || row.shiftedCombo === binding)) return "conflict";
+          if (row === item) continue;
+          const claim = this.#claim(row, values);
+          if (overlaps(row, claim, keys) && this.#effective(row, values, claim)) (conflicts ??= []).push(row);
         }
+        if (conflicts) return conflicts;
       }
       if (binding === item.combo) delete values[id];
       else values[id] = binding;
@@ -474,16 +434,16 @@ export class ShortcutRegistry {
       : event.key === "/" ? "Slash" : event.key);
 
     for (const spec of this.#items.values()) {
-      if (!spec.handler || !spec.code) continue;
+      const keys = spec.keys;
+      if (!spec.handler || !keys || keys.code !== code) continue;
       if (!this.#ready && !spec.fixed) continue;
       if (spec.target && spec.target !== target) continue;
       if (inEditable && !spec.allowInInput && !spec.target) continue;
       if (
-        spec.ctrl === event.ctrlKey &&
-        spec.meta === event.metaKey &&
-        (spec.shift === event.shiftKey || spec.fixed === "also-shifted") &&
-        spec.alt === event.altKey &&
-        spec.code === code &&
+        keys.ctrl === event.ctrlKey &&
+        keys.meta === event.metaKey &&
+        (keys.shift === event.shiftKey || spec.fixed === "also-shifted") &&
+        keys.alt === event.altKey &&
         (!dialog || spec.dialogs?.includes(dialog)) && (!spec.available || spec.available(event))
       ) {
         event.preventDefault();
