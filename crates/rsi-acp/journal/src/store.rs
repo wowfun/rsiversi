@@ -79,7 +79,7 @@ pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     transaction
         .pragma_update(None, "user_version", 1)
         .map_err(|error| sql(&error))?;
-    install_accounting(&transaction)?;
+    install_accounting(&transaction, 0, 0)?;
     transaction.commit().map_err(|error| sql(&error))
 }
 
@@ -131,15 +131,30 @@ fn recover(connection: &mut Connection, limits: Limits) -> Result<()> {
     transaction.commit().map_err(|error| sql(&error))
 }
 
-// The exclusive connection owns this counter; SQLite updates it with the rows
-// so failed writes and rollbacks preserve the quota.
-fn install_accounting(connection: &Connection) -> Result<()> {
-    connection.execute_batch("CREATE TEMP TABLE accounting(bytes INTEGER NOT NULL); INSERT INTO accounting SELECT coalesce(sum(bytes),0) FROM sessions; CREATE TEMP TRIGGER account_insert AFTER INSERT ON main.sessions BEGIN UPDATE accounting SET bytes=bytes+new.bytes; END; CREATE TEMP TRIGGER account_update AFTER UPDATE OF bytes ON main.sessions BEGIN UPDATE accounting SET bytes=bytes+new.bytes-old.bytes; END;").map_err(|error| sql(&error))
+// Temporary triggers keep the exclusive connection's totals in the row transaction.
+fn install_accounting(connection: &Connection, sessions: usize, bytes: usize) -> Result<()> {
+    connection
+        .execute_batch(
+            "CREATE TEMP TABLE accounting(sessions INTEGER NOT NULL, bytes INTEGER NOT NULL);
+         CREATE TEMP TRIGGER account_insert AFTER INSERT ON main.sessions BEGIN
+           UPDATE accounting SET sessions=sessions+1, bytes=bytes+new.bytes;
+         END;
+         CREATE TEMP TRIGGER account_update AFTER UPDATE OF bytes ON main.sessions BEGIN
+           UPDATE accounting SET bytes=bytes+new.bytes-old.bytes;
+         END;",
+        )
+        .map_err(|error| sql(&error))?;
+    connection
+        .execute(
+            "INSERT INTO accounting VALUES(?,?)",
+            params![integer(sessions)?, integer(bytes)?],
+        )
+        .map_err(|error| sql(&error))?;
+    Ok(())
 }
 
 fn recover_conversations(connection: &rusqlite::Transaction<'_>, limits: Limits) -> Result<()> {
-    let (mut remaining, replays) = validate_counters(connection, limits)?;
-    install_accounting(connection)?;
+    let (mut remaining, replays) = restore_accounting(connection, limits)?;
     for id in replays {
         discard_replay(connection, &id)?;
     }
@@ -162,7 +177,7 @@ fn recover_conversations(connection: &rusqlite::Transaction<'_>, limits: Limits)
     Ok(())
 }
 
-fn validate_counters(
+fn restore_accounting(
     connection: &Connection,
     limits: Limits,
 ) -> Result<(usize, Vec<ConversationId>)> {
@@ -202,6 +217,7 @@ fn validate_counters(
     if orphan {
         return Err(Error::Corrupt);
     }
+    install_accounting(connection, sessions, total)?;
     Ok((sessions, replays))
 }
 
@@ -303,38 +319,23 @@ pub(super) fn create(
     };
     let bytes = metadata(&snapshot)?;
     let transaction = connection.transaction().map_err(|error| sql(&error))?;
-    let (count, retained): (usize, usize) = transaction
-        .query_row(
-            "SELECT count(*),coalesce(sum(bytes),0) FROM sessions",
-            [],
-            |row| Ok((size(row, 0)?, size(row, 1)?)),
-        )
+    let (count, retained) = transaction
+        .query_row("SELECT sessions, bytes FROM accounting", [], |row| {
+            Ok((size(row, 0)?, size(row, 1)?))
+        })
         .map_err(|error| sql(&error))?;
-    if count >= MAX_SESSIONS
-        || retained
-            .checked_add(METADATA_BYTES)
-            .is_none_or(|bytes| bytes > limits.owner_bytes)
-    {
+    if count >= MAX_SESSIONS || retained + METADATA_BYTES > limits.owner_bytes {
         return Err(Error::Quota);
     }
-    if transaction
-        .query_row(
-            "SELECT 1 FROM sessions WHERE id=?",
-            [snapshot.id.as_str()],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(|error| sql(&error))?
-        .is_some()
-    {
-        return Err(Error::Input);
-    }
-    transaction
+    let inserted = transaction
         .execute(
-            "INSERT INTO sessions VALUES(?,?,0,1,1,1,0,16384)",
+            "INSERT INTO sessions VALUES(?,?,0,1,1,1,0,16384) ON CONFLICT(id) DO NOTHING",
             params![snapshot.id.as_str(), bytes],
         )
         .map_err(|error| sql(&error))?;
+    if inserted == 0 {
+        return Err(Error::Input);
+    }
     transaction.commit().map_err(|error| sql(&error))?;
     Ok(snapshot)
 }
@@ -948,6 +949,39 @@ mod tests {
         db.execute("UPDATE sessions SET metadata=(SELECT metadata FROM sessions WHERE id='saved-001') WHERE id='saved-000'", []).unwrap();
         assert_eq!(list(&db, None), Err(Error::Corrupt));
         assert_eq!(get(&db, &id(0)), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn creation_uses_open_totals_through_duplicate_and_failed_reservations() {
+        let mut db = journal(63);
+        let limits = Limits {
+            session_bytes: METADATA_BYTES,
+            owner_bytes: 64 * METADATA_BYTES,
+        };
+        db.execute_batch(
+            "DROP TRIGGER account_insert; DROP TRIGGER account_update; DROP TABLE accounting;",
+        )
+        .unwrap();
+        recover(&mut db, limits).unwrap();
+        let selects = count_selects(&mut db);
+        let add = |db: &mut Connection, n| {
+            create(db, limits, id(n), "fixture".into(), "/workspace".into())
+        };
+        assert_eq!(add(&mut db, 0), Err(Error::Input));
+        assert_eq!(selects.load(Ordering::Relaxed), 1);
+        db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "sessions",
+                column_name: "bytes",
+                ..
+            } if ctx.accessor.is_none() => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        assert_eq!(add(&mut db, 63).unwrap().id, id(63));
+        assert_eq!(add(&mut db, 64), Err(Error::Quota));
+        assert_eq!(add(&mut db, 0), Err(Error::Quota));
+        assert_eq!(list(&db, None).unwrap().len(), 64);
     }
 
     #[test]

@@ -43,6 +43,11 @@ Failed replay never masquerades as a complete replacement.
 The journal limits observed data to 64 MiB per conversation and 1 GiB per owner,
 including metadata reservations for at most 4,096 saved conversations. It reserves
 16 KiB per conversation for settlement metadata before admitting observations.
+Creation and observation admission use the session count and retained bytes
+of the open journal. The startup check seeds those temporary totals. SQLite
+updates them in the same transaction as the corresponding rows, including
+a refund when an unpublished replay is discarded. Inserting a duplicate ID
+reserves nothing. No extra accounting table is persisted.
 SQLite also has a page-count limit; quota exhaustion is explicit. Terminal status
 updates do not consume the observation quota. A crashed Ready/Running/Starting/Loading
 conversation reopens as Unknown, retaining its last confirmed remote identity.
