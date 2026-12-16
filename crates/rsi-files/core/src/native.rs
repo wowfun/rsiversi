@@ -129,7 +129,8 @@ struct Entry {
 #[derive(Debug)]
 enum Object {
     File(File),
-    Directory(Dir, Vec<Entry>),
+    // The root directory is already pinned by Resource.
+    Directory(Option<Dir>, Vec<Entry>),
 }
 #[derive(Debug)]
 pub(super) struct Resource {
@@ -168,9 +169,16 @@ fn open_at(
             (Object::File(file), version)
         }
         FileKind::Directory => {
-            let directory = open_relative_directory_no_follow(&root, native(&path)?)
-                .map_err(relative_open_error)?;
-            let version = directory_version(&directory)?;
+            let child = if path.as_bytes().is_empty() {
+                None
+            } else {
+                Some(
+                    open_relative_directory_no_follow(&root, native(&path)?)
+                        .map_err(relative_open_error)?,
+                )
+            };
+            let directory = child.as_ref().unwrap_or(&root);
+            let version = directory_version(directory)?;
             let mut entries = Vec::new();
             let mut bytes = 0_usize;
             for entry in directory.entries().map_err(io)? {
@@ -202,10 +210,7 @@ fn open_at(
                 entries.push(Entry { name, kind });
             }
             entries.sort_by(|a, b| a.name.cmp(&b.name));
-            if version != directory_version(&directory)? {
-                return Err(FilesError::Changed);
-            }
-            (Object::Directory(directory, entries), version)
+            (Object::Directory(child, entries), version)
         }
     };
     let resource = Resource {
@@ -325,25 +330,27 @@ impl Resource {
     }
     fn verify(&self, cancellation: &CancellationToken) -> Result<()> {
         check(cancellation)?;
-        let (held, named) = match &self.object {
-            Object::File(file) => {
-                let held = file_version(file)?;
-                let named = open_relative_file_no_follow(&self.root, native(&self.path)?)
-                    .map_err(|_| FilesError::Changed)
-                    .and_then(|file| file_version(&file))
-                    .map_err(|_| FilesError::Changed)?;
-                (held, named)
-            }
-            Object::Directory(directory, _) => {
-                let held = directory_version(directory)?;
-                let named = open_relative_directory_no_follow(&self.root, native(&self.path)?)
-                    .map_err(|_| FilesError::Changed)
-                    .and_then(|directory| directory_version(&directory))?;
-                (held, named)
+        let verify_version = |version| {
+            if self.version == version {
+                Ok(())
+            } else {
+                Err(FilesError::Changed)
             }
         };
-        if self.version != held || self.version != named {
-            return Err(FilesError::Changed);
+        match &self.object {
+            Object::File(file) => {
+                verify_version(file_version(file)?)?;
+                let named = open_relative_file_no_follow(&self.root, native(&self.path)?)
+                    .map_err(|_| FilesError::Changed)?;
+                verify_version(file_version(&named).map_err(|_| FilesError::Changed)?)?;
+            }
+            Object::Directory(None, _) => verify_version(directory_version(&self.root)?)?,
+            Object::Directory(Some(directory), _) => {
+                verify_version(directory_version(directory)?)?;
+                let named = open_relative_directory_no_follow(&self.root, native(&self.path)?)
+                    .map_err(|_| FilesError::Changed)?;
+                verify_version(directory_version(&named)?)?;
+            }
         }
         check(cancellation)
     }
@@ -414,7 +421,6 @@ impl Resource {
         if offset > entries.len() {
             return Err(FilesError::Invalid);
         }
-        self.verify(cancellation)?;
         let mut page = Vec::new();
         let mut bytes = DirectoryPage::JSON_ENVELOPE_BYTES;
         for entry in entries.iter().skip(offset).take(maximum) {
@@ -441,5 +447,42 @@ impl Resource {
             total: entries.len(),
             entries: page,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nested_directory_page_rejects_a_replaced_path() {
+        let base = tempfile::tempdir().unwrap();
+        let root = rsi_workspace_path::canonical_native_path(base.path().canonicalize().unwrap());
+        let binding = FilesBinding::new(
+            rsi_files_protocol::FilesCaller::default(),
+            "session",
+            "header",
+            root.clone(),
+        )
+        .unwrap();
+        let stop = CancellationToken::new();
+        std::fs::create_dir_all(root.join("parent/child")).unwrap();
+        let directory = open(
+            &binding,
+            RelativePath::new(b"parent/child").unwrap(),
+            FileKind::Directory,
+            &stop,
+        )
+        .unwrap();
+        assert_eq!(directory.list(0, 10, &stop).unwrap().total, 0);
+        // Windows can move the shared directory itself but pins ancestors with open descendants.
+        let moved = if cfg!(windows) {
+            "parent/child"
+        } else {
+            "parent"
+        };
+        std::fs::rename(root.join(moved), root.join("old")).unwrap();
+        std::fs::create_dir_all(root.join("parent/child")).unwrap();
+        assert_eq!(directory.list(0, 10, &stop), Err(FilesError::Changed));
     }
 }

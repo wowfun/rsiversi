@@ -34,7 +34,11 @@ On Unix and Windows, every root and relative component uses the shared
 opened file type first and accept only regular files. Directory enumeration
 never follows entry symlinks. A snapshot retains checked child names in byte
 order. Opening or verifying an entry borrows the validated native path. The
-page owns the displayed child paths. Windows uses its fixed local drive path rules,
+page owns the displayed child paths. Enumeration captures the initial directory
+version. A token or page compares that version with the retained directory
+and any relative name immediately before returning. Page construction reads
+only immutable memory. An empty path uses the pinned root itself, with no
+other name to check. Windows uses its fixed local drive path rules,
 encodes selectable relative names as strict UTF-8 bytes,
 and rejects names that cannot round-trip through that wire representation.
 Version checks include volume/FileID, attributes, size and native last-write/change
