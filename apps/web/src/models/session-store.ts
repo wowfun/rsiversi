@@ -1,5 +1,6 @@
 import { emptyQueue, queueControl, removeQueued, restoredQueue, submitting, type InputQueue, type QueueSlot } from "./input-queue.ts";
 import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnEnd, type TurnUsagePage } from "./usage.ts";
+import { directoryLabel, pathLeaf } from "../primitives/path-label.ts";
 import { completeWorkspacePaths } from "./workspace-files.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
@@ -66,7 +67,7 @@ interface DirectoryListing {
 function workspaceItem(record: WorkspaceRecord): WorkspaceItem {
   const { path, location } = record.coordinates;
   return {
-    id: record.id, name: record.name ?? (path.split(/[\\/]/).filter(Boolean).pop() || path),
+    id: record.id, name: record.name ?? (pathLeaf(path) || directoryLabel(path).name),
     path, location,
   };
 }

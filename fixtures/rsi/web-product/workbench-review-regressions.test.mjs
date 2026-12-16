@@ -4795,6 +4795,29 @@ async function checkRemoteEnvironment(context, origin, locale) {
     await folder.click();
     assert.equal(await target.getAttribute('data-session-target'), 'local');
     assert.equal(await folder.locator('span').first().innerText(), 'a');
+    const showPath = path => page.evaluate(cwd => window.__E2E__.controller.store.setState(s =>
+      ({...s,activeSummary:{...s.activeSummary,cwd}})), path);
+    for (const [path, name, parent] of [
+      ['/project/', 'project', '/'], ['C:\\项目\\', '项目', 'C:\\'],
+      ['C:\\', 'C:\\', ''], ['/', '/', ''], ['\\\\server\\share\\work', 'work', '\\\\server\\share'],
+    ]) {
+      await showPath(path);
+      assert.deepEqual(await folder.locator('span').allTextContents(), [name,parent], path);
+      assert((await folder.getAttribute('aria-label')).includes(path));
+      assert((await folder.getAttribute('title')).endsWith(path));
+    }
+    await showPath('/shared/departments/team/repositories/开发/rsiversi');
+    const parent = folder.locator('span').last();
+    assert(await parent.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const bounds = text.getBoundingClientRect();
+      return bounds.width > box.width && Math.abs(bounds.right - box.right) < 1;
+    }), 'a clipped local path keeps the nearest parent in view');
+    if (process.env.RSI_WEB_REPORT) await folder.screenshot({
+      path:join(process.env.RSI_WEB_REPORT,'folder-tail-'+locale+'.png'),
+    });
   } finally {
     await page.close();
   }

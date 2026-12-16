@@ -1,3 +1,4 @@
+import { pathLeaf } from "./path-label.ts";
 import { CODE_FILE_ARTWORK, CODE_FILE_ICON_ID_TOKEN } from "./code-file-icon-artwork.ts";
 import {
   classifyCodeFileType,
@@ -99,12 +100,11 @@ const NAME_TYPES: ReadonlyMap<string, ClassifiedFileType> = new Map(Object.entri
   readme: "markdown",
 }));
 
-function basename(path: string): string {
-  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+export function fileExtension(path: string): string {
+  return extensionOf(pathLeaf(path));
 }
 
-export function fileExtension(path: string): string {
-  const name = basename(path);
+function extensionOf(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot < 0 ? "" : name.slice(dot + 1);
 }
@@ -113,8 +113,8 @@ export function classifyFileType(
   path: string,
   context?: FileTypeProjectContext,
 ): ClassifiedFileType {
-  const name = basename(path).toLowerCase();
-  const extension = fileExtension(name).toLowerCase();
+  const name = pathLeaf(path).toLowerCase();
+  const extension = extensionOf(name);
   return classifyCodeFileType(name, extension, context)
     ?? NAME_TYPES.get(name)
     ?? EXTENSION_TYPES.get(extension)

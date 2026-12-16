@@ -93,6 +93,10 @@ test("FileTypeIcon covers all 48 CodeFileTypes, 11 traditional types, Flutter co
   assert.equal(classifyFileType("index.html"), "html");
   assert.equal(classifyFileType("styles.scss"), "code");
   assert.equal(fileExtension("a/b/file.Tar.Gz"), "Gz");
+  assert.equal(fileExtension("dir.ext\\file"), "");
+  assert.equal(fileExtension("dir.ext\\file.RS"), "RS");
+  assert.equal(classifyFileType("dir.ext\\file.RS"), "rust");
+  assert.equal(fileExtension("dir.ext/"), "");
   assert.equal(isLinkCodeExtension("RS"), true);
   assert.equal(isLinkCodeExtension("pdf"), false);
 

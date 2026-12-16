@@ -1,3 +1,4 @@
+import { pathLeaf } from "./path-label.ts";
 /** Code and configuration categories with embedded full-color glyphs. */
 export const CODE_FILE_TYPES = [
   "angular",
@@ -227,10 +228,6 @@ const LINK_CODE_EXTENSIONS = new Set([
   "pl", "scala", "clj", "cljs", "ex", "exs", "erl", "hs", "dart",
 ]);
 
-function basename(path: string): string {
-  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
-}
-
 export function isCodeFileType(type: string): type is CodeFileType {
   return CODE_FILE_TYPE_SET.has(type);
 }
@@ -254,7 +251,7 @@ export function classifyCodeFileType(
   }
   if (extension === "dart" && context !== undefined) {
     const pubspec = Object.entries(context.files).find(
-      ([path]) => basename(path).toLowerCase() === "pubspec.yaml",
+      ([path]) => pathLeaf(path).toLowerCase() === "pubspec.yaml",
     )?.[1];
     if (pubspec?.includes("flutter:") === true) return "flutter";
   }

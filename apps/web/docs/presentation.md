@@ -1804,7 +1804,13 @@ use the header toggle to show and hide the panel. Its expanded state identifies
 the open panel. A short Environment heading leaves room for a single working
 folder action. It identifies the attached Session's execution target and
 uses the current working directory from navigation when available, falling
-back to the original directory. It waits for the execution target before
+back to the original directory. The folder and workspace labels use the
+last nonempty path segment with either separator. A local folder directly
+under a filesystem or drive root keeps the root separator in the parent
+label. The root itself stays intact. A clipped parent keeps the end nearest
+the folder visible. The tooltip and accessible name retain the full path.
+An SSH folder shows its target alongside the name.
+It waits for the execution target before
 offering the folder, including for search results outside recent conversations
 or registered workspaces. Each panel reserves its scrollbar gutter and scrolls within the
 transcript area, keeping the composer and Send accessible below it.

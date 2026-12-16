@@ -4,6 +4,7 @@ import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
 import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
+import { directoryLabel } from "../../primitives/path-label.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
 import { slotList } from "../../plugins/slot-list.ts";
 import { TRANSCRIPT_VIEWS, type TranscriptViewMode } from "../../models/client-preferences.ts";
@@ -87,16 +88,6 @@ function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
 
   svg.append(track, arc);
   return svg;
-}
-
-function splitCwd(cwd: string): { leaf: string; parent: string } {
-  const normalized = (cwd || "/").replace(/[\\/]+$/, "") || "/";
-  const sep = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
-  if (sep <= 0) return { leaf: normalized, parent: "" };
-  return {
-    leaf: normalized.slice(sep + 1) || normalized,
-    parent: normalized.slice(0, sep),
-  };
 }
 
 function defaultStorage(): SessionPanelStorage | null {
@@ -254,6 +245,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   folder.setAttribute("aria-expanded", "false");
   const name = doc.createElement("span");
   const origin = doc.createElement("span");
+  const locationLabel = doc.createElement("bdi");
+  locationLabel.dir = "ltr";
+  origin.append(locationLabel);
   folder.append(icon(doc, "folder"), name, origin, icon(doc, "chevron-down"));
   folder.addEventListener("click", toggleDetails);
   const details = doc.createElement("div");
@@ -427,13 +421,14 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     heading.title.textContent = t("sessionPanel.environment");
     if (cwd && location) {
       if (!folder.parentNode) environment.insertBefore(folder, details);
-      const {leaf, parent} = splitCwd(cwd);
-      name.textContent = leaf;
-      origin.textContent = location.kind === "ssh"
-        ? t("sessionPanel.targetSsh", {target:location.target}) : parent;
+      const label = directoryLabel(cwd);
+      name.textContent = label.name;
+      origin.dir = location.kind === "ssh" ? "ltr" : "rtl";
+      locationLabel.textContent = location.kind === "ssh"
+        ? t("sessionPanel.targetSsh", {target:location.target}) : label.parent;
       folder.title = t("sessionPanel.workingFolder") + " · " + cwd;
       folder.setAttribute("aria-label", t("sessionPanel.details", {folder:cwd}) +
-        (location.kind === "ssh" ? " · " + origin.textContent : ""));
+        (location.kind === "ssh" ? " · " + locationLabel.textContent : ""));
     } else {
       folder.remove();
     }
