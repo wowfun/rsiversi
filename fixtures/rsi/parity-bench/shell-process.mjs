@@ -23,7 +23,8 @@ export async function configureReferenceWorkspace(home, options = {}) {
     '    documentsDirectory: ' + JSON.stringify(join(home, 'Documents')),
   ];
   if (options.locale) {
-    lines.push('- id: locale', '  config:', '    preference: ' + JSON.stringify(options.locale));
+    const preference = options.locale === 'zh-CN' ? 'zh' : options.locale;
+    lines.push('- id: locale', '  config:', '    preference: ' + JSON.stringify(preference));
   }
   if (options.theme) {
     lines.push('- id: ui-theme', '  config:', '    preference: ' + JSON.stringify(options.theme));
@@ -381,8 +382,8 @@ export async function closeReferenceDesktop(app) {
     await app.evaluate(({dialog}, prompts) => {
       const show = dialog.showMessageBox;
       dialog.showMessageBox = function (...args) {
-        const [box] = args;
-        if (args.length === 1 && box.buttons?.length === 2 &&
+        const box = args.at(-1);
+        if (box.buttons?.length === 2 &&
             prompts.some(([title, quit, cancel]) =>
               box.message === title && box.buttons[0] === quit && box.buttons[1] === cancel)) {
           return Promise.resolve({response:0, checkboxChecked:false});

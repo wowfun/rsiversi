@@ -154,7 +154,9 @@ mode prints just that unique PID for a shutdown check without sampling memory.
 When the disposable Electron profile opens its welcome window, enter the
 workspace through Add API Key and Set up later. Leave the input empty and
 never open browser sign-in. An already configured fixture enters the same
-workbench directly. Both Web and Desktop wait for the default workspace
+workbench directly. For Simplified Chinese the reference locale preference
+is `zh`. Its document reports `zh-CN`. The measured language must still
+match the native document. Both Web and Desktop wait for the default workspace
 label on the composer. Its placeholder can appear before restoration, so
 leave the chooser closed even when the sidebar is hidden.
 The Desktop workflow completes first use during its untimed seed.
@@ -162,8 +164,10 @@ The Desktop workflow completes first use during its untimed seed.
 In the disposable reference Desktop, closing a window can keep the Host
 running. After measurement, request normal application quit. During teardown
 the driver answers the English or Chinese quit confirmation at Electron's
-dialog boundary. The reference still inspects pending work and performs its
-own cleanup. Other dialogs retain their native behavior. A simulated choice
+dialog boundary, with or without an owning window. The message and ordered
+button labels must match the same language. The reference still inspects
+pending work and performs its own cleanup. Other dialogs retain their native
+behavior. A simulated choice
 provides no evidence about operating-system dialog interaction.
 
 `--active-desktop-memory` measures those same families during the active Web

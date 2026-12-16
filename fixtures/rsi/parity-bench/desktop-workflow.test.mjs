@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { desktopPage } from './desktop-workbench.mjs';
 import { waitForDefaultWorkspace } from './idle-workbench.mjs';
-import { closeReferenceDesktop, launchShell, referenceDesktopLaunch } from './shell-process.mjs';
+import { closeReferenceDesktop, configureReferenceWorkspace, launchShell, referenceDesktopLaunch } from './shell-process.mjs';
 
 test('the native shell starts directly with an isolated default configuration', async t => {
   const home = await mkdtemp(join(tmpdir(), 'paired-defaults-'));
@@ -55,6 +55,14 @@ test('reference Web and Desktop opt out of telemetry at launch', async t => {
   }
 });
 
+test('the Simplified Chinese document requests the matching reference locale', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'paired-locale-'));
+  t.after(() => rm(home, {recursive:true, force:true}));
+  await configureReferenceWorkspace(home, {locale:'zh-CN'});
+  const config = (await readdir(home)).find(file => file.endsWith(".yml"));
+  assert.match(await readFile(join(home, config), 'utf8'), /^    preference: "zh"$/m);
+});
+
 test('reference shutdown confirms only the isolated application quit prompt', async () => {
   const forwarded = [];
   const dialog = { showMessageBox: async (...args) => { forwarded.push(args); return {response:1}; } };
@@ -71,13 +79,14 @@ test('reference shutdown confirms only the isolated application quit prompt', as
       assert.deepEqual(prompts.map(p => p.buttons), [['Quit','Cancel'], ['退出','取消']]);
       const [quit] = prompts;
       const reversed = { ...quit, buttons:['Cancel','Quit'] };
-      for (const args of [[owner, quit], [other], [reversed]]) {
+      for (const args of [[owner, other], [other], [reversed]]) {
         assert.equal((await dialog.showMessageBox(...args)).response, 1);
       }
       for (const question of prompts) {
         assert.equal((await dialog.showMessageBox(question)).response, 0);
+        assert.equal((await dialog.showMessageBox(owner, question)).response, 0);
       }
-      assert.deepEqual(forwarded, [[owner,quit], [other], [reversed]]);
+      assert.deepEqual(forwarded, [[owner,other], [other], [reversed]]);
       closed = true;
     },
   });
