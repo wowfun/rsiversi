@@ -764,7 +764,9 @@ selection. Opening it lists registered workspaces and keeps Add workspace outsid
 scrolling results. The workspace button, its choices, sidebar headings and
 empty session identify SSH targets and show distinguishing path suffixes
 for workspaces with the same display name on the same host.
-An empty Session uses the same workspace button. Its
+An empty Session uses the same workspace button. If its registration
+disappears, the button offers a workspace choice without the previous
+directory or its marks. Its
 [Session marks](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
 precede the folder icon and the accessible name of the button. They
 truncate before the workspace title and introduce no extra focus stop.
@@ -775,14 +777,19 @@ ordered title characters or a path substring, including the SSH target.
 Filtering keeps the original disambiguation. Arrow keys move between results.
 Enter chooses a result. Escape dismisses the list and returns focus to the
 trigger. Opening by touch keeps the software keyboard closed until the user
-focuses search. Options exist only while the list is open.
+focuses search. Options exist only while the list is open. Unrelated
+updates keep the search text, visible choices and keyboard focus.
 Selecting a registered workspace opens its unsent draft, even when it has
 recent sessions. Add workspace opens the directory picker. With no
 registered workspace, choosing one or sending a draft opens the picker and
 keeps the text in the composer for review after registration.
 A startup workspace listing shares the first draft with the workspace that
-receives it. Registering and choosing another workspace while the listing
-is in flight preserves that selection and its draft.
+receives it. Opening an existing Session leaves that draft unassigned. Registering and choosing another workspace while the listing
+is in flight preserves that selection and its draft. Losing the last
+registration clears the workspace selection and plugin observation. Its
+draft remains with that workspace. Selecting it again restores the draft,
+even if a separate prompt was started without a workspace. The unassigned
+prompt moves with a new selection only when that workspace has no draft.
 
 Each conversation and each workspace's unsent conversation keeps its text
 and attachments in memory for the lifetime of the document. Switching away

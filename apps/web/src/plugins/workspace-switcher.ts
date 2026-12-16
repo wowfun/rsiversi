@@ -36,24 +36,27 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
   menu.popover = "auto";
   menu.setAttribute("role", "group");
 
+  let catalog: ReadonlyMap<string, WorkspaceLabel> | undefined;
   function sync(visible: boolean) {
     if (!visible) return showMarks(undefined);
+    const {workspaces, activeSessionId, activeWorkspaceId} = controller.store.getSnapshot();
+    const names = labels(workspaces);
+    const id = activeWorkspaceId ?? "";
+    const active = names.get(id);
+    showMarks(active && activeSessionId ? activeSessionId : undefined);
+    if (catalog === names && button.value === id) return;
+    catalog = names;
     if (menu.matches(":popover-open")) menu.hidePopover();
-    const {workspaces, activeSessionId, activeWorkspaceId, activeWorkspace} = controller.store.getSnapshot();
-    const active = activeWorkspaceId ? labels(workspaces).get(activeWorkspaceId) : undefined;
-    const path = active?.path ?? activeWorkspace?.path;
-    const name = active?.name ?? path;
     const label = t("workspace.choose");
     const empty = !workspaces.length;
     button.dataset.action = empty ? "choose-workspace" : "select-blank-workspace";
     button.popoverTargetElement = empty ? null : menu;
     button.onclick = empty ? addWorkspace : null;
     chevron.style.display = empty ? "none" : "";
-    button.value = activeWorkspaceId ?? "";
-    button.title = path ?? label;
-    title.textContent = name ?? label;
-    button.setAttribute("aria-label", name ? label + " · " + name : label);
-    showMarks(name && activeSessionId ? activeSessionId : undefined);
+    button.value = id;
+    button.title = active?.path ?? label;
+    title.textContent = active?.name ?? label;
+    button.setAttribute("aria-label", active ? label + " · " + active.name : label);
     menu.setAttribute("aria-label", label);
   }
 

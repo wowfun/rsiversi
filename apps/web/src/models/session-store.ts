@@ -1035,7 +1035,7 @@ export class WorkbenchController {
   #firstTerminal: Promise<boolean> | null = null;
   #terminalCatalogRead: Promise<TerminalCatalogView | null> | null = null;
   #terminalScreenListeners = new Set<() => void>();
-  #composerKey: string | null = null;
+  #composerKey = "workspace:";
   #inactiveComposers = new Map<string, ComposerDraft>();
   #modelEdit = 0;
   #commandRevision: CommandRevisionWire | null = null;
@@ -1109,15 +1109,20 @@ export class WorkbenchController {
     this.store.setState(s => (s.lastError === null ? s : { ...s, lastError: null }));
   }
 
+  #workspaceDraft(id: string | null): ComposerDraft {
+    const unassigned = this.#composerKey === "workspace:" ? this.store.getSnapshot().draft : undefined;
+    return this.#selectComposer(`workspace:${id ?? ""}`, unassigned);
+  }
+
   #selectComposer(key: string, inherit?: ComposerDraft): ComposerDraft {
     const current = this.store.getSnapshot().draft;
     if (key === this.#composerKey) return current;
-    if (this.#composerKey && current !== inherit && current.retained) {
+    const saved = this.#inactiveComposers.get(key);
+    const next = saved ?? inherit ?? new ComposerDraft();
+    if (current !== next && current.retained) {
       this.#inactiveComposers.set(this.#composerKey, current);
     }
-    const saved = this.#inactiveComposers.get(key);
-    const next = inherit ?? saved ?? (this.#composerKey === null ? current : new ComposerDraft());
-    this.#inactiveComposers.delete(key);
+    if (saved) this.#inactiveComposers.delete(key);
     this.#composerKey = key;
     return next;
   }
@@ -1420,16 +1425,15 @@ export class WorkbenchController {
         return;
       }
       const selected = workspaces.find(w => w.id === state.activeWorkspaceId) ?? workspaces[0];
-      if (!selected) return;
-      const changed = selected.id !== state.activeWorkspaceId;
-      this.store.setState(s => ({
-        ...s,
-        workspaces,
-        activeWorkspaceId: selected.id,
-        activeWorkspace: selected,
-        draft: this.#selectComposer(`workspace:${selected.id}`),
+      const id = selected?.id ?? null;
+      const changed = id !== state.activeWorkspaceId;
+      const draft = changed ? this.#workspaceDraft(id) : state.draft;
+      if (draft !== state.draft) ++this.#selectionSeq;
+      this.store.setState({
+        ...state, workspaces, activeWorkspaceId: id, activeWorkspace: selected, draft,
+        lastError: draft === state.draft ? state.lastError : draft.error,
         ...(changed ? emptyWorkspacePlugins(selected) : {}),
-      }));
+      });
       if (changed) this.#watchWorkspacePlugins();
     } catch (error) {
       this.store.setState(s => ({ ...s, lastError: error instanceof Error ? error.message : String(error) }));
@@ -1481,8 +1485,7 @@ export class WorkbenchController {
     this.#selectionSeq += 1;
     this.#disposeSessionStreams();
     this.#clearTerminals();
-    const unassigned = !snap.activeSessionId && !snap.activeWorkspaceId ? snap.draft : undefined;
-    const draft = this.#selectComposer(`workspace:${workspaceId ?? ""}`, unassigned);
+    const draft = this.#workspaceDraft(workspaceId);
     this.store.setState(s => ({
       ...s,
       activeWorkspaceId: workspaceId,

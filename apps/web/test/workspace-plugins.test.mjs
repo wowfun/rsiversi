@@ -28,6 +28,74 @@ test("a browser without a configuration grant can start with an empty workspace 
   } finally { controller.dispose(); }
 });
 
+test("losing the last workspace releases plugins and keeps each draft with its owner", async () => {
+  const id = "a".repeat(64);
+  const workspace = {id, coordinates:{location:{kind:"local"}, path:"/repo"}};
+  let records = [workspace];
+  const creation = Promise.withResolvers();
+  let observed = 0;
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange() {}, close() {},
+    subscribe(path) {
+      if (path.includes("/workspace-plugins/observe/")) {
+        observed++;
+        return () => { observed--; };
+      }
+      return () => {};
+    },
+    async call(path, request) {
+      if (path.includes("/workspace/list/")) return {records};
+      if (path.includes("/workspace/register/")) return workspace;
+      if (path.includes("/session/create/")) {
+        await creation.promise;
+        return {creation:request, draft:{revision:0, header:{session_id:request.session_id, coordinates:workspace.coordinates}}};
+      }
+      assert(path.includes("/workspace-default/initialize/"));
+      return null;
+    },
+  });
+  const state = () => controller.store.getSnapshot();
+  try {
+    await controller.refreshWorkspaces();
+    assert.equal(observed, 1);
+    const original = state().draft;
+    original.text = "for repo";
+    original.error = "could not submit";
+    controller.store.setState(s => ({...s, lastError:original.error}));
+    records = [];
+    await controller.refreshWorkspaces();
+    assert.deepEqual(state().workspaces, []);
+    assert.equal(state().activeWorkspaceId, null);
+    assert.equal(state().activeWorkspace, undefined);
+    assert(!state().workspacePluginsSupported);
+    assert.equal(observed, 0);
+    assert.equal(state().lastError, null);
+    assert(controller.hasRetainedWorkspaceDraft(id));
+    const unassigned = state().draft;
+    assert.equal(unassigned.text, "");
+    unassigned.text = "next prompt";
+    await controller.registerWorkspace({kind:"local"}, "/repo");
+    controller.selectWorkspace(id, "blank");
+    assert.equal(state().draft, original);
+    assert.equal(state().lastError, original.error);
+    assert.equal(observed, 1);
+    await controller.refreshWorkspaces();
+    assert.equal(state().draft, unassigned);
+    assert.equal(unassigned.text, "next prompt");
+    records = [workspace];
+    await controller.refreshWorkspaces();
+    assert.equal(state().draft, original);
+    assert.equal(state().lastError, original.error);
+    const pending = controller.startNewSession(id);
+    records = [];
+    await controller.refreshWorkspaces();
+    creation.resolve();
+    await pending;
+    assert.equal(state().activeSessionId, null);
+    assert.equal(state().draft, unassigned);
+  } finally { controller.dispose(); }
+});
+
 test("late registry pages bind a searched Session only to its attached execution target", async () => {
   const local = {id:"a".repeat(64), coordinates:{location:{kind:"local"}, path:"/repo"}};
   const remote = {id:"b".repeat(64), coordinates:{location:{kind:"ssh",target:"build"}, path:"/repo"}};
@@ -50,8 +118,11 @@ test("late registry pages bind a searched Session only to its attached execution
     },
   });
   try {
+    const unassigned = controller.store.getSnapshot().draft;
+    unassigned.text = "private draft";
     await controller.selectSession("build");
     const draft = controller.store.getSnapshot().draft;
+    assert.equal(draft.text, "", "Opening history must not take the first unsent prompt");
     await controller.refreshWorkspaces();
     assert.equal(controller.store.getSnapshot().activeWorkspaceId, remote.id);
     assert.equal(controller.store.getSnapshot().draft, draft);
@@ -63,6 +134,8 @@ test("late registry pages bind a searched Session only to its attached execution
     assert.equal(state.workspacePluginsSupported, false);
     assert.deepEqual(scans, []);
     assert.deepEqual(attachmentReads, []);
+    controller.selectWorkspace(null);
+    assert.equal(controller.store.getSnapshot().draft, unassigned);
   } finally { controller.dispose(); }
 });
 

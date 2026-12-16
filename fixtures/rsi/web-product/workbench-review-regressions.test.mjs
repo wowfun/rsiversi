@@ -1100,6 +1100,7 @@ window.__E2E__ = {
     await checkAnswerActions(page, locale);
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkWorkspaceMarks(context, serverOrigin, locale);
+    await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -4519,6 +4520,35 @@ async function checkWorkspaceActions(context, origin, locale) {
       r.path.includes('/session/create/') ? 'create' : r.req));
     assert.deepEqual(requests, [{location:{kind:'local'},path:'/shared'},'create',
       {location:{kind:'local'},path:'/denied'},{location:{kind:'local'},path:'/shared'}]);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkWorkspaceRefresh(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const button = page.locator('.rsi-workspace-chip');
+    await button.click();
+    const search = page.locator('.rsi-workspace-menu [role="searchbox"]');
+    await search.fill('repo b');
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,entries:[...s.entries]})));
+    assert(await search.isVisible(), 'A transcript update must leave the workspace search open');
+    assert.equal(await search.inputValue(), 'repo b');
+    assert(await search.evaluate(el => document.activeElement === el));
+    assert.deepEqual(await page.locator('.rsi-workspace-choices button:visible').allTextContents(), ['Repo B']);
+    await page.evaluate(() => {
+      const {controller, wsA} = window.__E2E__;
+      controller.store.setState(s => ({...s,workspaces:s.workspaces.filter(w => w.id !== wsA),
+        activeWorkspaceId:null,activeWorkspace:{location:{kind:'local'},path:'/repo/a'}}));
+    });
+    assert(!await search.isVisible());
+    assert.equal(await button.innerText(), locale === 'en' ? 'Choose workspace' : '选择工作区');
+    assert.equal(await button.getAttribute('title'), await button.innerText());
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.localSessionWorkspace), '/repo/a');
+    if (process.env.RSI_WEB_REPORT) await button.screenshot({path:join(process.env.RSI_WEB_REPORT,'lost-workspace-'+locale+'.png')});
   } finally {
     await page.close();
   }
