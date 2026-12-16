@@ -33,7 +33,10 @@ External pages preserve their own 64-record/256-KiB bound. Indexing reads at
 most 16 MiB, including the actual inline bytes once. Fetch each non-inline
 record that fits in one bounded journal read.
 For a selected field, read only its record and require the exact cutoff in
-the same epoch. No surrounding page or live peer state is needed.
+the same epoch. Address the original item index, including gaps from
+unexportable items. Transfer decoded strings into the index or selected
+reply without collecting copies of neighboring fields. No surrounding
+page or live peer state is needed.
 Explicit oversized-record and text omissions advance
 coverage without pretending the original was indexed. Only direct human text,
 visible assistant text and explicit Tool text are exported; reasoning, provider

@@ -180,9 +180,12 @@ mod external {
     }
 
     fn payload(sequence: u64) -> serde_json::Value {
-        let mut value = serde_json::json!([{"type":"text","text":format!("record {sequence}")},{"type":"image","data":""}]);
+        let mut value = serde_json::json!([
+            {"type":"image","data":"","text":"forbidden"},
+            {"type":"text","text":format!("record {sequence}")}
+        ]);
         let padding = size(sequence) - value.to_string().len();
-        value[1]["data"] = serde_json::Value::String("a".repeat(padding));
+        value[0]["data"] = serde_json::Value::String("a".repeat(padding));
         value
     }
 }
@@ -312,7 +315,7 @@ async fn index_and_select_observed(
         17,
         "128 KiB inline plus 15 full frames and 896 KiB fit exactly"
     );
-    let (_, selected): (ReferenceSource, ReferenceSelection) =
+    let (_, mut selected): (ReferenceSource, ReferenceSelection) =
         serde_json::from_str(&batch.documents[16].metadata_json).unwrap();
     assert_eq!(
         owner
@@ -320,6 +323,22 @@ async fn index_and_select_observed(
             .await
             .unwrap(),
         "record 17"
+    );
+    assert_eq!(selected.record.content_index, 1);
+    selected.record.kind = ReferenceContentKind::Assistant;
+    assert!(
+        owner
+            .observed_original(&source.identity, &selected, stop)
+            .await
+            .is_err()
+    );
+    selected.record.kind = ReferenceContentKind::Human;
+    selected.record.content_index = 0;
+    assert!(
+        owner
+            .observed_original(&source.identity, &selected, stop)
+            .await
+            .is_err()
     );
 }
 

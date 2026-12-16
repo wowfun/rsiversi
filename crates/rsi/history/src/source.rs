@@ -187,62 +187,46 @@ fn observed(source: &ReferenceSource) -> Result<(ConversationId, u64)> {
         _ => Err(invalid("unsupported observed history source")),
     }
 }
-/// Closed, explicitly visible external text fields. No rawInput/rawOutput or thoughts.
-fn external_texts(kind: RecordKind, value: &Value) -> Vec<(ReferenceContentKind, usize, &str)> {
-    fn text(part: &Value) -> Option<&str> {
-        part.get("text").and_then(Value::as_str)
-    }
-    match kind {
-        RecordKind::User => value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter_map(|(index, part)| {
-                if part["type"] == "text" {
-                    text(part).map(|s| (ReferenceContentKind::Human, index, s))
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        RecordKind::Update => match value["sessionUpdate"].as_str() {
-            Some("agent_message_chunk" | "user_message_chunk")
-                if value["content"]["type"] == "text" =>
-            {
-                text(&value["content"])
-                    .map(|s| {
-                        vec![(
-                            if value["sessionUpdate"] == "user_message_chunk" {
-                                ReferenceContentKind::Human
-                            } else {
-                                ReferenceContentKind::Assistant
-                            },
-                            0,
-                            s,
-                        )]
-                    })
-                    .unwrap_or_default()
-            }
-            Some("tool_call" | "tool_call_update") => value["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .filter_map(|(index, part)| {
-                    if part["type"] == "content" && part["content"]["type"] == "text" {
-                        text(&part["content"])
-                            .map(|s| (ReferenceContentKind::ToolEvidence, index, s))
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
+/// Preserve source positions, including hidden items, for exact selections.
+fn external_parts(
+    kind: RecordKind,
+    value: &mut Value,
+) -> Option<(ReferenceContentKind, &mut [Value])> {
+    use ReferenceContentKind::{Assistant, Human, ToolEvidence};
+    let (role, parts) = match kind {
+        RecordKind::User => (Human, value.as_array_mut()?.as_mut_slice()),
+        RecordKind::Update => match value.get("sessionUpdate")?.as_str()? {
+            "user_message_chunk" => (Human, std::slice::from_mut(value.get_mut("content")?)),
+            "agent_message_chunk" => (Assistant, std::slice::from_mut(value.get_mut("content")?)),
+            "tool_call" | "tool_call_update" => (
+                ToolEvidence,
+                value.get_mut("content")?.as_array_mut()?.as_mut_slice(),
+            ),
+            _ => return None,
         },
-        RecordKind::Permission => Vec::new(),
-    }
+        RecordKind::Permission => return None,
+    };
+    Some((role, parts))
 }
+
+fn take_text(kind: ReferenceContentKind, part: &mut Value) -> Option<String> {
+    let block = if kind == ReferenceContentKind::ToolEvidence {
+        if part["type"] != "content" {
+            return None;
+        }
+        part.get_mut("content")?
+    } else {
+        part
+    };
+    if block["type"] != "text" {
+        return None;
+    }
+    let Value::String(text) = block.get_mut("text")?.take() else {
+        return None;
+    };
+    Some(text)
+}
+
 impl ProductHistorySearch {
     pub(super) fn cache_native_sources(
         &self,
@@ -458,7 +442,7 @@ impl ProductHistorySearch {
                     let sequence = record.sequence;
                     let kind = record.kind;
                     let encoded = record.bytes;
-                    let value = if let Some(value) = record.value {
+                    let mut value = if let Some(value) = record.value {
                         value
                     } else {
                         if encoded > remaining {
@@ -474,22 +458,25 @@ impl ProductHistorySearch {
                         check(stop)?;
                         original.value
                     };
-                    let fields =
-                        external_texts(kind, &value)
-                            .into_iter()
-                            .map(|(kind, index, text)| {
-                                (
-                                    ReferenceRecord {
-                                        sequence,
-                                        kind,
-                                        content_index: index,
-                                    },
-                                    text,
-                                )
-                            });
-                    if !batch.append_original(&source.identity, fields, encoded)? {
-                        batch.has_more = true;
-                        break;
+                    if let Some((kind, parts)) = external_parts(kind, &mut value) {
+                        let fields =
+                            parts
+                                .iter_mut()
+                                .enumerate()
+                                .filter_map(|(content_index, part)| {
+                                    Some((
+                                        ReferenceRecord {
+                                            sequence,
+                                            kind,
+                                            content_index,
+                                        },
+                                        take_text(kind, part)?,
+                                    ))
+                                });
+                        if !batch.append_original(&source.identity, fields, encoded)? {
+                            batch.has_more = true;
+                            break;
+                        }
                     }
                     batch.through = sequence;
                 }
@@ -550,26 +537,21 @@ impl ProductHistorySearch {
         stop: &CancellationToken,
     ) -> Result<String> {
         let (id, epoch) = observed(source)?;
-        let original = self
+        let mut original = self
             .external
             .original(&id, epoch, selected.record.sequence, selected.through_seq)
             .await
             .map_err(invalid)?;
         check(stop)?;
-        let text = external_texts(original.kind, &original.value)
-            .into_iter()
-            .find(|(kind, index, _)| {
-                *kind == selected.record.kind && *index == selected.record.content_index
-            })
-            .map(|(_, _, text)| text)
+        let record = &selected.record;
+        let text = external_parts(original.kind, &mut original.value)
+            .filter(|(kind, _)| *kind == record.kind)
+            .and_then(|(kind, parts)| take_text(kind, parts.get_mut(record.content_index)?))
             .ok_or_else(|| invalid("observed content is not exportable"))?;
-        if text.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
-            return Err(invalid("original text exceeds limit"));
-        }
         if original.bytes != selected.scanned_bytes || text.len() != selected.end {
             return Err(invalid("indexed candidate does not match the original"));
         }
-        Ok(text.to_owned())
+        Ok(text)
     }
 }
 
@@ -718,20 +700,41 @@ mod tests {
         cache.close().await;
     }
     #[test]
+    fn observed_fields_keep_source_indices_and_transfer_their_text() {
+        let mut value =
+            json!([{"type":"image","text":"private"},{"type":"text","text":"z".repeat(65536)}]);
+        let buffer = value[1]["text"].as_str().unwrap().as_ptr();
+        let (kind, parts) = external_parts(RecordKind::User, &mut value).unwrap();
+        assert_eq!(kind, ReferenceContentKind::Human);
+        assert!(take_text(kind, &mut parts[0]).is_none());
+        let text = take_text(kind, &mut parts[1]).unwrap();
+        assert_eq!(text.len(), 65536);
+        assert!(text.as_ptr() == buffer, "copied the decoded observed text");
+    }
+
+    #[test]
     fn external_text_export_excludes_thoughts_permissions_and_raw_tool_json() {
-        let visible = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"可见🦀"}});
+        let mut visible = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"可见🦀"}});
+        assert!(external_parts(RecordKind::Permission, &mut visible).is_none());
+        let (kind, parts) = external_parts(RecordKind::Update, &mut visible).unwrap();
+        assert_eq!(kind, ReferenceContentKind::Assistant);
+        assert_eq!(take_text(kind, &mut parts[0]).as_deref(), Some("可见🦀"));
+        let mut thought = json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden"}});
+        assert!(external_parts(RecordKind::Update, &mut thought).is_none());
+        let mut tool = json!({"sessionUpdate":"tool_call_update","rawInput":{"private":"secret"},"rawOutput":{"private":"secret"},"content":[
+            {"type":"diff","path":"secret","newText":"excluded","content":{"type":"text","text":"hidden"}},
+            {"type":"content","content":{"type":"text","text":"explicit evidence"}},
+            {"type":"content","content":{"type":"image","text":"excluded"}}
+        ]});
+        let (kind, parts) = external_parts(RecordKind::Update, &mut tool).unwrap();
+        assert_eq!(kind, ReferenceContentKind::ToolEvidence);
+        assert_eq!(parts.len(), 3);
+        assert!(take_text(kind, &mut parts[0]).is_none());
         assert_eq!(
-            external_texts(RecordKind::Update, &visible),
-            vec![(ReferenceContentKind::Assistant, 0, "可见🦀")]
+            take_text(kind, &mut parts[1]).as_deref(),
+            Some("explicit evidence")
         );
-        let thought = json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden"}});
-        assert!(external_texts(RecordKind::Update, &thought).is_empty());
-        assert!(external_texts(RecordKind::Permission, &visible).is_empty());
-        let tool = json!({"sessionUpdate":"tool_call_update","rawInput":{"private":"secret"},"rawOutput":{"private":"secret"},"content":[{"type":"content","content":{"type":"text","text":"explicit evidence"}},{"type":"diff","path":"secret","newText":"excluded"}]});
-        assert_eq!(
-            external_texts(RecordKind::Update, &tool),
-            vec![(ReferenceContentKind::ToolEvidence, 0, "explicit evidence")]
-        );
+        assert!(take_text(kind, &mut parts[2]).is_none());
     }
     #[test]
     fn many_small_fields_pause_before_the_original_without_losing_progress_or_omitting_text() {
