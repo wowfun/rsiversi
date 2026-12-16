@@ -87,7 +87,10 @@ cancel pending scratch admission. The finite JSON read handlers borrow the
 admitted request during dispatch and move it into the reply for exact echo.
 The client keeps one admitted input through the call for both the echo check
 and the operation-specific reply checks.
-An image reply carries its detected MIME type and one finite binary part. Clients
+For binary display reads, the execution task also keeps the read lease and
+materialization permit until the provider settles, even if the caller has
+gone away. A successful call retains capacity until the response pool takes
+the bytes. An image reply carries its detected MIME type and one finite binary part. Clients
 check that echo, file kind/length, exact byte offsets, byte counts, directory
 ordering, descendant names and limits before publishing decoded values. The same
 malformed-peer scenarios run through public client interfaces natively and in

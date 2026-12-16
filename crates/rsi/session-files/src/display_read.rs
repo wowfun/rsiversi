@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, RetainedBytes,
 };
-use rsi_files_protocol::{FilesError, MAXIMUM_FILE_BODY_BYTES, ReadPath, RelativePath};
+use rsi_files_protocol::{Files, FilesError, MAXIMUM_FILE_BODY_BYTES, ReadPath, RelativePath};
 
 #[derive(Debug)]
 pub(super) struct DisplayHandler(pub(super) std::sync::Arc<Services>, pub(super) DisplayKind);
@@ -101,7 +101,6 @@ impl ApiHandler for DisplayHandler {
         let _cancel = stop.clone().drop_guard();
         let read = async {
             let (lease, execution, binding) = self.0.access(&context.origin, &target).await?;
-            let files = execution.files().map_err(|_| FilesError::Cancelled)?;
             let fence = lease.fence().clone();
             let permits =
                 u32::try_from(maximum).expect("display byte ceilings fit the scratch pool");
@@ -112,8 +111,11 @@ impl ApiHandler for DisplayHandler {
                     permit.map_err(|_| ApiError::ShuttingDown)?
                 }
             };
-            let work = tokio::spawn(async move {
-                let _access = lease;
+            let guard = std::sync::Arc::new((lease, scratch));
+            let files = execution
+                .guarded_files(guard.clone())
+                .map_err(|_| FilesError::Cancelled)?;
+            let work = async move {
                 let body = match path {
                     BodyPath::Workspace(path) => {
                         files
@@ -135,12 +137,12 @@ impl ApiHandler for DisplayHandler {
                     }
                     DisplayKind::Document => return Err(FilesError::Invalid),
                 };
-                Ok::<_, FilesError>((mime, body, scratch))
-            });
+                Ok::<_, FilesError>((mime, body, guard))
+            };
             tokio::select! {
                 biased;
                 () = fence.retired() => Err(FilesError::Cancelled.into()),
-                result = work => Ok::<_, SessionFilesError>(result.map_err(|_| FilesError::Io)??),
+                result = work => Ok::<_, SessionFilesError>(result?),
             }
         };
         let result = tokio::select! {
@@ -150,7 +152,7 @@ impl ApiHandler for DisplayHandler {
             result = read => result,
         };
         match result {
-            Ok((mime, body, _scratch)) => {
+            Ok((mime, body, _guard)) => {
                 // Transfer the already scratch-admitted allocation into the response pool.
                 let binary = capacity.split(body.capacity())?.retain_vec(body)?;
                 Ok(ApiOutput::Reply(ApiMessage {

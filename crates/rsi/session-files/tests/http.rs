@@ -713,31 +713,51 @@ async fn credential_revocation_cancels_the_page_while_its_open_token_retains_a_l
 async fn a_revoked_search_keeps_its_session_read_until_the_provider_settles() {
     let _serial = SERIAL.lock().await;
     let harness = Harness::start().await;
+    let read = harness.client.search(
+        harness.target(),
+        rsi_session_files::SearchOptions {
+            query: "hello".into(),
+            path_prefix: RelativePath::default(),
+            include_hidden: false,
+            respect_gitignore: false,
+            case_sensitive: true,
+        },
+    );
+    revoke_during_read(&harness, read).await;
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_revoked_binary_display_keeps_its_session_read_until_the_provider_settles() {
+    let _serial = SERIAL.lock().await;
+    let harness = Harness::start().await;
+    let read = harness.client.display(
+        harness.target(),
+        DisplayFile::WorkspaceBody(RelativePath::new(b"file").unwrap()),
+    );
+    revoke_during_read(&harness, read).await;
+    harness.close().await;
+}
+
+async fn revoke_during_read<T>(
+    harness: &Harness,
+    read: impl std::future::Future<Output = std::result::Result<T, SessionFilesError>>,
+) {
     let (finish, settlement) = tokio::sync::oneshot::channel();
     *harness.reader.settlement.lock().unwrap() = Some(settlement);
     harness.reader.gate.store(true, Ordering::SeqCst);
-    let client = harness.client.clone();
-    let target = harness.target();
-    let search = tokio::spawn(async move {
-        client
-            .search(
-                target,
-                rsi_session_files::SearchOptions {
-                    query: "hello".into(),
-                    path_prefix: RelativePath::default(),
-                    include_hidden: false,
-                    respect_gitignore: false,
-                    case_sensitive: true,
-                },
-            )
-            .await
-    });
-    harness.reader.entered.acquire().await.unwrap().forget();
-    harness.auth.0.cancel();
-    assert_eq!(
-        search.await.unwrap(),
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(read, async {
+            harness.reader.entered.acquire().await.unwrap().forget();
+            harness.auth.0.cancel();
+        })
+    })
+    .await
+    .expect("the caller must observe revocation before backend settlement");
+    assert!(matches!(
+        result,
         Err(SessionFilesError::Api(ApiError::Unauthorized))
-    );
+    ));
     assert_eq!(harness.reads.active.load(Ordering::SeqCst), 1);
     finish.send(()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -747,7 +767,6 @@ async fn a_revoked_search_keeps_its_session_read_until_the_provider_settles() {
     })
     .await
     .unwrap();
-    harness.close().await;
 }
 
 #[tokio::test]
