@@ -1000,7 +1000,7 @@ window.__E2E__ = {
       res.end(previewHtmlBytes);
       return;
     }
-    serveWorkbenchAsset(url.pathname, res);
+    serveWorkbenchAsset(url.pathname === '/assets/mcp-import.js' ? '/document' + url.pathname : url.pathname, res);
   });
 
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
@@ -1071,6 +1071,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
+    await checkConnectorTabs(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -4489,6 +4490,80 @@ async function checkWorkspaceActions(context, origin, locale) {
       r.path.includes('/session/create/') ? 'create' : r.req));
     assert.deepEqual(requests, [{location:{kind:'local'},path:'/shared'},'create',
       {location:{kind:'local'},path:'/denied'},{location:{kind:'local'},path:'/shared'}]);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkConnectorTabs(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const mux = env.controller.mux;
+      const call = mux.call.bind(mux);
+      mux.call = async (path, req, signal) => {
+        if (path.includes('/settings/read/') && req.namespace === 'rsi.mcp') {
+          const settings = await call(path, req, signal);
+          const [oauth, token] = settings.value.servers;
+          oauth.transport.oauth = {};
+          token.transport.credential = {owner:'rsi.mcp', slot:'fixture'};
+          return settings;
+        }
+        if (path.includes('/mcp-configuration/credential-status/')) {
+          return {availability:{kind:'missing'}, editable:true};
+        }
+        if (path.includes('/mcp-configuration/oauth-start/')) {
+          return new Promise(resolve => {
+            env.finishSignIn = () => resolve({authorization_url:'https://example.invalid/authorize'});
+          });
+        }
+        return call(path, req, signal);
+      };
+    });
+    await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await page.locator('[data-action="open-plugins"]').click();
+    const installed = page.locator('[data-plugin-tab="installed"]');
+    const tab = page.locator('[data-plugin-tab="connectors"]');
+    await tab.click();
+    const servers = page.locator('#rsi-plugins-connectors');
+    const oauth = servers.locator('[data-server="sample"] details');
+    const token = servers.locator('[data-server="inactive"] details');
+    const review = servers.locator('[name="candidate"]');
+    await servers.locator('input[type=file]').setInputFiles({
+      name:'.claude.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify({
+        mcpServers:{notes:{type:'http',url:'https://example.invalid/notes'}, docs:{type:'http',url:'https://example.invalid/docs'}},
+      })),
+    });
+    await review.first().uncheck();
+    await installed.click();
+    await tab.click();
+    assert.equal(await review.count(), 2);
+    assert.deepEqual(await review.evaluateAll(inputs => inputs.map(input => input.checked)), [false, true]);
+    assert(await tab.evaluate(node => node === document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'connector-review-'+locale+'.png')});
+    await servers.getByRole('button', {name:locale === 'en' ? 'Cancel' : '取消'}).click();
+    await token.locator('summary').click();
+    const input = token.locator('input');
+    await input.fill('discard');
+    const held = await input.elementHandle();
+    await oauth.locator('summary').click();
+    await oauth.getByRole('button').click();
+    await page.waitForFunction(() => !!window.__E2E__.finishSignIn);
+    await installed.click();
+    assert(await held.evaluate(node => !node.isConnected && !node.value));
+    await held.dispose();
+    await tab.click();
+    await oauth.locator('summary').click();
+    await oauth.getByRole('button').waitFor();
+    await page.evaluate(() => window.__E2E__.finishSignIn());
+    const calls = await page.evaluate(() => window.__E2E__.rpcLog.filter(({path, req}) =>
+      req?.namespace === 'rsi.mcp' || path.includes('/mcp-configuration/')).map(({path}) => path.split('/').at(-3)));
+    assert.deepEqual(calls, ['read','status','oauth-cancel']);
+    assert.equal(await oauth.locator('a').count(), 0);
   } finally {
     await page.close();
   }

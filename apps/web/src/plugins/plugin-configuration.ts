@@ -93,24 +93,39 @@ function clearCredential(actions: HTMLFieldSetElement) {
   actions.replaceChildren();
 }
 
-export function dismissCredentialEditors(container: HTMLElement) {
-  for (const editor of container.querySelectorAll<HTMLDetailsElement>("details[data-credential]")) {
-    editor.open = false;
-    clearCredential(editor.querySelector("fieldset")!);
+export function mountAccount(parent: HTMLElement, label: string,
+    open: (section: HTMLDetailsElement, signal: AbortSignal) => void) {
+  const {element} = pluginControls(parent.ownerDocument);
+  const section = element("details", "", "rsi-connector");
+  const summary = element("summary", label);
+  section.append(summary);
+  parent.append(section);
+  let active: AbortController | undefined;
+  function dismiss() {
+    section.open = false;
+    if (!active) return;
+    active.abort();
+    active = undefined;
+    section.replaceChildren(summary);
   }
+  section.addEventListener("toggle", () => {
+    if (!section.open) dismiss();
+    else if (!active && section.isConnected) {
+      active = new AbortController();
+      open(section, active.signal);
+    }
+  });
+  return dismiss;
 }
 
-export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSignal, server?: HttpServer) {
-  const {element, field, button} = pluginControls(doc);
-  const section = element("details", "", "rsi-connector");
-  section.dataset.credential = "";
+export function credentialEditor(section: HTMLDetailsElement, mux: MuxClient, signal: AbortSignal, server?: HttpServer) {
+  const {element, field, button} = pluginControls(section.ownerDocument);
   const target = server ? {server: server.id, reference: server.transport.credential} : undefined;
   const state = element("p");
   state.setAttribute("role", "status");
   const actions = element("fieldset", "", "rsi-plugin-form");
-  const summary = element("summary", t(server ? "mcp.bearer" : "pluginSettings.exa"));
-  section.append(summary, state, actions);
-  let busy = false;
+  section.append(state, actions);
+  signal.addEventListener("abort", () => clearCredential(actions), {once:true});
 
   function call<T>(operation: "set" | "unset" | "status", secret?: string) {
     if (target) return mcp<T>(mux, "credential-" + operation, secret ? {target, secret} : target, signal);
@@ -147,25 +162,18 @@ export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSig
   }
 
   async function update(operation?: "set" | "unset", value?: string) {
-    busy = true;
     clearCredential(actions);
     state.textContent = t(operation ? "pluginSettings.saving" : "plugin.state.loading");
     try {
       if (operation) await call(operation, value);
-      if (!section.open || signal.aborted) return;
+      if (signal.aborted) return;
       const info = await call<CredentialStatus>("status");
-      if (section.open && !signal.aborted) controls(info);
+      if (!signal.aborted) controls(info);
     } catch (error) {
-      if (!section.open || signal.aborted) return;
+      if (signal.aborted) return;
       state.textContent = settingsError(error);
       actions.append(button(t("tasks.refresh"), () => void update()));
-    } finally {
-      busy = false;
     }
   }
-  section.addEventListener("toggle", () => {
-    if (!section.open) clearCredential(actions);
-    else if (!busy) void update();
-  });
-  return section;
+  void update();
 }

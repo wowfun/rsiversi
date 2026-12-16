@@ -1474,7 +1474,9 @@ Arrow keys, Home and End only move focus. Enter, Space or a click selects
 the page. Passing through a tab never starts a Host request, dismisses a
 credential draft or cancels an authorization. Selecting another page
 dismisses secret inputs and pending credential confirmations. Other settings
-drafts remain available while the page is hidden.
+drafts, including MCP import choices, remain available while the page is
+hidden. Returning to Connectors in the same Plugins view keeps the current
+server list and its settings revision. Reopening Plugins reads a new list.
 With no repository or installed packages, Discover explains how to get
 started. Adding a source reveals the repository fields without contacting
 the publisher. Only submitting the form requests a signed listing.
@@ -1499,16 +1501,17 @@ registration and revision. A stale draft stays available until reloaded.
 Web Search keeps Exa key management separate from the two retrieval
 permissions. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
-deletion by name. This also applies to MCP bearer tokens. Retired controls
-cannot submit a saved or discarded value.
+deletion by name. This also applies to MCP bearer tokens. Collapsing a
+server account, leaving its list or switching tabs ends the account
+interaction and cancels a pending sign-in, including one whose link arrives
+late. Expanding it again reads credential availability afresh. Retired
+controls cannot submit a saved or discarded value.
 Connectors and the Installed MCP shortcut open the same HTTP server page.
 A tab selection keeps focus in the tab list. The shortcut moves focus to
 the heading. The server list owns Add, Edit, Remove, explicit Tool selection
 and per-server authentication. Cancelling an edit returns focus to its
 opener. A save returns focus to that server, removal to Add and a refresh
-to its trigger unless focus has moved elsewhere. Ordinary server drafts
-survive switching tabs. Leaving the list or the workspace retires its
-credential controls and cancels pending authorization. If the Host status
+to its trigger unless focus has moved elsewhere. If the Host status
 read fails, keep the saved list and disabled labels visible. The Host
 cannot confirm readiness in this state. Retry status reads only the local
 observation. Contacting servers requires a separate, explicit refresh.

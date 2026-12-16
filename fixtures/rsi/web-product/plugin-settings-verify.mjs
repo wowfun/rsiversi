@@ -324,6 +324,11 @@ async function exercise(locale) {
   assert(await choice(projectPath).isChecked());
   await capture('mcp-import-long');
   await choice('/wiki').check();
+  await installed.click();
+  await connectors.click();
+  assert(await focused(connectors));
+  assert(await choice('/wiki').isChecked());
+  assert(await choice(projectPath).isChecked());
   assert(!await choice('/notes').isChecked());
   await cancel.click();
   assert(await focused(importer));
@@ -393,7 +398,7 @@ try {
   browser = await chromium.launch(launchBrowserOptions());
   for (const locale of ['en','zh-CN']) await exercise(locale);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,shots,
-    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,mcpFileReview:true,importStaleDraftKept:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true}));
+    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,mcpFileReview:true,importTabRetained:true,importStaleDraftKept:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true}));
 } catch(error) {
   const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
   throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');

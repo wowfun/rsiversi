@@ -2,7 +2,7 @@ import { oauthEditor } from "./plugin-connectors.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import {
-  changeSettings, credentialEditor, dismissCredentialEditors, mcp, pluginControls, readSettings, settingsError,
+  changeSettings, credentialEditor, mountAccount, mcp, pluginControls, readSettings, settingsError,
   type Configuration, type HttpServer,
 } from "./plugin-configuration.ts";
 
@@ -27,12 +27,18 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
   panel.append(notice, reload, controls);
   let current: Configuration<Servers>;
   let status: Status | undefined;
-  let accounts: AbortController | undefined;
+  let listing: AbortController | undefined;
+  const accounts: (() => void)[] = [];
+
+  function dismiss() {
+    for (const close of accounts) close();
+  }
 
   function leaveList() {
-    accounts?.abort();
-    accounts = undefined;
-    dismissCredentialEditors(controls);
+    listing?.abort();
+    listing = undefined;
+    dismiss();
+    accounts.length = 0;
   }
 
   function showError(error: unknown) {
@@ -62,8 +68,8 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
 
   function list(message = "", targetId?: string) {
     leaveList();
-    accounts = new AbortController();
-    const scope = accounts.signal;
+    listing = new AbortController();
+    const scope = listing.signal;
     reload.hidden = true;
     notice.textContent = message || statusNote();
     const actions = element("div", "", "rsi-inline-row");
@@ -174,8 +180,13 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
       });
       buttons.append(change, remove);
       row.append(header, element("p", server.transport.url, "rsi-muted-note"), buttons);
-      if (server.transport.oauth) row.append(oauthEditor(doc, mux, scope, server, () => refreshTools(server.id)));
-      else if (server.transport.credential) row.append(credentialEditor(doc, mux, scope, server));
+      if (server.transport.oauth) {
+        accounts.push(mountAccount(row, t("mcp.oauth"), (section, signal) =>
+          oauthEditor(section, mux, signal, server, () => refreshTools(server.id))));
+      } else if (server.transport.credential) {
+        accounts.push(mountAccount(row, t("mcp.bearer"), (section, signal) =>
+          credentialEditor(section, mux, signal, server)));
+      }
       controls.append(row);
     }
     readiness();
@@ -365,5 +376,5 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
   }
 
   void load();
-  return () => { lifetime.abort(); accounts?.abort(); };
+  return {dismiss, dispose() { lifetime.abort(); leaveList(); }};
 }

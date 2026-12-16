@@ -5,9 +5,10 @@ import { pluginControls, mcp, type CredentialStatus, type HttpServer } from "./p
 interface Attempt { server: string; request_nonce: string }
 type Outcome = "connected" | "denied" | "changed" | "revoked" | "expired" | "cancelled" | "unavailable";
 
-export function oauthEditor(doc: Document, mux: MuxClient, signal: AbortSignal, server: HttpServer,
+export function oauthEditor(section: HTMLDetailsElement, mux: MuxClient, signal: AbortSignal, server: HttpServer,
     refreshTools: () => Promise<boolean>) {
-  const { button: action, element } = pluginControls(doc);
+  const doc = section.ownerDocument;
+  const {button: action} = pluginControls(doc);
   function button(key: string, run: () => void, style = "") {
     return action(t(key), run, style);
   }
@@ -19,8 +20,6 @@ export function oauthEditor(doc: Document, mux: MuxClient, signal: AbortSignal, 
 
   const { id, transport } = server;
   const target = { server: id, reference: transport.credential };
-  const section = element("details", "", "rsi-connector");
-  const summary = element("summary", t("mcp.oauth"));
   const notice = doc.createElement("p");
   notice.setAttribute("role", "status");
   const actions = doc.createElement("div");
@@ -135,10 +134,7 @@ export function oauthEditor(doc: Document, mux: MuxClient, signal: AbortSignal, 
       retry(error);
     }
   }
-  section.addEventListener("toggle", () => {
-    if (section.open && !notice.textContent) void read();
-  });
   signal.addEventListener("abort", stop, { once: true });
-  section.append(summary, notice, actions);
-  return section;
+  section.append(notice, actions);
+  void read();
 }

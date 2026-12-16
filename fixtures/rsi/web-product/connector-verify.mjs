@@ -142,6 +142,13 @@ try {
   await closed(cancelled);
   assert.equal(await state(page),'missing');
 
+  phase = 'collapsing the account';
+  const collapsed = await begin(row);
+  await row.locator('summary').click();
+  await closed(collapsed);
+  assert.equal(await row.locator('a').count(),0);
+  await row.locator('summary').click();
+
   phase = 'editing the selected server';
   const beforeEdit = await begin(row);
   const target = page.locator('[data-server="notes"]');
@@ -242,7 +249,7 @@ try {
   assert(await stillOnTab(next.page));
   assert.equal(await state(next.page),'missing');
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,deviceBound:true,
-    nonceBound:true,invalidState:400,duplicateState:400,pkceExchanges:challenges,explicitCancel:true,explicitEnable:true,editCancelled:true,focusKeptAuthorization:true,accountFocusPreserved:true,exitCancelled:true,credentialedToolRequests:toolRequests,
+    nonceBound:true,invalidState:400,duplicateState:400,pkceExchanges:challenges,explicitCancel:true,explicitEnable:true,editCancelled:true,collapseCancelled:true,focusKeptAuthorization:true,accountFocusPreserved:true,exitCancelled:true,credentialedToolRequests:toolRequests,
     grantRevoked:true,deviceRevoked:true,oldGrantPreserved:true,reopened:true,disconnected:true}));
 } catch (error) {
   throw Error('Connector check failed in ' + phase + ' (' + error.name + (Number.isInteger(error.actual)?' status '+error.actual:'') + ')');

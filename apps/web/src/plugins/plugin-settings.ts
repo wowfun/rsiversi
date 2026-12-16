@@ -1,7 +1,7 @@
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
-import { changeSettings, credentialEditor, dismissCredentialEditors, pluginControls, readSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
+import { changeSettings, credentialEditor, mountAccount, pluginControls, readSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
 
 export const pluginPages = ["subagent", "search", "loop", "shell", "mcp", "diagnostics"] as const;
@@ -31,12 +31,14 @@ export function mountPluginSettings(panel: HTMLElement, page: PluginPage, mux: M
     panel.prepend(button(t("pluginSettings.back"), back, "rsi-btn-ghost"));
     title.focus();
   }
-  const stop = page === "diagnostics" ? diagnostics(body, mux)
+  const content = page === "diagnostics" ? diagnostics(body, mux)
     : page === "mcp" ? mountMcpSettings(body, mux) : options(body, mux, settings[page]);
-  return () => {
-    outlet?.dispose();
-    dismissCredentialEditors(body);
-    stop();
+  return {
+    dismiss: content.dismiss,
+    dispose() {
+      outlet?.dispose();
+      content.dispose();
+    },
   };
 }
 
@@ -72,7 +74,9 @@ function options(panel: HTMLElement, mux: MuxClient,
   actions.append(save, reload);
   form.append(controls, actions, notice);
   panel.append(form);
-  if (namespace === "rsi.retrieval") panel.append(credentialEditor(panel.ownerDocument, mux, signal));
+  const dismiss = namespace === "rsi.retrieval"
+    ? mountAccount(panel, t("pluginSettings.exa"), (section, signal) => credentialEditor(section, mux, signal))
+    : undefined;
   let accepted: Configuration<Fields> | undefined;
 
   function changes() {
@@ -138,7 +142,7 @@ function options(panel: HTMLElement, mux: MuxClient,
   });
   controls.hidden = reload.hidden = save.hidden = true;
   void load();
-  return () => lifetime.abort();
+  return {dismiss, dispose() { dismiss?.(); lifetime.abort(); }};
 }
 
 function diagnostics(panel: HTMLElement, mux: MuxClient) {
@@ -178,7 +182,10 @@ function diagnostics(panel: HTMLElement, mux: MuxClient) {
   });
   panel.append(row, clear, state, list);
   render();
-  return () => {
-    if (mux.diagnostics) mux.diagnostics.onEvent = undefined;
+  return {
+    dismiss: undefined,
+    dispose() {
+      if (mux.diagnostics) mux.diagnostics.onEvent = undefined;
+    },
   };
 }

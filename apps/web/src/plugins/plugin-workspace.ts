@@ -1,7 +1,7 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
-import { dismissCredentialEditors, pluginControls } from "./plugin-configuration.ts";
+import { pluginControls } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
@@ -191,8 +191,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   let stopProfile: (() => void) | undefined;
   let stopMarket: (() => void) | undefined;
-  let stopConnectors: (() => void) | undefined;
-  let stopSettings: (() => void) | undefined;
+  let connectors: ReturnType<typeof mountPluginSettings> | undefined;
+  let settings: ReturnType<typeof mountPluginSettings> | undefined;
   const overview = doc.createElement("div");
   const heading = doc.createElement("h2");
   const shortcuts = doc.createElement("div");
@@ -218,8 +218,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   overview.append(heading, shortcuts, status);
 
   function showOverview() {
-    stopSettings?.();
-    stopSettings = undefined;
+    settings?.dispose();
+    settings = undefined;
     detail.replaceChildren();
     detail.hidden = true;
     overview.hidden = false;
@@ -232,11 +232,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       return;
     }
     select("installed");
-    stopSettings?.();
+    settings?.dispose();
     overview.hidden = true;
     detail.hidden = false;
     panels.get("installed")!.scrollTop = 0;
-    stopSettings = mountPluginSettings(detail, page, controller.mux, () => {
+    settings = mountPluginSettings(detail, page, controller.mux, () => {
       showOverview();
       shortcuts.querySelector<HTMLButtonElement>('[data-settings-page="' + page + '"]')?.focus();
     }, control);
@@ -318,19 +318,19 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function select(tab: PluginTab) {
     notice.hidden = true;
-    if (tab !== "installed" && !detail.hidden) dismissCredentialEditors(detail);
-    const connectors = panels.get("connectors")!;
-    if (tab !== "connectors" && stopConnectors && !connectors.querySelector("form")) {
-      stopConnectors();
-      stopConnectors = undefined;
-      connectors.replaceChildren();
-    }
     for (const button of bar.querySelectorAll<HTMLButtonElement>("button")) {
       const active = button.dataset.pluginTab === tab;
       button.setAttribute("aria-selected", String(active));
       button.tabIndex = active ? 0 : -1;
     }
-    for (const [name, panel] of panels) panel.hidden = name !== tab;
+    for (const [name, panel] of panels) {
+      if (name === tab) panel.hidden = false;
+      else if (!panel.hidden) {
+        panel.hidden = true;
+        if (name === "installed") settings?.dismiss?.();
+        if (name === "connectors") connectors?.dismiss?.();
+      }
+    }
     const panel = panels.get(tab)!;
     if (panel.hasChildNodes()) {
       if (tab === "workspace" && workspaceNeedsRender) updateWorkspace();
@@ -342,7 +342,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       const servers = doc.createElement("div");
       servers.className = "rsi-plugin-detail";
       panel.append(servers);
-      stopConnectors = mountPluginSettings(servers, "mcp", controller.mux);
+      connectors = mountPluginSettings(servers, "mcp", controller.mux);
     }
     if (tab === "workspace") {
       renderWorkspace(panel, controller);
@@ -439,8 +439,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       stopSetup();
       stopProfile?.();
       stopMarket?.();
-      stopConnectors?.();
-      stopSettings?.();
+      connectors?.dispose();
+      settings?.dispose();
       stopLocale();
       container.replaceChildren();
     },

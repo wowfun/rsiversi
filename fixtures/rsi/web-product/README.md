@@ -71,7 +71,7 @@ itself negotiates the service connection.
   scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
   The MCP shortcut and Connectors must share the same server editor.
   Import synthetic Codex and Claude Code files there. Verify local review,
-  cancellation, existing names, mutually exclusive selections, stale saves
+  retained choices across tab switches, cancellation, existing names, mutually exclusive selections, stale saves
   and the saved HTTP fields without triggering server discovery.
   Check direct Add, draft continuity across tabs and keyboard focus
   after save, cancel, refresh and removal in both locales. The search toggles are read and changed only after
@@ -254,7 +254,7 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - `connector-verify.mjs` hosts an isolated OAuth authorization server.
     Moving keyboard focus past Connectors preserves authorization. Account
     controls respect focus moved during a request.
-    Selecting another page or editing the server closes the pending callback. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.
+    Collapsing the account, selecting another page or editing the server closes the pending callback. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.
   - `workspace-plugins-verify.mjs` opens a declarative plugin in two independently registered browsers. Approving and disabling it in one browser must update the other's open inventory.
   - `settings-module-verify.mjs` installs a portable Web module into an isolated Host. It checks the module and ABI in the device login response and verifies that the paired device cannot open the Host settings file. In both locales it opens the module's Settings page, checks its contributed heading and close label and restores the defaults. It activates footer and More menu actions by keyboard and edits a root dialog across a viewport change. The module opens the editor from the bottom row and verifies that the compact drawer isolates that row from keyboard input. It checks the automatic rail at 1,023 CSS pixels and the expanded sidebar at 1,024 pixels, then replaces the Settings launcher in both layouts.
   - `provider-edit-verify.mjs` opens one provider in two registered editors and exercises named key storage and removal against the isolated Host. A third authenticated device without configuration access reads redacted statuses but cannot change either key. One editor commits a change and the other refreshes and tries to submit a stale draft. The committed configuration must remain intact. Saving a new default in the
