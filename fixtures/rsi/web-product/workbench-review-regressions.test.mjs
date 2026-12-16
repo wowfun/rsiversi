@@ -1114,6 +1114,7 @@ window.__E2E__ = {
     await checkSessionPreset(context, serverOrigin, locale);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
+    await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
@@ -4660,6 +4661,88 @@ async function checkRemoteEnvironment(context, origin, locale) {
     await folder.click();
     assert.equal(await target.getAttribute('data-session-target'), 'local');
     assert.equal(await folder.locator('span').first().innerText(), 'a');
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkWorkspaceMenu(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const trigger = page.locator('.rsi-workspace-chip');
+    const menu = page.locator('.rsi-workspace-menu');
+    await trigger.press('Enter');
+    const {wsA,wsB} = await page.evaluate(() => {
+      const {controller,wsA,wsB} = window.__E2E__;
+      window.__oldChoice = document.querySelector('.rsi-workspace-menu button[value="'+wsB+'"]');
+      controller.store.setState(s => ({...s,historyLoaded:true,entries:[{id:'q',role:'user',text:'First',turnId:'t'}]}));
+      return {wsA,wsB};
+    });
+    assert.equal(await page.locator('.rsi-empty-state').count(), 0);
+    assert(!await menu.isVisible());
+    const selected = () => page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId);
+    await page.evaluate(() => window.__oldChoice.click());
+    assert.equal(await selected(),wsA,'A detached option cannot move a conversation to another workspace');
+    await page.evaluate(() => {
+      const {controller,slots,wsA,wsB} = window.__E2E__;
+      controller.selectWorkspace(wsA,'blank');
+      window.__popups = [];
+      window.__addPicker = (id,broken=false) => slots.forGeneration(id,'project').register({
+        slot:'conversation.hero.workspace',id:'menu',order:0,
+        render(host,ctx) {
+          const p = ctx.props;
+          window.__popups.push(p);
+          if (broken) throw new Error('failed menu');
+          const pick = document.createElement('button');
+          pick.textContent = 'Repository B';
+          pick.autofocus = true;
+          pick.onclick = () => p.onPick(wsB);
+          host.append(pick);
+        },
+      });
+      window.__addPicker('popup@1');
+    });
+    assert.equal(await page.evaluate(() => window.__popups.length),0);
+    await trigger.press('Enter');
+    const choice = menu.getByRole('button',{name:'Repository B'});
+    assert(await choice.isVisible(),'The workspace menu must use the elected renderer');
+    if (process.env.RSI_WEB_REPORT) await page.locator('.rsi-conversation-body').screenshot({
+      path:join(process.env.RSI_WEB_REPORT,'workspace-menu-'+locale+'.png'),
+    });
+    assert.deepEqual(await page.evaluate(() => {
+      const p = window.__popups[0];
+      return [p.open,p.selectedId,p.anchorRef.current === document.querySelector('.rsi-workspace-chip')];
+    }),[true,wsA,true]);
+    await choice.focus();
+    await page.evaluate(() => {
+      window.__E2E__.slots.discardGeneration('popup@1');
+      window.__popups[0].onPick(window.__E2E__.wsB);
+      window.__popups[0].onClose();
+    });
+    assert.equal(await selected(),wsA);
+    assert(await trigger.evaluate(el => document.activeElement === el));
+    assert(await menu.getByRole('searchbox').isVisible());
+    await page.evaluate(() => {
+      window.__addPicker('popup@2',true);
+      window.__popups.at(-1).onPick(window.__E2E__.wsB);
+    });
+    assert.equal(await selected(),wsA);
+    await menu.getByRole('searchbox').press('Escape');
+    await page.evaluate(() => {
+      window.__E2E__.slots.discardGeneration('popup@2');
+      window.__addPicker('popup@3');
+    });
+    await trigger.press('Enter');
+    await page.evaluate(() => window.__popups.at(-1).onClose());
+    assert(!await menu.isVisible());
+    await trigger.press('Enter');
+    await page.evaluate(() => window.__popups.at(-2).onPick(window.__E2E__.wsB));
+    assert.equal(await selected(),wsA);
+    await choice.press('Enter');
+    assert(!await menu.isVisible());
+    assert.equal(await selected(),wsB);
   } finally {
     await page.close();
   }

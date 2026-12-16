@@ -791,6 +791,9 @@ Enter chooses a result. Escape dismisses the list and returns focus to the
 trigger. Opening by touch keeps the software keyboard closed until the user
 focuses search. Options exist only while the list is open. Unrelated
 updates keep the search text, visible choices and keyboard focus.
+Leaving the empty conversation closes the menu and retires its actions.
+An extension can supply the contents of the [workspace menu](renderers.md).
+The workbench owns its trigger, dismissal and selection.
 Selecting a registered workspace opens its unsent draft, even when it has
 recent sessions. Add workspace opens the directory picker. With no
 registered workspace, choosing one or sending a draft opens the picker and

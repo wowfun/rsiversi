@@ -1038,7 +1038,8 @@ export function mountWorkbenchApp(
   emptyHeading.append(heroMark.element, heroTitle);
   const archive = createArchiveAction(shell, controller);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden));
-  const switcher = workspaceSwitcher(doc, controller, slots, workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
+  const switcher = workspaceSwitcher(doc, controller, slots, composition.handles["conversation.hero.workspace"],
+    workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
   const preset = agentPresetPicker(doc, controller, composition.handles["conversation.hero.agentPreset"]);
   const heroOptions = doc.createElement("div");
   const showHeroOptions = slotList<string>(heroOptions, slots, "conversation.hero.options",

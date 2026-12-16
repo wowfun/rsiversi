@@ -1,13 +1,13 @@
 import { t } from "../kernel/i18n.ts";
 import { matchesTitle, type WorkspaceLabel } from "../models/navigation.ts";
 import type { WorkbenchController, WorkspaceItem } from "../models/session-store.ts";
-import type { SlotRegistry } from "../kernel/slots.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { slotList } from "./slot-list.ts";
 
 export function workspaceSwitcher(doc: Document, controller: WorkbenchController, slots: SlotRegistry,
-  labels: (workspaces: WorkspaceItem[]) => ReadonlyMap<string, WorkspaceLabel>, addWorkspace: () => void) {
+  owner: SlotAuthorityHandle | undefined, labels: (workspaces: WorkspaceItem[]) => ReadonlyMap<string, WorkspaceLabel>, addWorkspace: () => void) {
   const button = doc.createElement("button");
   button.type = "button";
   button.className = "rsi-btn-ghost rsi-workspace-chip";
@@ -38,7 +38,14 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
 
   let catalog: ReadonlyMap<string, WorkspaceLabel> | undefined;
   function sync(visible: boolean) {
-    if (!visible) return showMarks(undefined);
+    if (!visible) {
+      // Detaching a popover can close it without a beforetoggle event.
+      if (menu.firstChild) {
+        if (menu.matches(":popover-open")) menu.hidePopover();
+        else unmountMenu();
+      }
+      return showMarks(undefined);
+    }
     const {workspaces, activeSessionId, activeWorkspaceId} = controller.store.getSnapshot();
     const names = labels(workspaces);
     const id = activeWorkspaceId ?? "";
@@ -60,22 +67,55 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
     menu.setAttribute("aria-label", label);
   }
 
+  function pick(id: string) {
+    menu.hidePopover();
+    if (id !== button.value) controller.selectWorkspace(id, "blank");
+  }
+
+  function clearHandlers() {
+    menu.onkeydown = menu.onclick = null;
+  }
+
+  const outlet = owner?.mountOutlet(menu, {
+    visible:false,
+    fallback:workspaceList,
+    focusOnRemoval:() => button.focus(),
+    props(live) {
+      clearHandlers();
+      return {
+        open:true, anchorRef:{current:button}, selectedId:button.value || undefined,
+        onPick(id: string) { if (live()) pick(id); },
+        onClose() { if (live()) menu.hidePopover(); },
+      };
+    },
+  });
+  function unmountMenu() {
+    if (menu.contains(doc.activeElement)) button.focus();
+    clearHandlers();
+    if (outlet) outlet.show(false);
+    else menu.replaceChildren();
+  }
   menu.onbeforetoggle = event => {
-    if (event.newState === "closed") {
-      if (menu.contains(doc.activeElement)) button.focus();
-      menu.onkeydown = null;
-      menu.replaceChildren();
-      return;
-    }
+    if (event.newState === "closed") unmountMenu();
+    else if (outlet) outlet.show(true);
+    else menu.replaceChildren(workspaceList());
+  };
+
+  function workspaceList() {
     const {workspaces, activeWorkspaceId} = controller.store.getSnapshot();
+    const content = doc.createDocumentFragment();
     const list = doc.createElement("div");
     list.className = "rsi-workspace-choices";
     const add = doc.createElement("button");
     add.type = "button";
     add.append(icon(doc,"plus"), t("workspace.add"));
-    add.onclick = () => {
-      menu.hidePopover();
-      addWorkspace();
+    menu.onclick = event => {
+      const item = event.target instanceof Element && event.target.closest("button");
+      if (!item) return;
+      if (item === add) {
+        menu.hidePopover();
+        addWorkspace();
+      } else pick(item.value);
     };
     const rows: {item:HTMLButtonElement; title:string; path:string}[] = [];
     const visible: HTMLButtonElement[] = [];
@@ -99,10 +139,6 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
         selectedItem = item;
         item.append(icon(doc, "check"));
       }
-      item.onclick = () => {
-        menu.hidePopover();
-        if (!selected) controller.selectWorkspace(id, "blank");
-      };
       list.append(item);
       visible.push(item);
       rows.push({item, title:row.title.toLowerCase(), path:item.title.toLowerCase()});
@@ -133,10 +169,10 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
       const field = doc.createElement("label");
       field.className = "rsi-search-field";
       field.append(icon(doc, "search"), search);
-      menu.append(field);
+      content.append(field);
     }
     if (!search?.autofocus) (selectedItem ?? visible[0]!).autofocus = true;
-    menu.append(list,add);
+    content.append(list,add);
     menu.onkeydown = event => {
       if (event.target === search) {
         if (event.isComposing || event.keyCode === 229) return;
@@ -149,6 +185,7 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
       }
       moveMenuFocus(event, visible);
     };
-  };
+    return content;
+  }
   return {button, menu, sync};
 }

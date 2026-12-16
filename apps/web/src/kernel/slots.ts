@@ -105,7 +105,7 @@ export interface SlotOutletOptions {
   instanceId?: string;
   entryKey?: string;
   only?: string;
-  props?: Record<string, unknown>;
+  props?: Record<string, unknown> | ((isActionValid: () => boolean) => Record<string, unknown>);
   fallback?: Node | (() => Node | null);
   fallbackOnly?: boolean;
   focusOnRemoval?(): void;
@@ -717,7 +717,7 @@ export class SlotRegistry {
               sessionId: scope === "root" ? null : this.#activeSessionId,
               instanceId: opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
               isActionValid: () => scope === "root" || this.#sessionEpoch === capturedEpoch,
-              props: opts.props,
+              props: typeof opts.props === "function" ? undefined : opts.props,
             })) continue;
           } catch {
             continue;
@@ -958,7 +958,7 @@ export class SlotRegistry {
     contribution: RegisteredSlotContribution | FactoryRegistration,
     container: HTMLElement,
     instanceId: string,
-    props?: Record<string, unknown>,
+    props?: SlotOutletOptions["props"],
     scope: SlotScope = "session",
     renderChildren?: SlotRenderContext["renderChildren"],
     localSlots?: FactoryRenderContext["localSlots"],
@@ -1005,11 +1005,12 @@ export class SlotRegistry {
           authorizedSlots[childName] = handle;
         }
       }
+      const isActionValid = () => !disposed && (scope === "root" || this.#sessionEpoch === capturedEpoch);
       const context: SlotRenderContext & FactoryRenderContext = {
         sessionId: scope === "root" ? null : this.#activeSessionId,
         instanceId,
-        isActionValid: () => !disposed && (scope === "root" || this.#sessionEpoch === capturedEpoch),
-        props,
+        isActionValid,
+        props: typeof props === "function" ? props(isActionValid) : props,
       };
       if (authorizedSlots) context.authorizedSlots = authorizedSlots;
       if (renderChildren) context.renderChildren = renderChildren;
@@ -1029,7 +1030,7 @@ export class SlotRegistry {
     contribution: RegisteredSlotContribution,
     container: HTMLElement,
     instanceId: string,
-    props?: Record<string, unknown>,
+    props?: SlotOutletOptions["props"],
     scope: SlotScope = "session",
   ): () => void {
     return this.#mountRenderer(contribution, container, instanceId, props, scope)

@@ -96,6 +96,9 @@ and enforce the complete client composition contract:
     explicit owner update, reopening or a change of Session scope.
     Showing a visible outlet with the same props preserves the mount.
     Hidden outlets hold no subscriptions or mounted contributions.
+    The owner may build renderer props from each mount's `isActionValid`
+    to retire callbacks on replacement, failed rendering and teardown.
+    Chain selectors see only static props before an entry mounts.
   - `chain`: evaluates entries in priority order via optional
     `select(context) => boolean` (default `true`); first accepting non-throwing
     entry wins, otherwise renders `fallback`. With `overlay: true` (used by
@@ -299,6 +302,13 @@ navigating to other workbench pages. Both sets of actions stay mounted
 across section changes. Each contribution owns its
 accessible name and operation. Removing a focused action returns focus to
 Close. Closing Settings releases the actions.
+
+The single root outlet `conversation.hero.workspace` opens from the workspace
+button on an empty conversation. It provides `open`, `anchorRef.current`,
+`selectedId`, `onPick(id)` and `onClose()`. The workbench mounts the winning
+renderer inside the open popover. An empty outlet uses the searchable
+workspace list. Losing a focused renderer returns focus to the trigger.
+The trigger opens directory selection directly when there are no workspaces.
 
 The root list `sidebar.workspaces.header.action` follows Add workspace in the
 expanded sidebar and open drawer. Each entry supplies one named icon button
