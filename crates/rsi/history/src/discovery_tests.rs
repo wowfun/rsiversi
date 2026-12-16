@@ -521,7 +521,7 @@ async fn catalog_case(case: CatalogCase) {
     }
     let token = "a".repeat(32);
     owner.discovery.lock().unwrap().push_back(Pass {
-        token: token.clone(),
+        token: Some(token.clone()),
         caller: authority.principal(),
         scope: range.clone(),
         cursor: DiscoveryCursor {
@@ -653,7 +653,8 @@ async fn catalog_case(case: CatalogCase) {
         .back()
         .unwrap()
         .token
-        .clone();
+        .clone()
+        .expect("44 pending sources");
     for request in [
         Request::Progress {
             scope: range.clone(),
@@ -676,8 +677,15 @@ async fn catalog_case(case: CatalogCase) {
     }
     drop(busy);
     assert_eq!(
-        owner.discovery.lock().unwrap().back().unwrap().token,
-        previous
+        owner
+            .discovery
+            .lock()
+            .unwrap()
+            .back()
+            .unwrap()
+            .token
+            .as_ref(),
+        Some(&previous)
     );
     fixture.gets.store(0, Ordering::SeqCst);
     fixture.admits.store(0, Ordering::SeqCst);
@@ -1070,6 +1078,17 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
     assert_eq!(matches.len(), 1);
     assert!(next.is_none());
 
+    assert!(progress.continuation.is_none());
+    assert!(
+        owner
+            .discovery
+            .lock()
+            .unwrap()
+            .back()
+            .unwrap()
+            .token
+            .is_none()
+    );
     assert_long_conversation_search(&owner, &store, &stop).await;
     owner.close().await;
     references.close().await;
@@ -1114,6 +1133,26 @@ async fn assert_long_conversation_search(
     )
     .await
     .unwrap();
+    let continuation = async || {
+        let Reply::Progress { progress, .. } = owner
+            .execute_query(
+                HistoryAuthority::Caller(CallOrigin::Local),
+                Request::Progress {
+                    scope: QueryScope::AccessibleHost,
+                    after: None,
+                },
+                stop,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected progress after append");
+        };
+        assert_eq!(progress.pending_sources, 1);
+        progress.continuation.expect("new work can resume")
+    };
+    let token = continuation().await;
+    assert_eq!(continuation().await, token);
     // A late match in a longer conversation uses spare indexing windows.
     let Reply::Matches {
         progress, matches, ..
@@ -1123,7 +1162,7 @@ async fn assert_long_conversation_search(
             Request::DiscoverQuery {
                 scope: QueryScope::AccessibleHost,
                 query: "next-window-260".into(),
-                after: None,
+                after: Some(token),
             },
             stop,
         )

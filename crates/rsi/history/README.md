@@ -173,9 +173,12 @@ every request still refreshes horizons and checks current source authority.
 A fresh discovery uses its cleared failure set immediately; continuation and
 progress requests retain only the failure set of their applicable pass.
 The service keeps scan positions, the typed caller and the exact query scope
-in memory. It matches those values directly. Only a paginated query crossing
-the API needs the caller and visibility digests. Computing coverage totals
-does not hold the discovery lock.
+in memory. It matches those values directly. The discovery reply reports
+the pass it published. A pass retains a token only once it offers further
+work. A later progress read can first offer that token when a source grows.
+A capacity limit ends the pass without a token. Only a paginated query
+crossing the API needs the caller and visibility digests. Computing coverage
+totals does not hold the discovery lock.
 
 The `history_search` Tool derives workspace and target from AgentCallerAuthority,
 exposes discover/query/progress plus read/freeze/rebuild, and emits the

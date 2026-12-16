@@ -58,7 +58,7 @@ impl DiscoveryCursor {
 pub(super) struct Pass {
     caller: Principal,
     scope: QueryScope,
-    token: String,
+    token: Option<String>,
     cursor: DiscoveryCursor,
     store_write_epoch: Option<u64>,
 }
@@ -66,6 +66,24 @@ pub(super) struct Pass {
 impl Pass {
     fn matches(&self, caller: &Principal, scope: &QueryScope) -> bool {
         self.caller == *caller && self.scope == *scope
+    }
+
+    fn report(&mut self, progress: &mut QueryProgress) -> Result<()> {
+        let cursor = &self.cursor;
+        progress.discovery_complete = !progress.metadata_unavailable && cursor.complete();
+        progress.metadata_unavailable |= cursor.metadata_unavailable;
+        progress.capacity_limited = cursor.capacity_limited;
+        if !cursor.capacity_limited
+            && (!cursor.native_done || !cursor.external_done || progress.pending_sources != 0)
+        {
+            if self.token.is_none() {
+                let mut token = [0u8; 16];
+                getrandom::fill(&mut token).map_err(invalid)?;
+                self.token = Some(hex::encode(token));
+            }
+            progress.continuation.clone_from(&self.token);
+        }
+        Ok(())
     }
 
     fn reusable_epoch(&self, current: Option<u64>) -> Option<u64> {
@@ -88,6 +106,21 @@ struct Visibility {
     owners: Vec<source::Source>,
     sources: Vec<(String, SourceCoverage)>,
     metadata_unavailable: bool,
+}
+
+impl Visibility {
+    fn progress(&self) -> QueryProgress {
+        QueryProgress {
+            metadata_unavailable: self.metadata_unavailable,
+            visible_sources: self.sources.len(),
+            pending_sources: self
+                .sources
+                .iter()
+                .filter(|(_, s)| s.coverage.has_more && !s.unavailable)
+                .count(),
+            ..Default::default()
+        }
+    }
 }
 
 fn visible_source<T>(result: Result<T>) -> Result<Option<T>> {
@@ -312,62 +345,26 @@ impl ProductHistorySearch {
             metadata_unavailable: metadata.unavailable,
         })
     }
-    fn progress(
-        &self,
-        caller: &Principal,
-        range: &QueryScope,
-        sources: &[(String, SourceCoverage)],
-        metadata_unavailable: bool,
-    ) -> QueryProgress {
-        let pending_sources = sources
-            .iter()
-            .filter(|(_, s)| s.coverage.has_more && !s.unavailable)
-            .count();
-        let guard = self.discovery.lock().expect("history discovery");
-        let pass = guard.iter().rfind(|p| p.matches(caller, range));
-        QueryProgress {
-            discovery_complete: !metadata_unavailable && pass.is_some_and(|p| p.cursor.complete()),
-            capacity_limited: pass.is_some_and(|p| p.cursor.capacity_limited),
-            metadata_unavailable: metadata_unavailable
-                || pass.is_some_and(|p| p.cursor.metadata_unavailable),
-            visible_sources: sources.len(),
-            pending_sources,
-            continuation: pass
-                .filter(|p| {
-                    !p.cursor.capacity_limited
-                        && (!p.cursor.native_done
-                            || !p.cursor.external_done
-                            || pending_sources != 0)
-                })
-                .map(|p| p.token.clone()),
-        }
-    }
+
     pub(super) async fn execute_query(
         &self,
         authority: HistoryAuthority,
         request: Request,
         stop: &CancellationToken,
     ) -> Result<Reply> {
-        let (Request::Discover { scope: range, .. }
-        | Request::DiscoverQuery { scope: range, .. }
-        | Request::Query { scope: range, .. }
-        | Request::Progress { scope: range, .. }
-        | Request::Reset { scope: range, .. }) = &request
-        else {
-            unreachable!("only range queries reach discovery")
+        let (range, discovery) = match &request {
+            Request::Discover { scope, after } => (scope, Some((after, false))),
+            Request::DiscoverQuery { scope, after, .. } => (scope, Some((after, true))),
+            Request::Query { scope, .. }
+            | Request::Progress { scope, .. }
+            | Request::Reset { scope, .. } => (scope, None),
+            _ => unreachable!("only range queries reach discovery"),
         };
         authority.narrow(range)?;
         let caller = authority.principal();
         let mut access = source::Admissions::new(&authority);
-        let Visibility {
-            owners,
-            mut sources,
-            metadata_unavailable,
-        } = if let Request::Discover { after, .. } = &request {
-            self.discover(&mut access, &caller, range, after.as_deref(), false, stop)
-                .await?
-        } else if let Request::DiscoverQuery { after, .. } = &request {
-            self.discover(&mut access, &caller, range, after.as_deref(), true, stop)
+        let (view, progress) = if let Some((after, full)) = discovery {
+            self.discover(&mut access, &caller, range, after.as_deref(), full, stop)
                 .await?
         } else {
             let epoch = if matches!(request, Request::Reset { .. }) {
@@ -383,26 +380,36 @@ impl ProductHistorySearch {
                     .map(|p| (p.cursor.unavailable.clone(), p.reusable_epoch(epoch)))
                     .unwrap_or_default()
             };
-            self.visible(&mut access, range, &unavailable, warm_epoch, stop)
-                .await?
-        };
-        if let Request::Reset { after, .. } = &request {
-            let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
-            let mut keys = Vec::new();
-            for ((key, status), owner) in sources
-                .iter_mut()
-                .zip(&owners)
-                .filter(|((key, _), _)| after.as_ref().is_none_or(|a| key > a))
-                .take(64)
-            {
-                source::check_protection(owner.protection.as_ref())?;
-                authority.recheck(self.resolver.as_ref(), &owner.coordinates)?;
-                keys.push(key.clone());
-                status.coverage = cache::initial(owner.identity.clone());
+            let mut view = self
+                .visible(&mut access, range, &unavailable, warm_epoch, stop)
+                .await?;
+            if let Request::Reset { after, .. } = &request {
+                let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
+                let mut keys = Vec::new();
+                for ((key, status), owner) in view
+                    .sources
+                    .iter_mut()
+                    .zip(&view.owners)
+                    .filter(|((key, _), _)| after.as_ref().is_none_or(|a| key > a))
+                    .take(64)
+                {
+                    source::check_protection(owner.protection.as_ref())?;
+                    authority.recheck(self.resolver.as_ref(), &owner.coordinates)?;
+                    keys.push(key.clone());
+                    status.coverage = cache::initial(owner.identity.clone());
+                }
+                self.cache.rebuild_sources(keys, stop.clone()).await?;
             }
-            self.cache.rebuild_sources(keys, stop.clone()).await?;
-        }
-        let progress = self.progress(&caller, range, &sources, metadata_unavailable);
+            let mut progress = view.progress();
+            let mut passes = self.discovery.lock().expect("history discovery");
+            if let Some(pass) = passes.iter_mut().rfind(|p| p.matches(&caller, range)) {
+                pass.report(&mut progress)?;
+            }
+            (view, progress)
+        };
+        let Visibility {
+            owners, sources, ..
+        } = view;
         let reply = match &request {
             Request::Query { query, .. } | Request::DiscoverQuery { query, .. } => {
                 let after = match &request {
@@ -487,7 +494,7 @@ impl ProductHistorySearch {
         after: Option<&str>,
         full_slice: bool,
         stop: &CancellationToken,
-    ) -> Result<Visibility> {
+    ) -> Result<(Visibility, QueryProgress)> {
         let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
         let write_epoch_before = self.store.history_write_epoch();
         let mut warm_native_epoch: Option<u64> = None;
@@ -497,7 +504,7 @@ impl ProductHistorySearch {
                 .lock()
                 .expect("history discovery")
                 .iter()
-                .find(|p| p.token == token && p.matches(caller, range))
+                .find(|p| p.token.as_deref() == Some(token) && p.matches(caller, range))
                 .map(|p| (p.cursor.clone(), p.store_write_epoch))
                 .ok_or_else(|| invalid("Stale discovery continuation; refresh"))?;
             let kept_epoch = prev_epoch.filter(|&ep| write_epoch_before == Some(ep));
@@ -526,11 +533,6 @@ impl ProductHistorySearch {
                 write_epoch_before,
             )
         };
-        if cursor.capacity_limited {
-            return self
-                .visible(access, range, &cursor.unavailable, None, stop)
-                .await;
-        }
         let end = if full_slice {
             PASS_SOURCES
         } else {
@@ -540,10 +542,7 @@ impl ProductHistorySearch {
         let mut discovered_scopes = Vec::new();
         let mut prefetched_native = source::NativeMetadata::new();
         let mut workspace_cache = BTreeMap::new();
-        while cursor.sources < end
-            && !cursor.capacity_limited
-            && !(cursor.native_done && cursor.external_done)
-        {
+        while cursor.sources < end && !(cursor.native_done && cursor.external_done) {
             check(stop)?;
             if !cursor.external_done && (cursor.external_next || cursor.native_done) {
                 let Ok(page) = self.external.list(cursor.external_after.clone()).await else {
@@ -812,21 +811,22 @@ impl ProductHistorySearch {
         } else {
             None
         };
-        let mut token = [0u8; 16];
-        getrandom::fill(&mut token).map_err(invalid)?;
+        let mut pass = Pass {
+            caller: caller.clone(),
+            scope: range.clone(),
+            token: None,
+            cursor,
+            store_write_epoch,
+        };
+        let mut progress = result.progress();
+        pass.report(&mut progress)?;
         let mut passes = self.discovery.lock().expect("history discovery");
         passes.retain(|p| !p.matches(caller, range));
         if passes.len() == 64 {
             passes.pop_front();
         }
-        passes.push_back(Pass {
-            caller: caller.clone(),
-            scope: range.clone(),
-            token: hex::encode(token),
-            cursor,
-            store_write_epoch,
-        });
-        Ok(result)
+        passes.push_back(pass);
+        Ok((result, progress))
     }
 }
 
