@@ -36,6 +36,9 @@ itself negotiates the service connection.
   dock control must leave the breakdown open. Replacing its opener must
   dismiss it and make the old control inert. Let the Session panel close and
   dock again before measuring the reads caused by the next completed turn.
+  Scroll far enough to unmount an open Turn reading. Its breakdown must close
+  and clear without bringing the row back into view. Focus moves from the
+  dialog to the transcript. Scrolling back allows the reading to open again.
 - After selecting the workspace, the Web smoke test creates a Session and
   waits for its conversation actions before testing permissions or attachments.
   It sends duplicate image names and duplicate content, then

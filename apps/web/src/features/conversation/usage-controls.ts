@@ -76,6 +76,13 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     target?.focus({preventScroll:true});
   }
 
+  function release(container: HTMLElement, fallback?: HTMLElement) {
+    if (!opener || !container.contains(opener)) return;
+    const restore = fallback && popup.contains(doc.activeElement);
+    popup.hidePopover();
+    if (restore) fallback.focus({preventScroll:true});
+  }
+
   popup.onkeydown = event => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
@@ -147,7 +154,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     }
     host.hidden = !label;
     if (!label || compact) {
-      if (opener && host.contains(opener)) popup.hidePopover();
+      release(host);
       host.textContent = host.title = label;
       return;
     }
@@ -176,7 +183,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       hosts.set(id, host);
       showReading(id, host);
       return () => {
-        if (opener && host.contains(opener)) popup.hidePopover();
+        release(host);
         hosts.delete(id);
       };
     },
@@ -187,7 +194,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   }, {fallbackPlugin:plugin});
 
   return {
-    dock, popup,
+    dock, popup, release,
     turnButton(tokens: TokenCounts, turnNumber: number) {
       const label = tokenLabel(tokens);
       const button = doc.createElement("button");

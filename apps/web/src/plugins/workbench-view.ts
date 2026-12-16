@@ -2363,7 +2363,11 @@ export function mountWorkbenchApp(
         if (old !== tail) previous.tail = tail;
         return;
       }
-      if (old?.tokens) actions.querySelector('[data-action="turn-usage"]')!.remove();
+      if (old?.tokens) {
+        const usage = actions.querySelector<HTMLButtonElement>('[data-action="turn-usage"]')!;
+        usage.remove();
+        statistics.release(usage, transcript);
+      }
       if (old?.compare) actions.querySelector(".rsi-turn-changes")!.remove();
       if (!tail) {
         tails.delete(actions);
@@ -2488,6 +2492,7 @@ export function mountWorkbenchApp(
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: (_key, el) => {
+        statistics.release(el, transcript);
         if (el.dataset.actionCard) actionCards.unmount(el);
         if (el.dataset.entryId) reconciledEntries.get(el.dataset.entryId)?.tool?.setMounted(false);
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;

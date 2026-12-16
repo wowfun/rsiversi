@@ -6227,6 +6227,31 @@ async function checkUsageControls(context, origin, locale) {
     await turn.press("Enter");
     await nextTurn(5);
     assert.equal(await popup.locator("dd").first().textContent(), "120", "a completed Turn keeps its exact total");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, entries: [
+        ...Array.from({length:150}, (_,i) => [
+          {role:"user",id:"ask-"+i,turnId:"old-"+i,text:"Prompt "+i},
+          {role:"assistant",id:"answer-"+i,turnId:"old-"+i,text:"Reply "+i},
+        ]).flat(), ...s.entries,
+      ],
+    })));
+    const transcript = page.locator(".rsi-transcript");
+    await transcript.evaluate(el => el.scrollTop = el.scrollHeight);
+    await turn.press("Enter");
+    await popup.waitFor();
+    const previousTurn = await turn.elementHandle();
+    await transcript.evaluate(el => el.scrollTop = 0);
+    await turn.waitFor({state:"detached"});
+    assert.equal(await popup.count(),0,"an unmounted Turn cannot retain its usage dialog");
+    assert.equal(await page.locator(".rsi-stat-popup").evaluate(el => el.hasChildNodes()),false);
+    assert.equal(await previousTurn.evaluate(el => el.ariaExpanded),"false");
+    assert(await transcript.evaluate(el => el === document.activeElement && el.scrollTop === 0));
+    await previousTurn.dispose();
+    await transcript.evaluate(el => el.scrollTop = el.scrollHeight);
+    await turn.press("Enter");
+    await popup.waitFor();
+    assert.equal(await popup.locator("dd").first().textContent(), "120");
     await page.evaluate(() => window.__E2E__.controller.selectSession("sess_b"));
     await popup.waitFor({state:'hidden'});
     await usage.waitFor({state:'hidden'});
