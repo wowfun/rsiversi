@@ -18,9 +18,9 @@ first launch. You do not need to edit a Profile or JSON file.
 
 ## Connect a model
 
-Open **Settings → Models & access**. [Configure a model](model-setup.md) walks
-through its three separate saves: credential, provider, and default model.
-A saved API key alone does not configure a model.
+Open **Settings → Models** and [configure a model](model-setup.md).
+Check the endpoint, key and model limits, then select **Save Provider**.
+Confirm the default model before starting a new conversation.
 
 ## Send a first message
 

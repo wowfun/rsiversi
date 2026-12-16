@@ -18,8 +18,8 @@ reporting a problem; remove API keys, launch tickets and device tokens.
 | Browser did not open | Copy the full launch link or use `--no-open`. Do not copy only the origin on first login. |
 | Login link no longer works | Run `rsi web` again to obtain a new link. A ticket is single use and expires after ten minutes; see [Web launch](../../apps/serve/README.md). |
 | Configuration is read only | Reopen through the current local launch link. A remote device needs an explicit configuration grant. |
-| No default model | Save credential, provider and default separately, then start a new conversation. |
-| Authentication rejected | Check the provider, credential slot and account key; local credential presence is not a remote validation. |
+| No default model | Choose a **Default Conversation Model** in **Settings → Models** and start a new conversation. If the list is empty, [configure a provider](model-setup.md). |
+| Authentication rejected | Verify the endpoint and **Key name**. Check whether the provider accepts that key. |
 | Unknown model or protocol error | Check the exact model identifier, endpoint and protocol with the provider. |
 | Host already owned | Normal applications share the resident Host. For maintenance, use `rsi host stop` with the same homes. Do not delete the owner lock; see [Host ownership](../../crates/rsi/service-host/README.md). |
 | TUI refuses mintty/conhost | Open PowerShell or Git Bash inside Windows Terminal. Do not wrap it in winpty; see [terminal requirements](../../apps/terminal/README.md). |

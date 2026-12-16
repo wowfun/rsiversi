@@ -2,46 +2,52 @@
 
 [简体中文](../i18n/zh-CN/user/model-setup.md)
 
-This reference describes **Settings → Models & access** in Web. Each section
-saves independently. Use the local launch link so this browser has configuration
-access. If the page says read only, see [troubleshooting](troubleshooting.md).
+Open **Settings → Models**. The first time you set up a provider, the
+DeepSeek form opens automatically. Otherwise select **Add Provider** or
+**Edit**. A read-only connection needs [configuration access](troubleshooting.md).
 
-1. Under **Credential**, choose the provider and leave **Credential slot** as
-   `default` for your first setup. Paste the API key into **API key** and select
-   **Save credential**. **Check credential** checks local availability; it does
-   not prove that the remote provider accepts the key.
-2. Under **Add provider**, choose a unique **Deployment name**, such as
-   `my-deepseek`. This is your local name for a connection. Enter the provider's
-   **Endpoint**, protocol and exact **Model identifier**. Use the model limits
-   supplied by that provider under **Context and output limits**. Select
-   **Apply provider**, then wait for the model to appear in **Default model**.
-3. Select that deployment/model under **Conversation defaults**. New conversations use the
-   saved default. Selecting it saves automatically; check **Operation results**
-   for any error. Existing conversations retain the settings they started with.
+## Set up your first conversation
 
-For DeepSeek, the endpoint normally starts with `https://api.deepseek.com`.
-Choose **Chat completions** when your account/model uses that API, or **Responses**
-only for a deployment that supports it. Do not guess a model identifier from its
-display name. The model catalog shown here comes from your saved deployment
-configuration, not automatic account discovery.
+1. Choose the provider and give the connection a unique **Deployment Name**.
+   Verify the **API Endpoint URL** before entering a key. For DeepSeek, the
+   usual base URL is `https://api.deepseek.com`. Choose **Responses (stateless)**
+   or **Chat Completions** to match the API your deployment supports. For an
+   OpenAI-compatible provider, check its **Completions Path** too.
+2. Leave **Key name** at `default` for the first connection. Enter the **API Key**
+   if this connection needs one and the Host has no suitable saved or
+   environment key.
+3. Check the exact **Model ID**, **Context Window** and **Max Output** against the
+   provider's limits. You can enter token counts as whole numbers or use
+   decimal suffixes. For example, `128K` means 128,000 tokens and `1M` means
+   1,000,000. The output limit must be smaller than the context window.
+4. Leave **Set first model as default for new conversations** checked if you
+   want that model. Select **Save Provider**. The Host accepts the definition
+   before the form saves an entered key. Check the result for each action.
+   If a key write fails after the provider was saved, enter the key again and
+   choose **Save Key**.
+5. Check **Default Conversation Model**. Choosing a deployment and model here
+   saves the default automatically. Start a new conversation and send a short
+   message to test the connection. An existing conversation keeps its model.
+   To change it, use the model picker next to the message box.
 
-Expand **Context and output limits** before applying the provider. The prefilled
-numbers are examples, not discovered model capacities. `context window tokens`
-is the total context capacity; `max output reserve tokens` is the model's maximum
-output capacity. For DeepSeek, this maximum must also accommodate the configured
-[request output default](../../crates/rsi-ai/deepseek/README.md#generation-policy).
-Reducing `default output reserve tokens` does not change that request default.
-If **Apply provider** reports `invalid API input`, check these limits before
-changing your key; no inference request has been sent at this step.
+## Look up available models
 
-OpenAI compatible connections additionally use **Request path**, commonly
-`/chat/completions`. Only enable image input when the selected model supports it.
+**Discover Models** asks the endpoint for a list. An entered key is used for
+that request and cleared from the field. Enter it again to save it. With an
+empty field the Host uses the selected key name. For a long list, filter by
+model ID or choose **Show more models**. Selecting an existing model takes you
+to its row and preserves your edits. You can also add models manually.
 
-Credentials are stored by the native credential owner in the private RSIversi config
-directory. Saved setup views never return the secret. The application does not
-automatically import a repository `.env` file. Do not put keys in commands,
-screenshots or shared logs.
+## Change a key or diagnose a refusal
 
-After changing defaults, start a new conversation and send a short text message.
-An authentication error, unknown-model error and local sandbox refusal have
-different causes; use the corresponding [troubleshooting steps](troubleshooting.md).
+**Save Key** updates just the named key. Connections sharing that key name
+within the same provider family use the updated value. The key status describes
+local availability. Only a remote request can establish whether the provider
+accepts the key. **Clear Stored Key** removes a saved key. An environment key
+must be changed in the Host environment. The application does not import a
+repository `.env` file automatically. Keep keys out of commands, screenshots
+and shared logs.
+
+If the Host refuses the provider definition, check the model limits and any
+explicit [DeepSeek output defaults](../../crates/rsi-ai/deepseek/README.md#generation-policy).
+For errors after sending a message, see [troubleshooting](troubleshooting.md).
