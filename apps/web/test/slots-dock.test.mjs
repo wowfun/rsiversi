@@ -195,6 +195,36 @@ test("swapping a fullscreen inspector for navigation retires its placement", () 
   assert.equal(dock.store.getSnapshot().leftOpen, false);
 });
 
+test("a window menu keeps inline navigation independent of the compact inspector", () => {
+  const dock = createDockStore(1024, true);
+  const current = dock.store.getSnapshot;
+  assert.equal(current().leftOpen, true);
+  dock.syncViewportWidth(1023);
+  assert.equal(current().leftOpen, false);
+  dock.toggleLeft();
+  for (const width of [768, 767, 520]) {
+    dock.syncViewportWidth(width);
+    assert.equal(current().sidebarMode, "narrow");
+    assert.equal(current().isCompactViewport, width < 768);
+    const before = current();
+    dock.closeCompactDrawers();
+    assert.equal(current(), before);
+    assert.equal(current().leftOpen, true);
+  }
+  dock.toggleRight();
+  assert.equal(current().leftOpen, false);
+  dock.toggleLeft();
+  assert.equal(current().rightOpen, false);
+  dock.syncViewportWidth(519);
+  assert.equal(current().sidebarMode, "drawer");
+  assert.equal(current().leftOpen, false);
+  dock.toggleLeft();
+  dock.closeCompactDrawers();
+  assert.equal(current().leftOpen, false);
+  dock.syncViewportWidth(1024);
+  assert.equal(current().leftOpen, true);
+});
+
 test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 768px drawer", () => {
   assert.equal(SIDEBAR_AUTO_COLLAPSE, 1024);
   assert.equal(SIDEBAR_DRAWER_BREAKPOINT, 768);
@@ -207,14 +237,14 @@ test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 
 
   const dock = createDockStore(1440);
   assert.equal(dock.store.getSnapshot().leftOpen, true);
-  assert.equal(dock.store.getSnapshot().isNarrowViewport, false);
+  assert.equal(dock.store.getSnapshot().sidebarMode, "wide");
   assert.equal(dock.store.getSnapshot().isCompactViewport, false);
 
   // Crossing 1025 -> 1023 auto-collapses left sidebar to 56px rail while preserving wide pref
   dock.syncViewportWidth(1025);
   assert.equal(dock.store.getSnapshot().leftOpen, true);
   dock.syncViewportWidth(1023);
-  assert.equal(dock.store.getSnapshot().isNarrowViewport, true);
+  assert.equal(dock.store.getSnapshot().sidebarMode, "narrow");
   assert.equal(dock.store.getSnapshot().leftOpen, false);
 
   // Opening the inspector clears a temporary expansion.
@@ -225,7 +255,7 @@ test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 
 
   // The current inspector becomes the drawer at compact widths.
   dock.syncViewportWidth(769);
-  assert.equal(dock.store.getSnapshot().isNarrowViewport, true);
+  assert.equal(dock.store.getSnapshot().sidebarMode, "narrow");
   assert.equal(dock.store.getSnapshot().isCompactViewport, false);
   dock.syncViewportWidth(767);
   assert.equal(dock.store.getSnapshot().isCompactViewport, true);
@@ -244,6 +274,6 @@ test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 
   // Returning to 1440 restores wide preference (expanded)
   dock.syncViewportWidth(1440);
   assert.equal(dock.store.getSnapshot().leftOpen, true);
-  assert.equal(dock.store.getSnapshot().isNarrowViewport, false);
+  assert.equal(dock.store.getSnapshot().sidebarMode, "wide");
   assert.equal(dock.store.getSnapshot().isCompactViewport, false);
 });

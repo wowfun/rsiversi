@@ -16,9 +16,9 @@ export const SIDEBAR_MAX = 420;
 export const SIDEBAR_DEFAULT = 280;
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56;
-/** Frame width below which the sidebar overlays the main content without a rail. */
+/** The inspector and Web sidebar become drawers below this width. */
 export const SIDEBAR_DRAWER_BREAKPOINT = 768;
-/** Frame width below which the sidebar auto-collapses to the rail unless manually expanded. */
+/** Frame width below which the sidebar auto-collapses unless manually expanded. */
 export const SIDEBAR_AUTO_COLLAPSE = 1024;
 /** Right column drag clamp floor. */
 export const RIGHTBAR_MIN = 300;
@@ -151,7 +151,7 @@ export interface DockLayoutState {
   floatRect: DockFloatRect;
   fullscreen: boolean;
   isCompactViewport: boolean;
-  isNarrowViewport: boolean;
+  sidebarMode: "wide" | "narrow" | "drawer";
 }
 
 function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab) {
@@ -159,7 +159,7 @@ function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab)
 }
 
 function showInspector(state: DockLayoutState, tab: RightDockTab, autoOpened = false): DockLayoutState {
-  const leftOpen = state.leftOpen && !state.isCompactViewport && !state.isNarrowViewport;
+  const leftOpen = state.leftOpen && state.sidebarMode === "wide";
   if (state.rightOpen && state.leftOpen === leftOpen && state.rightAutoOpenedByPlugin === autoOpened
       && rightDockTabEquals(state.rightTab, tab)) return state;
   return {
@@ -176,9 +176,11 @@ function dismissInspector(state: DockLayoutState, leftOpen: boolean): DockLayout
   return { ...state, leftOpen, rightOpen: false, fullscreen: false, floatMode: false, rightAutoOpenedByPlugin: false };
 }
 
-export function createDockStore(initialViewportWidth = 1440) {
-  const compact = initialViewportWidth < SIDEBAR_DRAWER_BREAKPOINT;
-  const narrow = !compact && initialViewportWidth < SIDEBAR_AUTO_COLLAPSE;
+export function createDockStore(initialViewportWidth = 1440, windowMenu = false) {
+  const drawerWidth = windowMenu ? SIDEBAR_DEFAULT + 240 : SIDEBAR_DRAWER_BREAKPOINT;
+  const modeFor = (width: number) =>
+    width < drawerWidth ? "drawer" : width < SIDEBAR_AUTO_COLLAPSE ? "narrow" : "wide";
+  const initialMode = modeFor(initialViewportWidth);
   let wideLeftPref = true;
   let nextBrowserSeq = 1;
   const browserId = () => 'browser-' + nextBrowserSeq++;
@@ -188,7 +190,7 @@ export function createDockStore(initialViewportWidth = 1440) {
     900,
   );
   const store = createStore<DockLayoutState>({
-    leftOpen: !compact && !narrow,
+    leftOpen: initialMode === "wide",
     rightOpen: false,
     rightTab: DEFAULT_RIGHT_DOCK_TAB,
     rightAutoOpenedByPlugin: false,
@@ -198,8 +200,8 @@ export function createDockStore(initialViewportWidth = 1440) {
     floatMode: false,
     floatRect: defaultFloat,
     fullscreen: false,
-    isCompactViewport: compact,
-    isNarrowViewport: narrow,
+    isCompactViewport: initialViewportWidth < SIDEBAR_DRAWER_BREAKPOINT,
+    sidebarMode: initialMode,
   });
 
   return {
@@ -208,7 +210,7 @@ export function createDockStore(initialViewportWidth = 1440) {
       store.setState(s => {
         const leftOpen = !s.leftOpen;
         if (s.isCompactViewport) return dismissInspector(s, leftOpen);
-        if (!s.isNarrowViewport) wideLeftPref = leftOpen;
+        if (s.sidebarMode === "wide") wideLeftPref = leftOpen;
         return { ...s, leftOpen };
       }),
     toggleRight: (tab?: RightDockTab) =>
@@ -314,23 +316,24 @@ export function createDockStore(initialViewportWidth = 1440) {
         };
       }),
     closeCompactDrawers: () =>
-      store.setState(s => s.isCompactViewport && (s.leftOpen || s.rightOpen) ? dismissInspector(s, false) : s),
+      store.setState(s => s.isCompactViewport && (s.rightOpen || (s.sidebarMode === "drawer" && s.leftOpen))
+        ? dismissInspector(s, false) : s),
     syncViewportWidth: (width: number, height = 900) =>
       store.setState(s => {
         const isCompact = width < SIDEBAR_DRAWER_BREAKPOINT;
-        const isNarrow = !isCompact && width < SIDEBAR_AUTO_COLLAPSE;
-        const sameLayout = isCompact === s.isCompactViewport && isNarrow === s.isNarrowViewport;
+        const sidebarMode = modeFor(width);
+        const sameLayout = isCompact === s.isCompactViewport && sidebarMode === s.sidebarMode;
         if (sameLayout && !s.floatMode) return s;
         const floatRect = s.floatMode ? clampFloatRect(s.floatRect, width, height) : s.floatRect;
         if (sameLayout) return sameRect(floatRect, s.floatRect) ? s : { ...s, floatRect };
         return {
           ...s,
           isCompactViewport: isCompact,
-          isNarrowViewport: isNarrow,
+          sidebarMode,
           floatRect,
           floatMode: isCompact ? false : s.floatMode,
           secondaryTab: isCompact ? null : s.secondaryTab,
-          leftOpen: !isCompact && !isNarrow ? wideLeftPref : false,
+          leftOpen: sidebarMode === "wide" ? wideLeftPref : sidebarMode === s.sidebarMode && s.leftOpen && !s.rightOpen,
         };
       }),
   };

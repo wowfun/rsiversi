@@ -157,9 +157,10 @@ export function mountWorkbenchApp(
   const mountedBrowsers = new Map<string, { host: HTMLElement; handle: SidebarBrowserPaneHandle }>();
   const fileTransfers = createFileTransferManager();
 
-  const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
-  if (browserFeatureEnabled) dock.resetBrowserTabs(loadBrowserCheckpoints(browserOrigin));
   const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
+  const windowMenu = shortcuts.profile === "desktop:windows" || shortcuts.profile === "desktop:linux";
+  const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440, windowMenu);
+  if (browserFeatureEnabled) dock.resetBrowserTabs(loadBrowserCheckpoints(browserOrigin));
 
   let settingsOpener: "configure-models" | "model-options" | "open-settings" | "application-menu" = "open-settings";
   let modelScope: "session" | "turn" | "default" = "session";
@@ -1122,7 +1123,7 @@ export function mountWorkbenchApp(
     actionCards.closePage();
     clearHistorySearch();
     const opener = panels[kind];
-    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
+    dock.closeCompactDrawers();
     if (activePanel?.opener === opener) {
       panelArea.querySelector("h1")?.focus();
       return;
@@ -1211,8 +1212,7 @@ export function mountWorkbenchApp(
     if (expand) dock.toggleLeft();
     historySearch = createHistorySearch(doc, controller, selected => {
       clearHistorySearch();
-      const {isCompactViewport} = dock.store.getSnapshot();
-      if (expand || (selected && isCompactViewport)) dock.toggleLeft();
+      if (expand || (selected && dock.store.getSnapshot().sidebarMode === "drawer")) dock.toggleLeft();
       if (selected) {
         showConversation();
         promptInput.focus();
@@ -1229,7 +1229,8 @@ export function mountWorkbenchApp(
   }
   const renderDrawerScrim = () => {
     const dockState = dock.store.getSnapshot();
-    const open = dockState.isCompactViewport && (dockState.leftOpen || (panelArea.hidden && dockState.rightOpen));
+    const open = (dockState.sidebarMode === "drawer" && dockState.leftOpen) ||
+      (dockState.isCompactViewport && panelArea.hidden && dockState.rightOpen);
     if (drawerScrim.hidden === !open) return;
     drawerScrim.hidden = !open;
     mainArea.inert = panelArea.inert = bottom.element.inert = open;
@@ -1254,7 +1255,7 @@ export function mountWorkbenchApp(
     return button;
   };
 
-  const desktopMenu = shortcuts.profile === "desktop:windows" || shortcuts.profile === "desktop:linux"
+  const desktopMenu = windowMenu
     ? createDesktopMenu(doc, bridge, navigationToggle(dock.store.getSnapshot().leftOpen), startSession,
         () => { settingsOpener = "application-menu"; settingsDialog.open(); }, toggleShortcuts,
         () => controller.store.setState(s => ({...s, lastError:t("desktop.menuFailed")})))
@@ -1319,7 +1320,8 @@ export function mountWorkbenchApp(
       workspaceAdd.show(false);
     }
     desktopMenu?.navigation.setAttribute("aria-expanded", String(dockState.leftOpen));
-    const rail = !desktopMenu && !dockState.isCompactViewport && !dockState.leftOpen;
+    const rail = !desktopMenu && dockState.sidebarMode !== "drawer" && !dockState.leftOpen;
+    leftAside.classList.toggle("is-drawer", dockState.sidebarMode === "drawer");
     leftAside.hidden = !dockState.leftOpen && !rail;
     leftAside.classList.toggle("is-rail", rail);
     panels.unmountActions();
@@ -1644,7 +1646,7 @@ export function mountWorkbenchApp(
     tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
     tools.setAttribute("aria-label", tools.title);
     tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
-    const showNavigation = !desktopMenu && dockState.isCompactViewport;
+    const showNavigation = !desktopMenu && dockState.sidebarMode === "drawer";
     if (state.activeSessionId) {
       const identity = doc.createElement("div");
       identity.className = "rsi-conversation-identity";
@@ -3565,25 +3567,21 @@ export function mountWorkbenchApp(
 
   const unsubDock = dock.store.subscribe(() => {
     const next = dock.store.getSnapshot();
-    if (next.rightOpen !== prevDock.rightOpen || next.leftOpen !== prevDock.leftOpen ||
-        next.isCompactViewport !== prevDock.isCompactViewport || next.isNarrowViewport !== prevDock.isNarrowViewport ||
+    const compactChanged = next.isCompactViewport !== prevDock.isCompactViewport;
+    const sidebarChanged = next.leftOpen !== prevDock.leftOpen || next.sidebarMode !== prevDock.sidebarMode;
+    if (sidebarChanged || compactChanged || next.rightOpen !== prevDock.rightOpen ||
         next.floatMode !== prevDock.floatMode) syncInspectorWidth();
-    if (
-      next.leftOpen !== prevDock.leftOpen ||
-      next.isCompactViewport !== prevDock.isCompactViewport ||
-      next.isNarrowViewport !== prevDock.isNarrowViewport
-    ) {
-      renderLeftSidebar();
-    }
+    if (sidebarChanged) renderLeftSidebar();
+    else if (compactChanged) renderDrawerScrim();
     const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
     const secondaryChanged = next.secondaryTab !== prevDock.secondaryTab;
     const tabsChanged = next.browserTabs !== prevDock.browserTabs;
-    if (primaryChanged || tabsChanged || next.isCompactViewport !== prevDock.isCompactViewport) renderTopbar();
+    if (primaryChanged || tabsChanged || compactChanged) renderTopbar();
     if (primaryChanged) {
       renderRightDock();
     } else {
       if (tabsChanged) refreshDockTabs(next);
-      if (secondaryChanged || next.isCompactViewport !== prevDock.isCompactViewport) {
+      if (secondaryChanged || compactChanged) {
         readPane?.layout?.(next.isCompactViewport && !next.secondaryTab);
       }
       if (secondaryChanged) {

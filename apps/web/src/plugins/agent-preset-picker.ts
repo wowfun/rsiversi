@@ -39,6 +39,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     const selected = binding?.view;
     title.textContent = selected ? binding?.name ?? presetName(selected.preset_id)
       : draft.preset?.name ?? draft.preset?.id ?? t("preset.default");
+    button.title = title.textContent;
     button.setAttribute("aria-label", t("preset.choose") + " · " + title.textContent);
     menu.setAttribute("aria-label", t("preset.choose"));
   }

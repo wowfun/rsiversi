@@ -155,16 +155,20 @@ inline content as paragraphs. While a reply grows, completed rows and their
 links stay mounted. Tables with four or more columns scroll horizontally
 inside the message and can be reached by keyboard.
 
-The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
-as a rail. Between 768 and 1023 pixels (`SIDEBAR_AUTO_COLLAPSE = 1024`), the
-sidebar auto-collapses to the 56-pixel rail while preserving the wide-viewport
-preference. Manual expansion changes the current visibility only. Crossing
-1024 or 768 pixels or opening the right inspector clears that override.
-Below 768 pixels (`SIDEBAR_DRAWER_BREAKPOINT = 768`) it opens over the
-conversation as a drawer. The navigation drawer keeps the 280-pixel expanded
-width where possible and leaves at least 48 pixels for dismissing it from the
-backdrop. Dismissing the navigation drawer with Escape or the backdrop
-returns focus to its toggle in the current header or window menu.
+The primary sidebar opens at 280 CSS pixels. It starts collapsed below
+1024 pixels. Opening the inspector or crossing a navigation breakpoint clears
+a temporary expansion and preserves the wide-window preference.
+
+Web keeps a 56-pixel rail when collapsed and uses a drawer below 768 pixels.
+On Linux and Windows Desktop the window menu owns the toggle, so a collapsed
+sidebar takes no space. From 520 pixels up the sidebar opens beside the
+conversation with at least 240 pixels left for the main pane. Smaller windows
+use a drawer. The inspector uses a drawer below 768 pixels on all three
+surfaces. Crossing that threshold alone keeps an inline Desktop sidebar open.
+The navigation drawer keeps its expanded width where possible and leaves
+at least 48 pixels for dismissing it from the backdrop. Dismissing the navigation
+drawer with Escape or the backdrop returns focus to its toggle in
+the current header or window menu.
 Opening navigation instead of the inspector dismisses its drawer,
 including fullscreen, floating and automatic plugin placement. Closing an
 already closed drawer or selecting an unchanged tab leaves the layout snapshot
@@ -783,9 +787,12 @@ start of the composer. In an empty Session, [additional options](renderers.md#re
 align to the opposite edge. The group can wrap on a narrow screen and
 reserves no space while empty. Its buttons have at least 44 by 44 CSS
 pixels on touchscreens. At 390 CSS pixels the default workspace and default
-preset names fit in full. Longer names can truncate within their buttons.
-Both touch targets are at least 44 pixels high, including the workspace
-action before any registration. The workspace button identifies the current
+preset names fit in full. Both names share the available space. A long
+workspace name leaves room to read the selected preset and vice versa.
+In the narrowest pane the preset contracts to its icon and chevron.
+Both buttons retain their full accessible names when their text is
+truncated. Both touch targets are at least 44 pixels square, including
+the workspace action before any registration. The workspace button identifies the current
 selection. Opening it lists registered workspaces and keeps Add workspace outside the
 scrolling results. The workspace button, its choices, sidebar headings and
 empty session identify SSH targets and show distinguishing path suffixes

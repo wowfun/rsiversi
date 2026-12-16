@@ -1068,7 +1068,7 @@ pre,
 }
 
 @media (width < 768px) {
-  .rsi-pane-left,
+  .rsi-pane-left.is-drawer,
   .rsi-pane-right {
     position: absolute;
     top: 0;
@@ -1076,7 +1076,7 @@ pre,
     z-index: 30;
   }
   .rsi-pane-left:not([hidden]) ~ .rsi-pane-main [data-action="toggle-navigation"] { visibility: hidden; }
-  .rsi-pane-left {
+  .rsi-pane-left.is-drawer {
     left: 0;
     max-width: max(0px, 100vw - 48px);
     border-right: 0;
@@ -1664,8 +1664,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: 1 0 54px;
+  max-width: max-content;
   min-height: 28px;
-  min-width: 0;
+  min-width: 44px;
   padding: 2px 8px;
   font-size: 13px;
   font-weight: 500;
@@ -1679,6 +1681,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) {
 [data-slot="conversation.hero.workspace.mark"] > span:empty { display: none; }
 .rsi-preset-seat, .rsi-preset-picker { display: contents; }
 .rsi-preset-trigger { anchor-name: --agent-preset; }
+.rsi-workspace-chip > span { max-width: 308px; }
+.rsi-preset-trigger > span { max-width: 188px; }
 button:is(.rsi-workspace-chip, .rsi-preset-trigger) .rsi-icon, .rsi-workspace-menu .rsi-icon { flex: none; width: 16px; height: 16px; }
 button:is(.rsi-workspace-chip, .rsi-preset-trigger) .rsi-icon:last-child { width: 12px; color: var(--rsi-text-muted); }
 button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :is(span,small) {
@@ -1743,6 +1747,12 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   max-width: none;
   padding: 0 8px var(--rsi-workspace-gap);
   text-align: start;
+}
+@container (width < 280px) {
+  .rsi-new-conversation .rsi-empty-state { padding-inline: 0; }
+  button:is(.rsi-workspace-chip, .rsi-preset-trigger) { padding-inline: 4px; gap: 3px; }
+  .rsi-blank-choices .rsi-preset-trigger { flex: none; }
+  .rsi-preset-trigger > span { display: none; }
 }
 .rsi-new-conversation .rsi-empty-state h2 {
   display: flex;

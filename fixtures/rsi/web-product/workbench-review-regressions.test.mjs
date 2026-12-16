@@ -1382,7 +1382,7 @@ window.__E2E__ = {
         ? ['Default workspace', 'Default preset'] : ['默认工作区', '默认预设']);
       assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(button => {
         const label = button.querySelector('span');
-        return button.offsetHeight >= 44 && label.scrollWidth <= label.clientWidth;
+        return button.offsetHeight >= 44 && button.offsetWidth >= 44 && label.scrollWidth <= label.clientWidth;
       })), [true, true]);
       assert.match(await prompt.getAttribute('placeholder'), locale === 'en'
         ? /task.*\/.*@.*file.*session/i : /任务.*\/.*@.*文件.*会话/);
@@ -1510,8 +1510,10 @@ window.__E2E__ = {
     const left = page.locator('.rsi-pane-left');
     await left.waitFor({ state: 'visible' });
     assert.equal((await left.boundingBox()).width, 280);
+    await page.setViewportSize({ width: 1024, height: 844 });
+    assert.equal((await left.boundingBox()).width, 280);
     await page.setViewportSize({ width: 1023, height: 844 });
-    await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isNarrowViewport);
+    await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().sidebarMode === "narrow");
     assert.equal((await left.boundingBox()).width, 56);
     await page.setViewportSize({ width: 769, height: 844 });
     assert.equal((await left.boundingBox()).width, 56);
@@ -8809,6 +8811,56 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await page.setViewportSize({width:900,height:844});
     await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     assert(await newButton.evaluate(el => document.activeElement === el));
+    const left = page.locator('.rsi-pane-left');
+    const editor = page.locator('textarea[name=prompt]');
+    await page.setViewportSize({width:768,height:844});
+    await toggle.click();
+    for (const width of [768, 767, 520]) {
+      await page.setViewportSize({width,height:844});
+      await left.waitFor();
+      const available = await editor.evaluate(el => {
+        const pane = el.closest('.rsi-pane-main').getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        return {width:pane.width,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el};
+      });
+      assert.deepEqual(available,{width:width-280,hit:true},'The open sidebar leaves the editor usable at '+width);
+      await editor.focus();
+      assert(await editor.evaluate(el => el === document.activeElement));
+    }
+    await page.evaluate(() => {
+      const {controller, wsA} = window.__E2E__;
+      controller.selectWorkspace(wsA, 'blank');
+    });
+    const preset = page.locator('.rsi-preset-trigger');
+    const presetName = en ? 'Default preset' : '默认预设';
+    assert.equal(await preset.getAttribute('title'),presetName);
+    assert((await preset.getAttribute('aria-label')).endsWith(presetName));
+    assert(await preset.locator('span').isHidden());
+    await preset.click();
+    await page.locator('.rsi-preset-menu [data-preset="notes"]').waitFor();
+    await page.keyboard.press('Escape');
+    assert(await preset.evaluate(el => el === document.activeElement));
+    const workspaces = await page.evaluate(() => {
+      const {controller,wsA} = window.__E2E__;
+      const {workspaces} = controller.store.getSnapshot();
+      controller.store.setState(s => ({...s,workspaces:workspaces.map(w => w.id === wsA
+        ? {...w,name:'a-long-workspace-name-'.repeat(10)} : w)}));
+      return workspaces;
+    });
+    await page.setViewportSize({width:1023,height:844});
+    assert(await preset.locator('span').evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth),
+      'a long workspace name leaves the default preset readable after widening the window');
+    await page.evaluate(workspaces => window.__E2E__.controller.store.setState(s => ({...s,workspaces})), workspaces);
+    await page.evaluate(() => window.__E2E__.controller.selectSession("sess_a"));
+    await page.setViewportSize({width:519,height:844});
+    await left.waitFor({state:'hidden'});
+    await toggle.click();
+    await page.locator('.rsi-drawer-scrim').waitFor();
+    assert(await editor.evaluate(el => !!el.closest('[inert]')));
+    await page.keyboard.press('Escape');
+    await left.waitFor({state:'hidden'});
+    assert(await toggle.evaluate(el => el === document.activeElement));
+    await start.focus();
     await page.setViewportSize({width:390,height:844});
     await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     await page.keyboard.press('Tab');
