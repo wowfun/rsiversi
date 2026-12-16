@@ -6248,7 +6248,17 @@ async function checkUsageControls(context, origin, locale) {
     assert.equal(await previousTurn.evaluate(el => el.ariaExpanded),"false");
     assert(await transcript.evaluate(el => el === document.activeElement && el.scrollTop === 0));
     await previousTurn.dispose();
-    await transcript.evaluate(el => el.scrollTop = el.scrollHeight);
+    const landed = await transcript.evaluate(async el => {
+      el.scrollTop = el.scrollHeight;
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+      const rect = el.querySelector('[data-action="turn-usage"]')?.getBoundingClientRect();
+      const viewport = el.getBoundingClientRect();
+      return {
+        remaining: el.scrollHeight - el.clientHeight - el.scrollTop,
+        visible: !!rect && rect.top >= viewport.top && rect.bottom <= viewport.bottom,
+      };
+    });
+    assert(landed.visible && Math.abs(landed.remaining) <= 1, JSON.stringify(landed));
     await turn.press("Enter");
     await popup.waitFor();
     assert.equal(await popup.locator("dd").first().textContent(), "120");

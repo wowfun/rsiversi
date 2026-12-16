@@ -38,7 +38,9 @@ itself negotiates the service connection.
   dock again before measuring the reads caused by the next completed turn.
   Scroll far enough to unmount an open Turn reading. Its breakdown must close
   and clear without bringing the row back into view. Focus moves from the
-  dialog to the transcript. Scrolling back allows the reading to open again.
+  dialog to the transcript. A single jump to the end must leave the last row
+  visible after layout, before any focus or action could bring it into view.
+  Scrolling back allows the reading to open again.
 - After selecting the workspace, the Web smoke test creates a Session and
   waits for its conversation actions before testing permissions or attachments.
   It sends duplicate image names and duplicate content, then

@@ -45,8 +45,14 @@ const DEFAULT_THRESHOLD = 160;
 const DEFAULT_OVERSCAN_PX = 600;
 const FALLBACK_VIEWPORT_HEIGHT = 900;
 
+const FOLLOW_DISTANCE = 25;
+
+function remainingScroll(port: HTMLElement): number {
+  return port.scrollHeight - port.scrollTop - port.clientHeight;
+}
+
 export function nearListEnd(port: HTMLElement): boolean {
-  return port.scrollHeight - port.scrollTop - port.clientHeight <= 25;
+  return remainingScroll(port) <= FOLLOW_DISTANCE;
 }
 
 export function spacerHeightForRange(
@@ -344,7 +350,7 @@ export function createVirtualList<T, M extends string = string>(
       }
       windowStart = 0;
       windowEnd = n;
-      return;
+      return false;
     }
 
     const [start, end] = explicitWindow ?? computeWindow(false);
@@ -357,7 +363,7 @@ export function createVirtualList<T, M extends string = string>(
       end === windowEnd &&
       (pinned === lastPinned || (pinned.length === lastPinned.length && pinned.every((idx, i) => idx === lastPinned[i])))
     ) {
-      return;
+      return false;
     }
     windowStart = start;
     windowEnd = end;
@@ -442,13 +448,18 @@ export function createVirtualList<T, M extends string = string>(
       cursor.remove();
       cursor = next;
     }
+    return true;
   };
 
   const onScroll = () => {
-    if (disposed) return;
-    if (!virtualized) return;
-    pinnedToEnd = nearListEnd(scrollPort);
-    reconcile(false);
+    if (disposed || !virtualized) return;
+    const remaining = remainingScroll(scrollPort);
+    pinnedToEnd = remaining <= FOLLOW_DISTANCE;
+    if (reconcile(false) && pinnedToEnd) {
+      // A layout read during the window swap can clamp the browser's offset.
+      const drift = remainingScroll(scrollPort) - remaining;
+      if (Math.abs(drift) >= 1) scrollPort.scrollTop += drift;
+    }
   };
 
   scrollPort.addEventListener("scroll", onScroll, {

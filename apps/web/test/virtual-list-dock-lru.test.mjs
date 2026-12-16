@@ -243,6 +243,36 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   assert.equal(host.children.length, 0);
 });
 
+test("a layout read while rendering the last window cannot clamp a jump to the end", () => {
+  const doc = makeFakeDoc();
+  const port = doc.createElement("section");
+  port.clientHeight = 600;
+  const host = doc.createElement("div");
+  host.className = "rsi-transcript-rows";
+  port.append(host);
+  doc.root.append(port);
+  const list = createVirtualList({
+    doc, host, scrollPort: port, getKey: String, estimateHeight: () => 100, overscanPx: 300,
+    renderItem(_, row) {
+      // Model the browser's range clamp when a renderer needs layout.
+      port.scrollTop = Math.max(0, Math.min(port.scrollTop, port.scrollHeight - port.clientHeight));
+      return row ?? doc.createElement("article");
+    },
+  });
+  list.update(Array.from({ length: 300 }, (_, i) => i), "chat");
+  const end = port.scrollHeight - port.clientHeight;
+  for (const gap of [0, 25]) {
+    port.scrollTop = 0;
+    port.dispatch("scroll");
+    assert.equal(list.isPinnedToEnd(), false);
+    port.scrollTop = end - gap;
+    port.dispatch("scroll");
+    assert.equal(port.scrollTop, end - gap);
+    assert.ok(list.getMountedElement("299"));
+  }
+  list.dispose();
+});
+
 test("VirtualList pins focused and text-selected rows outside viewport and steps focus on ArrowUp/ArrowDown", () => {
   const doc = makeFakeDoc();
   const scrollPort = doc.createElement("section");
