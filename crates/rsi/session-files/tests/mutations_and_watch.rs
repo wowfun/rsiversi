@@ -127,13 +127,7 @@ struct TestReads {
 }
 
 impl TestReads {
-    fn insert(
-        &self,
-        id: &str,
-        cwd: &str,
-        sandbox: SandboxMode,
-        ssh: bool,
-    ) -> (SessionId, Arc<SessionLifecycle>) {
+    fn insert(&self, id: &str, cwd: &str, sandbox: SandboxMode, ssh: bool) -> SessionId {
         let sid = SessionId::new(id).unwrap();
         let settings = FrozenAgentSettings::new(
             "test",
@@ -179,10 +173,10 @@ impl TestReads {
             sid.clone(),
             SessionEntry {
                 header: Arc::new(header),
-                lifecycle: lifecycle.clone(),
+                lifecycle,
             },
         );
-        (sid, lifecycle)
+        sid
     }
 }
 
@@ -286,13 +280,7 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-#[tokio::test]
-async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolation() {
-    let workspace = tempfile::tempdir().unwrap();
-    let root = canonical_root(&workspace);
-    let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("secret.txt"), b"untouched").unwrap();
-
+fn service() -> (SessionFilesApi, Arc<TestReads>, Arc<ApiRegistry>) {
     let registry = Arc::new(ApiRegistry::new(rsi_meta::Execution::native(
         tokio::runtime::Handle::current(),
     )));
@@ -300,21 +288,29 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     let resolver = Arc::new(TestResolver::new());
     let api = SessionFilesApi::register(registry.as_ref(), reads.clone(), resolver).unwrap();
 
-    let (rw_session, _rw_life) = reads.insert("sess-rw", &root, SandboxMode::WorkspaceWrite, false);
-    let (ro_session, _ro_life) = reads.insert("sess-ro", &root, SandboxMode::ReadOnly, false);
-    let (ssh_session, _ssh_life) =
-        reads.insert("sess-ssh", &root, SandboxMode::WorkspaceWrite, true);
+    (api, reads, registry)
+}
 
-    let client = SessionFilesClient::new(Arc::new(DirectApiClient::new(
-        registry.clone(),
-        CallOrigin::Local,
-    )));
+fn client(registry: Arc<ApiRegistry>, origin: CallOrigin) -> SessionFilesClient {
+    SessionFilesClient::new(Arc::new(DirectApiClient::new(registry, origin)))
+}
 
-    // 1. Read-only Session rejects all mutations without touching disk.
+#[tokio::test]
+async fn read_only_sessions_reject_all_mutations() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (api, source, registry) = service();
+    let session = source.insert(
+        "sess-ro",
+        &canonical_root(&workspace),
+        SandboxMode::ReadOnly,
+        false,
+    );
+    let client = client(registry, CallOrigin::Local);
+
     for err in [
         client
             .create_entry(
-                ro_session.clone(),
+                session.clone(),
                 CreateFileRequest {
                     path: "ro.txt".into(),
                     kind: CreateEntryKind::File,
@@ -326,7 +322,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
             .unwrap_err(),
         client
             .write_file(
-                ro_session.clone(),
+                session.clone(),
                 WriteFileRequest {
                     path: "ro.txt".into(),
                     content_base64: b64(b"denied"),
@@ -338,7 +334,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
             .unwrap_err(),
         client
             .rename_entry(
-                ro_session.clone(),
+                session.clone(),
                 RenameEntryRequest {
                     from: "a.txt".into(),
                     to: "b.txt".into(),
@@ -349,7 +345,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
             .unwrap_err(),
         client
             .delete_entry(
-                ro_session.clone(),
+                session.clone(),
                 DeleteEntryRequest {
                     path: "ro.txt".into(),
                     recursive: false,
@@ -365,11 +361,25 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     }
     assert!(!workspace.path().join("ro.txt").exists());
 
-    // 2. SSH Session pointing at identical path string NEVER touches local workspace.
+    api.close().await;
+}
+
+#[tokio::test]
+async fn ssh_sessions_never_mutate_or_watch_the_local_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (api, source, registry) = service();
+    let session = source.insert(
+        "sess-ssh",
+        &canonical_root(&workspace),
+        SandboxMode::WorkspaceWrite,
+        true,
+    );
+    let client = client(registry, CallOrigin::Local);
+
     assert_eq!(
         client
             .create_entry(
-                ssh_session.clone(),
+                session.clone(),
                 CreateFileRequest {
                     path: "ssh-isolated.txt".into(),
                     kind: CreateEntryKind::File,
@@ -385,7 +395,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     assert!(matches!(
         client
             .watch_files(
-                ssh_session.clone(),
+                session.clone(),
                 WatchFilesRequest {
                     scope: WatchScope::Entry,
                     path: String::new(),
@@ -397,26 +407,44 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         ))
     ));
 
-    // 3. Path traversal & absolute escape rejected.
-    assert_eq!(
-        client
-            .create_entry(
-                rw_session.clone(),
-                CreateFileRequest {
-                    path: "../escape.txt".into(),
-                    kind: CreateEntryKind::File,
-                    create_parents: false,
-                    content_base64: None,
-                },
-            )
-            .await
-            .unwrap_err(),
-        SessionFilesMutationError::Mutation(FilesMutationError::OutsideWorkspace)
-    );
+    api.close().await;
+}
 
-    // 4. Symlink confinement (Unix).
+#[tokio::test]
+async fn mutations_reject_parent_absolute_and_link_escapes() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (api, source, registry) = service();
+    let session = source.insert(
+        "sess-confined",
+        &canonical_root(&workspace),
+        SandboxMode::WorkspaceWrite,
+        false,
+    );
+    let client = client(registry, CallOrigin::Local);
+
+    let outside = tempfile::tempdir().unwrap();
+    let escaped = outside.path().join("escape.txt");
+    for path in ["../escape.txt", escaped.to_str().unwrap()] {
+        assert_eq!(
+            client
+                .create_entry(
+                    session.clone(),
+                    CreateFileRequest {
+                        path: path.into(),
+                        kind: CreateEntryKind::File,
+                        create_parents: false,
+                        content_base64: None,
+                    },
+                )
+                .await
+                .unwrap_err(),
+            SessionFilesMutationError::Mutation(FilesMutationError::OutsideWorkspace)
+        );
+    }
+    assert!(!escaped.exists());
     #[cfg(unix)]
     {
+        std::fs::write(outside.path().join("secret.txt"), b"untouched").unwrap();
         std::os::unix::fs::symlink(outside.path(), workspace.path().join("escape-dir")).unwrap();
         std::os::unix::fs::symlink(
             outside.path().join("secret.txt"),
@@ -426,7 +454,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         assert_eq!(
             client
                 .write_file(
-                    rw_session.clone(),
+                    session.clone(),
                     WriteFileRequest {
                         path: "escape-dir/secret.txt".into(),
                         content_base64: b64(b"pwned"),
@@ -441,7 +469,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         assert_eq!(
             client
                 .delete_entry(
-                    rw_session.clone(),
+                    session.clone(),
                     DeleteEntryRequest {
                         path: "escape-file.txt".into(),
                         recursive: false,
@@ -457,10 +485,13 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         );
     }
 
-    // 5. Full Local RW create -> write (with optimistic version check) -> rename -> delete.
+    api.close().await;
+}
+
+async fn create_and_update(client: &SessionFilesClient, session: &SessionId) {
     let created = client
         .create_entry(
-            rw_session.clone(),
+            session.clone(),
             CreateFileRequest {
                 path: "nested/hello.txt".into(),
                 kind: CreateEntryKind::File,
@@ -471,13 +502,13 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         .await
         .unwrap();
     assert_eq!(created.bytes, 2);
-    let v1 = created.version.clone().expect("file version");
+    let v1 = created.version.expect("file version");
 
     // Duplicate create fails closed.
     assert_eq!(
         client
             .create_entry(
-                rw_session.clone(),
+                session.clone(),
                 CreateFileRequest {
                     path: "nested/hello.txt".into(),
                     kind: CreateEntryKind::File,
@@ -494,7 +525,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     assert!(matches!(
         client
             .write_file(
-                rw_session.clone(),
+                session.clone(),
                 WriteFileRequest {
                     path: "nested/hello.txt".into(),
                     content_base64: b64(b"v2"),
@@ -512,7 +543,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     // Matching expected_version commits atomically.
     let written = client
         .write_file(
-            rw_session.clone(),
+            session.clone(),
             WriteFileRequest {
                 path: "nested/hello.txt".into(),
                 content_base64: b64(b"version-2"),
@@ -523,11 +554,23 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         .await
         .unwrap();
     assert_eq!(written.bytes, 9);
+}
+#[tokio::test]
+async fn versioned_edit_rename_without_replacement_and_recursive_delete() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (api, source, registry) = service();
+    let session = source.insert(
+        "sess-rw",
+        &canonical_root(&workspace),
+        SandboxMode::WorkspaceWrite,
+        false,
+    );
+    let client = client(registry, CallOrigin::Local);
 
-    // Cross-directory rename works and rejects conflict when replace == false.
+    create_and_update(&client, &session).await;
     client
         .create_entry(
-            rw_session.clone(),
+            session.clone(),
             CreateFileRequest {
                 path: "dest".into(),
                 kind: CreateEntryKind::Directory,
@@ -539,7 +582,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         .unwrap();
     let moved = client
         .rename_entry(
-            rw_session.clone(),
+            session.clone(),
             RenameEntryRequest {
                 from: "nested/hello.txt".into(),
                 to: "dest/moved.txt".into(),
@@ -549,6 +592,25 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
         .await
         .unwrap();
     assert_eq!(moved.to, "dest/moved.txt");
+
+    let other = workspace.path().join("nested/other.txt");
+    std::fs::write(&other, b"other").unwrap();
+    assert_eq!(
+        client
+            .rename_entry(
+                session.clone(),
+                RenameEntryRequest {
+                    from: "nested/other.txt".into(),
+                    to: "dest/moved.txt".into(),
+                    replace: false,
+                },
+            )
+            .await
+            .unwrap_err(),
+        SessionFilesMutationError::Mutation(FilesMutationError::AlreadyExists)
+    );
+    assert_eq!(std::fs::read(other).unwrap(), b"other");
+
     assert_eq!(
         std::fs::read(workspace.path().join("dest/moved.txt")).unwrap(),
         b"version-2"
@@ -559,7 +621,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     assert_eq!(
         client
             .delete_entry(
-                rw_session.clone(),
+                session.clone(),
                 DeleteEntryRequest {
                     path: "dest".into(),
                     recursive: false,
@@ -571,7 +633,7 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     );
     client
         .delete_entry(
-            rw_session.clone(),
+            session.clone(),
             DeleteEntryRequest {
                 path: "dest".into(),
                 recursive: true,
@@ -587,24 +649,14 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
 #[tokio::test]
 async fn published_file_receipts_fit_even_when_the_upload_exceeds_the_response_limit() {
     let workspace = tempfile::tempdir().unwrap();
-    let registry = Arc::new(ApiRegistry::new(rsi_meta::Execution::native(
-        tokio::runtime::Handle::current(),
-    )));
-    let reads = Arc::new(TestReads::default());
-    let api = SessionFilesApi::register(
-        registry.as_ref(),
-        reads.clone(),
-        Arc::new(TestResolver::new()),
-    )
-    .unwrap();
-    let (session, _life) = reads.insert(
+    let (api, reads, registry) = service();
+    let session = reads.insert(
         "sess-upload",
         &canonical_root(&workspace),
         SandboxMode::WorkspaceWrite,
         false,
     );
-    let client =
-        SessionFilesClient::new(Arc::new(DirectApiClient::new(registry, CallOrigin::Local)));
+    let client = client(registry, CallOrigin::Local);
     let path = "uploaded.bin";
     let original = vec![42; 64 * 1024];
     let created = client
@@ -650,36 +702,23 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
     let workspace = tempfile::tempdir().unwrap();
     let root = canonical_root(&workspace);
 
-    let registry = Arc::new(ApiRegistry::new(rsi_meta::Execution::native(
-        tokio::runtime::Handle::current(),
-    )));
-    let reads = Arc::new(TestReads::default());
-    let resolver = Arc::new(TestResolver::new());
-    let api = SessionFilesApi::register(registry.as_ref(), reads.clone(), resolver).unwrap();
-
-    let (rw_session, _rw_life) =
-        reads.insert("sess-watch", &root, SandboxMode::WorkspaceWrite, false);
-    let (ro_session, _ro_life) = reads.insert("sess-watch-ro", &root, SandboxMode::ReadOnly, false);
+    let (api, source, registry) = service();
+    let writer = source.insert("sess-watch", &root, SandboxMode::WorkspaceWrite, false);
+    let reader = source.insert("sess-watch-ro", &root, SandboxMode::ReadOnly, false);
 
     let revoked = CancellationToken::new();
     let device_origin = CallOrigin::Device(AuthenticatedDevice {
         id: DeviceId::from_bytes([7; 16]),
         revoked: revoked.clone(),
     });
-    let watcher_client = SessionFilesClient::new(Arc::new(DirectApiClient::new(
-        registry.clone(),
-        device_origin,
-    )));
-    let writer_client = SessionFilesClient::new(Arc::new(DirectApiClient::new(
-        registry.clone(),
-        CallOrigin::Local,
-    )));
+    let watcher_client = client(registry.clone(), device_origin);
+    let writer_client = client(registry, CallOrigin::Local);
 
     // Read-only Session is allowed to watch.
     tokio::time::pause();
     let mut stream = watcher_client
         .watch_files(
-            ro_session.clone(),
+            reader,
             WatchFilesRequest {
                 scope: WatchScope::Subtree,
                 path: String::new(),
@@ -704,7 +743,7 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
     // In-process mutation wakes the watch stream immediately.
     writer_client
         .create_entry(
-            rw_session.clone(),
+            writer,
             CreateFileRequest {
                 path: "live.txt".into(),
                 kind: CreateEntryKind::File,
@@ -719,55 +758,55 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
         .unwrap()
         .unwrap()
         .unwrap();
-    match change {
-        WatchFilesFrame::Changes {
-            events,
-            rescan_required,
-        } => {
-            assert!(!rescan_required);
-            assert!(
-                events
-                    .iter()
-                    .any(|e| e.path == "live.txt" && e.kind == WatchEventKind::Changed)
-            );
-        }
-        other => panic!("expected Changes frame, got {other:?}"),
-    }
+    let WatchFilesFrame::Changes {
+        events,
+        rescan_required,
+    } = change
+    else {
+        panic!("expected Changes frame, got {change:?}")
+    };
+    assert!(!rescan_required);
+    assert!(
+        events
+            .iter()
+            .any(|e| e.path == "live.txt" && e.kind == WatchEventKind::Changed)
+    );
 
     // Burst > MAXIMUM_WATCH_QUEUE_EVENTS (128) external files before polling -> rescan_required: true.
     for idx in 0..140 {
         std::fs::write(workspace.path().join(format!("burst-{idx:03}.txt")), b"x").unwrap();
     }
-    let mut saw_rescan = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(Some(Ok(WatchFilesFrame::Changes {
-            rescan_required, ..
-        }))) = tokio::time::timeout(Duration::from_millis(500), stream.next()).await
-            && rescan_required
-        {
-            saw_rescan = true;
-            break;
-        }
-    }
-    assert!(
-        saw_rescan,
-        "expected rescan_required: true after >128 file burst"
-    );
-
-    // Mid-stream device revocation terminates watch immediately.
-    revoked.cancel();
-    let ended = tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(frame) = stream.next().await {
-            if frame.is_err() {
-                return true;
+            if matches!(
+                frame.unwrap(),
+                WatchFilesFrame::Changes {
+                    rescan_required: true,
+                    ..
+                }
+            ) {
+                return;
             }
         }
-        true
+        panic!("watch ended before rescan");
+    })
+    .await
+    .expect("expected rescan after the burst");
+
+    revoked.cancel();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let terminal = stream.next().await;
+        assert!(
+            matches!(
+                terminal,
+                Some(Err(SessionFilesMutationError::Api(ApiError::Unauthorized)))
+            ),
+            "unexpected frame after revocation: {terminal:?}"
+        );
+        assert!(stream.next().await.is_none());
     })
     .await
     .expect("watch stream must terminate promptly on revocation");
-    assert!(ended);
 
     api.close().await;
 }
@@ -850,24 +889,14 @@ async fn delete_entry_never_replays_when_receipt_is_lost_or_mismatched() {
 #[tokio::test]
 async fn watch_reports_loss_of_the_workspace_once_then_ends() {
     let workspace = tempfile::tempdir().unwrap();
-    let registry = Arc::new(ApiRegistry::new(rsi_meta::Execution::native(
-        tokio::runtime::Handle::current(),
-    )));
-    let reads = Arc::new(TestReads::default());
-    let api = SessionFilesApi::register(
-        registry.as_ref(),
-        reads.clone(),
-        Arc::new(TestResolver::new()),
-    )
-    .unwrap();
-    let (session, _life) = reads.insert(
+    let (api, reads, registry) = service();
+    let session = reads.insert(
         "watch-root",
         &canonical_root(&workspace),
         SandboxMode::ReadOnly,
         false,
     );
-    let client =
-        SessionFilesClient::new(Arc::new(DirectApiClient::new(registry, CallOrigin::Local)));
+    let client = client(registry, CallOrigin::Local);
     let mut stream = client
         .watch_files(
             session,
