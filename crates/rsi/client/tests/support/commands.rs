@@ -156,6 +156,59 @@ pub async fn exact_command_reconciliation(execution: Execution) {
     saved_submission(execution).await;
 }
 
+pub async fn goal_receipt(execution: Execution) {
+    let runtime = Runtime::with_execution(rsi_meta::RuntimeLimits::default(), execution).unwrap();
+    let handle = Handle::new("goal-receipt", false);
+    install_service(&runtime, vec![handle.clone()]).await;
+    let context = runtime
+        .root()
+        .isolate_local_fresh::<SessionControllerContract>()
+        .unwrap()
+        .0;
+    let fiber = controller(&context, &handle, Sink::new(false), None).await;
+    let controller = context.lookup_local::<SessionControllerContract>().unwrap();
+    let id = DomainRequestId::new("check-this").unwrap();
+    let request = rsi_goal::GoalControl {
+        request_id: id.clone(),
+        expected_revision: CommandRevision::Draft { revision: 7 },
+        action: serde_json::from_value(serde_json::json!({"action":"pause","id":"goal"})).unwrap(),
+        published_at_ms: None,
+    };
+    assert!(matches!(
+        controller
+            .goal_operation(rsi_client::GoalOperation::Submit(request.clone()))
+            .await,
+        Err(SessionError::CommandOutcomeUnknown { .. })
+    ));
+    assert!(
+        controller
+            .goal_operation(rsi_client::GoalOperation::Submit(request))
+            .await
+            .is_err()
+    );
+    let check =
+        |request_id| controller.goal_operation(rsi_client::GoalOperation::Check(request_id));
+    assert!(check(DomainRequestId::new("stale").unwrap()).await.is_err());
+    assert!(handle.commands.queries.lock().unwrap().is_empty());
+    handle.commands.fail_query.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        check(id.clone()).await,
+        Err(SessionError::CommandOutcomeUnknown { .. })
+    ));
+    handle.commands.fail_query.store(false, Ordering::SeqCst);
+    let receipt = check(id.clone()).await.unwrap();
+    assert_eq!(receipt.request_id(), &id);
+    assert!(check(id.clone()).await.is_err());
+    assert!(matches!(
+        &*controller.goal_control_state(),
+        rsi_client::GoalControlState::Idle
+    ));
+    assert_eq!(handle.commands.sent.lock().unwrap().len(), 1);
+    assert_eq!(*handle.commands.queries.lock().unwrap(), [id.clone(), id]);
+    assert!(fiber.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_complete());
+}
+
 async fn saved_submission(execution: Execution) {
     let runtime = Runtime::with_execution(rsi_meta::RuntimeLimits::default(), execution).unwrap();
     let handle = Handle::new("saved-command", false);

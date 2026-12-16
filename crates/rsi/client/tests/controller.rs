@@ -6,6 +6,11 @@ async fn commands_freeze_identity_query_without_replay_and_retire_owned_waits() 
 }
 
 #[tokio::test]
+async fn goal_receipt_needs_no_live_driver_and_cannot_resubmit() {
+    support::goal_receipt(execution()).await;
+}
+
+#[tokio::test]
 async fn explicit_reconciliation_stop_preserves_unknown_identity_and_drains_the_controller() {
     support::explicit_reconciliation_cancellation(execution()).await;
 }

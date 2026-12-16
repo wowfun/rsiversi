@@ -1,6 +1,16 @@
 use super::{Arc, BoxFuture, ObservationCursor, Result, SessionController, SessionError};
-use rsi_goal::{GoalControl, GoalControlReceipt, GoalLiveState};
+use rsi_agent_session_protocol::{DomainRequestId, SessionCommandReceipt};
+use rsi_goal::{GoalControl, GoalLiveState};
 use rsi_session_protocol::{JobsSnapshot, ProjectionSnapshot};
+
+/// An explicit control or a receipt check bound to the rendered request.
+#[derive(Debug)]
+pub enum GoalOperation {
+    /// Send this new control once.
+    Submit(GoalControl),
+    /// Query only the matching pending control.
+    Check(DomainRequestId),
+}
 
 /// Latest explicitly admitted Goal control and its retained feedback.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -12,7 +22,7 @@ pub enum GoalControlState {
     /// Known rejection retained across ordinary observation refreshes.
     Rejected {
         /// Identity of the rejected request.
-        request_id: rsi_agent_session_protocol::DomainRequestId,
+        request_id: DomainRequestId,
         /// UTF-8 diagnostic bounded by the Session diagnostic limit.
         diagnostic: String,
     },
@@ -91,27 +101,14 @@ impl SessionController {
         }
     }
 
-    /// Admits one explicit Goal control once; unknown outcomes retain its exact identity.
-    pub fn control_goal(
+    /// Submits once or checks an exact command receipt without consulting the driver.
+    ///
+    /// # Panics
+    /// Panics if a prior panic poisoned controller admission.
+    pub fn goal_operation(
         self: &Arc<Self>,
-        request: GoalControl,
-    ) -> BoxFuture<'static, Result<GoalControlReceipt>> {
-        self.goal_work(request, false)
-    }
-    /// Reads the pending control's receipt and current live state without arming a driver.
-    pub fn reconcile_goal(self: &Arc<Self>) -> BoxFuture<'static, Result<GoalControlReceipt>> {
-        let GoalControlState::Pending(request) = self.goal_control.borrow().clone() else {
-            return Box::pin(async {
-                Err(SessionError::Invalid("No unresolved Goal control".into()))
-            });
-        };
-        self.goal_work(request, true)
-    }
-    fn goal_work(
-        self: &Arc<Self>,
-        request: GoalControl,
-        query: bool,
-    ) -> BoxFuture<'static, Result<GoalControlReceipt>> {
+        operation: GoalOperation,
+    ) -> BoxFuture<'static, Result<SessionCommandReceipt>> {
         let _admission = self
             .admission
             .lock()
@@ -122,50 +119,68 @@ impl SessionController {
         let Ok(permit) = self.submissions.clone().try_acquire_owned() else {
             return Box::pin(async { Err(SessionError::Capacity) });
         };
-        if matches!(&*self.goal_control.borrow(), GoalControlState::Pending(pending) if !query || *pending != request)
-        {
-            return Box::pin(async {
-                Err(SessionError::Invalid(
-                    "Reconcile the unresolved Goal control first".into(),
-                ))
-            });
-        }
-        self.goal_control.send_if_modified(|state| {
-            if matches!(state, GoalControlState::Pending(pending) if *pending == request) {
-                return false;
+        let (request, check) = match operation {
+            GoalOperation::Submit(request) => {
+                if !self.goal_control.send_if_modified(|state| {
+                    if matches!(state, GoalControlState::Pending(_)) {
+                        return false;
+                    }
+                    *state = GoalControlState::Pending(request.clone());
+                    true
+                }) {
+                    return Box::pin(async {
+                        Err(SessionError::Invalid(
+                            "Reconcile the unresolved Goal control first".into(),
+                        ))
+                    });
+                }
+                (request, false)
             }
-            *state = GoalControlState::Pending(request.clone());
-            true
-        });
-        let unknown = SessionError::CommandOutcomeUnknown {
-            request_id: request.request_id.clone(),
+            GoalOperation::Check(id) => match &*self.goal_control.borrow() {
+                GoalControlState::Pending(request) if request.request_id == id => {
+                    (request.clone(), true)
+                }
+                _ => {
+                    return Box::pin(async {
+                        Err(SessionError::Invalid(
+                            "This Goal control is no longer pending".into(),
+                        ))
+                    });
+                }
+            },
         };
-        let fallback = unknown.clone();
         let controller = self.clone();
         let request_id = request.request_id.clone();
+        let fallback = SessionError::CommandOutcomeUnknown {
+            request_id: request_id.clone(),
+        };
         let task = self.execution.spawn(self.tasks.track_future(async move {
             let _permit = permit;
+            let work = async {
+                if check {
+                    let invocation = request.invocation().map_err(|error| SessionError::Invalid(error.to_string()))?;
+                    crate::query_command_result(controller.handle.as_ref(), &invocation).await
+                } else {
+                    controller.handle.control_goal(request).await.map(|receipt| receipt.command)
+                }
+            };
             let result = tokio::select! { biased;
-                () = controller.stop.cancelled() => Err(unknown.clone()),
-                result = async {
-                    if query {
-                        let invocation = request.invocation().map_err(|error| SessionError::Invalid(error.to_string()))?;
-                        let command = crate::query_command_result(controller.handle.as_ref(), &invocation).await?;
-                        let live = controller.handle.goal_status().await.map_err(|_| unknown.clone())?;
-                        Ok(GoalControlReceipt { command, live })
-                    } else { controller.handle.control_goal(request).await }
-                } => result,
+                () = controller.stop.cancelled() => return Err(SessionError::CommandOutcomeUnknown { request_id }),
+                result = work => result,
             };
             let uncertain = matches!(&result, Err(SessionError::CommandOutcomeUnknown { .. } | SessionError::Api(rsi_api_protocol::ApiError::OutcomeUnknown)));
-            controller.goal_control.send_if_modified(|state| {
-                if !matches!(state, GoalControlState::Pending(request) if request.request_id == request_id) { return false; }
-                if uncertain { return false; }
-                *state = match &result {
-                    Ok(_) => GoalControlState::Idle,
-                    Err(error) => GoalControlState::Rejected { request_id, diagnostic: rejection_diagnostic(error) },
-                };
-                true
-            });
+            if !uncertain {
+                controller.goal_control.send_if_modified(|state| {
+                    if !matches!(state, GoalControlState::Pending(request) if request.request_id == request_id) {
+                        return false;
+                    }
+                    *state = match &result {
+                        Ok(_) => GoalControlState::Idle,
+                        Err(error) => GoalControlState::Rejected { request_id, diagnostic: rejection_diagnostic(error) },
+                    };
+                    true
+                });
+            }
             if result.is_ok() || uncertain { controller.start_observing(ObservationCursor::default()); }
             result
         }));

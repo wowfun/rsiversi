@@ -22,7 +22,7 @@ pub(super) mod source;
 mod surface;
 #[path = "tasks.rs"]
 mod task_status;
-pub use task_status::GoalControlState;
+pub use task_status::{GoalControlState, GoalOperation};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

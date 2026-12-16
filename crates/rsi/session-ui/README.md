@@ -45,7 +45,9 @@ invalidates only this target's presentations. The Goal card decodes and validate
 the cached projection directly. Rendering reads the existing snapshots without
 adding a subscriber. Goal shows durable phase, allocated rounds, model report
 and process-local driving separately. An unavailable driver cannot supply an
-armed state or authorize new actions. A pending receipt remains checkable.
+armed state or authorize new actions. A pending receipt remains checkable
+even before a durable projection arrives. Check control result binds the
+displayed request ID and cannot inspect a later control.
 Show the disarmed state once and preserve distinct stopping and failure details. When the stopping
 reason repeats the model's report, the card shows the text once with the report's
 source Turn. A distinct controller reason and a model claim both remain visible.

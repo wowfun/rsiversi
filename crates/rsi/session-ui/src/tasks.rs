@@ -4,6 +4,7 @@ use super::{
 };
 use rsi_agent_goal::{GoalAction as Control, GoalPhase, GoalState};
 use rsi_agent_session_protocol::{CommandRevision, DomainRequestId, ProjectionCursor};
+use rsi_client::GoalOperation;
 use rsi_goal::GoalControl;
 
 #[derive(Debug)]
@@ -78,7 +79,9 @@ enum GoalInput {
         revision: CommandRevision,
         action: Control,
     },
-    Reconcile,
+    Reconcile {
+        request_id: DomainRequestId,
+    },
 }
 
 fn goal_button(label: &str, input: GoalInput) -> UiElement {
@@ -109,7 +112,17 @@ fn goal_driving(elements: &mut Vec<UiElement>, live: &rsi_goal::GoalLiveState) -
 async fn goal_view(controller: &SessionController) -> Result<UiView> {
     let mut elements = Vec::new();
     let pending = match &*controller.goal_control_state() {
-        rsi_client::GoalControlState::Pending(request) => Some(request.request_id.clone()),
+        rsi_client::GoalControlState::Pending(request) => {
+            let request_id = request.request_id.clone();
+            elements.push(text(format!(
+                "Control outcome is unresolved. Request {request_id}."
+            )));
+            elements.push(goal_button(
+                "Check control result",
+                GoalInput::Reconcile { request_id },
+            ));
+            true
+        }
         rsi_client::GoalControlState::Rejected {
             request_id,
             diagnostic,
@@ -117,9 +130,9 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
             elements.push(text(format!(
                 "Goal control rejected. Request {request_id}: {diagnostic}"
             )));
-            None
+            false
         }
-        rsi_client::GoalControlState::Idle => None,
+        rsi_client::GoalControlState::Idle => false,
     };
     let armed = match &*controller.goal_state() {
         Some(Ok(live)) => goal_driving(&mut elements, live),
@@ -174,10 +187,7 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
         }
         goal_evidence(&mut elements, goal);
     }
-    if let Some(request) = pending {
-        elements.push(text(format!("Control outcome is unresolved. Request {request}. Check its receipt before sending another control.")));
-        elements.push(goal_button("Check control result", GoalInput::Reconcile));
-    } else if let Some(armed) = armed {
+    if !pending && let Some(armed) = armed {
         let goal = state.goal.as_ref();
         let owner = goal.is_some_and(|goal| goal.phase != GoalPhase::Completed)
             && controller.is_host_owner().await.unwrap_or(false);
@@ -262,7 +272,7 @@ fn goal_actions(
 }
 
 // Receipt checks reuse the controller's pending request.
-fn goal_request(mut input: ActionInput) -> Result<Option<GoalControl>> {
+fn goal_request(mut input: ActionInput) -> Result<GoalOperation> {
     let choice: GoalInput = serde_json::from_value(input.value).map_err(invalid)?;
     if input
         .fields
@@ -272,11 +282,11 @@ fn goal_request(mut input: ActionInput) -> Result<Option<GoalControl>> {
         return Err(invalid("Unexpected Goal form field"));
     }
     let (expected_revision, action) = match choice {
-        GoalInput::Reconcile => {
+        GoalInput::Reconcile { request_id } => {
             if !input.fields.is_empty() {
                 return Err(invalid("Receipt checking accepts no fields"));
             }
-            return Ok(None);
+            return Ok(GoalOperation::Check(request_id));
         }
         GoalInput::Control { revision, action } => (revision, action),
         GoalInput::Create { revision } => {
@@ -302,7 +312,7 @@ fn goal_request(mut input: ActionInput) -> Result<Option<GoalControl>> {
             )
         }
     };
-    Ok(Some(GoalControl {
+    Ok(GoalOperation::Submit(GoalControl {
         published_at_ms: None,
         request_id: identity()?,
         expected_revision,
@@ -323,8 +333,7 @@ impl UiAction for GoalAction {
             let request = goal_request(input);
             let control_requested = request.is_ok();
             let result = match request {
-                Ok(Some(request)) => controller.control_goal(request).await.map_err(invalid),
-                Ok(None) => controller.reconcile_goal().await.map_err(invalid),
+                Ok(operation) => controller.goal_operation(operation).await.map_err(invalid),
                 Err(error) => Err(error),
             };
             let mut result_view = goal_view(&controller).await?;
@@ -491,8 +500,14 @@ mod goal_card_tests {
             ]
             .into(),
         };
-        let first = goal_request(form("02")).unwrap().unwrap();
-        let second = goal_request(form("2")).unwrap().unwrap();
+        let submit = |rounds| {
+            let GoalOperation::Submit(request) = goal_request(form(rounds)).unwrap() else {
+                panic!()
+            };
+            request
+        };
+        let first = submit("02");
+        let second = submit("2");
         assert_eq!(first.expected_revision, revision);
         assert_ne!(first.request_id, second.request_id);
         assert!(
@@ -505,10 +520,12 @@ mod goal_card_tests {
         missing.fields.remove("constraints");
         assert!(goal_request(missing).is_err());
         let reconcile = ActionInput {
-            value: serde_json::json!({"kind":"reconcile"}),
+            value: serde_json::json!({"kind":"reconcile","request_id":first.request_id}),
             fields: std::collections::BTreeMap::new(),
         };
-        assert!(goal_request(reconcile).unwrap().is_none());
+        assert!(
+            matches!(goal_request(reconcile), Ok(GoalOperation::Check(id)) if id == first.request_id)
+        );
     }
 
     #[test]

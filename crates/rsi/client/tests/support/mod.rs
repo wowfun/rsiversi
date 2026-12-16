@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 mod commands;
 mod messages;
-pub use commands::exact_command_reconciliation;
+pub use commands::{exact_command_reconciliation, goal_receipt};
 mod projections;
 mod reads;
 mod source_reads;
@@ -164,6 +164,16 @@ impl SessionHandle for Handle {
         invocation: rsi_agent_session_protocol::SessionCommandInvocation,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::SessionCommandReceipt> {
         self.commands.execute(invocation).await
+    }
+    async fn control_goal(
+        &self,
+        request: rsi_goal::GoalControl,
+    ) -> rsi_session_protocol::Result<rsi_goal::GoalControlReceipt> {
+        let command = self.commands.execute(request.invocation().unwrap()).await?;
+        Ok(rsi_goal::GoalControlReceipt {
+            command,
+            live: rsi_goal::GoalLiveState::default(),
+        })
     }
     async fn command_status(
         &self,

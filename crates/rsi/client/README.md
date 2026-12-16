@@ -41,9 +41,11 @@ invocation until explicit receipt reconciliation; reads never arm execution.
 Renderers subscribe to the coalesced Goal watch for invalidation and read
 its current value directly for display. Updates include loss of availability.
 Identical updates do not wake renderers.
-The live observer alone updates retained driver state. A control or reconciliation
-receipt contains a separately captured live snapshot without an observation
-sequence; its later delivery must not replace a newer stream value or error.
+The live observer alone updates retained driver state. The controller returns
+the canonical command receipt for both submission and reconciliation. It
+ignores the live snapshot accompanying a submission. A receipt check addresses
+only the displayed pending request, never republishes it and needs no driver
+read. A missing, mismatched or unreadable receipt leaves the outcome unknown.
 `GoalControlState` observes idle, an exact pending request, or a known rejection
 with its request identity and at most 4 KiB of diagnostic text. Live and durable
 refreshes never erase a rejection. A later explicit admitted control or receipt

@@ -30,7 +30,8 @@ pub use controller::resources::{
 };
 pub use controller::source::SourceReadError;
 pub use controller::{
-    GoalControlState, SessionController, SessionControllerContract, SessionControllerFactory,
+    GoalControlState, GoalOperation, SessionController, SessionControllerContract,
+    SessionControllerFactory,
 };
 pub use lifetime::{ConnectionLifetime, ConnectionLifetimeContract};
 pub use message::{MessageEvent, MessageRunError, MessageSink, drive_message};
