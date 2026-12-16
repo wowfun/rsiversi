@@ -800,6 +800,44 @@ async fn admission_preflights_authority_producer_and_capacity_before_id_publicat
 }
 
 #[tokio::test]
+async fn shutdown_closes_all_admission_before_waiting_for_active_work() {
+    use futures_util::FutureExt;
+
+    let (_runtime, fiber, jobs) = activated(json!({})).await;
+    let producer = Arc::new(TestProducer::default());
+    let _lease = jobs
+        .register_producer(registration("test", producer.clone()))
+        .unwrap();
+    let authority = jobs.acquire_scope(scope("busy")).unwrap();
+    let waiting = TestControl::new(TestSettlement::IgnoreCancelUntilRelease, b"", b"");
+    jobs.submit(&authority, submission("test", "busy", waiting.clone()))
+        .await
+        .unwrap();
+
+    let shutdown = jobs.cancel_all();
+    tokio::pin!(shutdown);
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    assert!(!authority.is_active());
+    assert!(jobs.find_scope(authority.id()).is_none());
+    assert!(matches!(
+        jobs.acquire_scope(scope("busy")),
+        Err(JobsError::ShuttingDown)
+    ));
+    assert!(matches!(
+        jobs.register_producer(registration("test", producer)),
+        Err(JobsError::ShuttingDown)
+    ));
+    assert!(matches!(
+        jobs.submit(&authority, submission("test", "late", waiting.clone()))
+            .await,
+        Err(JobsError::ShuttingDown)
+    ));
+    waiting.release.cancel();
+    shutdown.await.unwrap();
+    assert!(fiber.dispose().await.is_clean());
+}
+
+#[tokio::test]
 async fn active_reads_do_not_report_but_terminal_reads_atomically_release_output() {
     let (_runtime, fiber, jobs) = activated(json!({})).await;
     let _lease = jobs

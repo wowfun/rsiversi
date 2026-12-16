@@ -18,7 +18,7 @@ use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedAc
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -142,10 +142,6 @@ impl JobsLocalConfig {
 struct Service {
     config: JobsLocalConfig,
     provider_id: u64,
-    accepting: AtomicBool,
-    next_id: AtomicU64,
-    next_scope_generation: AtomicU64,
-    next_producer_generation: AtomicU64,
     registry: Mutex<Registry>,
     changed: Notify,
     self_weak: Weak<Service>,
@@ -153,6 +149,10 @@ struct Service {
 
 #[derive(Debug, Default)]
 struct Registry {
+    closed: bool,
+    next_id: u64,
+    next_scope_generation: u64,
+    next_producer_generation: u64,
     producers: HashMap<String, ProducerEntry>,
     scopes: HashMap<JobScopeId, Weak<JobScopeAuthorityState>>,
     #[cfg(test)]
@@ -378,26 +378,31 @@ struct Reservation {
 impl Jobs for Service {
     fn register_producer(&self, registration: JobProducerRegistration) -> Result<JobProducerLease> {
         validate_job_identifier("job producer name", &registration.name)?;
-        let generation = next_generation(
-            &self.next_producer_generation,
-            "job producer generation exhausted",
-        )?;
-        {
+        let generation = {
             let mut registry = lock(&self.registry);
-            if !self.accepting.load(Ordering::Acquire) {
+            if registry.closed {
                 return Err(JobsError::ShuttingDown);
             }
-            if registry.producers.contains_key(&registration.name) {
+            let Registry {
+                producers,
+                next_producer_generation,
+                ..
+            } = &mut *registry;
+            let std::collections::hash_map::Entry::Vacant(slot) =
+                producers.entry(registration.name.clone())
+            else {
                 return Err(JobsError::DuplicateProducer(registration.name));
-            }
-            registry.producers.insert(
-                registration.name.clone(),
-                ProducerEntry {
-                    generation,
-                    producer: registration.producer,
-                },
-            );
-        }
+            };
+            let generation = next_generation(
+                next_producer_generation,
+                "job producer generation exhausted",
+            )?;
+            slot.insert(ProducerEntry {
+                generation,
+                producer: registration.producer,
+            });
+            generation
+        };
 
         let name = registration.name;
         let withdraw_service = self.self_weak.clone();
@@ -428,11 +433,8 @@ impl Jobs for Service {
     }
 
     fn acquire_scope(&self, id: JobScopeId) -> Result<JobScopeAuthority> {
-        if !self.accepting.load(Ordering::Acquire) {
-            return Err(JobsError::ShuttingDown);
-        }
         let mut registry = lock(&self.registry);
-        if !self.accepting.load(Ordering::Acquire) {
+        if registry.closed {
             return Err(JobsError::ShuttingDown);
         }
         if let Some(state) = registry.scopes.get(&id).and_then(Weak::upgrade) {
@@ -453,7 +455,7 @@ impl Jobs for Service {
             return Err(JobsError::Capacity);
         }
         let generation = next_generation(
-            &self.next_scope_generation,
+            &mut registry.next_scope_generation,
             "job scope generation exhausted",
         )?;
         let authority = JobScopeAuthority::provider_owned(id.clone(), self.provider_id, generation);
@@ -819,7 +821,7 @@ impl Jobs for Service {
 
 impl Service {
     fn validate_scope(&self, registry: &Registry, scope: &JobScopeAuthority) -> Result<()> {
-        if !self.accepting.load(Ordering::Acquire) {
+        if registry.closed {
             return Err(JobsError::ShuttingDown);
         }
         if scope_is_current(registry, self.provider_id, scope) {
@@ -874,12 +876,10 @@ impl Service {
     fn settle(&self, id: &str, control: &Arc<dyn JobControl>, terminal: JobTerminal) {
         let stream_ends = capture_stream_ends(control);
         let mut registry = lock(&self.registry);
-        let Some(record) = registry.jobs.get_mut(id) else {
-            return;
-        };
-        if record.status.is_terminal() {
-            return;
-        }
+        let record = registry
+            .jobs
+            .get_mut(id)
+            .expect("active jobs cannot be evicted");
         let reservation = Reservation {
             scope_generation: record.scope.generation(),
             producer_generation: record.producer_generation,
@@ -952,7 +952,7 @@ impl Service {
                 let registry = lock(&self.registry);
                 let record = registry.jobs.get(id)?;
                 if record.reported
-                    || !self.accepting.load(Ordering::Acquire)
+                    || registry.closed
                     || !record.scope.is_active()
                     || registry.producers.get(&record.producer)?.generation
                         != record.producer_generation
@@ -1089,9 +1089,9 @@ impl Service {
     }
 
     fn withdraw_all(&self) {
-        self.accepting.store(false, Ordering::Release);
         let (retired, controls) = {
             let mut registry = lock(&self.registry);
+            registry.closed = true;
             let retired = std::mem::take(&mut registry.producers);
             for state in registry.scopes.values().filter_map(Weak::upgrade) {
                 state.revoke();
@@ -1173,11 +1173,7 @@ impl PluginFactory for JobsLocalFactory {
         let config = plan.take_state::<JobsLocalConfig>()?;
         let service = Arc::new_cyclic(|self_weak| Service {
             config,
-            provider_id: NEXT_PROVIDER_ID.fetch_add(1, Ordering::AcqRel) + 1,
-            accepting: AtomicBool::new(true),
-            next_id: AtomicU64::new(0),
-            next_scope_generation: AtomicU64::new(0),
-            next_producer_generation: AtomicU64::new(0),
+            provider_id: NEXT_PROVIDER_ID.fetch_add(1, Ordering::Relaxed) + 1,
             registry: Mutex::new(Registry::default()),
             changed: Notify::new(),
             self_weak: self_weak.clone(),
@@ -1381,13 +1377,11 @@ fn compacted_read(stream_end: u64, offset: u64) -> JobOutputRead {
     }
 }
 
-fn next_generation(counter: &AtomicU64, exhausted: &str) -> Result<u64> {
-    counter
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-            value.checked_add(1)
-        })
-        .map(|value| value + 1)
-        .map_err(|_| JobsError::Execution(exhausted.into()))
+fn next_generation(counter: &mut u64, exhausted: &str) -> Result<u64> {
+    *counter = counter
+        .checked_add(1)
+        .ok_or_else(|| JobsError::Execution(exhausted.into()))?;
+    Ok(*counter)
 }
 
 async fn contained_wait(control: &dyn JobControl) -> JobTerminal {
@@ -1453,7 +1447,7 @@ impl Service {
         {
             return Err(JobsError::UnknownProducer(submission.producer));
         }
-        let sequence = next_generation(&self.next_id, "job identity exhausted")?;
+        let sequence = next_generation(&mut registry.next_id, "job identity exhausted")?;
         let id = format!("job-{sequence}");
         registry.insert_record(
             &id,
@@ -1683,10 +1677,6 @@ mod tests {
         let service = Service {
             config: JobsLocalConfig::default(),
             provider_id: 1,
-            accepting: AtomicBool::new(true),
-            next_id: AtomicU64::new(1),
-            next_scope_generation: AtomicU64::new(1),
-            next_producer_generation: AtomicU64::new(1),
             registry: Mutex::new(registry),
             changed: Notify::new(),
             self_weak: Weak::new(),
@@ -1711,10 +1701,6 @@ mod tests {
                 ..JobsLocalConfig::default()
             },
             provider_id: 1,
-            accepting: AtomicBool::new(true),
-            next_id: AtomicU64::new(1),
-            next_scope_generation: AtomicU64::new(1),
-            next_producer_generation: AtomicU64::new(1),
             registry: Mutex::new(Registry::default()),
             changed: Notify::new(),
             self_weak: Weak::new(),
@@ -1741,7 +1727,7 @@ mod tests {
         drop(second);
         let third = service.acquire_scope(scope_id(3)).unwrap();
         assert_eq!(lock(&service.registry).scopes.len(), 2);
-        service.accepting.store(false, Ordering::Release);
+        service.withdraw_all();
         assert!(matches!(
             service.acquire_scope(third.id().clone()),
             Err(JobsError::ShuttingDown)

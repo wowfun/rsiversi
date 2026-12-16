@@ -20,10 +20,14 @@ finalization revokes its exact authority generation before taking a snapshot.
 If an already-admitted terminal read reports an item from that snapshot first,
 the reaper skips the now-reported or compacted record instead of reporting it a
 second time or failing finalization.
-One provider task owns each admitted start through settlement. Return the
-publication receipt as soon as the identifier is visible or publication
-fails. A lost receipt cannot interrupt the wait. Only releases of active
-work can unblock aggregate quiescence waits.
+
+The registry lock orders identity allocation, publication and shutdown.
+Once shutdown withdraws producers and scopes, neither a new registration nor
+an in-flight start can publish. One provider task owns each admitted start
+through settlement. It returns the receipt on publication or failure. A lost
+receipt cannot interrupt the wait. A published record stays resident until
+that task settles it exactly once. Only releases of active work can unblock
+aggregate quiescence waits.
 Work started under a reservation remains charged to its scope and producer
 until its control settles even when a publication race prevents an identifier
 from being returned. The provider owns that unpublished control, cancels it,
