@@ -40,17 +40,25 @@ impl Drop for Resource {
 impl ExecutionLease {
     /// Returns a Files view that pins this lease and shares its default caller scope.
     pub fn files(&self) -> rsi_process::Result<Arc<dyn Files>> {
+        Ok(Arc::new(self.guarded_files(())?))
+    }
+
+    /// Holds the caller's additional scope while the default Files service performs accepted I/O.
+    pub fn guarded_files<G: Clone + std::fmt::Debug + Send + Sync + 'static>(
+        &self,
+        guard: G,
+    ) -> rsi_process::Result<impl Files + use<G>> {
         let pin = ExecutionPin(self.clone());
         let _permit = pin.publication()?;
         let resource = self
             .0
             .files
             .get_or_init(|| ExecutionFiles::new(self.0.provider.clone()));
-        Ok(Arc::new(BoundFiles {
+        Ok(BoundFiles {
             pin,
             resource: resource.clone(),
-            guard: (),
-        }))
+            guard,
+        })
     }
 
     /// Retains a distinct token scope. Future accesses require a current provider-matching view.

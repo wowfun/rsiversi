@@ -153,6 +153,7 @@ struct Reader {
     gate: AtomicBool,
     entered: Semaphore,
     cancellation: Mutex<Option<CancellationToken>>,
+    settlement: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 #[async_trait]
 impl Files for Reader {
@@ -195,6 +196,10 @@ impl Files for Reader {
             *self.cancellation.lock().unwrap() = Some(cancellation.clone());
             self.entered.add_permits(1);
             cancellation.cancelled().await;
+            let settlement = self.settlement.lock().unwrap().take();
+            if let Some(resume) = settlement {
+                let _ = resume.await;
+            }
             return Err(FilesError::Cancelled);
         }
         Ok(page)
@@ -216,7 +221,7 @@ impl Files for Reader {
     }
 }
 struct Harness {
-    _temporary: tempfile::TempDir,
+    temporary: tempfile::TempDir,
     origin: String,
     epoch: HostEpoch,
     auth: Arc<Authentication>,
@@ -266,6 +271,7 @@ impl Harness {
             gate: AtomicBool::new(false),
             entered: Semaphore::new(0),
             cancellation: Mutex::new(None),
+            settlement: Mutex::new(None),
         });
         let resolver = Arc::new(Resolver {
             provider: Mutex::new(metadata::provider_with_files(
@@ -329,7 +335,7 @@ impl Harness {
         );
         let client = SessionFilesClient::new(transport.clone());
         Self {
-            _temporary: temporary,
+            temporary,
             origin,
             epoch,
             auth,
@@ -405,7 +411,7 @@ impl Harness {
 async fn transcript_documents_require_session_access_and_a_confined_text_file() {
     let _serial = SERIAL.lock().await;
     let harness = Harness::start().await;
-    let root = harness._temporary.path();
+    let root = harness.temporary.path();
     let outside = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(outside.path(), "outside").unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("link.txt")).unwrap();
@@ -506,7 +512,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
     let contents = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"/>"#;
     let path = other.path().join("image.svg");
     std::fs::write(&path, contents).unwrap();
-    std::fs::write(harness._temporary.path().join("image.svg"), contents).unwrap();
+    std::fs::write(harness.temporary.path().join("image.svg"), contents).unwrap();
     let absolute = ReadPath::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let request = serde_json::json!({"target":harness.target(),"input":&absolute});
     assert_eq!(harness.raw("image", request, false).await.status(), 401);
@@ -700,6 +706,47 @@ async fn credential_revocation_cancels_the_page_while_its_open_token_retains_a_l
     .await
     .unwrap();
     // Closing the API owner releases the remaining token fence.
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_revoked_search_keeps_its_session_read_until_the_provider_settles() {
+    let _serial = SERIAL.lock().await;
+    let harness = Harness::start().await;
+    let (finish, settlement) = tokio::sync::oneshot::channel();
+    *harness.reader.settlement.lock().unwrap() = Some(settlement);
+    harness.reader.gate.store(true, Ordering::SeqCst);
+    let client = harness.client.clone();
+    let target = harness.target();
+    let search = tokio::spawn(async move {
+        client
+            .search(
+                target,
+                rsi_session_files::SearchOptions {
+                    query: "hello".into(),
+                    path_prefix: RelativePath::default(),
+                    include_hidden: false,
+                    respect_gitignore: false,
+                    case_sensitive: true,
+                },
+            )
+            .await
+    });
+    harness.reader.entered.acquire().await.unwrap().forget();
+    harness.auth.0.cancel();
+    assert_eq!(
+        search.await.unwrap(),
+        Err(SessionFilesError::Api(ApiError::Unauthorized))
+    );
+    assert_eq!(harness.reads.active.load(Ordering::SeqCst), 1);
+    finish.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while harness.reads.active.load(Ordering::SeqCst) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     harness.close().await;
 }
 
@@ -915,14 +962,7 @@ async fn file_tokens_are_principal_bound_and_cleanup_needs_no_new_use_grant() {
     harness.close().await;
 }
 
-#[tokio::test]
-async fn tree_search_and_reference_completion_recheck_live_grants_before_cache_hits() {
-    use rsi_session_files::{SearchOptions, TreeOptions};
-    use std::path::Path;
-
-    let _serial = SERIAL.lock().await;
-    let harness = Harness::start().await;
-    let root = Path::new(harness.reads.header.canonical_cwd());
+fn populate_search_workspace(root: &std::path::Path) {
     std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
     std::fs::write(root.join("ignored.log"), "needle in ignored file\n").unwrap();
     std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
@@ -941,6 +981,15 @@ async fn tree_search_and_reference_completion_recheck_live_grants_before_cache_h
     std::fs::create_dir_all(root.join(".hidden")).unwrap();
     std::fs::write(root.join(".hidden/config.toml"), "needle in hidden\n").unwrap();
     std::os::unix::fs::symlink(root.join("src/app.rs"), root.join("src/symlink.rs")).unwrap();
+}
+
+#[tokio::test]
+async fn tree_search_and_reference_completion_recheck_live_grants_before_cache_hits() {
+    use rsi_session_files::{SearchOptions, TreeOptions};
+
+    let _serial = SERIAL.lock().await;
+    let harness = Harness::start().await;
+    populate_search_workspace(harness.temporary.path());
 
     // 1. files/tree/1 filters gitignored, hidden, symlinks and node_modules, and rechecks Use on continuation.
     let page1 = harness

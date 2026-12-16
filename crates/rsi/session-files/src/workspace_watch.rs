@@ -735,7 +735,7 @@ mod tests {
         );
         let mut baseline = WatchedSnapshot::default();
         let jobs = Arc::new(tokio::sync::Semaphore::new(0));
-        let later = std::time::Duration::from_secs(60);
+        let later = std::time::Duration::from_mins(1);
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + later, later);
         let publish = |path: &str| hub.notify_local("root", &[LocalChange::Changed(path, None)]);
         publish("notes-other/ignored");

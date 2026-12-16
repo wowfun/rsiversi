@@ -1,14 +1,12 @@
 use crate::{SessionFilesError, server::Services, wire::Request};
 use async_trait::async_trait;
 use rsi_api_protocol::{
-    ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, CallOrigin,
-    RetainedBytes,
+    ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, RetainedBytes,
 };
 use rsi_files_protocol::{FilesError, MAXIMUM_FILE_BODY_BYTES, ReadPath, RelativePath};
-use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
-pub(super) struct DisplayHandler(pub(super) Services, pub(super) DisplayKind);
+pub(super) struct DisplayHandler(pub(super) std::sync::Arc<Services>, pub(super) DisplayKind);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum DisplayKind {
@@ -101,10 +99,6 @@ impl ApiHandler for DisplayHandler {
         };
         let stop = context.retiring.child_token();
         let _cancel = stop.clone().drop_guard();
-        let revoked = match &context.origin {
-            CallOrigin::Device(device) => device.revoked.clone(),
-            CallOrigin::Local => CancellationToken::new(),
-        };
         let read = async {
             let (lease, execution, binding) = self.0.access(&context.origin, &target).await?;
             let files = execution.files().map_err(|_| FilesError::Cancelled)?;
@@ -151,7 +145,7 @@ impl ApiHandler for DisplayHandler {
         };
         let result = tokio::select! {
             biased;
-            () = revoked.cancelled() => return Err(ApiError::Unauthorized),
+            () = crate::server::revoked(&context.origin) => return Err(ApiError::Unauthorized),
             () = context.retiring.cancelled() => return Err(ApiError::ShuttingDown),
             result = read => result,
         };

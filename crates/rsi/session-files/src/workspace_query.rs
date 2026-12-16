@@ -512,7 +512,7 @@ impl Visibility {
 pub(crate) async fn execute_tree(
     files: &dyn Files,
     binding: FilesBinding,
-    options: TreeOptions,
+    options: &TreeOptions,
     cancellation: CancellationToken,
 ) -> Result<TreePage> {
     let visibility = Visibility {
@@ -932,15 +932,16 @@ fn build_preview(line: &str, match_byte_idx: usize) -> String {
 
 pub(crate) async fn execute_complete_reference(
     cache: &ReferenceIndexCache,
-    cache_key: ReferenceCacheKey,
+    cache_key: impl FnOnce() -> ReferenceCacheKey,
     files: &dyn Files,
     binding: FilesBinding,
-    raw_query: String,
+    raw_query: &str,
     cancellation: CancellationToken,
 ) -> Result<ReferenceCompletionPage> {
     if raw_query.is_empty() || raw_query.contains(['/', '\\']) {
-        return reference_directory(files, &binding, &raw_query, &cancellation).await;
+        return reference_directory(files, &binding, raw_query, &cancellation).await;
     }
+    let cache_key = cache_key();
     let (entries, incomplete) = if let Some(hit) = cache.get_fresh(&cache_key) {
         hit
     } else {
@@ -950,7 +951,7 @@ pub(crate) async fn execute_complete_reference(
         (shared, inc)
     };
 
-    let ranked = rank_candidates(&entries, &raw_query, MAXIMUM_REFERENCE_COMPLETIONS);
+    let ranked = rank_candidates(&entries, raw_query, MAXIMUM_REFERENCE_COMPLETIONS);
     Ok(ReferenceCompletionPage {
         items: ranked,
         incomplete,
@@ -1446,7 +1447,7 @@ mod tests {
         let page = execute_tree(
             &files,
             binding.clone(),
-            TreeOptions {
+            &TreeOptions {
                 path: RelativePath::new(b"src").unwrap(),
                 offset: 298,
                 maximum: 2,
@@ -1503,10 +1504,10 @@ mod tests {
         let list = async |query: &str| {
             let result = execute_complete_reference(
                 &cache,
-                key.clone(),
+                || key.clone(),
                 &files,
                 binding.clone(),
-                query.into(),
+                query,
                 CancellationToken::new(),
             )
             .await
@@ -1657,14 +1658,14 @@ mod tests {
         let cache = ReferenceIndexCache::default();
         let root_complete_err = execute_complete_reference(
             &cache,
-            ReferenceCacheKey {
+            || ReferenceCacheKey {
                 location: ExecutionLocation::Local,
                 provider_generation: 1,
                 canonical_root: root_canonical.to_string_lossy().into_owned(),
             },
             &files,
             over_binding,
-            "f-".into(),
+            "f-",
             cancel.clone(),
         )
         .await
@@ -1738,14 +1739,14 @@ mod tests {
 
         let complete_res = execute_complete_reference(
             &cache,
-            ReferenceCacheKey {
+            || ReferenceCacheKey {
                 location: ExecutionLocation::Local,
                 provider_generation: 1,
                 canonical_root: ws_canonical.to_string_lossy().into_owned(),
             },
             &files,
             ws_binding,
-            "valid_two".into(),
+            "valid_two",
             cancel,
         )
         .await

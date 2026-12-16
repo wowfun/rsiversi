@@ -82,7 +82,9 @@ Retirement drains endpoint admission, then releases all retained resources. Ever
 continuation receives a freshly authorized binding and retains the finite Session
 lease through I/O. Tokens never retain draft activity. Files owns retained native
 handles and all page/snapshot/token/job limits; this adapter owns bounded wire
-and Header materialization scratch. Token operations echo their exact request.
+and Header materialization scratch. Device revocation and endpoint retirement
+cancel pending scratch admission. The finite JSON read handlers borrow the
+admitted request during dispatch and move it into the reply for exact echo.
 The client keeps one admitted input through the call for both the echo check
 and the operation-specific reply checks.
 An image reply carries its detected MIME type and one finite binary part. Clients
@@ -104,7 +106,9 @@ continuing an existing token.
 
 Version-1 workspace query operations (`files/tree`, `files/search` and
 `files/complete-reference`) execute as authenticated Data/Read calls under the
-same Session read lease and fresh `ExecutionLease` check:
+same Session read lease and fresh `ExecutionLease` check. Each accepted I/O
+operation retains the read lease through backend settlement. Only a global
+reference lookup needs an index key.
 
 - `files/tree` returns bounded, deterministic directory pages (`<= 256` entries)
   confined to the Session workspace, applying workspace `.gitignore`, `.ignore`,

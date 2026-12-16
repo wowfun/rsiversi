@@ -21,7 +21,7 @@ use rsi_api_protocol::{
     ApiResponseCapacity, CallOrigin, RetainedBytes, json_handler,
 };
 use rsi_execution::{ExecutionLocation, ExecutionResolver};
-use rsi_files_protocol::{FilesBinding, FilesCaller, FilesError};
+use rsi_files_protocol::{FilesBinding, FilesCaller, FilesError, Result as FilesResult};
 use rsi_session_protocol::{SessionError, SessionReads};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
@@ -32,7 +32,7 @@ const WATCH_SCAN_INTERVAL: Duration = Duration::from_millis(150);
 
 const SCRATCH_BYTES: usize =
     4 * rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES + 4 * wire::MAXIMUM_RESPONSE_BYTES;
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Services {
     reads: Arc<dyn SessionReads>,
     resolver: Arc<dyn ExecutionResolver>,
@@ -44,6 +44,27 @@ pub(super) struct Services {
     pub(super) scratch: Arc<tokio::sync::Semaphore>,
 }
 impl Services {
+    async fn admit(
+        &self,
+        origin: &CallOrigin,
+        target: &rsi_session_protocol::SessionId,
+    ) -> Result<
+        (
+            rsi_session_protocol::SessionReadLease,
+            rsi_execution::ExecutionLease,
+        ),
+        SessionFilesError,
+    > {
+        let lease = self
+            .reads
+            .acquire(origin.clone(), target)
+            .await
+            .map_err(session_error)?;
+        let execution = self
+            .resolver
+            .lease(origin.clone(), lease.header().coordinates().location())?;
+        Ok((lease, execution))
+    }
     pub(super) async fn access(
         &self,
         origin: &CallOrigin,
@@ -56,14 +77,7 @@ impl Services {
         ),
         SessionFilesError,
     > {
-        let lease = self
-            .reads
-            .acquire(origin.clone(), target)
-            .await
-            .map_err(session_error)?;
-        let execution = self
-            .resolver
-            .lease(origin.clone(), lease.header().coordinates().location())?;
+        let (lease, execution) = self.admit(origin, target).await?;
         let binding = FilesBinding::new(
             self.caller.clone(),
             target.as_str(),
@@ -106,61 +120,187 @@ fn release(owners: Arc<FileOwners>) -> Arc<dyn ApiHandler> {
         }
     })
 }
-fn finite<I, O, F, Fut>(services: Services, call: F) -> Arc<dyn ApiHandler>
-where
-    I: Input + Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
-    O: Serialize + Send + 'static,
-    F: Fn(Arc<FilesView>, FilesBinding, I, CancellationToken) -> Fut
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-    Fut: Future<Output = rsi_files_protocol::Result<O>> + Send + 'static,
-{
+pub(super) async fn revoked(origin: &CallOrigin) {
+    match origin {
+        CallOrigin::Device(device) => device.revoked.cancelled().await,
+        CallOrigin::Local => std::future::pending().await,
+    }
+}
+
+struct Read<'a> {
+    services: &'a Services,
+    origin: &'a CallOrigin,
+    target: &'a rsi_session_protocol::SessionId,
+    lease: &'a Arc<rsi_session_protocol::SessionReadLease>,
+    execution: rsi_execution::ExecutionLease,
+    binding: FilesBinding,
+    cancellation: CancellationToken,
+}
+
+impl Read<'_> {
+    fn into_view(self) -> (FilesView, FilesBinding, CancellationToken) {
+        let view = FilesView::new(
+            self.services.owners.clone(),
+            self.execution,
+            self.target.clone(),
+            self.origin,
+            self.lease.clone(),
+        );
+        (view, self.binding, self.cancellation)
+    }
+
+    fn workspace(&self) -> FilesResult<impl rsi_files_protocol::Files + use<>> {
+        self.execution
+            .guarded_files(self.lease.clone())
+            .map_err(|e| execution_error(&e))
+    }
+}
+
+trait FiniteRead: Input + Serialize + DeserializeOwned + Send + Sync + 'static {
+    type Body: Serialize + Send + 'static;
+    fn run(&self, read: Read<'_>) -> impl Future<Output = FilesResult<Self::Body>> + Send;
+}
+
+impl FiniteRead for wire::Open {
+    type Body = rsi_files_protocol::OpenedFile;
+    async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
+        let (view, binding, cancellation) = read.into_view();
+        view.open(binding, self.path.clone(), self.kind, cancellation)
+            .await
+    }
+}
+
+impl FiniteRead for wire::Read {
+    type Body = rsi_files_protocol::FilePage;
+    async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
+        let (view, binding, cancellation) = read.into_view();
+        if view.describe(&binding, &self.file.token)? != self.file {
+            return Err(FilesError::Binding);
+        }
+        let page = view
+            .read(
+                binding,
+                self.file.token,
+                self.offset,
+                self.maximum,
+                cancellation,
+            )
+            .await?;
+        if page.total != self.file.length {
+            return Err(FilesError::Changed);
+        }
+        Ok(page)
+    }
+}
+
+impl FiniteRead for wire::List {
+    type Body = rsi_files_protocol::DirectoryPage;
+    async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
+        let (view, binding, cancellation) = read.into_view();
+        if view.describe(&binding, &self.file.token)? != self.file {
+            return Err(FilesError::Binding);
+        }
+        let page = view
+            .list(
+                binding,
+                self.file.token,
+                self.offset,
+                self.maximum,
+                cancellation,
+            )
+            .await?;
+        if page.total as u64 != self.file.length {
+            return Err(FilesError::Changed);
+        }
+        Ok(page)
+    }
+}
+
+impl FiniteRead for crate::TreeOptions {
+    type Body = crate::TreePage;
+    async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
+        execute_tree(&read.workspace()?, read.binding, self, read.cancellation).await
+    }
+}
+
+impl FiniteRead for crate::SearchOptions {
+    type Body = crate::SearchPage;
+    async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
+        execute_search(
+            &read.workspace()?,
+            read.binding,
+            self.clone(),
+            read.cancellation,
+        )
+        .await
+    }
+}
+
+impl FiniteRead for wire::CompleteReference {
+    type Body = crate::ReferenceCompletionPage;
+    async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
+        let files = read.workspace()?;
+        execute_complete_reference(
+            &read.services.reference_cache,
+            || ReferenceCacheKey {
+                location: read.execution.binding().location().clone(),
+                provider_generation: read.execution.binding().provider_generation(),
+                canonical_root: read.lease.header().canonical_cwd().to_owned(),
+            },
+            &files,
+            read.binding,
+            &self.query,
+            read.cancellation,
+        )
+        .await
+    }
+}
+
+fn finite<I: FiniteRead>(services: &Arc<Services>) -> Arc<dyn ApiHandler> {
+    let services = services.clone();
     json_handler(move |context, request: Request<I>| {
         let services = services.clone();
-        let call = call.clone();
         async move {
-            let scratch = services
-                .scratch
-                .clone()
-                .acquire_many_owned(u32::try_from(SCRATCH_BYTES).expect("bounded Files scratch"))
-                .await
-                .map_err(|_| ApiError::ShuttingDown)?;
             let operation = async {
                 request.input.validate()?;
+                let scratch = services
+                    .scratch
+                    .clone()
+                    .acquire_many_owned(
+                        u32::try_from(SCRATCH_BYTES).expect("bounded Files scratch"),
+                    )
+                    .await
+                    .map_err(|_| ApiError::ShuttingDown)?;
                 let (lease, execution, binding) =
                     services.access(&context.origin, &request.target).await?;
                 let lease = Arc::new(lease);
-                let files = Arc::new(FilesView::new(
-                    services.owners.clone(),
-                    execution,
-                    request.target.clone(),
-                    &context.origin,
-                    lease.clone(),
-                ));
                 let cancellation = context.retiring.child_token();
                 let _on_drop = cancellation.clone().drop_guard();
-                let result = tokio::select! {
+                let read = Read {
+                    services: &services,
+                    origin: &context.origin,
+                    target: &request.target,
+                    lease: &lease,
+                    execution,
+                    binding,
+                    cancellation,
+                };
+                let body = tokio::select! {
                     biased;
                     () = lease.fence().retired() => Err(FilesError::Cancelled),
-                    result = call(files, binding, request.input.clone(), cancellation) => result,
+                    result = request.input.run(read) => result,
                 }?;
-                Ok::<_, SessionFilesError>(Reply {
-                    request,
-                    body: result,
+                Ok::<_, SessionFilesError>(Admitted {
+                    value: Reply { request, body },
+                    _scratch: scratch,
                 })
-            };
-            let revoked = match &context.origin {
-                CallOrigin::Device(device) => device.revoked.clone(),
-                CallOrigin::Local => CancellationToken::new(),
             };
             tokio::select! {
                 biased;
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
+                () = revoked(&context.origin) => Err(ApiError::Unauthorized),
                 () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
                 value = operation => match value {
-                    Ok(value) => Ok(Ok(Admitted { value, _scratch: scratch })),
+                    Ok(value) => Ok(Ok(value)),
                     Err(SessionFilesError::Files(error)) => Ok(Err(error)),
                     Err(SessionFilesError::Api(error)) => Err(error),
                 },
@@ -212,7 +352,7 @@ fn changed(receipt: &FileMutationReceipt) -> [LocalChange<'_>; 1] {
 }
 
 fn finite_mutation<I, O, const CHANGES: usize>(
-    services: Services,
+    services: Arc<Services>,
     work: fn(&std::path::Path, I, &CancellationToken) -> std::result::Result<O, FilesMutationError>,
     notify: fn(&O) -> [LocalChange<'_>; CHANGES],
 ) -> Arc<dyn ApiHandler>
@@ -223,10 +363,6 @@ where
     json_handler(move |context, request: Request<I>| {
         let services = services.clone();
         async move {
-            let revoked = match &context.origin {
-                CallOrigin::Device(device) => device.revoked.clone(),
-                CallOrigin::Local => CancellationToken::new(),
-            };
             let operation = async {
                 let scratch = services
                     .scratch
@@ -285,7 +421,7 @@ where
             };
             tokio::select! {
                 biased;
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
+                () = revoked(&context.origin) => Err(ApiError::Unauthorized),
                 () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
                 value = operation => match value {
                     Ok(value) => Ok(Ok(value)),
@@ -298,7 +434,7 @@ where
 }
 
 #[derive(Debug)]
-struct WatchHandler(Services);
+struct WatchHandler(Arc<Services>);
 
 fn watch_result<T>(
     result: Result<T, SessionFilesMutationError>,
@@ -327,11 +463,7 @@ impl ApiHandler for WatchHandler {
                 "Files watch subscription admission required".into(),
             ));
         };
-        let revoked = match &context.origin {
-            CallOrigin::Device(device) => device.revoked.clone(),
-            CallOrigin::Local => CancellationToken::new(),
-        };
-        if revoked.is_cancelled() {
+        if matches!(&context.origin,CallOrigin::Device(device) if device.revoked.is_cancelled()) {
             return Err(ApiError::Unauthorized);
         }
         let request: Request<WatchFilesRequest> = serde_json::from_slice(input.as_bytes())
@@ -341,10 +473,10 @@ impl ApiHandler for WatchHandler {
         }
         let access = self
             .0
-            .access(&context.origin, &request.target)
+            .admit(&context.origin, &request.target)
             .await
             .map_err(map_access_error);
-        let (lease, execution, _binding) = watch_result(access, &budget, maximum)?;
+        let (lease, execution) = watch_result(access, &budget, maximum)?;
         if *execution.binding().location() != ExecutionLocation::Local {
             return Err(ApiError::Domain(
                 budget.encode(&FilesMutationError::UnsupportedTarget, maximum)?,
@@ -356,7 +488,7 @@ impl ApiHandler for WatchHandler {
             .watch_hub
             .subscribe(lease.header().canonical_cwd(), request.input);
         let jobs = self.0.mutation_jobs.clone();
-        let retiring = context.retiring.clone();
+        let retiring = context.retiring;
         let fence = lease.fence().clone();
         let initial = async {
             let job = jobs
@@ -368,7 +500,7 @@ impl ApiHandler for WatchHandler {
         };
         let mut baseline = tokio::select! {
             biased;
-            () = revoked.cancelled() => return Err(ApiError::Unauthorized),
+            () = revoked(&context.origin) => return Err(ApiError::Unauthorized),
             () = fence.retired() => return Err(ApiError::ShuttingDown),
             () = retiring.cancelled() => return Err(ApiError::ShuttingDown),
             result = initial => result?,
@@ -389,7 +521,7 @@ impl ApiHandler for WatchHandler {
                 };
                 let frame = tokio::select! {
                     biased;
-                    () = revoked.cancelled() => break,
+                    () = revoked(&context.origin) => break,
                     () = fence.retired() => break,
                     () = retiring.cancelled() => break,
                     frame = next => frame,
@@ -408,82 +540,6 @@ impl ApiHandler for WatchHandler {
     }
 }
 
-fn finite_workspace_query<I, O, F, Fut>(services: Services, call: F) -> Arc<dyn ApiHandler>
-where
-    I: Input + Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
-    O: Serialize + Send + 'static,
-    F: Fn(
-            Arc<dyn rsi_files_protocol::Files>,
-            FilesBinding,
-            ReferenceCacheKey,
-            Arc<ReferenceIndexCache>,
-            I,
-            CancellationToken,
-        ) -> Fut
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-    Fut: Future<Output = rsi_files_protocol::Result<O>> + Send + 'static,
-{
-    json_handler(move |context, request: Request<I>| {
-        let services = services.clone();
-        let call = call.clone();
-        async move {
-            let scratch = services
-                .scratch
-                .clone()
-                .acquire_many_owned(u32::try_from(SCRATCH_BYTES).expect("bounded Files scratch"))
-                .await
-                .map_err(|_| ApiError::ShuttingDown)?;
-            let operation = async {
-                request.input.validate()?;
-                // Always verify live SessionReadLease and fresh ExecutionLease (including SSH Use)
-                // BEFORE consulting any cache or performing filesystem I/O.
-                let (lease, execution, binding) =
-                    services.access(&context.origin, &request.target).await?;
-                let cache_key = ReferenceCacheKey {
-                    location: execution.binding().location().clone(),
-                    provider_generation: execution.binding().provider_generation(),
-                    canonical_root: lease.header().canonical_cwd().to_owned(),
-                };
-                let files = execution.files().map_err(|e| execution_error(&e))?;
-                let cancellation = context.retiring.child_token();
-                let _on_drop = cancellation.clone().drop_guard();
-                let result = tokio::select! {
-                    biased;
-                    () = lease.fence().retired() => Err(FilesError::Cancelled),
-                    result = call(
-                        files,
-                        binding,
-                        cache_key,
-                        services.reference_cache.clone(),
-                        request.input.clone(),
-                        cancellation,
-                    ) => result,
-                }?;
-                Ok::<_, SessionFilesError>(Reply {
-                    request,
-                    body: result,
-                })
-            };
-            let revoked = match &context.origin {
-                CallOrigin::Device(device) => device.revoked.clone(),
-                CallOrigin::Local => CancellationToken::new(),
-            };
-            tokio::select! {
-                biased;
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                value = operation => match value {
-                    Ok(value) => Ok(Ok(Admitted { value, _scratch: scratch })),
-                    Err(SessionFilesError::Files(error)) => Ok(Err(error)),
-                    Err(SessionFilesError::Api(error)) => Err(error),
-                },
-            }
-        }
-    })
-}
 impl SessionFilesApi {
     /// Register authenticated finite operations against exact owned dependencies.
     pub fn register(
@@ -491,7 +547,7 @@ impl SessionFilesApi {
         reads: Arc<dyn SessionReads>,
         resolver: Arc<dyn ExecutionResolver>,
     ) -> rsi_api_protocol::Result<Self> {
-        let services = Services {
+        let services = Arc::new(Services {
             reads,
             resolver,
             owners: Arc::new(FileOwners::default()),
@@ -502,104 +558,25 @@ impl SessionFilesApi {
             scratch: Arc::new(tokio::sync::Semaphore::new(
                 rsi_api_protocol::MAXIMUM_API_BYTES,
             )),
-        };
+        });
         let owners = services.owners.clone();
         let reference_cache = services.reference_cache.clone();
         let watch_hub = services.watch_hub.clone();
         let handlers = [
-            (
-                FilesOperation::Open,
-                finite(
-                    services.clone(),
-                    |files, binding, input: wire::Open, cancellation| async move {
-                        files
-                            .open(binding, input.path, input.kind, cancellation)
-                            .await
-                    },
-                ),
-            ),
-            (
-                FilesOperation::Read,
-                finite(
-                    services.clone(),
-                    |files, binding, input: wire::Read, cancellation| async move {
-                        if files.describe(&binding, &input.file.token)? != input.file {
-                            return Err(FilesError::Binding);
-                        }
-                        let page = files
-                            .read(
-                                binding,
-                                input.file.token,
-                                input.offset,
-                                input.maximum,
-                                cancellation,
-                            )
-                            .await?;
-                        if page.total != input.file.length {
-                            return Err(FilesError::Changed);
-                        }
-                        Ok(page)
-                    },
-                ),
-            ),
-            (
-                FilesOperation::List,
-                finite(
-                    services.clone(),
-                    |files, binding, input: wire::List, cancellation| async move {
-                        if files.describe(&binding, &input.file.token)? != input.file {
-                            return Err(FilesError::Binding);
-                        }
-                        let page = files
-                            .list(
-                                binding,
-                                input.file.token,
-                                input.offset,
-                                input.maximum,
-                                cancellation,
-                            )
-                            .await?;
-                        if page.total as u64 != input.file.length {
-                            return Err(FilesError::Changed);
-                        }
-                        Ok(page)
-                    },
-                ),
-            ),
+            (FilesOperation::Open, finite::<wire::Open>(&services)),
+            (FilesOperation::Read, finite::<wire::Read>(&services)),
+            (FilesOperation::List, finite::<wire::List>(&services)),
             (
                 FilesOperation::Tree,
-                finite_workspace_query(
-                    services.clone(),
-                    |files, binding, _key, _cache, input: crate::TreeOptions, cancellation| async move {
-                        execute_tree(files.as_ref(), binding, input, cancellation).await
-                    },
-                ),
+                finite::<crate::TreeOptions>(&services),
             ),
             (
                 FilesOperation::Search,
-                finite_workspace_query(
-                    services.clone(),
-                    |files, binding, _key, _cache, input: crate::SearchOptions, cancellation| async move {
-                        execute_search(files.as_ref(), binding, input, cancellation).await
-                    },
-                ),
+                finite::<crate::SearchOptions>(&services),
             ),
             (
                 FilesOperation::CompleteReference,
-                finite_workspace_query(
-                    services.clone(),
-                    |files, binding, key, cache, input: wire::CompleteReference, cancellation| async move {
-                        execute_complete_reference(
-                            cache.as_ref(),
-                            key,
-                            files.as_ref(),
-                            binding,
-                            input.query,
-                            cancellation,
-                        )
-                        .await
-                    },
-                ),
+                finite::<wire::CompleteReference>(&services),
             ),
             (
                 FilesOperation::Image,
@@ -650,9 +627,9 @@ impl SessionFilesApi {
                 FilesOperation::Watch,
                 Arc::new(WatchHandler(services.clone())) as Arc<dyn ApiHandler>,
             ),
-            (FilesOperation::Release, release(services.owners)),
+            (FilesOperation::Release, release(owners.clone())),
         ];
-        let mut registrations = Vec::new();
+        let mut registrations = Vec::with_capacity(handlers.len());
         for (operation, handler) in handlers {
             registrations.push(registrar.register(operation.spec(), handler)?);
         }

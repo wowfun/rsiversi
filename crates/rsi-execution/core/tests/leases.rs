@@ -335,7 +335,7 @@ fn only_authorized_file_views_initialize_the_shared_default_scope() {
     retained.view(&lease).unwrap();
     assert_eq!(events.file_scopes.load(Ordering::SeqCst), 1);
     lease.files().unwrap();
-    lease.clone().files().unwrap();
+    lease.clone().guarded_files(()).unwrap();
     assert_eq!(events.file_scopes.load(Ordering::SeqCst), 2);
 }
 
@@ -879,7 +879,9 @@ async fn files_open_retains_admission_and_releases_both_inflight_and_queued_unpu
         events.delay_start.store(delayed, Ordering::SeqCst);
         let gate = Arc::new(Gate::default());
         let lease = provider(&events, None, 0, 0).lease(gate.clone()).unwrap();
-        let files = lease.files().unwrap();
+        let scope = Arc::new(());
+        let weak = Arc::downgrade(&scope);
+        let files = lease.guarded_files(scope).unwrap();
         let binding =
             FilesBinding::new(FilesCaller::default(), "session", "header", PROJECT.into()).unwrap();
         let mut waiting = Box::pin(files.open(
@@ -896,12 +898,15 @@ async fn files_open_retains_admission_and_releases_both_inflight_and_queued_unpu
         ));
         notified(&events.entered).await;
         drop(waiting);
+        drop(files);
+        assert_eq!(weak.upgrade().is_some(), delayed);
         gate.revoked.store(true, Ordering::SeqCst);
         if delayed {
             assert_eq!(gate.active.load(Ordering::SeqCst), 1);
             events.resume.notify_one();
         }
         notified(&events.file_released).await;
+        assert!(weak.upgrade().is_none());
         assert_eq!(gate.active.load(Ordering::SeqCst), 0);
         assert_eq!(events.reads.load(Ordering::SeqCst), 1);
     }
