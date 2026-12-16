@@ -69,17 +69,16 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   }
 
   const section = element("section", "", "rsi-remote");
-  const header = element("div", "", "rsi-remote-row");
-  const refresh = button("remote.refresh", observe, "rsi-btn-ghost");
-  refresh.title = refresh.textContent!;
-  refresh.setAttribute("aria-label", refresh.title);
-  refresh.replaceChildren(icon(doc, "refresh-sm"));
-  header.append(element("h3", t("remote.title"), "rsi-settings-title"), refresh);
-  const notice = element("p", t("remote.loading"));
+  const title = element("h3", t("remote.title"), "rsi-settings-title");
+  title.tabIndex = -1;
+  const refresh = button("remote.refresh", () => {
+    title.focus();
+    observe();
+  });
+  const notice = element("p");
   notice.setAttribute("role", "status");
   const controls = element("fieldset");
   controls.setAttribute("aria-label", t("remote.title"));
-  controls.hidden = true;
   const hint = element("p", "", "rsi-remote-hint");
   hint.setAttribute("role", "note");
   const address = element("section", "", "rsi-remote-card");
@@ -131,7 +130,7 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   guidance.setAttribute("role", "status");
   pairing.append(element("h4", t("remote.pair")), guidance, offer, form);
   controls.append(hint, address, pairing, element("h4", t("remote.devices")), devices);
-  section.append(header, notice, controls);
+  section.append(title, notice, controls);
   host.append(section);
 
   let selected: Listener | undefined;
@@ -278,17 +277,20 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   function unavailable(error?: MuxCallError) {
     window.clearTimeout(timer);
     unsubscribe = undefined;
-    controls.disabled = true;
+    const restore = section.contains(doc.activeElement);
     const denied = (error?.detail as {code?: string})?.code === "unauthorized";
-    controls.hidden = true;
-    refresh.hidden = denied;
+    controls.disabled = controls.hidden = true;
     notice.textContent = t(denied ? "remote.owner" : "remote.unavailable");
+    if (denied) refresh.remove();
+    else notice.after(refresh);
+    if (restore) (denied ? title : refresh).focus();
   }
 
   function observe() {
     unsubscribe?.();
-    controls.disabled = true;
-    if (!controls.hidden) notice.textContent = "";
+    refresh.remove();
+    controls.hidden = true;
+    notice.textContent = t("remote.loading");
     if (!mux.connected) return unavailable();
     unsubscribe = mux.subscribe<Snapshot>(path + "observe/1/stream", null, {
       onItem: render, onError: unavailable, onEnd: unavailable,
@@ -299,22 +301,27 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     const job = new AbortController();
     current = job;
     controls.disabled = refresh.disabled = true;
+    refresh.remove();
     notice.textContent = "";
     try {
       await mux.call(path + action + "/1/mutation", input, job.signal);
       if (action === "invite") name.value = "";
     } catch (error) {
-      if (job.signal.aborted) return;
+      if (job.signal.aborted || !unsubscribe) return;
       const code = error instanceof MuxCallError ? (error.detail as { code?: string })?.code : undefined;
       if (action === "invite" && code === "invalid") notice.textContent = t("remote.invalid");
-      else notice.textContent = t("remote.unknown");
+      else {
+        notice.textContent = t("remote.unknown");
+        notice.after(refresh);
+      }
     } finally {
       current = undefined;
       controls.disabled = !unsubscribe;
       refresh.disabled = false;
       if (host.isConnected) {
-        (controls.disabled ? refresh : offer.querySelector<HTMLButtonElement>("button:last-child")
-          ?? (form.hidden ? refresh : name)).focus();
+        if (refresh.isConnected) refresh.focus();
+        else if (controls.hidden) title.focus();
+        else (offer.querySelector<HTMLButtonElement>("button:last-child") ?? (form.hidden ? title : name)).focus();
       }
     }
   }

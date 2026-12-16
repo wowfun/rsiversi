@@ -1433,16 +1433,19 @@ name. A single address is selectable text. Several addresses use a selector.
 Copy address writes only the displayed Web origin through the workbench
 clipboard. The invitation code and local QR image stay separate. A loopback
 notice explains which browsers can use the address and how to reach another
-device. Pairing guidance appears between the address and the current invitation.
+device. Balance the lines of this short notice on narrow screens. Pairing
+guidance appears between the address and the current invitation.
 The device list identifies the local owner connection separately from the
 other registrations. Only the latter offer revocation. No presence or
 last-sign-in history is stored for this view.
 The owner compares the number on the requesting browser before approving.
 Both screens identify pending, cancelled, exhausted and expired invitations.
-The owner can review and revoke registered devices. A lost mutation reply
-offers a refresh and never triggers an automatic retry. An open invitation
-refreshes while the panel is visible. Closing the panel releases the view
-without deleting the invitation.
+The owner can review and revoke registered devices. Show Refresh only
+after a recoverable observation failure or an unconfirmed change. An owner
+restriction explains where to manage devices. If the focused controls
+disappear, keep keyboard focus in the section. An open invitation updates
+while the panel is visible. Closing the panel releases the view without
+deleting the invitation.
 
 Settings lists root `settings.section` contributions after the built-in tabs.
 A section owns its visible panel and receives a close action for that mount.

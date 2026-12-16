@@ -3742,13 +3742,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 
 .rsi-remote { max-width: 720px; overflow-wrap: anywhere; container-type: inline-size; }
-.rsi-remote > .rsi-remote-row .rsi-btn-ghost {
-  display: grid;
-  place-items: center;
-  min-width: 44px;
-  margin-block: -4px;
-  padding: 0;
-}
 .rsi-remote .rsi-settings-title,
 .rsi-settings-title:has(+ .rsi-preset-intro) { margin: 0; font-size: 16px; line-height: 24px; }
 .rsi-remote :is(p, small, span) { color: var(--rsi-text-muted); }
@@ -3757,6 +3750,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-remote fieldset { margin: 12px 0 0; padding: 0; min-width: 0; border: 0; }
 .rsi-remote .rsi-remote-hint {
   margin: 0 0 12px;
+  text-wrap: balance;
   padding: 12px;
   display: flex;
   gap: 8px;
@@ -3803,7 +3797,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-remote fieldset > h4 { margin: 28px 0 12px; }
 .rsi-remote label { display: grid; gap: 6px; font-weight: 500; }
 .rsi-remote :is(.rsi-select, .rsi-input) { min-width: 0; width: 100%; font-weight: 400; }
-.rsi-remote .rsi-btn { min-height: 44px; }
+.rsi-remote .rsi-btn { min-width: 44px; min-height: 44px; }
 .rsi-remote .rsi-btn:hover:not(:disabled, .rsi-btn-danger, .rsi-btn-primary) { background: var(--rsi-hover-bg); }
 .rsi-remote-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .rsi-remote-row > :first-child { margin-inline-end: auto; }

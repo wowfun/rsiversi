@@ -116,6 +116,7 @@ async function exercise(locale, width, height, colorScheme) {
     assert(await panel.locator('code').textContent() === service.origin);
     const local = panel.getByRole('listitem').filter({hasText:/This browser|当前浏览器/});
     assert(await local.isVisible());
+    assert.equal(await panel.getByRole('button', {name:/^(Refresh|刷新)$/}).count(), 0);
     assert.equal(await local.getByRole('button').count(), 0);
     const copyAddress = async () => {
       const copy = panel.getByRole('button', {name:/^(Copy address|复制地址)$/});
@@ -224,6 +225,7 @@ async function exercise(locale, width, height, colorScheme) {
     const guestPanel = await remotePanel(accepted);
     await guestPanel.getByText(/host computer|在主机上打开设置/).waitFor();
     assert(!await guestPanel.locator('form').isVisible());
+    assert.equal(await guestPanel.getByRole('button').count(), 0);
     await accepted.reload();
     await waitForWorkbench(accepted);
     assert((await readCallerIdentity(accepted)).deviceId === identity.deviceId);

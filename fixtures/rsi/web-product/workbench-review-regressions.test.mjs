@@ -376,6 +376,7 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
+    if (path.includes("/browser-pairing/invite/")) throw new Error("Lost invitation reply");
     if (path.endsWith("/session/preset-view/1/read")) {
       return {target:req.target, body:sessionPresets.get(req.target) ?? {preset_id:"standard", revision:null}};
     }
@@ -5622,6 +5623,42 @@ async function checkBrandSlots(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkRemoteRecovery(page, dialog) {
+  const remote = dialog.locator('.rsi-remote');
+  const remoteForm = await remote.locator('form').elementHandle();
+  const refresh = remote.getByRole('button',{name:/^(Refresh|刷新)$/});
+  const publish = () => page.evaluate(() => {
+    const observer = [...window.__E2E__.streams.values()].find(s => s.path.includes('/browser-pairing/'));
+    observer.handlers.onItem({listeners:[{id:1,origin:"https://example.test",invitation:null}],devices:[]});
+  });
+  await publish();
+  assert.equal(await refresh.count(), 0, 'a live device list needs no resubscribe control');
+  const input = remote.locator('form input');
+  await input.fill('New device');
+  await input.press('Enter');
+  await refresh.waitFor();
+  assert(await refresh.evaluate(el => document.activeElement === el));
+  await refresh.press('Enter');
+  await publish();
+  assert.equal(await refresh.count(), 0);
+  assert.equal(await input.inputValue(), 'New device');
+  await input.focus();
+  await page.evaluate(() => {
+    const { streams } = window.__E2E__;
+    const [key, stream] = [...streams].find(([,s]) => s.path.includes('/browser-pairing/'));
+    streams.delete(key);
+    stream.handlers.onEnd();
+  });
+  assert(!await input.isVisible());
+  assert(await refresh.evaluate(el => el === document.activeElement && el.getBoundingClientRect().height >= 44));
+  const resubscribe = await refresh.elementHandle();
+  await refresh.press('Enter');
+  await publish();
+  assert(await input.isVisible());
+  assert(await remote.evaluate(el => el.contains(document.activeElement)));
+  return { resubscribe, remoteForm };
+}
+
 async function checkSettingsSections(page, name) {
   const zoomConsumed = await page.evaluate(() => {
     const primary = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "metaKey" : "ctrlKey";
@@ -5640,12 +5677,7 @@ async function checkSettingsSections(page, name) {
   const retiredTab = await dialog.locator('[data-settings-tab="remote"]').elementHandle();
   const retiredClose = await close.elementHandle();
   await retiredTab.click();
-  const resubscribe = await dialog.locator('.rsi-remote .rsi-remote-row button').first().elementHandle();
-  const remoteForm = await dialog.locator('.rsi-remote form').elementHandle();
-  await page.evaluate(() => {
-    const observer = [...window.__E2E__.streams.values()].find(s => s.path.includes('/browser-pairing/'));
-    observer.handlers.onItem({listeners:[{id:1,origin:"https://example.test",invitation:null}],devices:[]});
-  });
+  const { resubscribe, remoteForm } = await checkRemoteRecovery(page, dialog);
   await page.keyboard.press("Escape");
   await opener.click();
   assert.deepEqual(await page.evaluate(([tab, dismiss, refresh, form]) => {
@@ -5655,13 +5687,13 @@ async function checkSettingsSections(page, name) {
     refresh.click();
     form.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true}));
     const resumed = count();
-    const invited = rpcLog.some(c => c.path.includes('/browser-pairing/invite/'));
+    const invited = rpcLog.filter(c => c.path.includes('/browser-pairing/invite/')).length;
     tab.click();
     const selected = document.querySelector('.rsi-settings-tabs [aria-selected=true]')?.dataset.settingsTab;
     dismiss.click();
     return {closed, resumed, invited, selected, open:!!document.querySelector('dialog.rsi-modal[open]')};
   }, [retiredTab, retiredClose, resubscribe, remoteForm]), {
-    closed:0, resumed:0, invited:false, selected:"general", open:true,
+    closed:0, resumed:0, invited:1, selected:"general", open:true,
   });
   for (const handle of [retiredTab, retiredClose, resubscribe, remoteForm]) await handle.dispose();
   const priorView = await dialog.locator('#rsi-setting-display-transcript_view').elementHandle();
