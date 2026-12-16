@@ -8,17 +8,17 @@ use rsi_history_api::Cursor;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest as _, Sha256};
 use std::{
+    borrow::Cow,
     fs::{File, OpenOptions},
     path::Path,
 };
 mod query;
 
 const MAXIMUM_PAGES: i64 = 1024 * 1024 * 1024 / 4096;
-type CatalogSnapshot = (i64, Vec<(String, Scope, Option<Coverage>)>);
+type CatalogEntry = (String, Scope, Option<Coverage>);
 struct Database {
     connection: Connection,
     meta: CacheMeta,
-    catalog_snapshot: Option<CatalogSnapshot>,
 }
 
 #[derive(Debug)]
@@ -96,9 +96,41 @@ fn source_state_key(source_key: &str) -> String {
 struct CacheMeta {
     generation: String,
     revision: i64,
+    catalog: Option<Vec<CatalogEntry>>,
 }
 
 impl CacheMeta {
+    fn registered(&self, key: &str) -> Option<&CatalogEntry> {
+        let entries = self.catalog.as_ref()?;
+        let index = entries
+            .binary_search_by(|(candidate, _, _)| candidate.as_str().cmp(key))
+            .ok()?;
+        Some(&entries[index])
+    }
+
+    fn position<'a>(
+        &'a self,
+        connection: &Connection,
+        key: &str,
+    ) -> Result<Option<Cow<'a, Coverage>>> {
+        if let Some((_, _, coverage)) = self.registered(key) {
+            return Ok(coverage.as_ref().map(Cow::Borrowed));
+        }
+        let mut stmt = connection
+            .prepare_cached("SELECT value FROM state WHERE key=?1")
+            .map_err(sql)?;
+        let mut rows = stmt.query([source_state_key(key)]).map_err(sql)?;
+        let Some(row) = rows.next().map_err(sql)? else {
+            return Ok(None);
+        };
+        let text = row
+            .get_ref(0)
+            .map_err(sql)?
+            .as_str()
+            .map_err(|_| invalid("invalid history coverage"))?;
+        Ok(Some(Cow::Owned(decode_coverage(text)?)))
+    }
+
     fn commit(&mut self, tx: rusqlite::Transaction<'_>, generation: Option<String>) -> Result<()> {
         let revision = self.revision.checked_add(1).ok_or(ApiError::Capacity)?;
         write_meta(
@@ -107,6 +139,7 @@ impl CacheMeta {
             revision,
         )?;
         tx.commit().map_err(sql)?;
+        self.catalog = None;
         self.revision = revision;
         if let Some(generation) = generation {
             self.generation = generation;
@@ -140,7 +173,11 @@ fn read_meta(connection: &Connection) -> Result<CacheMeta> {
     {
         return Err(invalid("invalid cache generation"));
     }
-    Ok(CacheMeta { generation, revision })
+    Ok(CacheMeta {
+        catalog: None,
+        generation,
+        revision,
+    })
 }
 
 fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Result<()> {
@@ -163,26 +200,14 @@ fn decode_coverage(text: &str) -> Result<Coverage> {
     Ok(coverage)
 }
 
-fn stored_coverage(connection: &Connection, key: &str) -> Result<Option<Coverage>> {
-    let mut stmt = connection
-        .prepare_cached("SELECT value FROM state WHERE key=?1")
-        .map_err(sql)?;
-    let mut rows = stmt.query([source_state_key(key)]).map_err(sql)?;
-    let Some(row) = rows.next().map_err(sql)? else {
-        return Ok(None);
-    };
-    let text = row
-        .get_ref(0)
-        .map_err(sql)?
-        .as_str()
-        .map_err(|_| invalid("invalid history coverage"))?;
-    decode_coverage(text).map(Some)
-}
-
-fn load(connection: &Connection, key: &str, source: ReferenceSource) -> Result<Coverage> {
-    Ok(stored_coverage(connection, key)?
-        .filter(|current| current.source == source)
-        .unwrap_or_else(|| initial(source)))
+impl Database {
+    fn load(&self, key: &str, source: ReferenceSource) -> Result<Coverage> {
+        Ok(self
+            .meta
+            .position(&self.connection, key)?
+            .filter(|current| current.source == source)
+            .map_or_else(|| initial(source), Cow::into_owned))
+    }
 }
 
 fn budget(connection: &mut Connection, stop: CancellationToken) -> Result<()> {
@@ -222,6 +247,7 @@ fn schema(connection: &Connection) -> Result<CacheMeta> {
     write_meta(&transaction, &generation, 0)?;
     transaction.commit().map_err(sql)?;
     Ok(CacheMeta {
+        catalog: None,
         generation,
         revision: 0,
     })
@@ -363,11 +389,7 @@ fn open_database(path: &Path) -> Result<Database> {
         } else {
             valid(&connection)?
         };
-        Ok(Database {
-            connection,
-            meta,
-            catalog_snapshot: None,
-        })
+        Ok(Database { connection, meta })
     });
     match result {
         Err(ApiError::Invalid(_)) if !fresh => {
@@ -381,11 +403,7 @@ fn open_database(path: &Path) -> Result<Database> {
             drop(private_file(path)?);
             let connection = open(path)?;
             let meta = schema(&connection)?;
-            Ok(Database {
-                connection,
-                meta,
-                catalog_snapshot: None,
-            })
+            Ok(Database { connection, meta })
         }
         other => other,
     }
@@ -459,13 +477,13 @@ fn publish_index(
     let mut added = 0i64;
     for (i, (key, position, batch)) in items.iter_mut().enumerate() {
         check(stop)?;
-        let stored = stored_coverage(&tx, key)?;
+        let stored = db.meta.position(&tx, key)?;
         let exists = stored.is_some();
         let current = stored
             .filter(|prior| prior.source == position.source)
-            .unwrap_or_else(|| initial(position.source.clone()));
+            .unwrap_or_else(|| Cow::Owned(initial(position.source.clone())));
         let unchanged = match baseline {
-            Baseline::Exact => current == *position,
+            Baseline::Exact => *current == *position,
             Baseline::RefreshedHorizon => {
                 current.indexed_through == position.indexed_through
                     && current.omissions == position.omissions
@@ -486,7 +504,7 @@ fn publish_index(
                 .to_string();
         }
         position.has_more = batch.has_more;
-        if !batch.documents.is_empty() || *position != current {
+        if !batch.documents.is_empty() || *position != *current {
             changes.push(i);
             added += i64::from(!exists);
         }
@@ -607,8 +625,7 @@ impl Cache {
         source: ReferenceSource,
         stop: CancellationToken,
     ) -> Result<Coverage> {
-        self.run(stop, move |db| load(&db.connection, &key, source))
-            .await
+        self.run(stop, move |db| db.load(&key, source)).await
     }
     pub async fn advance(
         &self,
@@ -760,6 +777,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publication_uses_the_catalog_until_commit_then_rejects_stale_progress() {
+        use rsi_history_api::QueryScope;
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::open(root.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let scope: Scope = serde_json::from_value(serde_json::json!({
+            "workspace": "a".repeat(64), "conversation": {"kind":"external","id":"one"},
+        }))
+        .unwrap();
+        let source = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "one".into(),
+            epoch: 1,
+        };
+        let (key, mut current) = cache
+            .prepare_advance(scope, source.clone(), stop.clone())
+            .await
+            .unwrap();
+        for through in 1..=2 {
+            let catalog = cache
+                .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+                .await
+                .unwrap();
+            assert_eq!(catalog[0].2.as_ref(), (through > 1).then_some(&current));
+            cache
+                .run(stop.clone(), |db| {
+                    db.connection.flush_prepared_statement_cache();
+                    db.connection
+                        .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                            AuthAction::Read {
+                                table_name: "state",
+                                column_name: "value",
+                                ..
+                            } => Authorization::Deny,
+                            _ => Authorization::Allow,
+                        }))
+                        .map_err(sql)
+                })
+                .await
+                .unwrap();
+            let next = cache
+                .advance_batch(
+                    vec![(key.clone(), current.clone(), progress_batch(through))],
+                    stop.clone(),
+                )
+                .await
+                .unwrap();
+            cache
+                .run(stop.clone(), |db| {
+                    db.connection
+                        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+                        .map_err(sql)
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                cache
+                    .advance(key.clone(), current, progress_batch(through), stop.clone())
+                    .await,
+                Err(ApiError::Invalid(_))
+            ));
+            current = next.into_iter().next().unwrap();
+        }
+        assert_eq!(cache.coverage(key, source, stop).await.unwrap(), current);
+    }
+
+    #[tokio::test]
     async fn only_discovery_allows_a_refreshed_horizon_and_each_batch_is_atomic() {
         let root = tempfile::tempdir().unwrap();
         let cache = Cache::open(root.path().join("cache")).await.unwrap();
@@ -906,11 +991,7 @@ mod tests {
     fn snippets_locate_folded_words_and_reject_mismatched_metadata() {
         let connection = Connection::open_in_memory().unwrap();
         let meta = schema(&connection).unwrap();
-        let db = Database {
-            connection,
-            meta,
-            catalog_snapshot: None,
-        };
+        let db = Database { connection, meta };
         let source = ReferenceSource::Observed {
             owner: "acp".into(),
             id: "saved".into(),
@@ -1150,15 +1231,19 @@ mod tests {
             )
             .unwrap();
         let original = meta.clone();
+        meta.catalog = Some(Vec::new());
         let tx = connection.transaction().unwrap();
         tx.execute("INSERT INTO child VALUES(1)", []).unwrap();
         assert!(meta.commit(tx, Some(generation().unwrap())).is_err());
-        assert_eq!(meta, original);
+        assert!(meta.catalog.is_some());
+        assert_eq!(meta.revision, original.revision);
+        assert_eq!(meta.generation, original.generation);
         assert_eq!(read_meta(&connection).unwrap(), original);
 
         meta.commit(connection.transaction().unwrap(), None)
             .unwrap();
         assert_eq!(meta.generation, original.generation);
+        assert!(meta.catalog.is_none());
         assert_eq!(meta.revision, original.revision + 1);
         meta.commit(
             connection.transaction().unwrap(),
@@ -1270,9 +1355,7 @@ mod tests {
         assert!(std::fs::metadata(&file).unwrap().len() > 0);
         let reopened = Cache::open(path).await.unwrap();
         let second = reopened
-            .run(CancellationToken::new(), |db| {
-                Ok(db.meta.clone())
-            })
+            .run(CancellationToken::new(), |db| Ok(db.meta.clone()))
             .await
             .unwrap();
         assert_eq!(first, second);

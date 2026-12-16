@@ -106,11 +106,13 @@ coordinates, protection scope and label across reads. A cached horizon still
 needs a matching Store epoch or a fresh read. Neither registration nor grants
 are cached across requests. The exclusive cache writer loads its generation and revision
 when it opens the database. Each metadata-changing transaction publishes the new
-in-memory values after SQLite commits. Catalog readers reuse the snapshot for that
-revision. On a miss, read registered scopes in key order with their optional
-positions. A missing position leaves the scope unindexed. Positions alone do
-not register scopes. Decode borrowed row values before advancing the reader.
-Registration skips keys already present in that sorted snapshot.
+in-memory values and drops the previous catalog only after SQLite commits.
+Catalog readers load registered scopes in key order with their optional positions.
+Registration skips keys in this snapshot. Direct reads and index publication
+reuse the same validated positions, including a registered scope with no
+progress. Keys absent from the catalog still require a position lookup because
+a position alone does not register a scope. Decode borrowed row values before
+advancing the reader.
 A transaction sees its own inserts, so repeated scopes in the same page
 consume one catalog slot. Direct advance registers the scope and reads its
 position in one worker call, sharing one key with publication. Reading or

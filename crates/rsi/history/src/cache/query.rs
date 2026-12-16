@@ -167,18 +167,8 @@ fn register<K: AsRef<str>>(
     db: &mut Database,
     scopes: impl Iterator<Item = (K, Scope)>,
 ) -> Result<()> {
-    let snapshot = db
-        .catalog_snapshot
-        .as_ref()
-        .filter(|(revision, _)| *revision == db.meta.revision);
     let mut scopes = scopes
-        .filter(|(key, _)| {
-            snapshot.is_none_or(|(_, entries)| {
-                entries
-                    .binary_search_by(|(candidate, _, _)| candidate.as_str().cmp(key.as_ref()))
-                    .is_err()
-            })
-        })
+        .filter(|(key, _)| db.meta.registered(key.as_ref()).is_none())
         .peekable();
     if scopes.peek().is_none() {
         return Ok(());
@@ -232,7 +222,7 @@ impl Cache {
         self.run(stop, move |db| {
             let key = key(&scope);
             register(db, std::iter::once((&key, scope)))?;
-            let coverage = load(&db.connection, &key, source)?;
+            let coverage = db.load(&key, source)?;
             Ok((key, coverage))
         })
         .await
@@ -253,15 +243,18 @@ impl Cache {
         &self,
         range: QueryScope,
         stop: CancellationToken,
-    ) -> Result<Vec<(String, Scope, Option<Coverage>)>> {
+    ) -> Result<Vec<CatalogEntry>> {
         self.run(stop, move |db| {
             if let QueryScope::Conversation { source } = range {
                 let source_key = key(&source);
-                let cov = stored_coverage(&db.connection, &source_key)?;
+                let cov = db
+                    .meta
+                    .position(&db.connection, &source_key)?
+                    .map(Cow::into_owned);
                 return Ok(vec![(source_key, source, cov)]);
             }
-            let snapshot = match &mut db.catalog_snapshot {
-                Some((revision, entries)) if *revision == db.meta.revision => entries,
+            let snapshot = match &mut db.meta.catalog {
+                Some(entries) => entries,
                 slot => {
                     let mut retained = 0;
                     let mut entries = Vec::new();
@@ -293,7 +286,7 @@ impl Cache {
                             .transpose()?;
                         entries.push((row.get(0).map_err(sql)?, scope, coverage));
                     }
-                    &mut slot.insert((db.meta.revision, entries)).1
+                    slot.insert(entries)
                 }
             };
             Ok(snapshot
@@ -340,12 +333,8 @@ impl Cache {
                 .iter()
                 .filter(|(_, s)| indexed(s))
                 .map(|(key, _)| key.as_str());
-            let (matches, more, last_id) = scan_hits(
-                &db.connection,
-                keys,
-                &query,
-                start,
-                |key, candidate| {
+            let (matches, more, last_id) =
+                scan_hits(&db.connection, keys, &query, start, |key, candidate| {
                     let Ok(i) = sources.binary_search_by(|(id, _)| id.as_str().cmp(key)) else {
                         return Ok(None);
                     };
@@ -364,8 +353,7 @@ impl Cache {
                         },
                         cost,
                     )))
-                },
-            )?;
+                })?;
             let next = if more {
                 if last_id <= 0 {
                     return Err(invalid("empty query continuation"));
@@ -480,6 +468,16 @@ mod tests {
                 .map(|(cov, scope)| (key(scope), scope.clone(), cov))
                 .collect::<Vec<_>>()
         );
+        let uncatalogued = cache
+            .known_and_coverages(
+                QueryScope::Conversation {
+                    source: scopes[0].clone(),
+                },
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(uncatalogued[0].2, Some(position(1)));
         cache
             .run(stop.clone(), move |db| {
                 let tx = db.connection.transaction().map_err(sql)?;
@@ -551,6 +549,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second[0].1, scope);
+        let direct = cache
+            .known_and_coverages(
+                QueryScope::Conversation {
+                    source: scope.clone(),
+                },
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(direct, second);
+        assert_eq!(
+            cache
+                .prepare_advance(scope, position.source.clone(), stop.clone())
+                .await
+                .unwrap(),
+            (registered, position)
+        );
         let reply = cache
             .query(
                 QueryScope::AccessibleHost,
@@ -727,7 +742,9 @@ mod tests {
             (caller.clone(), sources[..1].to_vec()),
             (caller.clone(), withdrawn),
         ] {
-            let reply = query(Some(cursor.clone()), principal, visible).await.unwrap();
+            let reply = query(Some(cursor.clone()), principal, visible)
+                .await
+                .unwrap();
             assert!(matches!(reply, Reply::Stale { .. }));
         }
         cache
