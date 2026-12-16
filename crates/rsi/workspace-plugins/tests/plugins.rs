@@ -460,7 +460,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let api1 = WorkspacePluginsApi::register(
         &registry1,
         execution,
-        owner1,
+        Arc::clone(&owner1),
         owner_policy.clone(),
         ws_ingress.clone(),
         reads.clone(),
@@ -635,6 +635,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     std::fs::rename(&live_dir_path, &backup_dir_path).unwrap();
     assert!(!live_dir_path.exists());
 
+    let checklist = ws_canonical.join(".rsi/plugins/release_checklist");
+    let pending = ws_canonical.join(".rsi/plugins/.backup-release_checklist");
+    std::fs::rename(&checklist, &pending).unwrap();
+
     // 4. `load/1` restores interrupted `.backup-latency_chart` and serves exact verified payload!
     let load_spec = load_operation();
     let ApiOutput::Reply(loaded_rep) = invoke_op(
@@ -654,6 +658,19 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         live_dir_path.exists() && !backup_dir_path.exists(),
         "R3: interrupted .backup-latency_chart must be automatically restored to latency_chart"
     );
+    assert!(
+        pending.is_dir() && !checklist.exists(),
+        "load touched another plugin's backup"
+    );
+    std::fs::create_dir(&backup_dir_path).unwrap();
+    let listed = owner1.list_local_sync(&ws_id, &ws_canonical).unwrap();
+    assert!(
+        backup_dir_path.is_dir(),
+        "discovery must leave completed backups to the writer"
+    );
+    assert!(checklist.is_dir() && !pending.exists());
+    assert_eq!(listed, list_approved);
+    std::fs::remove_dir(&backup_dir_path).unwrap();
     let loaded_chart: LoadedWorkspacePlugin =
         serde_json::from_slice(loaded_rep.json.as_bytes()).unwrap();
     assert_eq!(loaded_chart.content_sha256, ok_receipts[0].content_sha256);

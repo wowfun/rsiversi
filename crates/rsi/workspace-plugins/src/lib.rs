@@ -262,7 +262,6 @@ impl WorkspacePlugins {
                 plugins: Vec::new(),
             });
         };
-        let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
         let (candidates, truncated) = fs_ops::list_plugin_dir_candidates(&plugins_dir)?;
         let mut scan_budget = MAXIMUM_SCAN_TOTAL_BYTES;
         let mut discovered = Vec::with_capacity(candidates.len());
@@ -369,7 +368,6 @@ impl WorkspacePlugins {
                 content_sha256: None,
             });
         };
-        let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
         let mut budget = MAXIMUM_SCAN_TOTAL_BYTES;
         let verified = fs_ops::read_single_plugin_from_handle(
             &plugins_dir,
@@ -441,7 +439,6 @@ impl WorkspacePlugins {
                         content_sha256: None,
                     });
                 };
-                let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
                 let mut budget = MAXIMUM_SCAN_TOTAL_BYTES;
                 fs_ops::read_single_plugin_from_handle(&plugins_dir, &pid, &mut budget, &cache)
             })

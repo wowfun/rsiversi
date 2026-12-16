@@ -17,6 +17,11 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
      aggregate bytes per scan. `list/1` and `observe/1` return verified inline
      `loaded` payloads directly for `Approved` plugins without extra round trips.
      Unapproved workspace files never execute during scan.
+   - A direct load or approval opens only the requested plugin. If its directory
+     is missing, it can recover that name from its own interrupted backup.
+     Discovery finds pending backups during the same bounded directory walk as
+     ordinary entries. A live directory takes precedence. Only graduation
+     cleans up superseded backups and abandoned staging directories.
 2. **Canonical Closure Digest & Delivery-Time Single-Read Verification**:
    - `ContentSha256` hashes `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`
      across every regular file in `<workspace>/.rsi/plugins/<plugin_id>/`.
