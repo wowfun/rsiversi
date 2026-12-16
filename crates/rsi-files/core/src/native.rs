@@ -11,12 +11,12 @@ use rsi_files_protocol::{
 use rsi_files_protocol::{FileToken, OpenedFile};
 #[cfg(unix)]
 use std::os::unix::{
-    ffi::{OsStrExt as _, OsStringExt as _},
+    ffi::OsStrExt as _,
     fs::{FileExt as _, MetadataExt as _},
 };
 #[cfg(windows)]
 use std::os::windows::fs::FileExt as _;
-use std::{fs::File, path::PathBuf};
+use std::{fs::File, path::Path};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(windows)]
@@ -69,12 +69,10 @@ fn file_version(file: &File) -> Result<Version> {
     }
 }
 #[cfg_attr(unix, allow(clippy::unnecessary_wraps))] // The shared Windows boundary is fallible.
-fn native(path: &RelativePath) -> Result<PathBuf> {
+fn native(path: &RelativePath) -> Result<&Path> {
     #[cfg(unix)]
     {
-        Ok(PathBuf::from(std::ffi::OsString::from_vec(
-            path.as_bytes().to_vec(),
-        )))
+        Ok(Path::new(std::ffi::OsStr::from_bytes(path.as_bytes())))
     }
     #[cfg(windows)]
     {
@@ -82,22 +80,18 @@ fn native(path: &RelativePath) -> Result<PathBuf> {
         if text.contains(['\\', ':']) {
             return Err(FilesError::Invalid);
         }
-        Ok(PathBuf::from(text))
+        Ok(Path::new(text))
     }
 }
 #[cfg_attr(unix, allow(clippy::unnecessary_wraps))] // Windows names may not be UTF-8.
-fn name_bytes(name: &std::ffi::OsStr) -> Result<Vec<u8>> {
+fn name_bytes(name: &std::ffi::OsStr) -> Result<&[u8]> {
     #[cfg(unix)]
     {
-        Ok(name.as_bytes().to_vec())
+        Ok(name.as_bytes())
     }
     #[cfg(windows)]
     {
-        Ok(name
-            .to_str()
-            .ok_or(FilesError::Invalid)?
-            .as_bytes()
-            .to_vec())
+        Ok(name.to_str().ok_or(FilesError::Invalid)?.as_bytes())
     }
 }
 fn executable(version: &Version) -> bool {
@@ -129,7 +123,7 @@ fn relative_open_error(error: std::io::Error) -> FilesError {
 }
 #[derive(Debug)]
 struct Entry {
-    name: Vec<u8>,
+    name: RelativePath,
     kind: Option<FileKind>,
 }
 #[derive(Debug)]
@@ -164,8 +158,8 @@ fn open_at(
     let root = open_absolute_directory_no_follow(root).map_err(io)?;
     let (object, version) = match kind {
         FileKind::File => {
-            let file = open_relative_file_no_follow(&root, &native(&path)?)
-                .map_err(relative_open_error)?;
+            let file =
+                open_relative_file_no_follow(&root, native(&path)?).map_err(relative_open_error)?;
             #[cfg(windows)]
             if !file.metadata().map_err(io)?.is_file() {
                 return Err(FilesError::Invalid);
@@ -174,7 +168,7 @@ fn open_at(
             (Object::File(file), version)
         }
         FileKind::Directory => {
-            let directory = open_relative_directory_no_follow(&root, &native(&path)?)
+            let directory = open_relative_directory_no_follow(&root, native(&path)?)
                 .map_err(relative_open_error)?;
             let version = directory_version(&directory)?;
             let mut entries = Vec::new();
@@ -182,15 +176,21 @@ fn open_at(
             for entry in directory.entries().map_err(io)? {
                 check(cancellation)?;
                 let entry = entry.map_err(io)?;
-                let name = name_bytes(&entry.file_name())?;
+                let name = entry.file_name();
+                #[cfg(unix)]
+                let name = name.into_encoded_bytes();
+                #[cfg(windows)]
+                let name = name
+                    .into_string()
+                    .map_err(|_| FilesError::Invalid)?
+                    .into_bytes();
                 bytes = bytes.checked_add(name.len()).ok_or(FilesError::Capacity)?;
                 if entries.len() == MAXIMUM_DIRECTORY_ENTRIES
                     || bytes > MAXIMUM_DIRECTORY_NAME_BYTES
                 {
                     return Err(FilesError::Capacity);
                 }
-                // Validate before retaining a name that cannot be selected by this protocol.
-                path.join(&name)?;
+                let name = path.entry_name(name)?;
                 let kind = entry.file_type().map_err(io)?;
                 let kind = if kind.is_file() {
                     Some(FileKind::File)
@@ -253,20 +253,19 @@ fn resolve(
         return Err(FilesError::Invalid);
     }
     #[cfg(unix)]
-    let path = PathBuf::from(std::ffi::OsStr::from_bytes(input.as_bytes()));
+    let path = Path::new(std::ffi::OsStr::from_bytes(input.as_bytes()));
     #[cfg(windows)]
-    let path =
-        PathBuf::from(std::str::from_utf8(input.as_bytes()).map_err(|_| FilesError::Invalid)?);
+    let path = Path::new(std::str::from_utf8(input.as_bytes()).map_err(|_| FilesError::Invalid)?);
     // Resolve once on the execution host. Subsequent I/O uses retained handles.
     let path = rsi_workspace_path::canonical_native_path(
         std::fs::canonicalize(cwd.join(path)).map_err(relative_open_error)?,
     );
     check(cancellation)?;
-    let resolved = ReadPath::new(&name_bytes(path.as_os_str())?)?;
+    let resolved = ReadPath::new(name_bytes(path.as_os_str())?)?;
     let (root, relative) = match kind {
         FileKind::File => (
             path.parent().ok_or(FilesError::Invalid)?,
-            RelativePath::new(&name_bytes(path.file_name().ok_or(FilesError::Invalid)?)?)?,
+            RelativePath::new(name_bytes(path.file_name().ok_or(FilesError::Invalid)?)?)?,
         ),
         FileKind::Directory => (path.as_path(), RelativePath::default()),
     };
@@ -329,7 +328,7 @@ impl Resource {
         let (held, named) = match &self.object {
             Object::File(file) => {
                 let held = file_version(file)?;
-                let named = open_relative_file_no_follow(&self.root, &native(&self.path)?)
+                let named = open_relative_file_no_follow(&self.root, native(&self.path)?)
                     .map_err(|_| FilesError::Changed)
                     .and_then(|file| file_version(&file))
                     .map_err(|_| FilesError::Changed)?;
@@ -337,7 +336,7 @@ impl Resource {
             }
             Object::Directory(directory, _) => {
                 let held = directory_version(directory)?;
-                let named = open_relative_directory_no_follow(&self.root, &native(&self.path)?)
+                let named = open_relative_directory_no_follow(&self.root, native(&self.path)?)
                     .map_err(|_| FilesError::Changed)
                     .and_then(|directory| directory_version(&directory))?;
                 (held, named)
@@ -420,8 +419,8 @@ impl Resource {
         let mut bytes = DirectoryPage::JSON_ENVELOPE_BYTES;
         for entry in entries.iter().skip(offset).take(maximum) {
             check(cancellation)?;
-            let path = self.path.join(&entry.name)?;
-            let name = String::from_utf8_lossy(&entry.name);
+            let path = self.path.join_path(&entry.name)?;
+            let name = String::from_utf8_lossy(entry.name.as_bytes());
             let cost = DirectoryEntry::maximum_json_bytes(&path, &name);
             if bytes + cost > MAXIMUM_DIRECTORY_PAGE_BYTES {
                 if page.is_empty() {

@@ -178,32 +178,45 @@ impl RelativePath {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+    /// Retain a single child name that can be joined to this directory.
+    /// The returned path is relative to this directory and omits the prefix.
+    pub fn entry_name(&self, name: Vec<u8>) -> Result<Self> {
+        self.entry_length(&name)?;
+        Ok(Self(name.into_boxed_slice()))
+    }
     /// Append one native filename, validating the resulting relative path.
     pub fn join(&self, name: &[u8]) -> Result<Self> {
-        if name.len() > MAXIMUM_FILE_PATH_BYTES || !valid_component(name) || name.contains(&b'/') {
-            return Err(FilesError::Invalid);
-        }
-        self.append(name)
+        Ok(self.append(name, self.entry_length(name)?))
     }
     /// Join a validated cwd-relative path to this prefix.
     pub fn join_path(&self, suffix: &Self) -> Result<Self> {
         if suffix.0.is_empty() {
             return Ok(self.clone());
         }
-        self.append(&suffix.0)
+        Ok(self.append(&suffix.0, self.joined_length(suffix.0.len())?))
     }
-    fn append(&self, suffix: &[u8]) -> Result<Self> {
-        let length = self.0.len() + usize::from(!self.0.is_empty()) + suffix.len();
+    fn entry_length(&self, name: &[u8]) -> Result<usize> {
+        let length = self.joined_length(name.len())?;
+        if !valid_component(name) || name.contains(&b'/') {
+            return Err(FilesError::Invalid);
+        }
+        Ok(length)
+    }
+    fn joined_length(&self, suffix: usize) -> Result<usize> {
+        let length = self.0.len() + usize::from(!self.0.is_empty()) + suffix;
         if length > MAXIMUM_FILE_PATH_BYTES {
             return Err(FilesError::Invalid);
         }
+        Ok(length)
+    }
+    fn append(&self, suffix: &[u8], length: usize) -> Self {
         let mut bytes = Vec::with_capacity(length);
         bytes.extend_from_slice(&self.0);
         if !bytes.is_empty() {
             bytes.push(b'/');
         }
         bytes.extend_from_slice(suffix);
-        Ok(Self(bytes.into_boxed_slice()))
+        Self(bytes.into_boxed_slice())
     }
 }
 impl Serialize for RelativePath {
@@ -535,10 +548,18 @@ mod tests {
         let parent = root.join(b"docs").unwrap();
         for invalid in [b"".as_slice(), b".", b"..", b"x/y", b"x\0y"] {
             assert_eq!(parent.join(invalid), Err(FilesError::Invalid));
+            assert_eq!(
+                parent.entry_name(invalid.to_vec()),
+                Err(FilesError::Invalid)
+            );
         }
         assert_eq!(parent.join(b"\xff").unwrap().as_bytes(), b"docs/\xff");
         let name = vec![b'x'; MAXIMUM_FILE_PATH_BYTES - 5];
         let full = parent.join(&name).unwrap();
+        let component = parent.entry_name(name.clone()).unwrap();
+        assert_eq!(component.as_bytes(), name);
+        assert_eq!(parent.join_path(&component).unwrap(), full);
+        assert_eq!(full.entry_name(vec![b'x']), Err(FilesError::Invalid));
         assert_eq!(full.as_bytes().len(), MAXIMUM_FILE_PATH_BYTES);
         assert_eq!(full.join(b"x"), Err(FilesError::Invalid));
     }

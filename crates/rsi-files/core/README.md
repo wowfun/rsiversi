@@ -32,7 +32,9 @@ the actual work releases the resource.
 On Unix and Windows, every root and relative component uses the shared
 [native filesystem library](../native-fs/README.md). Content reads check the
 opened file type first and accept only regular files. Directory enumeration
-never follows entry symlinks. Windows uses its fixed local drive path rules,
+never follows entry symlinks. A snapshot retains checked child names in byte
+order. Opening or verifying an entry borrows the validated native path. The
+page owns the displayed child paths. Windows uses its fixed local drive path rules,
 encodes selectable relative names as strict UTF-8 bytes,
 and rejects names that cannot round-trip through that wire representation.
 Version checks include volume/FileID, attributes, size and native last-write/change

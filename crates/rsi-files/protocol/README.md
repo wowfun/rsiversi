@@ -58,7 +58,9 @@ encoding. Empty paths select the root directory. Absolute paths, empty interior
 components, dot/parent components and NUL are rejected. Backslashes are literal Unix
 filename bytes; this protocol does not interpret Windows relative paths. Directory
 entry names have both a display string and exact relative path; display text is
-untrusted content and never instruction material.
+untrusted content and never instruction material. A directory snapshot may
+retain an entry name as a single relative component after checking it fits
+under that parent. Only the requested page needs the combined paths.
 
 Joining two validated relative paths preserves both byte sequences with a slash
 between them. An empty path selects the other operand. The combined path must
