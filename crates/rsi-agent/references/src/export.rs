@@ -347,6 +347,73 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn reference_fields_borrow_single_runs_and_preserve_interleaved_indices() {
+        use rsi_ai_protocol::{ContentStart, FinishReason};
+        let start = |index, content| LanguageEvent::ContentStarted { index, content };
+        let delta = |index, text: &str| LanguageEvent::ContentDelta {
+            index,
+            delta: ContentDelta::Text(text.into()),
+        };
+        let body = settled(
+            ModelEventPurpose::Conversation,
+            [
+                start(0, ContentStart::Text),
+                start(1, ContentStart::Reasoning),
+                start(2, ContentStart::Text),
+                delta(2, "one fragment"),
+                delta(0, "first "),
+                LanguageEvent::ContentDelta {
+                    index: 1,
+                    delta: ContentDelta::Reasoning("hidden".into()),
+                },
+                delta(0, "second🦀"),
+                LanguageEvent::Finished {
+                    reason: FinishReason::MaxTokens,
+                    replay: None,
+                },
+            ],
+        );
+        let fact = SessionFact::new(91, 1, body).unwrap();
+        let encoded_bytes = fact.encoded_len();
+        let window = rsi_agent_store_protocol::StoreFactWindow {
+            after_seq: 90,
+            through_seq: 91,
+            durable_seq: 91,
+            omitted: vec![],
+            facts: vec![fact],
+            encoded_bytes,
+        };
+        let fields: Vec<_> = crate::reference_texts(&window.facts[0]).collect();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            (fields[0].record.content_index, fields[0].text.as_ref()),
+            (0, "first second🦀")
+        );
+        assert_eq!(fields[1].record.content_index, 2);
+        assert!(
+            matches!(fields[1].text, std::borrow::Cow::Borrowed("one fragment")),
+            "single text fragment was copied"
+        );
+        for field in &fields {
+            let mut selection = rsi_agent_session_protocol::ReferenceSelection {
+                record: field.record.clone(),
+                through_seq: 91,
+                start: 0,
+                end: field.text.len(),
+                text_sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                    field.text.as_bytes(),
+                )),
+                scanned_bytes: encoded_bytes,
+            };
+            let selected =
+                crate::selected_native_text(&window, &selection, field.text.len()).unwrap();
+            assert_eq!(selected, field.text);
+            selection.record.content_index = 1;
+            assert!(crate::selected_native_text(&window, &selection, field.text.len()).is_err());
+        }
+    }
+
     fn model(purpose: ModelEventPurpose, delta: ContentDelta) -> SessionFactBody {
         use rsi_ai_protocol::{ContentStart, FinishReason, ToolCallKind};
         let content = match &delta {

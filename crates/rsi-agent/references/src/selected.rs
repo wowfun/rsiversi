@@ -5,100 +5,116 @@ use super::{
     ReferenceSnapshotEnvelope, ReferenceSnapshotRef, ReferenceSource, References, Result,
     SessionFact, SessionFactBody, SessionHeader, SessionStore, check, export, invalid,
 };
-use rsi_agent_session_protocol::{ReferenceContentKind, ReferenceRecord, ReferenceSelection};
-use rsi_ai_protocol::{ContentDelta, LanguageEvent};
+use rsi_agent_session_protocol::{
+    ModelStreamRecord, ReferenceContentKind, ReferenceRecord, ReferenceSelection,
+};
 use sha2::{Digest as _, Sha256};
+use smallvec::SmallVec;
+use std::borrow::Cow;
 
-/// Borrowed explicit text export; no provider inputs, reasoning or raw Tool JSON.
+/// Borrows visible text where possible and excludes provider inputs, reasoning and raw Tool JSON.
 #[derive(Debug)]
 pub struct ReferenceText<'a> {
     /// Original source coordinate, never an index-generated identity.
     pub record: ReferenceRecord,
     /// Full original field. Callers must enforce their own aggregate response budget.
-    pub text: std::borrow::Cow<'a, str>,
+    pub text: Cow<'a, str>,
 }
 
 /// Enumerates the closed export surface of one already validated Fact.
-/// Oversized text remains borrowed so the indexing owner can report an omission.
-pub fn reference_texts(fact: &SessionFact) -> Vec<ReferenceText<'_>> {
+/// Exports retain source indices so the indexing owner can report omissions.
+pub fn reference_texts(fact: &SessionFact) -> impl Iterator<Item = ReferenceText<'_>> {
+    fields(fact, None)
+}
+
+fn items<T>(parts: &[T], selected: Option<usize>) -> impl Iterator<Item = (usize, &T)> {
+    parts
+        .iter()
+        .enumerate()
+        .skip(selected.unwrap_or(0))
+        .take(selected.map_or(parts.len(), |_| 1))
+}
+
+fn fields(fact: &SessionFact, selected: Option<usize>) -> impl Iterator<Item = ReferenceText<'_>> {
+    use ReferenceContentKind::{Assistant, Human, ToolEvidence};
+    let mut fields = SmallVec::<[Option<ReferenceText<'_>>; 2]>::new();
     let item = |kind, content_index, text| ReferenceText {
         record: ReferenceRecord {
             sequence: fact.seq(),
             kind,
             content_index,
         },
-        text: std::borrow::Cow::Borrowed(text),
+        text: Cow::Borrowed(text),
     };
     match fact.body() {
         SessionFactBody::ImportedExchange {
             question, reply, ..
         } => {
-            let mut fields = vec![item(ReferenceContentKind::Human, 0, question)];
+            fields.push(Some(item(Human, 0, question)));
             if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
-                fields.push(item(ReferenceContentKind::Assistant, 0, text));
+                fields.push(Some(item(Assistant, 0, text)));
             }
-            fields
         }
-        SessionFactBody::TurnAccepted { text, .. } => {
-            vec![item(ReferenceContentKind::Human, 0, text)]
-        }
+        SessionFactBody::TurnAccepted { text, .. } => fields.push(Some(item(Human, 0, text))),
         SessionFactBody::ImageRequested { request, .. } => {
-            vec![item(ReferenceContentKind::Human, 0, request.prompt())]
+            fields.push(Some(item(Human, 0, request.prompt())));
         }
         SessionFactBody::InputMessageClaimed {
             source: InputMessageSource::Human { .. },
             content,
             ..
-        } => content
-            .iter()
-            .enumerate()
-            .filter_map(|(i, part)| match part {
-                AgentMessageContent::Text { text } => {
-                    Some(item(ReferenceContentKind::Human, i, text))
+        } => {
+            for (index, part) in items(content, selected) {
+                if let AgentMessageContent::Text { text } = part {
+                    fields.push(Some(item(Human, index, text)));
                 }
-                _ => None,
-            })
-            .collect(),
+            }
+        }
+        SessionFactBody::ToolResult { result, .. } => {
+            for (index, part) in items(&result.content, selected) {
+                if let rsi_tools_protocol::ToolContent::Text { text } = part {
+                    fields.push(Some(item(ToolEvidence, index, text)));
+                }
+            }
+        }
         SessionFactBody::ModelAttemptSettled {
             purpose: ModelEventPurpose::Conversation,
             attempt,
             ..
         } => {
-            let mut blocks = std::collections::BTreeMap::<u32, String>::new();
-            for (_, event) in attempt.events().filter_map(std::result::Result::ok) {
-                if let LanguageEvent::ContentDelta {
-                    index,
-                    delta: ContentDelta::Text(text),
-                } = event
-                {
-                    blocks.entry(index).or_default().push_str(&text);
+            // Starts have bounded, contiguous indices. Text can arrive out of order.
+            for record in attempt.records() {
+                let ModelStreamRecord::Text { i, s, .. } = record else {
+                    continue;
+                };
+                let index = *i as usize;
+                let slot = match selected {
+                    Some(only) if only != index => continue,
+                    Some(_) => 0,
+                    None => index,
+                };
+                if slot >= fields.len() {
+                    fields.resize_with(slot + 1, || None);
+                }
+                let mut parts = s.iter();
+                let field = fields[slot].get_or_insert_with(|| {
+                    item(
+                        Assistant,
+                        index,
+                        parts.next().expect("validated nonempty text run").as_str(),
+                    )
+                });
+                if !parts.as_slice().is_empty() {
+                    let text = field.text.to_mut();
+                    for part in parts {
+                        text.push_str(part);
+                    }
                 }
             }
-            blocks
-                .into_iter()
-                .map(|(index, text)| ReferenceText {
-                    record: ReferenceRecord {
-                        sequence: fact.seq(),
-                        kind: ReferenceContentKind::Assistant,
-                        content_index: index as usize,
-                    },
-                    text: std::borrow::Cow::Owned(text),
-                })
-                .collect()
         }
-        SessionFactBody::ToolResult { result, .. } => result
-            .content
-            .iter()
-            .enumerate()
-            .filter_map(|(i, part)| match part {
-                rsi_tools_protocol::ToolContent::Text { text } => {
-                    Some(item(ReferenceContentKind::ToolEvidence, i, text))
-                }
-                rsi_tools_protocol::ToolContent::Image { .. } => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+        _ => {}
     }
+    fields.into_iter().flatten()
 }
 
 /// Matches a single-Fact Store window to a native selection before slicing.
@@ -107,7 +123,7 @@ pub fn selected_native_text<'a>(
     window: &'a rsi_agent_store_protocol::StoreFactWindow,
     selection: &ReferenceSelection,
     original_bytes: usize,
-) -> Result<std::borrow::Cow<'a, str>> {
+) -> Result<Cow<'a, str>> {
     if window.durable_seq < selection.through_seq
         || !window.omitted.is_empty()
         || window.encoded_bytes != selection.scanned_bytes
@@ -120,8 +136,7 @@ pub fn selected_native_text<'a>(
         .facts
         .first()
         .ok_or_else(|| invalid("selected original is unavailable"))?;
-    let original = reference_texts(fact)
-        .into_iter()
+    let original = fields(fact, Some(selection.record.content_index))
         .find(|text| text.record == selection.record)
         .ok_or_else(|| invalid("selected content is not exportable"))?;
     if original.text.len() != original_bytes {

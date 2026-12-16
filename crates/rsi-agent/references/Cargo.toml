@@ -14,18 +14,19 @@ hex.workspace = true
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-store-protocol = { path = "../store-protocol" }
 rsi-agent-turn-protocol = { path = "../turn-protocol" }
-rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+smallvec.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 getrandom.workspace = true
 
 [dev-dependencies]
+rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-agent-store-sqlite = { path = "../store-sqlite" }
 tempfile.workspace = true
 rsi-sandbox = { path = "../../rsi-sandbox/core" }

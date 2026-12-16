@@ -105,9 +105,8 @@ impl Batch {
         self.horizon = window.durable_seq;
         self.has_more = self.through < self.horizon;
         for fact in &window.facts {
-            let fields = rsi_agent_references::reference_texts(fact)
-                .into_iter()
-                .map(|field| (field.record, field.text));
+            let fields =
+                rsi_agent_references::reference_texts(fact).map(|field| (field.record, field.text));
             if !self.append_original(identity, fields, fact.encoded_len())? {
                 self.through = fact.seq() - 1;
                 self.has_more = true;
