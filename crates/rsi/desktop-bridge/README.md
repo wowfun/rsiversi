@@ -26,12 +26,13 @@ and returns `{ "media_type": "image/png", "base64": "...", "width": w, "height":
 `start_window_drag` and `toggle_maximize` initiate native main-window dragging or
 maximize toggling strictly for top-frame non-interactive titlebar regions.
 
-`edit_menu` opens the Windows main window's native editing menu at a client
-point in physical pixels (`x`, `y` as unsigned 16-bit coordinates). Its
-`locale` is `en` or `zh-CN`. It accepts no command, clipboard value or
-text selection. Only a user choosing a native item can activate an editing
-operation. The request completes when the popup closes. Other platforms
-reject the operation.
+`edit_menu` opens the main window's native editing menu on Linux and Windows.
+The anchor uses physical client pixels (`x`, `y` as unsigned 16-bit coordinates).
+The locale is `en` or `zh-CN`. Only a user choosing a native item can activate
+Undo, Redo, Cut, Copy, Paste or Select All. On Linux, GTK dispatches the
+chosen command directly to the invoking WebKit view. The document supplies
+no command, clipboard value or selection. The request completes when the
+popup closes. Other platforms reject the operation.
 
 Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v11) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/11">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
 Before window creation and listener readiness, Host Web control and Desktop check the descriptor retained with the actual

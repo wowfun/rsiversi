@@ -9,9 +9,10 @@ automation port. Both receive temporary AppData paths and the WebView
 profile lives under the private state directory.
 The Linux driver uses the fixture's own HOME and XDG directory settings.
 
-Windows workbench checks exercise the application menu by keyboard, retain
-the selected composer text when Edit opens and dismiss the native popup.
-The system clipboard remains untouched by these checks.
+Windows workbench checks and the Linux `--presentation` scenario exercise
+the application menu by keyboard. Windows also retains the selected composer
+text when Edit opens and dismisses the native popup. These checks leave the
+system clipboard untouched.
 
 The isolated `--cold-workflow` scenario serves the
 [paired Desktop benchmark](../parity-bench/README.md). After seeding the

@@ -1210,7 +1210,7 @@ Trajectory shows each completed tool by name and exposes its returned data
 in an expandable result. Expanding a result preserves the current scroll
 position and unrelated transcript updates preserve its open state.
 
-Windows Desktop places a 40-pixel application menu row above the workbench.
+Linux and Windows Desktop place a 40-pixel application menu row above the workbench.
 Its sidebar toggle stays in place when navigation opens or closes. When the
 sidebar closes, its New Session button moves beside the toggle, ahead of the
 menu headings. A viewport change that keeps the button in the row preserves

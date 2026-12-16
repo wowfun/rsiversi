@@ -45,7 +45,7 @@ pub struct Request {
     pub operation: Operation,
 }
 
-/// Available captions for the native Windows editing commands.
+/// Available captions for the native editing commands.
 #[derive(Debug, Deserialize, Serialize)]
 pub enum EditMenuLocale {
     /// English.
@@ -102,7 +102,7 @@ pub enum Operation {
     PickDirectory {},
     /// Reads bounded clipboard image data on a non-main blocking thread as PNG.
     ReadClipboardImage {},
-    /// Displays the native Windows Edit menu without accepting an item selection.
+    /// Displays the native Edit menu on Linux and Windows without accepting an item selection.
     EditMenu {
         /// Horizontal anchor in physical client pixels.
         x: u16,

@@ -1,7 +1,7 @@
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 
-export function createWindowsMenu(doc: Document, bridge: DesktopBridgeClient, navigation: HTMLButtonElement,
+export function createDesktopMenu(doc: Document, bridge: DesktopBridgeClient, navigation: HTMLButtonElement,
   start: () => void, settings: () => void, shortcuts: () => void, failed: () => void) {
   const root = doc.createElement("header");
   root.className = "rsi-window-bar";

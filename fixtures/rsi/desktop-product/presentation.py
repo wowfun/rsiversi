@@ -65,6 +65,15 @@ def appearance(script, click, enter, chord, until, theme, size=None):
 
 
 def verify(script, click, enter, chord, until, screenshot, report, system_theme):
+    application = '[data-action="application-menu"]'
+    script('document.querySelector(arguments[0]).focus()', [application])
+    chord('\ue015')
+    until(lambda: script('return document.activeElement.closest(".rsi-application-menu:popover-open") !== null'))
+    chord('\ue010')
+    assert script('return document.activeElement.matches(".rsi-application-menu button:last-child")')
+    chord('\ue00c')
+    until(lambda: script('return document.activeElement.matches(arguments[0]) && !document.querySelector(".rsi-application-menu:popover-open")', [application]))
+
     results = []
     for theme, size in [('dark', 17), ('light', 12), ('system', 14)]:
         resolved = appearance(script, click, enter, chord, until, theme, size)

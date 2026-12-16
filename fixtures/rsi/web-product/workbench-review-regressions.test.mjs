@@ -941,7 +941,7 @@ const bridge = {
   },
   async invoke(operation) {
     const field = document.activeElement;
-    window.__WindowsMenuTest = {operation, editor:field.name, selection:[field.selectionStart, field.selectionEnd]};
+    window.__DesktopMenuTest = {operation, editor:field.name, selection:[field.selectionStart, field.selectionEnd]};
     return {};
   },
   bindLifecycle: () => () => {},
@@ -1023,8 +1023,8 @@ window.__E2E__ = {
     await checkPreviewDeadline(browser,serverOrigin,locale);
     await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
-    await checkCompactDesktop(context,serverOrigin,locale);
-    await checkWindowsMenus(context,serverOrigin,locale);
+    await checkCompactMacLayout(context,serverOrigin,locale);
+    for (const platform of ['windows', 'linux']) await checkDesktopMenus(context,serverOrigin,locale,platform);
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
 
@@ -8620,13 +8620,12 @@ async function checkModelMenuPlacement(page, locale, mode) {
   assert(await trigger.evaluate(element => document.activeElement === element));
 }
 
-async function checkCompactDesktop(context, origin, locale) {
+async function checkCompactMacLayout(context, origin, locale) {
   const page = await context.newPage();
   try {
     await page.addInitScript(() => {
       window.__DesktopTest = true;
-      Object.defineProperty(navigator, 'platform', {value:'Linux x86_64'});
-      Object.defineProperty(navigator, 'userAgent', {value:'Mozilla/5.0 (X11; Linux x86_64)'});
+      Object.defineProperty(navigator, 'platform', {value:'MacIntel'});
     });
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => !!window.__E2E__);
@@ -8635,7 +8634,7 @@ async function checkCompactDesktop(context, origin, locale) {
     const drawer = page.locator('#rsi-navigation');
     assert.equal(await start.count(),1);
     assert.equal(await start.getAttribute('aria-label'),locale === 'en' ? 'New Session' : '新会话');
-    assert.equal(await start.getAttribute('aria-keyshortcuts'),'Control+N');
+    assert.equal(await start.getAttribute('aria-keyshortcuts'),'Meta+N');
     const original = await start.elementHandle();
     await toggle.press('Tab');
     assert(await original.evaluate(el => el === document.activeElement));
@@ -8658,14 +8657,19 @@ async function checkCompactDesktop(context, origin, locale) {
   }
 }
 
-async function checkWindowsMenus(context, origin, locale) {
+async function checkDesktopMenus(context, origin, locale, platform) {
   const page = await context.newPage();
   const en = locale === 'en';
   try {
-    await page.addInitScript(() => { window.__DesktopTest = true; });
+    await page.addInitScript(platform => {
+      window.__DesktopTest = true;
+      Object.defineProperty(navigator, 'platform', {value:platform === 'linux' ? 'Linux x86_64' : 'Win32'});
+      Object.defineProperty(navigator, 'userAgent', {value:platform === 'linux' ? 'Mozilla/5.0 (X11; Linux x86_64)' : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'});
+    },platform);
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => !!window.__E2E__);
-    await checkModelMenuPlacement(page, locale, 'windows');
+    assert.equal(await page.locator('.rsi-window-bar').count(), 1, platform + ' Desktop offers application and editing commands');
+    await checkModelMenuPlacement(page, locale, platform);
     const bar = page.getByRole('menubar');
     const application = bar.getByRole('menuitem',{name:en?'Application':'应用',exact:true});
     const edit = bar.getByRole('menuitem',{name:en?'Edit':'编辑',exact:true});
@@ -8677,6 +8681,7 @@ async function checkWindowsMenus(context, origin, locale) {
     assert.equal(await start.count(),1);
     const newButton = await start.elementHandle();
     assert.equal(await start.getAttribute('aria-label'),en?'New Session':'新会话');
+    assert.equal(await start.getAttribute('aria-keyshortcuts'),'Control+N');
     await toggle.focus();
     await page.keyboard.press('Tab');
     assert(await newButton.evaluate(el => document.activeElement === el));
@@ -8712,14 +8717,14 @@ async function checkWindowsMenus(context, origin, locale) {
     await input.evaluate(el => el.setSelectionRange(1,5));
     await edit.click();
     const editRect = await edit.boundingBox();
-    const result = await page.evaluate(() => window.__WindowsMenuTest);
+    const result = await page.evaluate(() => window.__DesktopMenuTest);
     assert.deepEqual(result, {operation:{kind:'edit_menu',x:Math.round(editRect.x),
       y:Math.round(editRect.y + editRect.height),locale}, editor:'prompt',selection:[1,5]});
     await input.evaluate(el => el.setSelectionRange(2,6));
     await application.focus();
     await page.keyboard.press('End');
     await page.keyboard.press('Enter');
-    assert.deepEqual(await page.evaluate(() => [document.activeElement.name, ...window.__WindowsMenuTest.selection]),
+    assert.deepEqual(await page.evaluate(() => [document.activeElement.name, ...window.__DesktopMenuTest.selection]),
       ['prompt',2,6]);
     await application.click();
     await emulateTheme(page, 'dark');
@@ -8736,13 +8741,13 @@ async function checkWindowsMenus(context, origin, locale) {
     const box = await settings.boundingBox();
     assert.deepEqual([box.y,box.height],[60,780]);
     assert.equal(await settings.evaluate(el=> getComputedStyle(el,'::backdrop').top),'40px');
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'windows-settings-'+locale+'.png')});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,platform+'-settings-'+locale+'.png')});
     await page.setViewportSize({width:390,height:844});
     const narrow = await settings.boundingBox();
     assert.deepEqual([narrow.y,narrow.height],[40,804]);
     await page.keyboard.press('Tab');
     assert(await settings.evaluate(el => el.contains(document.activeElement)));
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'windows-narrow-'+locale+'.png')});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,platform+'-narrow-'+locale+'.png')});
     await page.keyboard.press('Escape');
     await page.locator('.rsi-modal[open]').waitFor({state:'hidden'});
     assert(await application.evaluate(el => el === document.activeElement));
@@ -8753,7 +8758,7 @@ async function checkWindowsMenus(context, origin, locale) {
     await page.locator('.rsi-shortcuts[open]').waitFor({state:'hidden'});
     await application.click();
     await menu.getByRole('menuitem',{name:en?'Quit':'退出',exact:true}).click();
-    assert.deepEqual(await page.evaluate(() => window.__WindowsMenuTest.operation),{kind:'request_close'});
+    assert.deepEqual(await page.evaluate(() => window.__DesktopMenuTest.operation),{kind:'request_close'});
     assert.equal(await input.inputValue(),'abc def');
     await start.press('Enter');
     await page.waitForFunction(() => window.__E2E__.rpcLog.some(call => call.path.includes('/session/create/')),null,{timeout:3000});

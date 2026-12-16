@@ -90,9 +90,9 @@ document reports a timeout and drains native work before exit.
 Clipboard text authority is write-only, with a 16 MiB UTF-8 bound matching the native bridge request limit.
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) confines
 native operations to the admitted top frame. The folder picker, window commands
-and Edit menu target the window hosting that same WebView. Windows retains
-system window controls. Its workbench menu places native editing commands at the requested
-anchor on the main thread. The document receives no clipboard content or
+and Edit menu target the window hosting that same WebView. Linux and Windows retain
+system window controls. Their workbench menus open the
+[native Edit menu](../../crates/rsi/desktop-bridge/README.md) on the main thread. The document receives no clipboard content or
 menu selection from this operation. Quit uses the same draft-draining
 request as closing the window. The window plugin remains unavailable to
 the document.

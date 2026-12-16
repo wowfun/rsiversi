@@ -4,7 +4,7 @@ import { renderPresentedFiles } from "../features/conversation/presented-files.t
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
-import { createWindowsMenu } from "./windows-menu.ts";
+import { createDesktopMenu } from "./desktop-menu.ts";
 import { workspaceSwitcher } from "./workspace-switcher.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
@@ -1132,7 +1132,7 @@ export function mountWorkbenchApp(
     workspaceBrowser.updateSelection();
     renderRightDock();
     const close = () => showConversation(true);
-    const toggle = windowsMenu ? null : navigationToggle(false);
+    const toggle = desktopMenu ? null : navigationToggle(false);
     const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close, composition.handles["plugins.item.control"])
       : mountScheduleWorkspace(panelArea, controller, toggle, close, startDraftWith, id => {
         showConversation();
@@ -1231,7 +1231,7 @@ export function mountWorkbenchApp(
 
   const toggleNavigation = () => {
     dock.toggleLeft();
-    (windowsMenu?.navigation ?? [...shell.querySelectorAll<HTMLButtonElement>('[data-action="toggle-navigation"]')]
+    (desktopMenu?.navigation ?? [...shell.querySelectorAll<HTMLButtonElement>('[data-action="toggle-navigation"]')]
       .find(button => button.checkVisibility()))?.focus();
   };
   const navigationToggle = (expanded: boolean) => {
@@ -1248,13 +1248,13 @@ export function mountWorkbenchApp(
     return button;
   };
 
-  const windowsMenu = shortcuts.profile === "desktop:windows"
-    ? createWindowsMenu(doc, bridge, navigationToggle(dock.store.getSnapshot().leftOpen), startSession,
+  const desktopMenu = shortcuts.profile === "desktop:windows" || shortcuts.profile === "desktop:linux"
+    ? createDesktopMenu(doc, bridge, navigationToggle(dock.store.getSnapshot().leftOpen), startSession,
         () => { settingsOpener = "application-menu"; settingsDialog.open(); }, toggleShortcuts,
         () => controller.store.setState(s => ({...s, lastError:t("desktop.menuFailed")})))
     : undefined;
-  if (windowsMenu) shell.prepend(windowsMenu.root);
-  const dragTarget = windowsMenu?.root ?? topbar;
+  if (desktopMenu) shell.prepend(desktopMenu.root);
+  const dragTarget = desktopMenu?.root ?? topbar;
   dragTarget.dataset.rsiDragRegion = "deep";
   const unsubTitlebarDrag = bridge.isDesktop ? bridge.bindTitlebarDrag?.(dragTarget) : undefined;
   const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
@@ -1302,7 +1302,7 @@ export function mountWorkbenchApp(
   };
   function placeHeaderSessionButton() {
     if (!bridge.isDesktop || !leftAside.hidden) return;
-    const toggle = windowsMenu?.navigation ?? topbar.querySelector('[data-action="toggle-navigation"]');
+    const toggle = desktopMenu?.navigation ?? topbar.querySelector('[data-action="toggle-navigation"]');
     if (toggle && toggle.nextElementSibling !== newBtn) toggle.after(newBtn);
   }
   const renderSidebarFrame = () => {
@@ -1312,8 +1312,8 @@ export function mountWorkbenchApp(
       clearHistorySearch();
       workspaceAdd.show(false);
     }
-    windowsMenu?.navigation.setAttribute("aria-expanded", String(dockState.leftOpen));
-    const rail = !windowsMenu && !dockState.isCompactViewport && !dockState.leftOpen;
+    desktopMenu?.navigation.setAttribute("aria-expanded", String(dockState.leftOpen));
+    const rail = !desktopMenu && !dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.hidden = !dockState.leftOpen && !rail;
     leftAside.classList.toggle("is-rail", rail);
     panels.unmountActions();
@@ -1355,7 +1355,7 @@ export function mountWorkbenchApp(
     showConnection(state.connected);
     brandBar.append(sidebarMark.element, sidebarName.element, connBadge);
 
-    if (!windowsMenu) brandBar.append(navigationToggle(true));
+    if (!desktopMenu) brandBar.append(navigationToggle(true));
 
     const heading = doc.createElement("h2");
     heading.className = "rsi-section-label";
@@ -1638,7 +1638,7 @@ export function mountWorkbenchApp(
     tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
     tools.setAttribute("aria-label", tools.title);
     tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
-    const showNavigation = !windowsMenu && dockState.isCompactViewport;
+    const showNavigation = !desktopMenu && dockState.isCompactViewport;
     if (state.activeSessionId) {
       const identity = doc.createElement("div");
       identity.className = "rsi-conversation-identity";
@@ -3602,7 +3602,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
-    windowsMenu?.localize();
+    desktopMenu?.localize();
     localizeShortcutButtons();
     leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
     rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
