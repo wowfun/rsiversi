@@ -267,7 +267,12 @@ one roster subscription. Opening an individual job observes its output until
 the row closes or leaves the view. The Host owner can request a stop for a
 running job with a current execution origin. Job status comes from the roster.
 Job output tails and native clipboard images use the same canonical padded
-Base64 decoder at their binary input boundary.
+Base64 decoder at their binary input boundary. The browser hands pasted
+files directly to the composer. A paste without files or plain text can
+request the native image once. Picker and native clipboard results belong
+to the draft that requested them. A result arriving while a different draft
+is selected cannot start an upload there. An upload already in progress
+finishes against its original draft.
 
 The composer's session-scoped Plan outlet shows the active Session's projected
 mode. The Host owner can leave Plan mode at the displayed revision. Drafts

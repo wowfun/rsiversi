@@ -37,7 +37,7 @@ const INTERACTIVE_TITLEBAR_ROLES = new Set([
 ]);
 
 export interface ClipboardImagePayload {
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
   mediaType: string;
   width: number;
   height: number;

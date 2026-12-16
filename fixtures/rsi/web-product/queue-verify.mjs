@@ -100,7 +100,7 @@ try {
     const geometry = await page.evaluate(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const composer = rect('.rsi-composer'), queue = rect('.rsi-input-queue');
-      const controls = ['[data-queue-slot]', ...['attach-file','permission-options','model-options','stop-turn','send-prompt','alternate-send'].map(id => '[data-action='+id+']')];
+      const controls = ['[data-queue-slot]', ...['composer-actions','permission-options','model-options','stop-turn','send-prompt','alternate-send'].map(id => '[data-action='+id+']')];
       return {width:innerWidth,offset:queue.x-composer.x,overlap:queue.bottom-composer.top,
         left:composer.left,right:composer.right,
         targets:controls.map(selector => {

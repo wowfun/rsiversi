@@ -1,4 +1,4 @@
-export function decodeBase64Strict(b64: string): Uint8Array {
+export function decodeBase64Strict(b64: string): Uint8Array<ArrayBuffer> {
   if (/\s/.test(b64)) throw new Error("Whitespace in canonical base64 string");
   if (typeof Uint8Array.fromBase64 === "function") {
     return Uint8Array.fromBase64(b64, { lastChunkHandling: "strict" });

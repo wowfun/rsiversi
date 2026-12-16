@@ -1579,6 +1579,7 @@ test("composer completes quoted directories, preserving the open quote only whil
   const list = doc.createElement("div");
   const queries = [];
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => {
       queries.push(query);
@@ -1613,6 +1614,7 @@ test("a quoted drill in the middle of the draft preserves later prose, punctuati
   const input = doc.createElement("textarea");
   const list = doc.createElement("div");
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => query === "my docs/"
       ? [{kind:"file", display_path:"my docs/note.md"}]
@@ -1642,6 +1644,7 @@ test("only current choices at the opening caret can edit the composer", async ()
   const input = doc.createElement("textarea");
   const list = doc.createElement("div");
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => [{kind: "file", display_path: query + ".txt"}],
     getSessionDirectory: () => ({sessions: []}),
@@ -1677,6 +1680,7 @@ test("folder controls can leave an empty listing and cannot act on a later menu"
   const list = doc.createElement("div");
   const queries = [];
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async query => {
       queries.push(query);
@@ -1724,6 +1728,7 @@ test("Escape aborts a pending path lookup and dismisses that hit until the user 
   const deferred = Promise.withResolvers();
   const requests = [];
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: (query, signal) => {
       requests.push(signal);
@@ -1761,6 +1766,7 @@ test("session suggestions stop after the first six eligible matches, following f
   sessions.push({ get title() { assert.fail("scanned beyond the last visible match"); } });
   const references = [];
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list,
     lookupFiles: async () => [{ kind: "file", display_path: "items.md" }],
     getSessionDirectory: () => ({ sessions, activeSessionId: "active" }),
@@ -1790,7 +1796,7 @@ test("removing a mention edits the first exact span and preserves surrounding te
   const input = doc.createElement("textarea");
   const list = doc.createElement("div");
   const edits = [];
-  const composer = createRichComposer({doc, input, list, getStagedReferences: () => [], onEdited: () => edits.push(input.value)});
+  const composer = createRichComposer({doc, input, list, launcher: doc.createElement("button"), viewport: doc.body, getStagedReferences: () => [], onEdited: () => edits.push(input.value)});
   const bar = composer.tokenBar;
   doc.body.append(bar, input);
   function remove(text, label, expected) {
@@ -1824,7 +1830,7 @@ test("draft edits keep the same controls and remove the current occurrence after
   const { doc } = createFakeDoc();
   const input = doc.createElement("textarea");
   const list = doc.createElement("div");
-  const composer = createRichComposer({doc, input, list, getStagedReferences: () => [], onEdited() {}});
+  const composer = createRichComposer({doc, input, list, launcher: doc.createElement("button"), viewport: doc.body, getStagedReferences: () => [], onEdited() {}});
   input.value = "Read $check @src/ @app.ts ";
   composer.syncTokens();
   const first = composer.tokenBar.children;
@@ -1849,7 +1855,7 @@ test("a reused conversation label removes the current draft's version", () => {
   const second = {...first, raw:{}};
   let current = first;
   const removed = [];
-  const composer = createRichComposer({doc, input, list, getStagedReferences: () => [current],
+  const composer = createRichComposer({doc, input, list, launcher: doc.createElement("button"), viewport: doc.body, getStagedReferences: () => [current],
     onRemoveStagedReference: ref => removed.push(ref)});
   composer.syncTokens();
   const button = composer.tokenBar.firstChild.lastChild;
@@ -1866,6 +1872,7 @@ test("file suggestions only insert paths that round-trip through the mention gra
   const input = doc.createElement("textarea");
   const list = doc.createElement("div");
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list, getStagedReferences: () => [], onEdited() {},
     getSessionDirectory: () => ({sessions: []}),
     lookupFiles: async () => ['a"b.txt', "a\nb.txt", "a]b.txt", "a.ts.", "README"].map(display_path => ({kind:"file", display_path})),
@@ -1886,6 +1893,61 @@ test("file suggestions only insert paths that round-trip through the mention gra
   composer.dispose();
 });
 
+test("Add keeps the selection and offers files even while command discovery is pending", async () => {
+  const {doc} = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const launcher = doc.createElement("button");
+  const catalog = Promise.withResolvers();
+  const actions = [];
+  const composer = createRichComposer({
+    doc, input, list, launcher, viewport: doc.body,
+    getSessionDirectory: () => ({sessions: [], activeSessionId: null}),
+    getStagedReferences: () => [],
+    lookupCommands: () => catalog.promise,
+    onExecuteBuiltinCommand: name => actions.push(name),
+    onEdited: () => actions.push("edited"),
+  });
+  input.value = "keep draft";
+  input.selectionStart = 5;
+  input.selectionEnd = 10;
+  launcher.click();
+  const file = list.querySelector('[role="option"]');
+  assert.equal(launcher.getAttribute("aria-expanded"), "true");
+  assert.equal(file.getAttribute("aria-selected"), "true");
+  file.click();
+  assert.deepEqual(actions, ["file"]);
+  assert.equal(input.value, "keep draft");
+  assert.equal(launcher.getAttribute("aria-expanded"), "false");
+  catalog.resolve({revision:null, commands:[{id:"review", name:"review", inputKind:"text", description:"Review"}]});
+  await catalog.promise;
+  assert(list.hidden);
+  launcher.click();
+  await catalog.promise;
+  file.click();
+  assert.deepEqual(actions, ["file"]);
+  assert(!list.textContent.includes("/compact"));
+  assert(!list.textContent.includes("/review"));
+  assert(list.textContent.includes("/model"));
+  launcher.click();
+  assert(list.hidden);
+
+  input.selectionStart = 0;
+  launcher.click();
+  await catalog.promise;
+  assert(list.textContent.includes("/review"));
+  input.selectionEnd = 0;
+  input.dispatchEvent({type:"selectionchange"});
+  assert(list.hidden);
+  input.value = "/file";
+  input.selectionStart = input.selectionEnd = 5;
+  await composer.refresh();
+  composer.keyDown({key:"Enter", target:input, preventDefault() {}});
+  assert.equal(input.value, "");
+  assert.deepEqual(actions, ["file", "edited", "file"]);
+  composer.dispose();
+});
+
 test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $skill, and IME guard", async () => {
   setLocale("en");
   assert.equal(detectComposerTrigger("https://example.com/a", 21), null);
@@ -1899,6 +1961,7 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
   const capturedRefs = [];
   const builtins = [];
   const composer = createRichComposer({
+    launcher: doc.createElement("button"), viewport: doc.body,
     doc,
     input,
     list,

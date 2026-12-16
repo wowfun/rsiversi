@@ -143,7 +143,7 @@ try {
   const compact = [];
   const model = page.locator('[data-action=model-options]');
   const bar = page.locator('.rsi-composer-bar');
-  const controls = ['attach-file', 'permission-options', 'model-options', 'send-prompt'];
+  const controls = ['composer-actions', 'permission-options', 'model-options', 'send-prompt'];
   for (const width of [320,390]) {
     await page.setViewportSize({width,height:844});
     const row = await bar.evaluate((el, actions) => actions.map(action => {

@@ -307,29 +307,17 @@ export function mountWorkbenchApp(
   promptInput.rows = 2;
   promptInput.name = "prompt";
 
-  const fileInput = doc.createElement("input");
-  fileInput.type = "file";
-  fileInput.hidden = true;
-  fileInput.addEventListener("change", () => {
-    const selected = fileInput.files?.[0];
-    if (selected) {
-      void controller.attachFile(selected);
-      fileInput.value = "";
-    }
-  });
-
   const composerControls = doc.createElement("div");
   composerControls.className = "rsi-composer-bar";
 
   const leftComposerActions = doc.createElement("div");
   leftComposerActions.className = "rsi-composer-group";
 
-  const attachBtn = doc.createElement("button");
-  attachBtn.type = "button";
-  attachBtn.className = "rsi-composer-icon";
-  attachBtn.append(icon(doc, "add"));
-  attachBtn.dataset.action = "attach-file";
-  attachBtn.addEventListener("click", () => fileInput.click());
+  const addButton = doc.createElement("button");
+  addButton.type = "button";
+  addButton.className = "rsi-composer-icon";
+  addButton.append(icon(doc, "add"));
+  addButton.dataset.action = "composer-actions";
 
   let effortModel: ModelRefWire | undefined;
   const effortSelect = doc.createElement("select");
@@ -465,11 +453,10 @@ export function mountWorkbenchApp(
     () => updateSendButton());
 
   leftComposerActions.append(
-    attachBtn,
+    addButton,
     permissionPresets.button,
     permissionPresets.menu,
     composerPluginOutlet,
-    fileInput,
   );
 
   const rightComposerActions = doc.createElement("div");
@@ -635,6 +622,8 @@ export function mountWorkbenchApp(
     doc,
     input: promptInput,
     list: autocompleteBox,
+    launcher: addButton,
+    viewport: conversationBody,
     lookupFiles: (query, signal) => controller.completeFileReferenceItems(query, signal),
     getSessionDirectory: () => controller.store.getSnapshot(),
     lookupCommands: signal => controller.listSessionCommands(controller.store.getSnapshot().activeSessionId, signal),
@@ -644,7 +633,21 @@ export function mountWorkbenchApp(
     onRemoveStagedReference: ref => controller.removeStagedReference(ref),
     canSelectPermission: () => !permissionPresets.button.hidden && !permissionPresets.button.disabled,
     onExecuteBuiltinCommand: builtin => {
-      if (builtin === "model") {
+      if (builtin === "file") {
+        const {draft} = controller.store.getSnapshot();
+        const picker = doc.createElement("input");
+        picker.type = "file";
+        picker.multiple = true;
+        picker.hidden = true;
+        composerForm.append(picker);
+        picker.oncancel = () => picker.remove();
+        picker.onchange = () => {
+          picker.remove();
+          if (draft !== controller.store.getSnapshot().draft || !composerForm.isConnected) return;
+          for (const file of picker.files!) void controller.attachFile(file);
+        };
+        picker.click();
+      } else if (builtin === "model") {
         modelButton.click();
       } else if (builtin === "permission") {
         permissionPresets.button.click();
@@ -848,12 +851,10 @@ export function mountWorkbenchApp(
       appendMentionPaths([token.path]);
       return;
     }
-    const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
-    if (!files.length) return;
+    const files = event.dataTransfer?.files;
+    if (!files?.length) return;
     event.preventDefault();
-    for (const file of files) {
-      void controller.attachFile(file);
-    }
+    for (const file of files) void controller.attachFile(file);
   });
   const unsubNativeFileDrop = typeof bridge.onNativeFileDrop === "function"
     ? bridge.onNativeFileDrop(detail => {
@@ -871,40 +872,21 @@ export function mountWorkbenchApp(
       }
     })
     : () => {};
-  const attachClipboardImagesOrFallback = (clipboardData: DataTransfer | null): boolean => {
-    const files: File[] = [];
-    if (clipboardData?.items) {
-      for (const item of Array.from(clipboardData.items)) {
-        if (item.kind !== "file") continue;
-        const file = item.getAsFile();
-        if (file) files.push(file);
-      }
-    }
-    if (files.length > 0) {
-      for (const file of files) {
-        void controller.attachFile(file);
-      }
-      return true;
-    }
-    const hasText = Boolean(clipboardData?.getData("text/plain"));
-    if (!hasText && bridge.isDesktop && typeof bridge.readClipboardImage === "function") {
-      void bridge.readClipboardImage().then(img => {
-        if (!img || !composerAddressable()) return;
-        const buffer = img.bytes.slice().buffer;
-        const blob = typeof File === "function"
-          ? new File([buffer], "clipboard.png", { type: img.mediaType })
-          : Object.assign(new Blob([buffer], { type: img.mediaType }), { name: "clipboard.png" });
-        void controller.attachFile(blob);
-      }).catch(() => {});
-      return true;
-    }
-    return false;
-  };
   promptInput.addEventListener("paste", event => {
     if (!composerAddressable()) return;
-    if (attachClipboardImagesOrFallback(event.clipboardData)) {
+    const data = event.clipboardData;
+    if (data?.files.length) {
       event.preventDefault();
+      for (const file of data.files) void controller.attachFile(file);
+      return;
     }
+    if (!bridge.isDesktop || data?.getData("text/plain")) return;
+    event.preventDefault();
+    const {draft} = controller.store.getSnapshot();
+    void bridge.readClipboardImage().then(img => {
+      if (!img || draft !== controller.store.getSnapshot().draft || !composerAddressable()) return;
+      void controller.attachFile(new File([img.bytes], "clipboard.png", {type: img.mediaType}));
+    }).catch(() => {});
   });
   promptInput.addEventListener("input", event => {
     edited();
@@ -1824,6 +1806,8 @@ export function mountWorkbenchApp(
   const renderComposerLabels = () => {
     renderPromptHint(controller.store.getSnapshot());
     promptInput.setAttribute("aria-label", t("composer.input"));
+    addButton.title = t("composer.actions");
+    addButton.setAttribute("aria-label", addButton.title);
     stopBtn.textContent = t("composer.cancel");
     renderSubmission();
   };
@@ -1941,9 +1925,7 @@ export function mountWorkbenchApp(
   let listedFiles: PublishedFileRef[] = [];
   const renderAttachments = () => {
     const { files, uploading } = controller.store.getSnapshot().draft.media.getSnapshot();
-    attachBtn.title = uploading > 0 ? t("composer.uploading") : t("composer.attach");
-    attachBtn.setAttribute("aria-label", attachBtn.title);
-    attachBtn.setAttribute("aria-busy", String(uploading > 0));
+    addButton.setAttribute("aria-busy", String(uploading > 0));
     const status = uploading ? t("composer.uploading") : "";
     if (uploadStatus.textContent !== status) uploadStatus.textContent = status;
     updateSendButton();

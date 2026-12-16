@@ -30,6 +30,9 @@ export interface CommandClaim {
   revision: CommandRevisionWire | null;
 }
 
+type Builtin = "file" | "model" | "permission" | "compact" | "clear";
+type ActiveTrigger = DetectedTrigger & { launched?: true };
+
 export type TriggerOption =
   | {
       kind: "command";
@@ -39,7 +42,7 @@ export type TriggerOption =
       inputKind: "none" | "text";
       inputHint: string;
       acceptsAttachments: boolean;
-      builtin?: "model" | "permission" | "compact" | "clear";
+      builtin?: Builtin;
       revision: CommandRevisionWire | null;
     }
   | {
@@ -159,6 +162,8 @@ export interface RichComposerOptions {
   doc: Document;
   input: HTMLTextAreaElement;
   list: HTMLElement;
+  launcher: HTMLButtonElement;
+  viewport: HTMLElement;
   lookupFiles: (query: string, signal: AbortSignal) => Promise<WorkspacePathCandidate[]>;
   getSessionDirectory: () => Pick<WorkbenchModelState, "sessions" | "activeSessionId">;
   lookupCommands: (signal: AbortSignal) => Promise<{ revision: CommandRevisionWire | null; commands: SessionCommandDescriptor[] }>;
@@ -167,13 +172,13 @@ export interface RichComposerOptions {
   onCaptureSessionReference: (sessionId: string, label: string) => Promise<void>;
   onRemoveStagedReference: (ref: DraftReference) => void;
   canSelectPermission: () => boolean;
-  onExecuteBuiltinCommand: (builtin: "model" | "permission" | "compact" | "clear") => void;
+  onExecuteBuiltinCommand: (builtin: Builtin) => void;
   onExecuteBareCommand: (cmd: SessionCommandDescriptor, revision: CommandRevisionWire | null) => void;
   onEdited: () => void;
 }
 
 export function createRichComposer(options: RichComposerOptions): RichComposerController {
-  const { doc, input, list: menu } = options;
+  const { doc, input, launcher, viewport, list: menu } = options;
   const results = doc.createElement("div");
   results.className = "rsi-trigger-results";
   const list = doc.createElement("div");
@@ -184,6 +189,11 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   list.setAttribute("role", "listbox");
   input.setAttribute("aria-autocomplete", "list");
   input.setAttribute("aria-controls", list.id);
+  launcher.setAttribute("aria-haspopup", "listbox");
+  launcher.setAttribute("aria-controls", list.id);
+  launcher.setAttribute("aria-expanded", "false");
+  launcher.onmousedown = event => event.preventDefault();
+  launcher.onclick = toggleCommands;
 
   const tokenBar = doc.createElement("div");
   tokenBar.className = "rsi-composer-tokens";
@@ -192,7 +202,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   let pending: AbortController | undefined;
   let caretAtOpen = -1;
   let selectedIndex = 0;
-  let activeTrigger: DetectedTrigger | null = null;
+  let activeTrigger: ActiveTrigger | null = null;
   const activeOptions: TriggerOption[] = [];
   const optionButtons: HTMLButtonElement[] = [];
   let commandClaim: CommandClaim | null = null;
@@ -204,14 +214,31 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     syncTokens();
   }
 
+  let bounds: ResizeObserver | undefined;
+  function fitMenu() {
+    const space = menu.getBoundingClientRect().bottom - viewport.getBoundingClientRect().top;
+    menu.style.maxHeight = Math.min(400, Math.max(0, space - 4)) + "px";
+  }
+
+  function openMenu() {
+    menu.hidden = false;
+    bounds ??= new doc.defaultView!.ResizeObserver(fitMenu);
+    bounds.observe(viewport);
+    bounds.observe(input);
+    viewport.addEventListener("scroll", fitMenu);
+  }
+
   function close(): void {
     pending?.abort();
     pending = undefined;
     caretAtOpen = -1;
+    if (activeTrigger?.launched) launcher.setAttribute("aria-expanded", "false");
     activeTrigger = null;
     activeOptions.length = 0;
     optionButtons.length = 0;
     if (!menu.hidden) {
+      bounds?.disconnect();
+      viewport.removeEventListener("scroll", fitMenu);
       menu.hidden = true;
       list.replaceChildren();
       results.replaceChildren(list);
@@ -220,13 +247,13 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     input.removeAttribute("aria-activedescendant");
   }
 
-  function highlight(index: number): void {
+  function highlight(index: number, scroll = true): void {
     if (index !== selectedIndex) optionButtons[selectedIndex]!.setAttribute("aria-selected", "false");
     selectedIndex = index;
     const btn = optionButtons[selectedIndex]!;
     btn.setAttribute("aria-selected", "true");
     input.setAttribute("aria-activedescendant", btn.id);
-    btn.scrollIntoView({ block: "nearest" });
+    if (scroll) btn.scrollIntoView({ block: "nearest" });
   }
 
   function removeMention(label: string): void {
@@ -356,15 +383,9 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       close();
       return;
     }
-    // Slash command
-    replaceRange("", trigger);
+    if (!trigger.launched) replaceRange("", trigger);
     close();
-    if (option.builtin) {
-      options.onEdited();
-      options.onExecuteBuiltinCommand(option.builtin);
-      return;
-    }
-    if (option.inputKind === "text") {
+    if (!option.builtin && option.inputKind === "text") {
       commandClaim = {
         id: option.id,
         name: option.name,
@@ -378,7 +399,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       input.focus();
       return;
     }
-    options.onEdited();
+    if (!trigger.launched) options.onEdited();
+    if (option.builtin) return options.onExecuteBuiltinCommand(option.builtin);
     options.onExecuteBareCommand(
       {
         id: option.id,
@@ -473,8 +495,15 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       main.textContent = `$${option.name}`;
       meta.textContent = option.description;
     } else if (option.kind === "command") {
-      main.textContent = `/${option.name}`;
-      meta.textContent = option.description;
+      const name = "/" + option.name;
+      if (activeTrigger?.launched && option.description) {
+        if (option.builtin === "file") btn.append(icon(doc, "file-plus"));
+        main.textContent = option.description;
+        meta.textContent = name;
+      } else {
+        main.textContent = name;
+        meta.textContent = option.description;
+      }
     }
 
     btn.append(main);
@@ -524,10 +553,33 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       return;
     }
     dismissedHit = null;
+    await show(detected, drilled);
+  }
 
+  function toggleCommands() {
+    const open = activeTrigger?.launched;
+    close();
+    input.focus();
+    if (open) return;
+    const {selectionStart: start, selectionEnd: end} = input;
+    void show({
+      trigger: "/", query: "", quoted: false, start, end, launched: true,
+      leading: !/\S/.test(input.value.slice(0, start)),
+    });
+  }
+
+  function builtin(name: Builtin) {
+    return {
+      kind: "command", name, description: t("composer.command." + name),
+      builtin: name, id: "builtin-" + name, inputKind: "none", inputHint: "",
+      acceptsAttachments: false, revision: null,
+    } satisfies TriggerOption;
+  }
+
+  async function show(detected: ActiveTrigger, drilled = false) {
     const request = new AbortController();
     pending = request;
-    caretAtOpen = pos;
+    caretAtOpen = input.selectionStart;
     activeTrigger = detected;
     let fileCount = 0;
     if (detected.trigger === "@") {
@@ -553,6 +605,14 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         }
       }
     } else if (detected.trigger === "/") {
+      if (detected.launched) {
+        launcher.setAttribute("aria-expanded", "true");
+        list.setAttribute("aria-label", t("composer.triggerSuggestions"));
+        const file = builtin("file");
+        activeOptions.push(file);
+        appendOptionButton(file, 0, "");
+        showList();
+      }
       const hostResult = await options.lookupCommands(request.signal);
       if (request.signal.aborted) return;
       const lowerQuery = detected.query.toLowerCase();
@@ -560,9 +620,11 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       for (const cmd of hostResult.commands) {
         const permission = cmd.id === "rsi.permission.select";
         if (permission && !options.canSelectPermission()) continue;
-        if (cmd.inputKind === "text" && !detected.leading) continue;
+        if (cmd.inputKind === "text" && (!detected.leading || commandClaim)) continue;
         const name = cmd.name.toLowerCase();
-        const description = permission ? t("composer.command.permission") : cmd.description;
+        if (detected.launched && name === "file") continue;
+        const description = permission ? t("composer.command.permission")
+          : cmd.id === "rsi.goal.command" ? t("composer.command.goal") : cmd.description;
         if (lowerQuery && !name.includes(lowerQuery) && !description.toLowerCase().includes(lowerQuery)) continue;
         seen.add(name);
         activeOptions.push({
@@ -577,14 +639,12 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
           revision: hostResult.revision,
         });
       }
-      for (const name of ["model", "compact", "clear"] as const) {
-        if (seen.has(name)) continue;
-        const description = t("composer.command." + name);
-        if (lowerQuery && !name.includes(lowerQuery) && !description.toLowerCase().includes(lowerQuery)) continue;
-        activeOptions.push({
-          kind: "command", name, description, builtin: name, id: "builtin-" + name,
-          inputKind: "none", inputHint: "", acceptsAttachments: false, revision: null,
-        });
+      for (const name of ["file", "model", "compact", "clear"] as const) {
+        if (seen.has(name) || (name === "file" && detected.launched)) continue;
+        if (name === "compact" && !options.getSessionDirectory().activeSessionId) continue;
+        const option = builtin(name);
+        if (lowerQuery && !name.includes(lowerQuery) && !option.description.toLowerCase().includes(lowerQuery)) continue;
+        activeOptions.push(option);
       }
     } else {
       const skills = await options.lookupSkills(request.signal);
@@ -615,31 +675,37 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       empty.textContent = t("files.noMatches");
       results.append(empty);
       list.hidden = true;
-      menu.hidden = false;
+      openMenu();
       return;
     }
 
-    selectedIndex = 0;
     const sessions = detected.trigger === "@" && activeOptions.length > fileCount;
-    list.setAttribute("aria-label", t(detected.trigger === "@" && !sessions ? "composer.fileSuggestions" : "composer.triggerSuggestions"));
+    if (!detected.launched) {
+      list.setAttribute("aria-label", t(detected.trigger === "@" && !sessions ? "composer.fileSuggestions" : "composer.triggerSuggestions"));
+    }
     if (detected.trigger === "@") {
       if (fileCount && sessions) appendSectionHeader(t("composer.section.files"));
     } else {
       appendSectionHeader(t(detected.trigger === "/" ? "composer.section.commands" : "composer.section.skills"));
     }
-    activeOptions.forEach((item, index) => {
+    for (let index = optionButtons.length; index < activeOptions.length; index++) {
       if (sessions && index === fileCount) appendSectionHeader(t("composer.section.sessions"));
-      appendOptionButton(item, index, prefix);
-    });
+      appendOptionButton(activeOptions[index]!, index, prefix);
+    }
+    showList();
+  }
 
+  function showList() {
     list.style.gridRow = "1 / span " + list.childElementCount;
+    if (!menu.hidden) return;
     list.hidden = false;
-    menu.hidden = false;
-    highlight(0);
+    openMenu();
+    selectedIndex = 0;
+    highlight(0, false);
   }
 
   function caretMoved() {
-    return input.selectionStart !== caretAtOpen || input.selectionEnd !== caretAtOpen;
+    return input.selectionStart !== caretAtOpen || input.selectionEnd !== (activeTrigger?.launched ? activeTrigger.end : caretAtOpen);
   }
   const onSelectionChange = () => {
     if (caretAtOpen >= 0 && caretMoved()) close();
@@ -660,7 +726,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
 
     if (event.key === "Escape" && (pending || !menu.hidden)) {
-      dismissedHit = activeTrigger;
+      dismissedHit = activeTrigger?.launched ? null : activeTrigger;
       close();
       event.preventDefault();
       return true;
@@ -702,6 +768,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       input.removeEventListener("selectionchange", onSelectionChange);
       input.removeEventListener("blur", close);
       input.removeEventListener("compositionstart", close);
+      launcher.onmousedown = launcher.onclick = null;
       input.removeAttribute("aria-controls");
       input.removeAttribute("aria-autocomplete");
       tokenBar.remove();

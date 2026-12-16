@@ -469,8 +469,22 @@ delivery is available to touch and keyboard users. Repeating an uncertain send
 with the same text and ordered file references retains its original message ID,
 delivery and call settings. Renaming an attachment starts a new message even
 when its contents are identical.
-The composer places attachment and permission controls at the start of the
-toolbar, with model selection and Send at the end. When the two groups
+The composer places Add and permission controls at the start of the
+toolbar, with model selection and Send at the end. Add opens the command
+list at the current selection and keeps focus in the prompt. Its file picker
+accepts multiple files and is available while the Session catalog loads.
+The file input stays mounted until the picker returns or is canceled.
+Opening the list and choosing files preserve the draft and selection.
+Escape or pressing Add again closes the list. Trigger lists float above
+the composer, span its width and scroll inside the available conversation
+area. At a viewport height of 320 px, a long draft in a blank conversation
+still leaves room for a full touch option. Add shows action descriptions
+first, with slash names as shortcuts.
+Typing a slash puts the command names first. The workbench localizes
+its actions, including Goal and permission selection. Other Session commands
+keep their supplied descriptions. Opening a list leaves the controls in place.
+Pointer hover stays distinct from the option selected by the keyboard.
+When the two groups
 would overlap, the trailing controls wrap together and remain aligned to
 the end of the composer. Its compact icon buttons
 have localized accessible names. Send becomes available when the draft has
@@ -1915,8 +1929,10 @@ viewport rows even across `3,000` sessions), preserving deterministic
 `sessionId` ascending tie-break) and auto-paging on scroll with `limit: 256`.
 
 Slash commands include session commands and the installed `/permission`
-picker. Built-in commands include `/model`, `/compact` and `/clear`.
-Session commands that need text appear as a removable leading label.
+picker. Built-in commands include `/file`, `/model`, `/clear` and, for an
+active Session, `/compact`. Picking a typed command removes its trigger.
+Session commands that need text are available only at the start of a draft
+without a selected command. They appear as a removable leading label.
 Selected transcript quotes become Markdown blockquotes when sent.
 The composer includes a single searchable **`ModelSelection`** list inside
 `.rsi-model-menu` with capability badges (`Vision`, `Reasoning`, `Tools`,

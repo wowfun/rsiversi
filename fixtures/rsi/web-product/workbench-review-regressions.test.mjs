@@ -1395,6 +1395,19 @@ window.__E2E__ = {
         return target.width >= 44 && target.height >= 44 && target.left >= card.left && target.right <= card.right;
       })), [true, true]);
       if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'blank-touch-'+locale+'.png')});
+      await touchPage.setViewportSize({width:390, height:320});
+      await prompt.fill('Long draft\n'.repeat(30));
+      await touchPage.locator('[data-action=composer-actions]').tap();
+      await touchPage.waitForFunction(() => {
+        const option = document.querySelector('.rsi-autocomplete-item[aria-selected=true]').getBoundingClientRect();
+        const list = document.querySelector('.rsi-trigger-results').getBoundingClientRect();
+        return option.height >= 44 && option.top >= list.top && option.bottom <= list.bottom
+          && list.top >= document.querySelector('.rsi-conversation-body').getBoundingClientRect().top;
+      });
+      if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'add-touch-'+locale+'.png')});
+      await prompt.press('Escape');
+      await prompt.fill('');
+      await touchPage.setViewportSize({width:390,height:844});
       await touchPage.evaluate(workspaces => {
         window.__E2E__.controller.store.setState(s => ({...s, workspaces}));
       }, workspaces);
@@ -1891,8 +1904,62 @@ window.__E2E__ = {
     assert(await paths.isHidden());
     await prompt.fill('');
     const send = page.getByRole('button', {name:locale === 'en' ? 'Send' : '发送', exact:true});
-    const attach = page.getByRole('button', {name:locale === 'en' ? 'Attach File' : '上传附件', exact:true});
-    assert.equal(await attach.isEnabled(), true);
+    const add = page.getByRole('button', {name:locale === 'en' ? 'Add files or run commands' : '添加文件或调用指令', exact:true});
+    await prompt.fill('Keep draft');
+    await prompt.evaluate(el => el.setSelectionRange(2, 6));
+    const originalAdd = await add.boundingBox();
+    await add.click();
+    const fileAction = page.getByRole('option', {name:locale === 'en' ? 'Attach files /file' : '添加文件 /file'});
+    await fileAction.waitFor();
+    assert.equal(await add.getAttribute('aria-expanded'), 'true');
+    assert.equal(await add.getAttribute('aria-controls'), await prompt.getAttribute('aria-controls'));
+    assert(await prompt.evaluate(el => el === document.activeElement && el.selectionStart === 2 && el.selectionEnd === 6));
+    await prompt.press('Escape');
+    assert.equal(await add.getAttribute('aria-expanded'), 'false');
+    await add.focus();
+    await add.press('Enter');
+    await page.getByRole('option', {name:locale === 'en' ? 'Set a goal /goal' : '设置目标 /goal',exact:true}).waitFor();
+    assert.deepEqual(await add.boundingBox(), originalAdd);
+    const checkTriggerBounds = () => page.waitForFunction(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const menu = rect('.rsi-autocomplete');
+      const card = rect('.rsi-composer');
+      return menu.top >= rect('.rsi-conversation-body').top && menu.bottom <= card.top && menu.height > 44
+        && Math.abs(menu.left - card.left) < 1 && Math.abs(menu.right - card.right) < 1;
+    });
+    await checkTriggerBounds();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path: join(process.env.RSI_WEB_REPORT, 'add-'+locale+'.png')});
+    await prompt.press('ArrowDown');
+    assert.equal(await fileAction.getAttribute('aria-selected'), 'false');
+    await prompt.press('ArrowUp');
+    const pendingPicker = page.waitForEvent('filechooser');
+    await prompt.press('Enter');
+    const chooser = await pendingPicker;
+    assert(chooser.isMultiple());
+    const pickerInput = chooser.element();
+    assert(await pickerInput.evaluate(el => el.isConnected && el.hidden), 'WebKitGTK needs a mounted file input');
+    await pickerInput.evaluate(el => el.dispatchEvent(new Event('cancel')));
+    assert(!await pickerInput.evaluate(el => el.isConnected));
+    assert.equal(await prompt.inputValue(), 'Keep draft');
+    assert(await prompt.evaluate(el => el.selectionStart === 2 && el.selectionEnd === 6));
+    assert(await fileAction.isHidden());
+    await add.click();
+    await prompt.dispatchEvent('compositionstart');
+    assert(await fileAction.isHidden());
+    await prompt.dispatchEvent('compositionend');
+    await prompt.fill('Long draft\n'.repeat(30));
+    await add.click();
+    await checkTriggerBounds();
+    await page.setViewportSize({width:390, height:480});
+    await checkTriggerBounds();
+    await prompt.press('ArrowUp');
+    await page.waitForFunction(() => {
+      const list = document.querySelector('.rsi-trigger-results').getBoundingClientRect();
+      const option = document.querySelector('.rsi-autocomplete-item[aria-selected=true]').getBoundingClientRect();
+      return option.top >= list.top - 1 && option.bottom <= list.bottom + 1;
+    });
+    await prompt.press('Escape');
+    await page.setViewportSize({width:390, height:844});
     await prompt.fill('Review @Session');
     await page.locator('[data-trigger-kind=session]').filter({hasText:'Session B'}).click();
     const reference = page.locator('[data-session-ref-id=sess_b]');
@@ -4140,7 +4207,7 @@ window.__E2E__ = {
     await dismiss.press('Enter');
     await inspector.waitFor({state:'hidden'});
     assert.equal(await tools.evaluate(el => el === document.activeElement), true);
-    const leftAction = await attach.boundingBox();
+    const leftAction = await add.boundingBox();
     const rightAction = await send.boundingBox();
     assert(Math.abs(leftAction.y - rightAction.y) < 3, 'idle composer actions share a row at 390px');
     for (const width of [767, 768, 1023, 1024, 1440]) {
@@ -6374,7 +6441,17 @@ async function checkComposerSubmission(context, origin, locale) {
     await input.fill('touch again');
     await alternate.click();
     assert.deepEqual((await submissions()).at(-1), ['touch again','next_turn']);
-    const filePicker = page.locator('.rsi-composer input[type=file]');
+    const choose = async () => {
+      const pending = page.waitForEvent('filechooser');
+      await page.locator('[data-action=composer-actions]').click();
+      await page.getByRole('option', {name:/\/file$/}).click();
+      return pending;
+    };
+    const drop = (name, body) => input.evaluate((el, [name, body]) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([body], name, {type:'text/plain'}));
+      el.dispatchEvent(new DragEvent('drop', {dataTransfer, bubbles:true, cancelable:true}));
+    }, [name, body]);
     const pending = Promise.withResolvers();
     const started = Promise.withResolvers();
     await page.route('**/api/v2/media/publish-file', async route => {
@@ -6385,11 +6462,11 @@ async function checkComposerSubmission(context, origin, locale) {
       }
       await route.fulfill({json:{id:(name === 'second.txt' ? 'b' : 'a').repeat(64),name,bytes:3}});
     });
-    await filePicker.setInputFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
+    await (await choose()).setFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
     const chip = page.locator('.rsi-chip-remove').first();
     await chip.focus();
     const retained = await chip.elementHandle();
-    await filePicker.setInputFiles({name:'second.txt',mimeType:'text/plain',buffer:Buffer.from('two')});
+    await drop('second.txt', 'two');
     await started.promise;
     try {
       assert(await retained.evaluate(el => el === document.activeElement && el.isConnected));
@@ -6410,7 +6487,7 @@ async function checkComposerSubmission(context, origin, locale) {
       'completing another upload keeps the focused attachment control mounted');
     assert(await page.locator('.rsi-upload-status').isHidden());
     const second = await page.locator('.rsi-chip-remove').nth(1).elementHandle();
-    await filePicker.setInputFiles({name:'alias.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
+    await drop('alias.txt', 'one');
     const alias = page.locator('.rsi-chip-remove').nth(2);
     await alias.waitFor();
     // Activate removal independently of focus, as an assistive control can.
@@ -6430,6 +6507,40 @@ async function checkComposerSubmission(context, origin, locale) {
         fact:{seq:2,body:{type:'turn_terminal',turn_id:'turn'}}}});
     });
     assert(await stop.isHidden());
+
+    const latePicker = await choose();
+    await page.evaluate(async () => {
+      const {controller, bridge} = window.__E2E__;
+      const sent = window.uploads = [];
+      controller.attachFile = file => sent.push([file.name, file.size]);
+      const read = Promise.withResolvers();
+      bridge.isDesktop = true;
+      bridge.readClipboardImage = () => read.promise;
+      const paste = (clipboardData = new DataTransfer()) =>
+        document.querySelector('textarea[name=prompt]').dispatchEvent(
+          new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
+      if (paste()) throw new Error('Native paste was ignored');
+      await controller.selectSession('sess_b');
+      read.resolve({mediaType:'image/png', bytes:new Uint8Array([0,1,2,0]).subarray(1,3)});
+      await read.promise;
+      if (sent.length) throw new Error('Native paste reached another draft');
+      let reads = 0;
+      bridge.readClipboardImage = () => { reads++; return read.promise; };
+      const text = new DataTransfer();
+      text.setData('text/plain', 'keep typing');
+      if (!paste(text)) throw new Error('Text paste was intercepted');
+      const files = new DataTransfer();
+      files.items.add(new File(['file'], 'pasted.txt'));
+      if (paste(files) || paste() || reads !== 1) throw new Error('Unexpected clipboard reads');
+    });
+    const selected = ['a.txt','b.txt'].map(name => ({name,mimeType:'text/plain',buffer:Buffer.from('x')}));
+    await latePicker.setFiles(selected);
+    assert(!await latePicker.element().evaluate(el => el.isConnected));
+    assert.deepEqual(await page.evaluate(() => window.uploads), [['pasted.txt',4],['clipboard.png',2]]);
+    const currentPicker = await choose();
+    await currentPicker.setFiles(selected);
+    assert(!await currentPicker.element().evaluate(el => el.isConnected));
+    assert.deepEqual(await page.evaluate(() => window.uploads.slice(2)), [['a.txt',1],['b.txt',1]]);
   } finally {
     await page.close();
   }

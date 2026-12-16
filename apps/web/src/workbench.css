@@ -1802,6 +1802,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   .rsi-new-conversation .rsi-composer { gap: 12px; }
 }
 @media (max-height: 450px) {
+  .rsi-new-conversation .rsi-conversation-body { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
   .rsi-new-conversation:not(:has(.rsi-goal-bar)) .rsi-composer { position: sticky; bottom: 0; }
 }
 
@@ -2535,11 +2536,14 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-autocomplete {
   display: flex;
   flex-direction: column;
-  max-height: min(276px, 34dvh);
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + 4px);
+  max-height: 400px;
   padding: 4px;
   border-radius: 12px;
-  border: 1px solid var(--rsi-border);
-  background: var(--rsi-surface);
+  background: var(--rsi-surface-layer-2);
+  box-shadow: var(--rsi-elevation-soft);
 }
 .rsi-trigger-results {
   display: grid;
@@ -2572,9 +2576,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   justify-content: space-between;
   gap: 8px;
 }
-.rsi-autocomplete-item[aria-selected="true"],
-.rsi-autocomplete button:enabled:hover {
+.rsi-autocomplete button:enabled:hover { background: var(--rsi-hover-bg); }
+.rsi-autocomplete-item[aria-selected="true"] {
   background: var(--rsi-surface-muted);
+  box-shadow: inset 3px 0 var(--rsi-accent);
 }
 .rsi-trigger-item-main, .rsi-trigger-item-meta, .rsi-trigger-breadcrumb button {
   overflow: hidden;
@@ -2583,7 +2588,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 .rsi-trigger-item-main { flex: 1 0 50%; }
 .rsi-trigger-item-meta {
-  font-size: 0.78rem;
+  font-size: 12px;
   color: var(--rsi-text-muted);
 }
 .rsi-trigger-breadcrumb {
@@ -5802,11 +5807,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-size: 0.9em;
 }
 .rsi-trigger-section {
-  padding: 4px 8px 2px;
-  font-size: 0.74rem;
-  font-weight: 600;
+  padding: 6px 8px;
+  font-size: 12px;
   color: var(--rsi-text-muted);
-  text-transform: uppercase;
 }
 .rsi-model-picker-enhanced {
   display: flex;
