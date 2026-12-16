@@ -90,7 +90,12 @@ source and target share a location. Later accesses at a held location recheck
 the live grant without taking another scope. Recheck exact Agent coordinates,
 source protection and current authority before publication. A full scope pool
 can reject a new operation but cannot hide a sibling or prevent an already
-admitted operation from publishing solely because the pool is full. Offline metadata authority suffices for API
+admitted operation from publishing solely because the pool is full.
+The [API admission rules](../history-api/README.md) apply equally to cold
+discovery and a warm catalog, for native and observed sources. Enumeration
+filters inaccessible protected Headers before reserving a location so they
+cannot be inferred through Capacity.
+Offline metadata authority suffices for API
 history reads; searching never connects an SSH target. A stale cache or hit grants
 no access after Use withdrawal. Freeze independently admits the source and actual
 receiving Header through caller-scoped Session ingress. A typed in-process capture

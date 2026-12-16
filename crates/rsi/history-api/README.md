@@ -47,7 +47,9 @@ generation; each request independently rechecks caller authority. Discovery
 continuations are opaque owner-retained tokens bound to the caller and range.
 Resuming a pass replaces its continuation. Reusing the old token or changing
 caller or range yields Stale without advancing the original pass.
-Unauthorized sources contribute no identity, preview or count.
+Unauthorized sources contribute no identity, preview or count. An exhausted
+execution pool returns Capacity. The caller can retry the same discovery
+continuation. An execution resolver reporting shutdown stops the request.
 Results contain at most 64 hits and
 256 KiB, queries at most 256 bytes, and original reads at most 64 KiB of UTF-8.
 The untrusted preview is a query-dependent excerpt of at most 2,048 UTF-8

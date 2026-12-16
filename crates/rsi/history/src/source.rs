@@ -320,8 +320,8 @@ impl ProductHistorySearch {
         if workspace.coordinates != meta.coordinates {
             return Err(invalid("history source is outside the requested workspace"));
         }
-        self.admit_location(access, &workspace.coordinates)?;
         let protection = self.admit_protection(access.authority, meta.protection.as_ref())?;
+        self.admit_location(access, &workspace.coordinates)?;
         Ok(Source {
             identity: ReferenceSource::Native {
                 binding: ReferenceBinding {

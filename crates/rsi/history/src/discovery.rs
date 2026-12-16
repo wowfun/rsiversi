@@ -77,6 +77,18 @@ impl Pass {
     }
 }
 
+fn visible_source<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(
+            ApiError::Unauthorized
+            | ApiError::Unavailable
+            | ApiError::Invalid(_)
+            | ApiError::Backend(_),
+        ) => Ok(None),
+        result => result.map(Some),
+    }
+}
+
 impl ProductHistorySearch {
     async fn visible(
         &self,
@@ -170,26 +182,20 @@ impl ProductHistorySearch {
                         continue;
                     };
                     let Some(meta) = native.get(id) else { continue };
-                    let Ok(source) = self.admit_cached_native_meta(access, workspace, id, meta)
+                    let Some(source) =
+                        visible_source(self.admit_cached_native_meta(access, workspace, id, meta))?
                     else {
                         continue;
                     };
                     (source, meta.label.clone(), Some(meta.durable_fact_seq))
                 }
                 ConversationIdentity::External(_) => {
-                    match self.authorize(access, &scope, stop).await {
-                        Ok(source) => {
-                            let label = source::format_coordinates_label(&source.coordinates);
-                            (source, label, None)
-                        }
-                        Err(
-                            ApiError::Unauthorized
-                            | ApiError::Unavailable
-                            | ApiError::Invalid(_)
-                            | ApiError::Backend(_),
-                        ) => continue,
-                        Err(error) => return Err(error),
-                    }
+                    let Some(source) = visible_source(self.authorize(access, &scope, stop).await)?
+                    else {
+                        continue;
+                    };
+                    let label = source::format_coordinates_label(&source.coordinates);
+                    (source, label, None)
                 }
             };
             let mut coverage = match cached {
@@ -486,7 +492,8 @@ impl ProductHistorySearch {
                         workspace: WorkspaceKey::from_coordinates(&coordinates),
                         conversation: ConversationIdentity::External(snapshot.id),
                     };
-                    if range.contains(&scope) && self.authorize(access, &scope, stop).await.is_ok()
+                    if range.contains(&scope)
+                        && visible_source(self.authorize(access, &scope, stop).await)?.is_some()
                     {
                         discovered_scopes.push(scope);
                     }
@@ -554,10 +561,10 @@ impl ProductHistorySearch {
                         }
                         workspace_cache.insert(coordinates.clone(), Some(scope.workspace.clone()));
                     }
-                    if self.admit_location(access, coordinates).is_err()
-                        || self
-                            .admit_protection(access.authority, entry.header.protection())
-                            .is_err()
+                    if self
+                        .admit_protection(access.authority, entry.header.protection())
+                        .is_err()
+                        || visible_source(self.admit_location(access, coordinates))?.is_none()
                     {
                         continue;
                     }

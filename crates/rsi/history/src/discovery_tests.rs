@@ -485,10 +485,8 @@ async fn catalog_case(case: CatalogCase) {
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
         (300, 0, 0)
     );
-    fixture.gets.store(0, Ordering::SeqCst);
-    fixture.admits.store(0, Ordering::SeqCst);
-    fixture.revoke_admit_at.store(300, Ordering::SeqCst);
-    let continuation = owner
+    let busy = fixture.scopes.try_acquire().unwrap();
+    let previous = owner
         .discovery
         .lock()
         .unwrap()
@@ -496,13 +494,41 @@ async fn catalog_case(case: CatalogCase) {
         .unwrap()
         .token
         .clone();
+    for request in [
+        Request::Progress {
+            scope: range.clone(),
+            after: None,
+        },
+        Request::Discover {
+            scope: range.clone(),
+            after: None,
+        },
+        Request::Discover {
+            scope: range.clone(),
+            after: Some(previous.clone()),
+        },
+    ] {
+        let result = owner.execute_query(authority.clone(), request, &stop).await;
+        assert!(
+            matches!(result, Err(ApiError::Capacity)),
+            "a busy location cannot look empty"
+        );
+    }
+    drop(busy);
+    assert_eq!(
+        owner.discovery.lock().unwrap().back().unwrap().token,
+        previous
+    );
+    fixture.gets.store(0, Ordering::SeqCst);
+    fixture.admits.store(0, Ordering::SeqCst);
+    fixture.revoke_admit_at.store(300, Ordering::SeqCst);
     assert!(matches!(
         owner
             .execute_query(
                 authority,
                 Request::Discover {
                     scope: range,
-                    after: Some(continuation)
+                    after: Some(previous)
                 },
                 &stop
             )
