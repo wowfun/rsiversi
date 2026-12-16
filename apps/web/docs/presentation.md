@@ -1223,7 +1223,9 @@ draft from the keyboard requires focus in the composer.
 
 Inline `@` workspace file completion in the composer queries the
 [Files service](../../../crates/rsi/session-files/README.md) against the attached
-Session's authorized workspace. The service owns [ranking and exclusions](../../../crates/rsi/session-files/README.md).
+Session's authorized workspace. Typing `@` shows the workspace root. A directory
+prefix narrows suggestions to its immediate children. A bare name searches
+the workspace. The service owns [ranking and exclusions](../../../crates/rsi/session-files/README.md).
 
 The composer reads selectable models, defaults and configuration access at startup.
 Model enumeration follows the Host's exclusive cursor through its final page.

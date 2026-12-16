@@ -124,8 +124,13 @@ same Session read lease and fresh `ExecutionLease` check:
   inside a multibyte character.
 - `files/complete-reference` returns at most `20` fuzzy `@file` and `@dir`
   completions with hidden paths down-ranked, propagating root enumeration errors and
-  reporting `incomplete` when descendant directories exceed enumeration limits. Its bounded directory index cache
-  retains at most `16` roots for `2s`, keyed strictly by
+  reporting `incomplete` when descendant directories exceed enumeration limits.
+  An empty query lists the root. A slash or backslash walks visible directory
+  components and ranks only immediate children against the last fragment.
+  Missing, non-directory or excluded components yield no candidates. These
+  listings neither consult nor populate the global index. A bare keyword uses
+  the bounded directory index cache, retaining at most `16` roots for `2s`,
+  keyed strictly by
   `(ExecutionLocation, provider_generation, canonical_cwd)`, and checks live
   Session and SSH `Use` permissions before consulting any cached entry.
   Rank case-insensitive basename equality, prefix, substring, full-path

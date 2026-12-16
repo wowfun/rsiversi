@@ -297,6 +297,23 @@ struct IndexedCandidate {
     has_hidden_segment: bool,
 }
 
+impl IndexedCandidate {
+    fn from_entry(child: DirectoryEntry, kind: FileKind, root: bool) -> Self {
+        let display_path = if root {
+            child.name
+        } else {
+            String::from_utf8_lossy(child.path.as_bytes()).into_owned()
+        };
+        let has_hidden_segment = display_path.starts_with('.') || display_path.contains("/.");
+        Self {
+            path: child.path,
+            display_path,
+            kind,
+            has_hidden_segment,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CachedSnapshot {
     built_at: Instant,
@@ -424,6 +441,11 @@ struct Visibility {
 }
 
 impl Visibility {
+    const REFERENCES: Self = Self {
+        include_hidden: true,
+        respect_gitignore: true,
+    };
+
     fn visible(
         &self,
         name: &str,
@@ -606,22 +628,14 @@ async fn walk_workspace(
                     }
                 }
                 Scan::Index(entries) => {
-                    let display_path = if dir.as_bytes().is_empty() {
-                        child.name
-                    } else {
-                        String::from_utf8_lossy(child.path.as_bytes()).into_owned()
-                    };
-                    let has_hidden_segment =
-                        display_path.starts_with('.') || display_path.contains("/.");
                     if kind == FileKind::Directory {
                         pending.push_back((child.path.clone(), rules.clone()));
                     }
-                    entries.push(IndexedCandidate {
-                        path: child.path,
-                        display_path,
+                    entries.push(IndexedCandidate::from_entry(
+                        child,
                         kind,
-                        has_hidden_segment,
-                    });
+                        dir.as_bytes().is_empty(),
+                    ));
                     if entries.len() >= MAX_INDEXED_CANDIDATES {
                         return Ok(true);
                     }
@@ -924,7 +938,9 @@ pub(crate) async fn execute_complete_reference(
     raw_query: String,
     cancellation: CancellationToken,
 ) -> Result<ReferenceCompletionPage> {
-    let query = raw_query.replace('\\', "/");
+    if raw_query.is_empty() || raw_query.contains(['/', '\\']) {
+        return reference_directory(files, &binding, &raw_query, &cancellation).await;
+    }
     let (entries, incomplete) = if let Some(hit) = cache.get_fresh(&cache_key) {
         hit
     } else {
@@ -934,10 +950,71 @@ pub(crate) async fn execute_complete_reference(
         (shared, inc)
     };
 
-    let ranked = rank_candidates(&entries, &query, MAXIMUM_REFERENCE_COMPLETIONS);
+    let ranked = rank_candidates(&entries, &raw_query, MAXIMUM_REFERENCE_COMPLETIONS);
     Ok(ReferenceCompletionPage {
         items: ranked,
         incomplete,
+    })
+}
+
+async fn reference_directory(
+    files: &dyn Files,
+    binding: &FilesBinding,
+    query: &str,
+    cancellation: &CancellationToken,
+) -> Result<ReferenceCompletionPage> {
+    let mut parts = query.split(['/', '\\']);
+    let fragment = parts.next_back().unwrap_or_default();
+    let mut dir = RelativePath::default();
+    let (mut entries, mut rules) = Visibility::REFERENCES
+        .directory(files, binding, &dir, IgnoreStack::default(), cancellation)
+        .await?;
+    for component in parts {
+        if component == "." {
+            continue;
+        }
+        let Some(next) = entries.into_iter().find(|entry| {
+            entry.kind == Some(FileKind::Directory)
+                && entry.name == component
+                && Visibility::REFERENCES.visible(
+                    &entry.name,
+                    &entry.path,
+                    FileKind::Directory,
+                    &rules,
+                )
+        }) else {
+            return Ok(ReferenceCompletionPage {
+                items: Vec::new(),
+                incomplete: false,
+            });
+        };
+        dir = next.path;
+        (entries, rules) = match Visibility::REFERENCES
+            .directory(files, binding, &dir, rules, cancellation)
+            .await
+        {
+            Ok(directory) => directory,
+            Err(FilesError::Cancelled) => return Err(FilesError::Cancelled),
+            Err(_) => {
+                return Ok(ReferenceCompletionPage {
+                    items: Vec::new(),
+                    incomplete: true,
+                });
+            }
+        };
+    }
+    let candidates: Vec<_> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let kind = entry.kind?;
+            Visibility::REFERENCES
+                .visible(&entry.name, &entry.path, kind, &rules)
+                .then(|| IndexedCandidate::from_entry(entry, kind, dir.as_bytes().is_empty()))
+        })
+        .collect();
+    Ok(ReferenceCompletionPage {
+        items: rank_candidates(&candidates, fragment, MAXIMUM_REFERENCE_COMPLETIONS),
+        incomplete: false,
     })
 }
 
@@ -951,10 +1028,7 @@ async fn scan_workspace_candidates(
         files,
         binding,
         RelativePath::default(),
-        Visibility {
-            include_hidden: true,
-            respect_gitignore: true,
-        },
+        Visibility::REFERENCES,
         Scan::Index(&mut entries),
         cancellation,
     )
@@ -1402,6 +1476,72 @@ mod tests {
         assert_eq!(visible.len(), page.total);
         assert_eq!(visible.last().unwrap().display_path, "src/open.tmp");
         assert!(!entries.iter().any(|e| e.display_path == "src/001.txt"));
+        files.close().await;
+    }
+
+    #[tokio::test]
+    async fn reference_directory_navigation_stays_live_and_respects_hidden_or_excluded_ancestors() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        for dir in ["my docs/deeper", "other", "ignored", "node_modules", ".git"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("deep.md"), "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::write(root.join("my docs/.ignore"), "*.tmp").unwrap();
+        std::fs::write(root.join("my docs/main.md"), "").unwrap();
+        std::fs::write(root.join("my docs/hide.tmp"), "").unwrap();
+        let files = LocalFiles::new().unwrap();
+        let cache = ReferenceIndexCache::default();
+        let canonical = canonical_native_path(root.canonicalize().unwrap());
+        let key = ReferenceCacheKey {
+            location: ExecutionLocation::Local,
+            provider_generation: 1,
+            canonical_root: canonical.to_string_lossy().into_owned(),
+        };
+        let binding = FilesBinding::new(FilesCaller::default(), "local", "", canonical).unwrap();
+        let list = async |query: &str| {
+            let result = execute_complete_reference(
+                &cache,
+                key.clone(),
+                &files,
+                binding.clone(),
+                query.into(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert!(!result.incomplete);
+            result
+                .items
+                .into_iter()
+                .map(|item| item.display_path)
+                .collect::<Vec<_>>()
+        };
+        assert!(list("").await.iter().all(|p| !p.contains('/')));
+        assert_eq!(list("my docs/main").await, ["my docs/main.md"]);
+        assert_eq!(
+            list("./my docs/").await,
+            ["my docs/deeper", "my docs/main.md", "my docs/.ignore"]
+        );
+        assert_eq!(list(r"my docs\deeper\").await, ["my docs/deeper/deep.md"]);
+        for query in [
+            "../",
+            "/",
+            "my docs/../",
+            "missing/",
+            "ignored/",
+            "node_modules/",
+            ".git/",
+            "my docs/main.md/",
+        ] {
+            assert!(list(query).await.is_empty(), "{query}");
+        }
+        assert!(cache.entries.lock().unwrap().is_empty());
+        assert_eq!(list("deep.md").await.len(), 2);
+        assert_eq!(cache.entries.lock().unwrap().len(), 1);
+        std::fs::write(root.join("my docs/new.md"), "").unwrap();
+        assert_eq!(list("my docs/new").await, ["my docs/new.md"]);
         files.close().await;
     }
 
