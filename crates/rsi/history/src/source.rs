@@ -346,9 +346,20 @@ impl ProductHistorySearch {
             .await
             .map_err(invalid)?
             .ok_or_else(|| invalid("Workspace is not registered"))?;
+        self.authorize_registered(access, &workspace, &scope.conversation, stop)
+            .await
+    }
+
+    pub(super) async fn authorize_registered(
+        &self,
+        access: &mut Admissions<'_>,
+        workspace: &rsi_workspace_protocol::WorkspaceRecord,
+        conversation: &ConversationIdentity,
+        stop: &CancellationToken,
+    ) -> Result<Source> {
         check(stop)?;
         self.admit_location(access, &workspace.coordinates)?;
-        let source = match &scope.conversation {
+        let source = match conversation {
             ConversationIdentity::Native(id) => {
                 let header = self.store.header(id).await.map_err(invalid)?;
                 let protection = self.admit_protection(access.authority, header.protection())?;

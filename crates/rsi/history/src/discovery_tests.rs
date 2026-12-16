@@ -13,6 +13,8 @@ use std::sync::{
 struct Fixture {
     workspace: rsi_workspace_protocol::WorkspaceRecord,
     gets: AtomicUsize,
+    observed: Vec<rsi_acp_protocol::observation::Snapshot>,
+    views: AtomicUsize,
     scopes: Arc<tokio::sync::Semaphore>,
     admits: AtomicUsize,
     revoke_admit_at: AtomicUsize,
@@ -73,6 +75,22 @@ mod external {
         service::*,
     };
 
+    pub(super) fn observations() -> Vec<Snapshot> {
+        (0..4)
+            .map(|n| Snapshot {
+                id: ConversationId::new(format!("observed-{n}")).unwrap(),
+                endpoint: "test".into(),
+                cwd: "/workspace".into(),
+                generation: 0,
+                epoch: 1,
+                status: rsi_acp_protocol::observation::Status::Starting,
+                remote: None,
+                completion: None,
+                capabilities: rsi_acp_protocol::observation::Capabilities::default(),
+            })
+            .collect()
+    }
+
     #[async_trait::async_trait]
     impl ExternalConversations for Fixture {
         async fn endpoints(&self) -> Result<Vec<Endpoint>> {
@@ -82,10 +100,22 @@ mod external {
             panic!("unused history fixture facet")
         }
         async fn list(&self, after: Option<ConversationId>) -> Result<Vec<Snapshot>> {
-            Ok(Vec::new())
+            assert!(after.is_none());
+            Ok(self.observed.clone())
         }
         async fn view(&self, id: &ConversationId) -> Result<View> {
-            panic!("unused history fixture facet")
+            self.views
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut snapshot = self.observed.iter().find(|s| &s.id == id).unwrap().clone();
+            if id.as_str() == "observed-3" {
+                snapshot.cwd = "/moved".into();
+            }
+            snapshot.epoch += 1;
+            Ok(View {
+                snapshot,
+                connected: false,
+                permissions: vec![],
+            })
         }
         async fn start(&self, id: ConversationId, endpoint: &str) -> Result<Snapshot> {
             panic!("unused history fixture facet")
@@ -112,7 +142,12 @@ mod external {
             panic!("unused history fixture facet")
         }
         async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<Page> {
-            panic!("unused history fixture facet")
+            assert_ne!(id.as_str(), "observed-3");
+            assert_eq!((epoch, after), (2, 0));
+            Ok(Page {
+                records: vec![],
+                has_more: false,
+            })
         }
         async fn window(
             &self,
@@ -274,6 +309,12 @@ async fn catalog_case(case: CatalogCase) {
             coordinates.clone(),
         ),
         gets: AtomicUsize::new(0),
+        observed: if accessible_host {
+            external::observations()
+        } else {
+            vec![]
+        },
+        views: AtomicUsize::new(0),
         scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),
@@ -448,8 +489,21 @@ async fn catalog_case(case: CatalogCase) {
         )
         .await
         .unwrap();
+    let expected = if accessible_host {
+        assert_eq!(
+            (
+                fixture.gets.load(Ordering::Relaxed),
+                fixture.views.load(Ordering::Relaxed)
+            ),
+            (2, 4),
+            "one registry lookup per phase and one current observation per listed conversation"
+        );
+        303 // the fourth observed source moved after listing
+    } else {
+        300
+    };
     assert!(
-        matches!(reply, Reply::Progress { progress, .. } if progress.visible_sources == 300 && progress.pending_sources == if complete_prefix { 0 } else { 44 })
+        matches!(reply, Reply::Progress { progress, .. } if progress.visible_sources == expected && progress.pending_sources == if complete_prefix { 0 } else { 44 })
     );
     let after = store.history_read_counts();
     let indexed = if complete_prefix { 1 } else { 256 };
@@ -560,6 +614,8 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
             coordinates.clone(),
         ),
         gets: AtomicUsize::new(0),
+        observed: vec![],
+        views: AtomicUsize::new(0),
         scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),
@@ -846,6 +902,8 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
             coordinates.clone(),
         ),
         gets: AtomicUsize::new(0),
+        observed: vec![],
+        views: AtomicUsize::new(0),
         scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),

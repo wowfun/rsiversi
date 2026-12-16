@@ -77,7 +77,7 @@ supply frozen text. A validated original is always reread at its exact identity.
 Every operation carries either the actual API origin or the current Agent caller.
 Discovery continuations bind that principal; authenticated devices use their
 canonical DeviceId, independent of diagnostic formatting.
-Discovery derives the coordinate key once per distinct native directory in a
+Discovery derives the coordinate key once per distinct directory in a
 scan. A protection token belongs only to an authorized protected source.
 Freezing requires unprotected source and target Sessions.
 Before source bodies or cache contents are accessed, the registered workspace's
@@ -110,8 +110,13 @@ copy only the requested page of a borrowed field.
 Session authentication refusals retain Unauthorized; unavailable Session identities
 and backend reads surface Unavailable through the History API.
 
+Native and observed discovery share one workspace lookup per coordinate in a
+listing pass. Check each listed source against the requested range and location
+before registration. Resolve each registered workspace once again when reading
+the catalog. An observed listing supplies its own directory. Read the current
+observed epoch and directory at visibility time, excluding sources that moved.
 Native discovery reads batched metadata-only Store source pages (`list_history_sources`
-/ `history_sources_by_id`), deduplicates workspace lookups per coordinate key, memoizes
+/ `history_sources_by_id`), memoizes
 the metadata of non-blank native Headers, and loads known scopes and coverages
 together. Filter by workspace and conversation before computing a Header
 fingerprint or retaining source metadata. Build missing projections on the

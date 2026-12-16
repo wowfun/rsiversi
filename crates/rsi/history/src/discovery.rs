@@ -9,7 +9,7 @@ use rsi_agent_store_protocol::{
 };
 use rsi_conversation::ConversationIdentity;
 use rsi_history_api::{QueryProgress, QueryScope, SourceCoverage};
-use rsi_workspace_protocol::WorkspaceKey;
+use rsi_workspace_protocol::{ExecutionCoordinates, WorkspaceKey, WorkspaceRecord};
 use std::collections::BTreeMap;
 
 const PASS_SOURCES: usize = 4096;
@@ -101,29 +101,66 @@ impl ProductHistorySearch {
             .await
     }
 
-    async fn load_native_metadata(
+    async fn discovered_scope(
+        &self,
+        workspaces: &mut BTreeMap<ExecutionCoordinates, Option<WorkspaceKey>>,
+        range: &QueryScope,
+        coordinates: &ExecutionCoordinates,
+        conversation: ConversationIdentity,
+    ) -> Result<Option<Scope>> {
+        if let Some(workspace) = workspaces.get(coordinates) {
+            return Ok(workspace.clone().map(|workspace| Scope {
+                workspace,
+                conversation,
+            }));
+        }
+        let scope = Scope {
+            workspace: WorkspaceKey::from_coordinates(coordinates),
+            conversation,
+        };
+        // Exact conversation queries bypass enumeration. Here the range only filters directories.
+        if range.contains(&scope) {
+            match self.workspaces.find(&scope.workspace).await {
+                Ok(Some(record)) if record.coordinates == *coordinates => {
+                    workspaces.insert(coordinates.clone(), Some(scope.workspace.clone()));
+                    return Ok(Some(scope));
+                }
+                Ok(_) => {}
+                Err(_) if matches!(scope.conversation, ConversationIdentity::External(_)) => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(invalid(error)),
+            }
+        }
+        workspaces.insert(coordinates.clone(), None);
+        Ok(None)
+    }
+
+    async fn load_metadata(
         &self,
         known: &[(String, Scope, Option<rsi_history_api::Coverage>)],
         native: &mut source::NativeMetadata,
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
-    ) -> Result<BTreeMap<WorkspaceKey, Option<rsi_workspace_protocol::WorkspaceRecord>>> {
+    ) -> Result<BTreeMap<WorkspaceKey, Option<WorkspaceRecord>>> {
         let mut workspaces = BTreeMap::new();
         let mut missing = Vec::new();
         for (_, scope, _) in known {
             check(stop)?;
-            let ConversationIdentity::Native(id) = &scope.conversation else {
-                continue;
-            };
             if !workspaces.contains_key(&scope.workspace) {
-                let record = self
-                    .workspaces
-                    .find(&scope.workspace)
-                    .await
-                    .map_err(invalid)?;
+                let record = match self.workspaces.find(&scope.workspace).await {
+                    Ok(record) => record,
+                    Err(_) if matches!(scope.conversation, ConversationIdentity::External(_)) => {
+                        continue;
+                    }
+                    Err(error) => return Err(invalid(error)),
+                };
                 workspaces.insert(scope.workspace.clone(), record);
             }
-            if workspaces[&scope.workspace].is_some() && !native.contains_key(id) {
+            if let ConversationIdentity::Native(id) = &scope.conversation
+                && workspaces[&scope.workspace].is_some()
+                && !native.contains_key(id)
+            {
                 missing.push(id);
             }
         }
@@ -167,7 +204,7 @@ impl ProductHistorySearch {
             .known_and_coverages(range.clone(), stop.clone())
             .await?;
         let workspaces = self
-            .load_native_metadata(&known, &mut native, warm_native_epoch, stop)
+            .load_metadata(&known, &mut native, warm_native_epoch, stop)
             .await?;
         // The catalog already yields key order. Keep owners and coverage in the same pass.
         let unavailable: std::collections::BTreeSet<_> = unavailable.iter().collect();
@@ -175,12 +212,11 @@ impl ProductHistorySearch {
         let mut keyed_coverage = Vec::with_capacity(known.len());
         for (key, scope, cached) in known {
             check(stop)?;
+            let Some(workspace) = workspaces.get(&scope.workspace).and_then(Option::as_ref) else {
+                continue;
+            };
             let (source, label, durable_seq) = match &scope.conversation {
                 ConversationIdentity::Native(id) => {
-                    let Some(workspace) = workspaces.get(&scope.workspace).and_then(Option::as_ref)
-                    else {
-                        continue;
-                    };
                     let Some(meta) = native.get(id) else { continue };
                     let Some(source) =
                         visible_source(self.admit_cached_native_meta(access, workspace, id, meta))?
@@ -190,7 +226,10 @@ impl ProductHistorySearch {
                     (source, meta.label.clone(), Some(meta.durable_fact_seq))
                 }
                 ConversationIdentity::External(_) => {
-                    let Some(source) = visible_source(self.authorize(access, &scope, stop).await)?
+                    let Some(source) = visible_source(
+                        self.authorize_registered(access, workspace, &scope.conversation, stop)
+                            .await,
+                    )?
                     else {
                         continue;
                     };
@@ -460,7 +499,7 @@ impl ProductHistorySearch {
         let mut remaining_bytes = METADATA_BYTES;
         let mut discovered_scopes = Vec::new();
         let mut prefetched_native = source::NativeMetadata::new();
-        let mut workspace_cache: BTreeMap<_, Option<WorkspaceKey>> = BTreeMap::new();
+        let mut workspace_cache = BTreeMap::new();
         while cursor.sources < end
             && !cursor.capacity_limited
             && !(cursor.native_done && cursor.external_done)
@@ -483,17 +522,20 @@ impl ProductHistorySearch {
                     remaining_bytes -= charge;
                     cursor.sources += 1;
                     cursor.external_after = Some(snapshot.id.clone());
-                    let coordinates = rsi_execution::ExecutionCoordinates::new(
+                    let coordinates = ExecutionCoordinates::new(
                         rsi_execution::ExecutionLocation::Local,
                         snapshot.cwd,
                     )
                     .map_err(invalid)?;
-                    let scope = Scope {
-                        workspace: WorkspaceKey::from_coordinates(&coordinates),
-                        conversation: ConversationIdentity::External(snapshot.id),
-                    };
-                    if range.contains(&scope)
-                        && visible_source(self.authorize(access, &scope, stop).await)?.is_some()
+                    if let Some(scope) = self
+                        .discovered_scope(
+                            &mut workspace_cache,
+                            range,
+                            &coordinates,
+                            ConversationIdentity::External(snapshot.id),
+                        )
+                        .await?
+                        && visible_source(self.admit_location(access, &coordinates))?.is_some()
                     {
                         discovered_scopes.push(scope);
                     }
@@ -537,30 +579,17 @@ impl ProductHistorySearch {
                         continue;
                     };
                     let coordinates = entry.header.coordinates();
-                    let found = workspace_cache.get(coordinates);
-                    let workspace = match found {
-                        Some(None) => continue,
-                        Some(Some(key)) => key.clone(),
-                        None => WorkspaceKey::from_coordinates(coordinates),
+                    let Some(scope) = self
+                        .discovered_scope(
+                            &mut workspace_cache,
+                            range,
+                            coordinates,
+                            ConversationIdentity::Native(id),
+                        )
+                        .await?
+                    else {
+                        continue;
                     };
-                    let scope = Scope {
-                        workspace,
-                        conversation: ConversationIdentity::Native(id),
-                    };
-                    if found.is_none() {
-                        if !range.contains(&scope)
-                            || self
-                                .workspaces
-                                .find(&scope.workspace)
-                                .await
-                                .map_err(invalid)?
-                                .is_none_or(|record| record.coordinates != *coordinates)
-                        {
-                            workspace_cache.insert(coordinates.clone(), None);
-                            continue;
-                        }
-                        workspace_cache.insert(coordinates.clone(), Some(scope.workspace.clone()));
-                    }
                     if self
                         .admit_protection(access.authority, entry.header.protection())
                         .is_err()
