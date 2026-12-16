@@ -169,6 +169,13 @@ Terminal Turns retain no pending intents in the live attachment. No tool argumen
 buffer is needed to join these events. The resumable streams cover events
 that arrive between taking the snapshot and subscribing.
 
+The same control stream signals terminal Program events to expanded
+[workflow details](presentation.md) by Session and run ID. A live detail
+reads its final snapshot at most once in response. An in-flight page
+that already includes the outcome satisfies that signal. Detail revisions
+come from the workflow API, whose sequence strings preserve all 64 bits.
+There is no polling or separate workflow subscription to the Host.
+
 A session reference belongs to the originating composer draft from the
 moment it is selected. Pending and captured sources share the message limit
 of four distinct sessions. Capture preserves selection order, regardless of

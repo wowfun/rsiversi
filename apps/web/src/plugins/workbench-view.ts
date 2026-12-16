@@ -1062,7 +1062,7 @@ export function mountWorkbenchApp(
   shortcutButton.id = "rsi-edit-shortcuts";
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
-  const removeWorkflowRun = registerWorkflowRun(slots, controller.mux, childChat.open);
+  const removeWorkflowRun = registerWorkflowRun(slots, controller, childChat.open);
   const localLauncher = createLocalLauncher(root, controller.mux);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher);
   let removeRemoteSettings = registerRemoteSettings(slots, controller.mux, bridge);
@@ -3337,7 +3337,7 @@ export function mountWorkbenchApp(
       const { activeSessionId: sessionId } = state;
       readPane = {
         tab: "tasks",
-        dispose: mountTasks(content, controller.mux, observationsFor(sessionId), childChat.open),
+        dispose: mountTasks(content, controller, observationsFor(sessionId), childChat.open),
       };
     }
 

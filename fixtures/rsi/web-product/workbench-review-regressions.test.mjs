@@ -533,10 +533,12 @@ const mockMux = {
     if (path.endsWith("/session/read-workflow/2/read")) {
       const {run_id, children_offset, expected_control_seq, result_offset, script_offset} = req.input;
       const blob = result_offset !== null || script_offset !== null;
+      const env = window.__E2E__;
+      const revision = env.workflowRunning ? "9007199254740992" : "9007199254740993";
       const requested = blob ? children_offset === 17 && (result_offset === null || script_offset === null)
         : children_offset === 0 || children_offset === 16;
       if (run_id !== "run-1" || req.target !== "sess_a" || !requested ||
-          expected_control_seq !== (children_offset ? "9007199254740993" : null)) {
+          expected_control_seq !== (children_offset ? revision : null)) {
         throw new Error("Invalid workflow page coordinates");
       }
       if (window.__E2E__.holdWorkflowPage) {
@@ -547,7 +549,12 @@ const mockMux = {
       }
       if (children_offset && window.__E2E__.staleWorkflow) throw new Error("Workflow revision changed");
       const run = {session_id:req.target,run_id,phase:"Review notes",progress:"Checked the notes",children:17,
-        started:true,outcome:{status:"completed"},control_seq:"9007199254740993",result_ref:{bytes:15},script_ref:{bytes:20}};
+        started:true,outcome:env.workflowRunning ? null : {status:"completed"},control_seq:revision,
+        result_ref:env.workflowRunning ? null : {bytes:15},script_ref:{bytes:20}};
+      if (!children_offset && env.holdFirstWorkflowRead) {
+        env.holdFirstWorkflowRead = false;
+        await new Promise(resolve => { env.releaseDetail = resolve; });
+      }
       if (blob) {
         if (result_offset !== null && result_offset !== 0 && result_offset !== 3) throw new Error("Expected UTF-8 byte offset");
         const result = result_offset === null ? null : {offset:result_offset,
@@ -1071,6 +1078,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
+    await checkWorkflowSettlement(context, serverOrigin, locale);
     await checkConnectorTabs(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
@@ -4564,6 +4572,104 @@ async function checkConnectorTabs(context, origin, locale) {
       req?.namespace === 'rsi.mcp' || path.includes('/mcp-configuration/')).map(({path}) => path.split('/').at(-3)));
     assert.deepEqual(calls, ['read','status','oauth-cancel']);
     assert.equal(await oauth.locator('a').count(), 0);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkWorkflowSettlement(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => [...(window.__E2E__?.streams.values() ?? [])]
+      .some(s => s.path.endsWith('/session/observe/10/stream')));
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const {controller} = env;
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/observe/10/stream'));
+      let seq = 100;
+      env.emitWorkflow = (run_id = 'run-1', event = 'terminal') => {
+        stream.handlers.onItem({body:{kind:'control', durable_control_seq:++seq,
+          record:{type:'program_run', run_id, event:{event}}}});
+      };
+      env.workflowRunning = true;
+      controller.store.setState(s => ({...s, viewMode:'trajectory', entries:[{
+        id:'wf-probe', factSeq:1, effectId:'bg', role:'tool', text:'', toolName:'run_workflow',
+        toolResult:{value:{run:{session_id:'sess_a',run_id:'run-1'},detached:true},content:[],is_error:false},
+      }]}));
+    });
+    const tool = page.locator('[data-entry-id="wf-probe"] .rsi-tool-result');
+    const toggle = tool.locator(':scope > summary');
+    const script = tool.locator('[data-workflow-part="script"]');
+    const result = tool.locator('[data-workflow-part="result"]');
+    const count = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path,req}) =>
+      path.includes('/read-workflow/') && !req.input.children_offset).length);
+    const finish = () => page.evaluate(() => {
+      const env = window.__E2E__;
+      env.workflowRunning = false;
+      env.emitWorkflow();
+    });
+    const collapse = async () => {
+      await toggle.click();
+      await script.waitFor({state:'detached'});
+    };
+    await toggle.click();
+    await script.locator('summary').press('Enter');
+    await script.locator('pre').waitFor();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.emitWorkflow('another');
+      env.emitWorkflow('run-1','progress');
+    });
+    assert.equal(await count(), 1);
+    await finish();
+    await result.waitFor({timeout:3000});
+    assert.equal(await count(), 2);
+    assert(await script.locator('pre').isVisible());
+    assert(await script.locator('summary').evaluate(node => node === document.activeElement));
+    await result.locator('summary').press('Enter');
+    await result.getByText('界', {exact:true}).waitFor();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'workflow-settled-'+locale+'.png')});
+    await collapse();
+    for (const mode of ['close','child','next']) {
+      await page.evaluate(() => { window.__E2E__.workflowRunning = true; });
+      await toggle.click();
+      await script.waitFor();
+      const child = tool.locator('li button').first();
+      const more = tool.locator('.rsi-workflow-detail > button').first();
+      if (mode === 'close') await collapse();
+      if (mode === 'child') await child.focus();
+      if (mode === 'next') {
+        await more.press('Enter');
+        await tool.locator('li button').nth(16).waitFor();
+      }
+      const before = await count();
+      await finish();
+      if (mode === 'close') {
+        assert.equal(await count(), before);
+        continue;
+      }
+      await result.waitFor({timeout:3000});
+      assert.equal(await count(), before + 1);
+      assert.equal(await tool.locator('li button').count(), 16);
+      assert(await (mode === 'child' ? child : more).evaluate(el => el === document.activeElement), mode);
+      await collapse();
+    }
+    for (const wasRunning of [true,false]) {
+      const before = await count();
+      await page.evaluate(running => { Object.assign(window.__E2E__, {workflowRunning:running,holdFirstWorkflowRead:true,releaseDetail:null}); }, wasRunning);
+      await toggle.click();
+      await page.waitForFunction(() => !!window.__E2E__.releaseDetail);
+      await page.evaluate(() => {
+        const env = window.__E2E__;
+        env.workflowRunning = false;
+        env.emitWorkflow();
+        env.releaseDetail();
+      });
+      await result.waitFor({timeout:3000});
+      assert.equal(await count(), before + (wasRunning ? 2 : 1));
+      await collapse();
+    }
   } finally {
     await page.close();
   }

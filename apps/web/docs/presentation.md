@@ -1109,6 +1109,13 @@ Activating the number opens the exact child using its recorded Session ID. Openi
 child page uses the revision displayed by the current page and places keyboard
 focus on the first new child's button. A stale page
 can be refreshed from the start. A collapsed row sends no detail request.
+When a background run finishes, its expanded detail in Chat or Tasks shows
+the outcome and any available result without requiring Refresh. A frozen
+script already open keeps its text and keyboard focus. Child admission
+order is stable. Refreshing the first page keeps its child buttons and
+drops later pages from the previous revision. Focus on a dropped row
+returns to the control for loading the next page. Closing the view
+releases its completion listener.
 The recorded result and frozen script open independently as literal text.
 A result already displayed inline has no second viewer. Opening a disclosure
 requests just its first fragment at that revision, without child rows. Load

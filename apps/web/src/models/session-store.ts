@@ -1040,6 +1040,7 @@ export class WorkbenchController {
   #firstTerminal: Promise<boolean> | null = null;
   #terminalCatalogRead: Promise<TerminalCatalogView | null> | null = null;
   #terminalScreenListeners = new Set<() => void>();
+  #workflowListeners = new Set<(session: string, run: string) => void>();
   #composerKey = "workspace:";
   #inactiveComposers = new Map<string, ComposerDraft>();
   #modelEdit = 0;
@@ -1892,6 +1893,17 @@ export class WorkbenchController {
     };
   }
 
+  onWorkflowFinished(sessionId: string, runId: string, notify: () => void) {
+    const listener = (session: string, run: string) => {
+      if (session === sessionId && run === runId) {
+        this.#workflowListeners.delete(listener);
+        notify();
+      }
+    };
+    this.#workflowListeners.add(listener);
+    return () => this.#workflowListeners.delete(listener);
+  }
+
   async #attachSession(selection: string | ConversationLabel): Promise<void> {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
@@ -2081,7 +2093,14 @@ export class WorkbenchController {
               if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
                 this.#observeControlRevision(obs.durable_control_seq);
                 const state = this.store.getSnapshot();
-                const record = obs.record as {type:string; turn_id?:string} | undefined;
+                const record = obs.record as {
+                  type:"workspace_changes_recorded"; turn_id:string;
+                } | {
+                  type:"program_run"; run_id:string; event:{event:string};
+                } | undefined;
+                if (record?.type === "program_run" && record.event.event === "terminal") {
+                  for (const notify of this.#workflowListeners) notify(sessionId, record.run_id);
+                }
                 if (record?.type === "workspace_changes_recorded" && record.turn_id) {
                   if (state.reviewStatus === "loading") this.#recordedReviewTurn = record.turn_id;
                   if (state.reviewStatus === "pending" && state.reviewPage?.turn === record.turn_id) {
@@ -4018,6 +4037,7 @@ export class WorkbenchController {
     this.preferences.disconnect();
     this.#clearTerminals();
     this.#terminalScreenListeners.clear();
+    this.#workflowListeners.clear();
     const token = this.#activeDesktopExportToken;
     this.#activeDesktopExportToken = null;
     if (token && this.#bridge) {
