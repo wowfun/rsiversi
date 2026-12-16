@@ -1100,6 +1100,7 @@ window.__E2E__ = {
     await checkAnswerActions(page, locale);
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkWorkspaceMarks(context, serverOrigin, locale);
+    await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
@@ -4603,6 +4604,69 @@ async function checkWorkspaceMarks(context, origin, locale) {
   }
 }
 
+async function checkEmptySessionLayout(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const hero = page.locator('.rsi-empty-state');
+    const bar = page.locator('.rsi-composer');
+    const heading = hero.locator('h2');
+    const handles = page.locator('.rsi-width-handle:visible');
+    const prompt = bar.locator('textarea[name="prompt"]');
+    await prompt.fill('keep this draft');
+    const original = await prompt.elementHandle();
+    const show = phase => page.evaluate(phase => {
+      window.__E2E__.controller.store.setState(s => ({
+        ...s,
+        historyLoaded:phase === 'loaded' || phase === 'message',
+        activeSummary:{...s.activeSummary, draftKind:phase === 'draft' ? 'shared' : undefined},
+        entries:phase === 'message' ? [{id:'q',role:'user',text:'First message',turnId:'t'}] : s.entries,
+      }));
+    },phase);
+    if (process.env.RSI_WEB_REPORT) await page.locator('.rsi-conversation-body').screenshot({
+      path:join(process.env.RSI_WEB_REPORT,'empty-session-'+locale+'.png'),
+    });
+    assert.equal(await heading.locator('small:visible').count(), 1, 'An empty Session uses the main heading');
+    assert.equal(await handles.count(), 0);
+    const strip = page.locator('.rsi-surface-strip');
+    const card = await strip.boundingBox();
+    const header = await hero.boundingBox();
+    assert(card && Math.abs(header.y + header.height - card.y) < 16);
+    assert(Math.abs(header.width - card.width) < 2);
+    const dock = page.locator('[data-slot="conversation.composer.dock"]');
+    assert.equal(await dock.locator('[data-composer-stat]').count(), 0);
+    await strip.getByRole('button',{name:/Workspace A Card$/}).click();
+    await strip.waitFor({state:'hidden'});
+    await prompt.focus();
+    const sheet = await hero.boundingBox();
+    const composer = await bar.boundingBox();
+    if (process.env.RSI_WEB_REPORT) await page.locator('.rsi-conversation-body').screenshot({
+      path:join(process.env.RSI_WEB_REPORT,'empty-no-card-'+locale+'.png'),
+    });
+    assert(Math.abs(sheet.width-composer.width)<2 && Math.abs(sheet.y+sheet.height-composer.y)<16,
+      'The empty Session row belongs directly above the composer');
+    const midpoint = (sheet.y + composer.y + composer.height) / 2;
+    assert(Math.abs(midpoint - page.viewportSize().height / 2) < 32, 'Center the empty Session controls');
+    await show('unknown');
+    assert.equal(await hero.count(), 0, 'An unresolved history must not flash an empty conversation');
+    await show('draft');
+    assert(await heading.isVisible(), 'The draft summary is sufficient before history resolves');
+    assert.deepEqual(await hero.boundingBox(), sheet);
+    await show('loaded');
+    assert.deepEqual(await hero.boundingBox(), sheet);
+    await show('message');
+    assert.equal(await hero.count(), 0);
+    assert.equal(await handles.count(), 2);
+    assert.equal(await dock.locator('[data-composer-stat]').count(), 3);
+    assert(await prompt.evaluate((el,original) => el === original && el === document.activeElement, original));
+    assert.equal(await prompt.inputValue(), 'keep this draft');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkHeroOptions(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -4795,7 +4859,7 @@ async function checkBrandSlots(context, origin, locale) {
     });
     assert.deepEqual(shadow, {title:'Cover', previousValid:false});
     assert.equal(await sidebar.locator('strong').innerText(), name);
-    assert.equal(await page.evaluate(() => window.__brandMounts.has('conversation.hero.brand.mark')), false);
+    assert.equal(await page.evaluate(() => window.__brandMounts.get('conversation.hero.brand.mark')?.sessionId), null);
     const mark = await sidebar.locator('[data-slot="sidebar.brand.mark"]').elementHandle();
     const overlayInput = await page.locator('[data-slot="shell.overlay"] input').elementHandle();
     await overlayInput.evaluate(el => { el.value = 'unsaved'; });

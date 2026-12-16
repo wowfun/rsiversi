@@ -522,6 +522,7 @@ export function mountWorkbenchApp(
   let panelDetails: SessionPanelDetails | undefined;
   let panelAbort: AbortController | undefined;
   let telemetryAbort: AbortController | undefined;
+  let displayedChat: string | null = null;
   let lastDurableTurns: readonly AssembledTurn[] = [];
   const manualDisclosures = new Map<string, boolean>();
   let foldRevision = 0;
@@ -532,8 +533,7 @@ export function mountWorkbenchApp(
     scrollPort: transcript,
     onWidthChange(width, reading) {
       sessionPanel.resize(width, reading);
-      const state = controller.store.getSnapshot();
-      turnOutline.update(lastDurableTurns, width, Boolean(state.activeSessionId) && state.viewMode === "chat");
+      turnOutline.update(lastDurableTurns, width, displayedChat !== null);
       scheduleActiveTurn();
     },
   });
@@ -700,17 +700,13 @@ export function mountWorkbenchApp(
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
     surfaceStrip, interactionZone, inputDock, composerForm, statistics.dock, statistics.popup);
   function syncStatistics() {
-    const {activeSessionId, viewMode} = controller.store.getSnapshot();
-    statistics.update(viewMode === "chat" ? activeSessionId : null, activeTelemetry,
+    statistics.update(displayedChat, activeTelemetry,
       controller.preferences.displayStore.getSnapshot().performance_usage);
   }
   mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
 
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
-    const hasActive = Boolean(state.activeSessionId);
-    const isChat = hasActive && state.viewMode === "chat" && !mainArea.classList.contains("rsi-new-conversation");
-    readingWidth.setActive(isChat);
     const summaryItem = state.sessions.find(item => item.sessionId === state.activeSessionId);
     const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId);
     const location = summaryItem?.workspaceCoordinates?.location ?? activeWs?.location ?? { kind: "local" as const };
@@ -726,8 +722,6 @@ export function mountWorkbenchApp(
       telemetry: activeTelemetry,
       details: panelDetails,
     });
-    turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), isChat);
-    syncStatistics();
   }
 
   async function refreshPanelDetails() {
@@ -748,6 +742,7 @@ export function mountWorkbenchApp(
     const metrics = await controller.readSessionMetrics(sid, abort.signal);
     if (abort.signal.aborted) return;
     activeTelemetry = metrics;
+    syncStatistics();
     syncStagePanels();
   }
 
@@ -1017,10 +1012,9 @@ export function mountWorkbenchApp(
   headline.append(headingText);
   let headlineLayers: SlotOutletController | undefined;
   function showHome() {
-    const empty = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
-    switcher.sync(empty);
-    showHeroOptions(empty ? slots.activeSessionId ?? undefined : undefined);
-    const visible = empty && !slots.activeSessionId;
+    const visible = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
+    switcher.sync(visible);
+    showHeroOptions(visible ? slots.activeSessionId ?? undefined : undefined);
     heroMark.show(visible);
     if (visible) {
       headlineLayers ??= composition.handles["conversation.hero.headline"]?.mountOutlet(headline, {children: headingText});
@@ -2771,15 +2765,22 @@ export function mountWorkbenchApp(
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
-    const empty = !trajectoryQuery && !matches && state.earlierHistoryBefore === null && (!state.activeSessionId || state.historyLoaded);
-    mainArea.classList.toggle("rsi-new-conversation", !state.activeSessionId && empty);
+    const empty = !trajectoryQuery && !matches && state.earlierHistoryBefore === null &&
+      (!state.activeSessionId || state.historyLoaded || !!state.activeSummary?.draftKind);
     if (empty) {
-      headingText.textContent = t("empty.heading");
-      previewLabel.textContent = t("empty.preview");
-      previewLabel.hidden = Boolean(state.activeSessionId);
-      if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
+      if (localeChanged || !emptyPlaceholderEl.parentElement) {
+        headingText.textContent = t("empty.heading");
+        previewLabel.textContent = t("empty.preview");
+      }
+      if (!emptyPlaceholderEl.parentElement) {
+        mainArea.classList.add("rsi-new-conversation");
+        transcript.append(emptyPlaceholderEl);
+      }
     } else {
-      emptyPlaceholderEl.remove();
+      if (emptyPlaceholderEl.parentElement) {
+        mainArea.classList.remove("rsi-new-conversation");
+        emptyPlaceholderEl.remove();
+      }
       if (prepended && !durableRows.isVirtualized()) {
         transcript.scrollTop += anchor?.isConnected && anchorTop !== undefined
           ? anchor.getBoundingClientRect().top - anchorTop : transcript.scrollHeight - previousHeight;
@@ -2789,9 +2790,16 @@ export function mountWorkbenchApp(
     }
     showHome();
     const turns = durableRows.getTurns();
-    if (lastDurableTurns !== turns) {
+    const chat = !empty && state.viewMode === "chat" ? state.activeSessionId : null;
+    const changed = displayedChat !== chat;
+    if (changed) {
+      displayedChat = chat;
+      readingWidth.setActive(chat !== null);
+      syncStatistics();
+    }
+    if (lastDurableTurns !== turns || changed) {
       lastDurableTurns = turns;
-      turnOutline.update(turns, readingWidth.getColumnWidth(), Boolean(state.activeSessionId) && state.viewMode === "chat");
+      turnOutline.update(turns, readingWidth.getColumnWidth(), chat !== null);
     }
   };
   trajectoryFilter.addEventListener("input", () => {
@@ -3434,7 +3442,9 @@ export function mountWorkbenchApp(
     const historyControlsChanged = sessionChanged || next.viewMode !== prevModel.viewMode ||
       next.loadingEarlierHistory !== prevModel.loadingEarlierHistory || next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
     if (
-      historyControlsChanged || next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
+      historyControlsChanged || next.historyLoaded !== prevModel.historyLoaded ||
+      next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind ||
+      next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
       next.liveEntries !== prevModel.liveEntries ||
       next.activeSessionRunning !== prevModel.activeSessionRunning || next.lastTerminalTurn !== prevModel.lastTerminalTurn ||
       next.workspaces !== prevModel.workspaces ||
@@ -3619,6 +3629,7 @@ export function mountWorkbenchApp(
     renderInteractions(true);
     renderRightDock();
     syncStagePanels();
+    syncStatistics();
     settingsDialog.rerender();
   });
 

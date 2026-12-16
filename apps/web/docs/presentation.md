@@ -9,10 +9,14 @@ These single-occupant slots belong to the workbench root. Their renderers receiv
 no Session ID. The sidebar and hero request marks at 24 and 34 CSS pixels
 respectively. If no contributor renders successfully, the [outlet](renderers.md)
 uses the RSIversi logo or name. Hiding an outlet
-releases its mounted contributor. On the standalone new conversation page,
-inline root layers in `conversation.hero.headline` wrap the localized default
-heading. The preview badge remains outside those layers. A selected Session
-with no messages uses the plain heading.
+releases its mounted contributor. Both a private draft and a selected empty
+Session center the heading, choices and composer together. Inline root layers
+in `conversation.hero.headline` wrap the localized default heading. The
+preview badge remains outside those layers. These elements appear as soon
+as a draft summary establishes an empty Session, or after history confirms
+it has no rows. An unknown history does not show the heading during loading.
+The first visible message moves the same composer below the transcript
+and enables the reading width controls in Chat.
 
 The owned workbench uses a nine-layer `--rsi-*` semantic style architecture:
 base reset and window-drag guards, three-weight Montserrat (`300`, `400`, `500`)
@@ -1642,8 +1646,9 @@ Performance & usage defaults to Detailed. The `conversation.composer.dock`
 places related readings below the composer. Built-in `activity`, `usage`
 and `context` have orders 0, 1 and 2. Each yields to a contribution with
 the same ID and order. Other contributions keep their own positions.
-Active Chat reserves one row for these readings so their arrival leaves the
-composer in place. The row aligns with the transcript's reading column,
+An empty conversation has no statistics row. Its optional workspace
+cards share the centered width of the composer. Active Chat reserves one row
+for readings so their arrival leaves the composer in place. The row aligns with the transcript's reading column,
 including the scrollbar gutter. Compact controls preserve a 44px touch
 target and keep the context percentage visible. In narrow touch Chat the
 editor, actions and readings use three adjacent rows of non-overlapping
@@ -1858,7 +1863,8 @@ dock. Creating a Goal authorizes automatic rounds at the Host's configured
 limit unless the user supplies a positive maximum. The editor also lets the
 user raise an exhausted limit without losing charged rounds. A blocked Goal
 shows its reason. The controls use the displayed phase and live activation.
-The dock follows the composer width. When the keyboard reduces the available
+The dock aligns its left and right edges with the composer in both empty
+and active conversations. The Goal editor and the queue share that width. When the keyboard reduces the available
 height, users can scroll between the Goal controls and the prompt. Either
 field accepts Enter to submit a valid edit and Escape to cancel, except during
 text composition. Shift+Enter inserts a line break in the objective.

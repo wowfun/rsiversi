@@ -1702,7 +1702,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body {
   --rsi-column-width: min(calc(100% - 34px - var(--rsi-scrollbar-width)), calc(var(--rsi-reading-width) + 32px));
 }
-.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, .rsi-input-queue, .rsi-goal-bar, .rsi-interactions) {
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, [data-slot="conversation.input.dock"], .rsi-interactions) {
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
@@ -3569,6 +3569,14 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: var(--rsi-surface-muted);
 }
 
+.rsi-new-conversation .rsi-surface-strip {
+  width: var(--rsi-column-width);
+  align-self: center;
+  padding: 0 0 8px;
+  border: none;
+  background: transparent;
+}
+
 .rsi-surface-card {
   padding: 10px 12px;
   border-radius: 10px;
@@ -4773,10 +4781,12 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-plugins > header > button { min-width: 44px; }
 }
 
-/* Batch E3.2: Topbar actions, reading-width handles, SessionPanel, folding, turn rail, virtual sessions, rich composer, lightbox */
-.rsi-input-queue {
+[data-slot="conversation.input.dock"] {
+  flex: none;
+  align-self: center;
   width: var(--rsi-column-width);
-  margin: 0 auto;
+}
+.rsi-input-queue {
   padding: 4px 8px 8px;
   max-height: min(220px, 24dvh);
   overflow: auto;
@@ -4827,9 +4837,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-conversation-body:has(.rsi-goal-bar) .rsi-transcript-area { overflow: clip; }
 .rsi-goal-bar {
   display: flex;
-  flex: none;
-  align-self: center;
-  width: var(--rsi-column-width);
   margin-bottom: 6px;
   flex-wrap: wrap;
   align-items: center;
