@@ -93,6 +93,11 @@ impl Eq for FilesCaller {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FilesBinding {
     caller: FilesCaller,
+    scope: Arc<BindingScope>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct BindingScope {
     subject: Box<str>,
     revision: Box<str>,
     workspace: PathBuf,
@@ -115,9 +120,11 @@ impl FilesBinding {
         }
         Ok(Self {
             caller,
-            subject: subject.into(),
-            revision: revision.into(),
-            workspace,
+            scope: Arc::new(BindingScope {
+                subject: subject.into(),
+                revision: revision.into(),
+                workspace,
+            }),
         })
     }
     /// Owning caller generation for lifecycle cleanup.
@@ -131,9 +138,14 @@ impl FilesBinding {
         self
     }
 
+    fn with_workspace(mut self, workspace: PathBuf) -> Self {
+        Arc::make_mut(&mut self.scope).workspace = workspace;
+        self
+    }
+
     /// Exact native root selected by the trusted caller.
     pub fn workspace(&self) -> &std::path::Path {
-        &self.workspace
+        &self.scope.workspace
     }
 }
 
@@ -540,6 +552,38 @@ mod tests {
         assert_eq!(dir.join_path(&tail).unwrap().as_bytes(), b"dir/nested/\xff");
         let full = RelativePath::new(&vec![b'a'; MAXIMUM_FILE_PATH_BYTES]).unwrap();
         assert_eq!(dir.join_path(&full), Err(FilesError::Invalid));
+    }
+
+    #[test]
+    fn rebinding_shares_the_scope_but_keeps_caller_identity_separate() {
+        let caller = FilesCaller::default();
+        let other = FilesCaller::default();
+        let binding = FilesBinding::new(caller.clone(), "s", "r", "/work".into()).unwrap();
+        let rebound = binding.clone().with_caller(other.clone());
+        assert_ne!(binding, rebound);
+        assert!(std::ptr::eq(binding.workspace(), rebound.workspace()));
+        let host = binding.clone().with_workspace("/host".into());
+        assert_eq!(binding.workspace(), std::path::Path::new("/work"));
+        assert_eq!(
+            host,
+            FilesBinding::new(caller.clone(), "s", "r", "/host".into()).unwrap()
+        );
+        assert_eq!(
+            rebound,
+            FilesBinding::new(other, "s", "r", "/work".into()).unwrap()
+        );
+        assert_ne!(
+            binding,
+            FilesBinding::new(caller.clone(), "s", "r2", "/work".into()).unwrap()
+        );
+        assert_ne!(
+            binding,
+            FilesBinding::new(caller.clone(), "t", "r", "/work".into()).unwrap()
+        );
+        assert_ne!(
+            binding,
+            FilesBinding::new(caller, "s", "r", "/other".into()).unwrap()
+        );
     }
 
     #[test]

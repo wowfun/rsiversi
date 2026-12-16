@@ -35,8 +35,10 @@ The in-process value is a 128-bit integer. The wire form is exactly 32
 lowercase hexadecimal digits with leading zeroes. Numeric order is identical
 to the canonical wire order. Issuers pass the binary value directly.
 Trusted capability wrappers may replace the opaque caller with `with_caller`
-while preserving the exact subject, revision and workspace. This scopes a binding
-to the wrapper's lease without serializing authority or changing filesystem paths.
+while sharing the immutable subject, revision and workspace. The caller is
+compared by identity. Independently constructed scopes with the same contents
+remain equal for the same caller. When a multi-page Host read switches to
+the resolved parent, only that read changes its root.
 `describe` returns its admitted path/kind/length and executable flag after current binding and expiry
 checks. Adapters compare a client-supplied descriptor before returning its body.
 An `Unavailable` description means that token no longer exists in its issuing

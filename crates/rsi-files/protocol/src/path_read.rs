@@ -221,10 +221,7 @@ pub(super) async fn read_host_file<F: crate::Files + ?Sized>(
         PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(parent));
     #[cfg(not(unix))]
     let workspace = PathBuf::from(std::str::from_utf8(parent).map_err(|_| FilesError::Invalid)?);
-    let binding = crate::FilesBinding {
-        workspace,
-        ..binding
-    };
+    let binding = binding.with_workspace(workspace);
     let relative = crate::RelativePath::new(&resolved[split + 1..])?;
     Ok(files
         .read_workspace_file(binding, relative, maximum, cancellation)
