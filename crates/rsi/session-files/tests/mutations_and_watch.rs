@@ -84,10 +84,11 @@ impl ExecutionResolver for TestResolver {
             ExecutionOperation::new(()),
         ))
     }
-    fn admit(
+    fn admit_for(
         &self,
         origin: &CallOrigin,
         _: &ExecutionLocation,
+        _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
         if matches!(origin, CallOrigin::Device(device) if device.revoked.is_cancelled()) {
             return Err(ApiError::Unauthorized);

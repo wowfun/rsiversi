@@ -83,10 +83,13 @@ Before source bodies or cache contents are accessed, the registered workspace's
 execution location must admit that origin. Agent requests additionally match the
 caller's exact coordinates and retain its current execution lease, never a Local
 Service grant. The accepted finite worker retains the location permit through
-actual source/cache settlement. Range scans share that retained permit among
-sources at the same execution location, with fresh admission checks before each
-source read and before publishing the result. Catalog size therefore does not
-consume one simultaneous execution slot per conversation. Offline metadata authority suffices for API
+actual source/cache settlement. A single request holds one scope per execution
+location across discovery, indexing and publication, including a freeze whose
+source and target share a location. Later accesses at a held location recheck
+the live grant without taking another scope. Recheck exact Agent coordinates,
+source protection and current authority before publication. A full scope pool
+can reject a new operation but cannot hide a sibling or prevent an already
+admitted operation from publishing solely because the pool is full. Offline metadata authority suffices for API
 history reads; searching never connects an SSH target. A stale cache or hit grants
 no access after Use withdrawal. Freeze independently admits the source and actual
 receiving Header through caller-scoped Session ingress. A typed in-process capture

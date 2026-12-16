@@ -229,7 +229,8 @@ Their existing admission, revision and retirement fences remain with each owner.
 
 Execution admission reserves separate pools of 64 scopes and 64 backend operations
 for Local and for SSH. Publication checks retain the current grant without
-reserving effect capacity, including after an idle stream read.
+reserving effect capacity, including after an idle stream read and when
+rechecking metadata under an already retained location scope.
 
 Mutations serialize per target. A slow handshake, identity read or disconnect
 does not block unrelated targets. A separate short publication gate protects

@@ -1,6 +1,8 @@
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_api_protocol::{ApiError, CallOrigin, Result};
-use rsi_execution::{ExecutionCoordinates, ExecutionOperation, ExecutionResolver};
+use rsi_execution::{
+    ExecutionAdmissionKind, ExecutionCoordinates, ExecutionOperation, ExecutionResolver,
+};
 
 /// Trusted request authority, independent of any durable history identity or cache entry.
 #[derive(Clone, Debug)]
@@ -70,19 +72,29 @@ impl HistoryAuthority {
         }
         Ok(())
     }
+    pub(super) fn recheck(
+        &self,
+        resolver: &dyn ExecutionResolver,
+        coordinates: &ExecutionCoordinates,
+    ) -> Result<()> {
+        self.admit(resolver, coordinates, ExecutionAdmissionKind::Publication)
+            .map(drop)
+    }
+
     pub(super) fn admit(
         &self,
         resolver: &dyn ExecutionResolver,
         coordinates: &ExecutionCoordinates,
+        kind: ExecutionAdmissionKind,
     ) -> Result<ExecutionOperation> {
         match self {
-            Self::Caller(origin) => resolver.admit(origin, coordinates.location()),
+            Self::Caller(origin) => resolver.admit_for(origin, coordinates.location(), kind),
             Self::Agent(caller) => {
                 if caller.header().coordinates() != coordinates {
                     return Err(ApiError::Unauthorized);
                 }
                 match caller.execution() {
-                    Some(execution) => execution.admit().map_err(|error| match error {
+                    Some(execution) => execution.admit_for(kind).map_err(|error| match error {
                         rsi_process::ProcessError::Capacity => ApiError::Capacity,
                         _ => ApiError::Unauthorized,
                     }),

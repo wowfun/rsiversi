@@ -13,6 +13,7 @@ use std::sync::{
 struct Fixture {
     workspace: rsi_workspace_protocol::WorkspaceRecord,
     gets: AtomicUsize,
+    scopes: Arc<tokio::sync::Semaphore>,
     admits: AtomicUsize,
     revoke_admit_at: AtomicUsize,
     revoked: CancellationToken,
@@ -193,10 +194,11 @@ impl rsi_execution::ExecutionResolver for Fixture {
     fn visibility(&self, _: &CallOrigin) -> Result<rsi_execution::ExecutionVisibility> {
         panic!("unused visibility")
     }
-    fn admit(
+    fn admit_for(
         &self,
         _: &CallOrigin,
         _: &rsi_execution::ExecutionLocation,
+        kind: rsi_execution::ExecutionAdmissionKind,
     ) -> Result<rsi_execution::ExecutionOperation> {
         if self.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
@@ -205,7 +207,15 @@ impl rsi_execution::ExecutionResolver for Fixture {
         if n == self.revoke_admit_at.load(Ordering::SeqCst) {
             self.revoked.cancel();
         }
-        Ok(rsi_execution::ExecutionOperation::new(()))
+        if kind == rsi_execution::ExecutionAdmissionKind::Publication {
+            return Ok(rsi_execution::ExecutionOperation::new(()));
+        }
+        let permit = self
+            .scopes
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::Capacity)?;
+        Ok(rsi_execution::ExecutionOperation::new(permit))
     }
     fn lease(
         &self,
@@ -264,6 +274,7 @@ async fn catalog_case(case: CatalogCase) {
             coordinates.clone(),
         ),
         gets: AtomicUsize::new(0),
+        scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),
         revoked: CancellationToken::new(),
@@ -357,13 +368,17 @@ async fn catalog_case(case: CatalogCase) {
     let authority = HistoryAuthority::Caller(CallOrigin::Local);
     let mut previous_failures = Vec::new();
     if complete_prefix {
-        let (_, sources) = owner.visible(&authority, &range, &[], &stop).await.unwrap();
+        let mut access = source::Admissions::new(&authority);
+        let (_, sources) = owner
+            .visible(&mut access, &range, &[], &stop)
+            .await
+            .unwrap();
         if repaired {
             previous_failures.push(sources.last().unwrap().0.clone());
         }
         for (source_key, status) in sources.iter().take(299) {
             let source = owner
-                .authorize(&authority, &status.scope, &stop)
+                .authorize(&mut access, &status.scope, &stop)
                 .await
                 .unwrap();
             let previous = owner
@@ -519,6 +534,7 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
             coordinates.clone(),
         ),
         gets: AtomicUsize::new(0),
+        scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),
         revoked: CancellationToken::new(),
@@ -698,10 +714,15 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     };
     assert_eq!(sources.len(), 64);
     assert!(next.is_some());
-    assert!(sources.iter().all(|source| source.coverage.indexed_through == "0"));
+    assert!(
+        sources
+            .iter()
+            .all(|source| source.coverage.indexed_through == "0")
+    );
     assert_eq!(progress.pending_sources, 64);
     assert_eq!(
-        fixture.gets.load(Ordering::SeqCst), 1,
+        fixture.gets.load(Ordering::SeqCst),
+        1,
         "reset resolves its workspace once"
     );
 
@@ -799,6 +820,7 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
             coordinates.clone(),
         ),
         gets: AtomicUsize::new(0),
+        scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),
         revoked: CancellationToken::new(),

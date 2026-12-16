@@ -97,11 +97,20 @@ pub trait ExecutionResolver: fmt::Debug + Send + Sync + 'static {
         &self,
         origin: &rsi_api_protocol::CallOrigin,
     ) -> rsi_api_protocol::Result<ExecutionVisibility>;
-    /// Admits a bounded metadata/read operation without requiring a live target connection.
+    /// Reserves a metadata scope without requiring a live target connection.
     fn admit(
         &self,
         origin: &rsi_api_protocol::CallOrigin,
         location: &ExecutionLocation,
+    ) -> rsi_api_protocol::Result<ExecutionOperation> {
+        self.admit_for(origin, location, ExecutionAdmissionKind::Scope)
+    }
+    /// Checks the caller's current grant. Publication rechecks an already admitted scope.
+    fn admit_for(
+        &self,
+        origin: &rsi_api_protocol::CallOrigin,
+        location: &ExecutionLocation,
+        kind: ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation>;
     /// Selects one complete provider tuple for this exact live caller.
     fn lease(
@@ -323,13 +332,10 @@ pub struct ExecutionPin(ExecutionLease);
 impl ExecutionPin {
     /// Admits a new input/write/resize operation against the original grant owner.
     pub fn admit(&self) -> Result<ExecutionOperation> {
-        self.0.0.admission.admit(ExecutionAdmissionKind::Operation)
+        self.0.admit_for(ExecutionAdmissionKind::Operation)
     }
     pub(crate) fn publication(&self) -> Result<ExecutionOperation> {
-        self.0
-            .0
-            .admission
-            .admit(ExecutionAdmissionKind::Publication)
+        self.0.admit_for(ExecutionAdmissionKind::Publication)
     }
     /// Returns exact correlation metadata without granting authority.
     pub fn binding(&self) -> &ExecutionBinding {
@@ -409,7 +415,11 @@ impl Eq for ExecutionLease {}
 impl ExecutionLease {
     /// Admits one bounded operation through this exact lease's live delegation.
     pub fn admit(&self) -> Result<ExecutionOperation> {
-        self.0.admission.admit(ExecutionAdmissionKind::Scope)
+        self.admit_for(ExecutionAdmissionKind::Scope)
+    }
+    /// Checks the requested admission class on the original grant owner.
+    pub fn admit_for(&self, kind: ExecutionAdmissionKind) -> Result<ExecutionOperation> {
+        self.0.admission.admit(kind)
     }
     /// Returns this lease's immutable correlation metadata.
     pub fn binding(&self) -> &ExecutionBinding {

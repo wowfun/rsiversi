@@ -9,8 +9,19 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(super) type Admissions =
-    BTreeMap<rsi_execution::ExecutionLocation, Arc<rsi_execution::ExecutionOperation>>;
+pub(super) struct Admissions<'a> {
+    pub authority: &'a super::HistoryAuthority,
+    pub held: BTreeMap<rsi_execution::ExecutionLocation, rsi_execution::ExecutionOperation>,
+}
+
+impl<'a> Admissions<'a> {
+    pub fn new(authority: &'a super::HistoryAuthority) -> Self {
+        Self {
+            authority,
+            held: BTreeMap::new(),
+        }
+    }
+}
 
 pub(super) type NativeMetadata =
     BTreeMap<rsi_agent_session_protocol::SessionId, Arc<CachedNativeMeta>>;
@@ -36,7 +47,6 @@ pub(super) fn format_coordinates_label(
 pub(super) struct Source {
     pub identity: ReferenceSource,
     pub coordinates: rsi_workspace_protocol::ExecutionCoordinates,
-    _admission: Arc<rsi_execution::ExecutionOperation>,
     pub protection: Option<CancellationToken>,
 }
 
@@ -267,17 +277,22 @@ impl ProductHistorySearch {
 
     pub(super) fn admit_location(
         &self,
-        authority: &super::HistoryAuthority,
+        access: &mut Admissions<'_>,
         coordinates: &rsi_execution::ExecutionCoordinates,
-        admissions: &mut Admissions,
-    ) -> Result<Arc<rsi_execution::ExecutionOperation>> {
-        // Check each read even when its location already has a retained permit.
-        let current = authority.admit(self.resolver.as_ref(), coordinates)?;
-        Ok(Arc::clone(
-            admissions
-                .entry(coordinates.location().clone())
-                .or_insert_with(|| Arc::new(current)),
-        ))
+    ) -> Result<()> {
+        let location = coordinates.location();
+        if access.held.contains_key(location) {
+            return access
+                .authority
+                .recheck(self.resolver.as_ref(), coordinates);
+        }
+        let permit = access.authority.admit(
+            self.resolver.as_ref(),
+            coordinates,
+            rsi_execution::ExecutionAdmissionKind::Scope,
+        )?;
+        access.held.insert(location.clone(), permit);
+        Ok(())
     }
 
     pub(super) fn admit_protection(
@@ -300,17 +315,16 @@ impl ProductHistorySearch {
 
     pub(super) fn admit_cached_native_meta(
         &self,
-        authority: &super::HistoryAuthority,
+        access: &mut Admissions<'_>,
         workspace: &rsi_workspace_protocol::WorkspaceRecord,
         session_id: &rsi_agent_session_protocol::SessionId,
         meta: &CachedNativeMeta,
-        admissions: &mut Admissions,
     ) -> Result<Source> {
         if workspace.coordinates != meta.coordinates {
             return Err(invalid("history source is outside the requested workspace"));
         }
-        let admission = self.admit_location(authority, &workspace.coordinates, admissions)?;
-        let protection = self.admit_protection(authority, meta.protection.as_ref())?;
+        self.admit_location(access, &workspace.coordinates)?;
+        let protection = self.admit_protection(access.authority, meta.protection.as_ref())?;
         Ok(Source {
             identity: ReferenceSource::Native {
                 binding: ReferenceBinding {
@@ -319,26 +333,15 @@ impl ProductHistorySearch {
                 },
             },
             coordinates: meta.coordinates.clone(),
-            _admission: admission,
             protection,
         })
     }
 
     pub(super) async fn authorize(
         &self,
-        authority: &super::HistoryAuthority,
+        access: &mut Admissions<'_>,
         scope: &Scope,
         stop: &CancellationToken,
-    ) -> Result<Source> {
-        self.authorize_shared(authority, scope, stop, &mut Admissions::new())
-            .await
-    }
-    pub(super) async fn authorize_shared(
-        &self,
-        authority: &super::HistoryAuthority,
-        scope: &Scope,
-        stop: &CancellationToken,
-        admissions: &mut Admissions,
     ) -> Result<Source> {
         let workspace = self
             .workspaces
@@ -347,11 +350,11 @@ impl ProductHistorySearch {
             .map_err(invalid)?
             .ok_or_else(|| invalid("Workspace is not registered"))?;
         check(stop)?;
-        let admission = self.admit_location(authority, &workspace.coordinates, admissions)?;
+        self.admit_location(access, &workspace.coordinates)?;
         let source = match &scope.conversation {
             ConversationIdentity::Native(id) => {
                 let header = self.store.header(id).await.map_err(invalid)?;
-                let protection = self.admit_protection(authority, header.protection())?;
+                let protection = self.admit_protection(access.authority, header.protection())?;
                 Source {
                     identity: ReferenceSource::Native {
                         binding: ReferenceBinding {
@@ -360,7 +363,6 @@ impl ProductHistorySearch {
                         },
                     },
                     coordinates: header.coordinates().clone(),
-                    _admission: admission,
                     protection,
                 }
             }
@@ -377,7 +379,6 @@ impl ProductHistorySearch {
                         view.snapshot.cwd,
                     )
                     .map_err(invalid)?,
-                    _admission: admission,
                     protection: None,
                 }
             }
@@ -758,7 +759,12 @@ mod tests {
             )
             .unwrap();
         cache
-            .advance(key.clone(), coverage.clone(), changed, CancellationToken::new())
+            .advance(
+                key.clone(),
+                coverage.clone(),
+                changed,
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert!(matches!(

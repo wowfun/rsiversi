@@ -33,10 +33,11 @@ impl ExecutionResolver for Access {
         ))
     }
 
-    fn admit(
+    fn admit_for(
         &self,
         origin: &CallOrigin,
         location: &ExecutionLocation,
+        _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
         if let CallOrigin::Device(device) = origin
             && (device.revoked.is_cancelled()
@@ -387,10 +388,11 @@ impl ExecutionResolver for SingleResolution {
         panic!("unexpected enumeration in focused resolver fixture")
     }
 
-    fn admit(
+    fn admit_for(
         &self,
         _: &CallOrigin,
         _: &ExecutionLocation,
+        _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
         Ok(ExecutionOperation::new(()))
     }

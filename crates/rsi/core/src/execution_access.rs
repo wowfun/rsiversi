@@ -136,10 +136,11 @@ impl ExecutionResolver for Resolver {
             local,
         ))
     }
-    fn admit(
+    fn admit_for(
         &self,
         origin: &CallOrigin,
         location: &ExecutionLocation,
+        kind: ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
         if self.stop.is_cancelled() {
             return Err(ApiError::ShuttingDown);
@@ -151,10 +152,10 @@ impl ExecutionResolver for Resolver {
                 slots: self.slots.clone(),
                 operations: self.operations.clone(),
             }
-            .admit(ExecutionAdmissionKind::Scope)
+            .admit(kind)
             .map_err(process_error),
             #[cfg(target_os = "linux")]
-            ExecutionLocation::Ssh { target } => self.ssh.admit(origin, target),
+            ExecutionLocation::Ssh { target } => self.ssh.admit(origin, target, kind),
             #[cfg(not(target_os = "linux"))]
             ExecutionLocation::Ssh { .. } => Err(ApiError::Unavailable),
         }

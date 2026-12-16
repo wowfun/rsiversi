@@ -139,10 +139,11 @@ async fn fork_draft_blocks_source_purge_then_hands_retention_to_its_durable_head
 #[derive(Debug)]
 struct RemovedExecution;
 impl rsi_execution::ExecutionResolver for RemovedExecution {
-    fn admit(
+    fn admit_for(
         &self,
         _: &rsi_api_protocol::CallOrigin,
         _: &rsi_execution::ExecutionLocation,
+        _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<rsi_execution::ExecutionOperation> {
         Err(rsi_api_protocol::ApiError::Unavailable)
     }

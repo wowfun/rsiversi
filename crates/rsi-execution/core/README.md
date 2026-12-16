@@ -80,6 +80,12 @@ Termination and settlement remain available after revocation. Native plan owners
 retain the pin alongside Sandbox resources; remote providers bind it to their
 connection epoch. Backend-owned handles never choose a new connection.
 
+A metadata request reserves a scope at the first access to each location.
+While that scope is retained, further access and publication checks use
+`Publication` on the same authority. Those checks observe withdrawal and
+shutdown without reserving more work. They do not authorize an independent
+operation or require a connection to the selected target.
+
 Admission is supplied by the product's grant owner. Scope admissions retain whole
 Tool, model, review or transfer lifetimes; operation admissions retain individual
 backend effects. These use independent bounded pools. Publication checks retain

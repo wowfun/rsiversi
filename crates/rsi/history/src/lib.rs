@@ -206,7 +206,8 @@ impl ProductHistorySearch {
             return self.execute_query(authority, request, stop).await;
         }
         let scope = request.scope().ok_or_else(|| invalid("missing source"))?;
-        let source = self.authorize(&authority, scope, stop).await?;
+        let mut access = source::Admissions::new(&authority);
+        let source = self.authorize(&mut access, scope, stop).await?;
         source::check_protection(source.protection.as_ref())?;
         let protection = source.protection.clone();
         let coordinates = source.coordinates.clone();
@@ -281,7 +282,7 @@ impl ProductHistorySearch {
                 end,
                 ..
             } => {
-                self.freeze(&authority, source, hit, target, *start, *end, stop)
+                self.freeze(access, source, hit, target, *start, *end, stop)
                     .await?
             }
             Request::Discover { .. }
@@ -305,7 +306,7 @@ impl ProductHistorySearch {
     )]
     async fn freeze(
         &self,
-        authority: &HistoryAuthority,
+        mut access: source::Admissions<'_>,
         source: source::Source,
         hit: &Hit,
         target: &rsi_agent_session_protocol::SessionId,
@@ -315,6 +316,7 @@ impl ProductHistorySearch {
     ) -> Result<Reply> {
         // The history location permit covers ordinary Sessions at these coordinates.
         // A hit never authorizes a protected receiving Header.
+        let authority = access.authority;
         let target_handle = match authority {
             HistoryAuthority::Caller(origin) => {
                 self.ingress.scoped(origin.clone()).attach(target).await
@@ -331,12 +333,12 @@ impl ProductHistorySearch {
             return Err(ApiError::Unauthorized);
         }
         check(stop)?;
-        let target_admission = authority.admit(self.resolver.as_ref(), target.coordinates())?;
+        self.admit_location(&mut access, target.coordinates())?;
         let original = self.original(&source, hit, stop).await?;
         let mut selection = hit.original.clone();
         selection.start = start;
         selection.end = end;
-        let source_identity = source.identity.clone();
+        let source_identity = source.identity;
         let source_coordinates = source.coordinates.clone();
         let target_coordinates = target.coordinates().clone();
         let resolver = self.resolver.clone();
@@ -345,15 +347,15 @@ impl ProductHistorySearch {
         let gate_target = target_coordinates.clone();
         let context = rsi_agent_references::CaptureContext::new(
             source_identity,
-            source.coordinates.clone(),
+            source.coordinates,
             target,
-            (source, target_admission, target_handle),
+            (access.held, target_handle),
             move || {
                 gate_authority
-                    .admit(resolver.as_ref(), &gate_source)
+                    .recheck(resolver.as_ref(), &gate_source)
                     .is_ok()
                     && gate_authority
-                        .admit(resolver.as_ref(), &gate_target)
+                        .recheck(resolver.as_ref(), &gate_target)
                         .is_ok()
             },
         )
@@ -379,8 +381,8 @@ impl ProductHistorySearch {
                     .await
             }
         };
-        let _source_check = authority.admit(self.resolver.as_ref(), &source_coordinates)?;
-        let _target_check = authority.admit(self.resolver.as_ref(), &target_coordinates)?;
+        authority.recheck(self.resolver.as_ref(), &source_coordinates)?;
+        authority.recheck(self.resolver.as_ref(), &target_coordinates)?;
         let reference = reference.map_err(invalid)?;
         Ok(Reply::Frozen { reference })
     }
@@ -394,7 +396,7 @@ fn publish_source_reply(
     request: &Request,
     reply: Reply,
 ) -> Result<Reply> {
-    let _fresh = authority.admit(resolver, coordinates)?;
+    authority.recheck(resolver, coordinates)?;
     source::check_protection(protection)?;
     rsi_history_api::validate_reply(request, &reply)?;
     Ok(reply)

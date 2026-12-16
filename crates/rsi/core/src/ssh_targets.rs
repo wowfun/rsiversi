@@ -566,6 +566,7 @@ impl Manager {
         &self,
         origin: &CallOrigin,
         target: &ExecutionTargetId,
+        kind: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
         self.available()?;
         UseAdmission {
@@ -577,7 +578,7 @@ impl Manager {
             operations: self.operations.clone(),
             stop: self.stop.clone(),
         }
-        .admit(rsi_execution::ExecutionAdmissionKind::Scope)
+        .admit(kind)
         .map_err(execution_error)
     }
     pub(crate) fn visibility(

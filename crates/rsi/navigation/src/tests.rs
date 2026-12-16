@@ -1784,10 +1784,11 @@ impl rsi_execution::ExecutionResolver for Visibility {
         };
         Ok(rsi_execution::ExecutionVisibility::new(locations, permit))
     }
-    fn admit(
+    fn admit_for(
         &self,
         origin: &CallOrigin,
         location: &rsi_execution::ExecutionLocation,
+        _: rsi_execution::ExecutionAdmissionKind,
     ) -> Result<rsi_execution::ExecutionOperation> {
         if matches!(origin, CallOrigin::Device(device) if device.revoked.is_cancelled() || *location != rsi_execution::ExecutionLocation::Local)
         {

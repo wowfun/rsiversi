@@ -21,10 +21,11 @@ impl ExecutionResolver for Resolver {
         panic!("unexpected enumeration in focused resolver fixture")
     }
 
-    fn admit(
+    fn admit_for(
         &self,
         origin: &CallOrigin,
         location: &ExecutionLocation,
+        _: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
         if let CallOrigin::Device(device) = origin
             && (device.revoked.is_cancelled()

@@ -28,7 +28,12 @@ impl ExecutionResolver for Access {
         panic!("unexpected enumeration in focused resolver fixture")
     }
 
-    fn admit(&self, origin: &CallOrigin, _: &ExecutionLocation) -> Result<ExecutionOperation> {
+    fn admit_for(
+        &self,
+        origin: &CallOrigin,
+        _: &ExecutionLocation,
+        _: rsi_execution::ExecutionAdmissionKind,
+    ) -> Result<ExecutionOperation> {
         match origin {
             CallOrigin::Local => panic!("history borrowed Service Local authority"),
             CallOrigin::Device(device)
@@ -88,20 +93,24 @@ fn offline_history_rechecks_the_actual_principal_without_opening_a_connection() 
     }));
     let coords = coordinates("/remote-only");
     assert!(matches!(
-        authority.admit(&access, &coords),
+        authority.admit(&access, &coords, ExecutionAdmissionKind::Scope),
         Err(ApiError::Unauthorized)
     ));
     access.granted.store(true, Ordering::SeqCst);
-    assert!(authority.admit(&access, &coords).is_ok());
+    assert!(
+        authority
+            .admit(&access, &coords, ExecutionAdmissionKind::Scope)
+            .is_ok()
+    );
     access.granted.store(false, Ordering::SeqCst);
     assert!(matches!(
-        authority.admit(&access, &coords),
+        authority.admit(&access, &coords, ExecutionAdmissionKind::Scope),
         Err(ApiError::Unauthorized)
     ));
     access.granted.store(true, Ordering::SeqCst);
     revoked.cancel();
     assert!(matches!(
-        authority.admit(&access, &coords),
+        authority.admit(&access, &coords, ExecutionAdmissionKind::Scope),
         Err(ApiError::Unauthorized)
     ));
 }
@@ -136,10 +145,13 @@ fn agent_history_uses_its_original_lease_and_rejects_other_workspaces() {
         1,
         1,
     );
-    let gate = Arc::new(metadata::Gate::default());
+    let gate = Arc::new(metadata::Gate {
+        maximum: Some(1),
+        ..metadata::Gate::default()
+    });
     let missing = HistoryAuthority::Agent(Arc::new(issuer.agent_caller(&claim).unwrap()));
     assert!(matches!(
-        missing.admit(&Access::default(), &coords),
+        missing.admit(&Access::default(), &coords, ExecutionAdmissionKind::Scope),
         Err(ApiError::Unauthorized)
     ));
     let claim = issuer
@@ -188,14 +200,32 @@ fn agent_history_uses_its_original_lease_and_rejects_other_workspaces() {
         };
         assert_eq!(authority.narrow(&scope).is_ok(), allowed);
     }
-    assert!(authority.admit(&Access::default(), &coords).is_ok());
+    let held = authority
+        .admit(&Access::default(), &coords, ExecutionAdmissionKind::Scope)
+        .unwrap();
     assert!(matches!(
-        authority.admit(&Access::default(), &coordinates("/another-workspace")),
+        authority.admit(&Access::default(), &coords, ExecutionAdmissionKind::Scope),
+        Err(ApiError::Capacity)
+    ));
+    authority.recheck(&Access::default(), &coords).unwrap();
+    assert_eq!(gate.active.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        authority.admit(
+            &Access::default(),
+            &coordinates("/another-workspace"),
+            ExecutionAdmissionKind::Scope
+        ),
         Err(ApiError::Unauthorized)
     ));
     gate.revoked.store(true, Ordering::SeqCst);
     assert!(matches!(
-        authority.admit(&Access::default(), &coords),
+        authority.recheck(&Access::default(), &coords),
+        Err(ApiError::Unauthorized)
+    ));
+    drop(held);
+    assert_eq!(gate.active.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        authority.admit(&Access::default(), &coords, ExecutionAdmissionKind::Scope),
         Err(ApiError::Unauthorized)
     ));
 }
@@ -210,7 +240,9 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
         id: DeviceId::from_bytes([4; 16]),
         revoked: CancellationToken::new(),
     }));
-    let admission = authority.admit(&access, &coords).unwrap();
+    let admission = authority
+        .admit(&access, &coords, ExecutionAdmissionKind::Scope)
+        .unwrap();
     let protection = CancellationToken::new();
     let scope = rsi_history_api::Scope {
         workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(&coords),

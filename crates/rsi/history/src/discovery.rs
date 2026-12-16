@@ -80,12 +80,12 @@ impl Pass {
 impl ProductHistorySearch {
     async fn visible(
         &self,
-        authority: &HistoryAuthority,
+        access: &mut source::Admissions<'_>,
         range: &QueryScope,
         unavailable: &[String],
         stop: &CancellationToken,
     ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
-        self.visible_with_prefetch(authority, range, unavailable, BTreeMap::new(), None, stop)
+        self.visible_with_prefetch(access, range, unavailable, BTreeMap::new(), None, stop)
             .await
     }
 
@@ -143,7 +143,7 @@ impl ProductHistorySearch {
 
     async fn visible_with_prefetch(
         &self,
-        authority: &HistoryAuthority,
+        access: &mut source::Admissions<'_>,
         range: &QueryScope,
         unavailable: &[String],
         mut native: source::NativeMetadata,
@@ -161,7 +161,6 @@ impl ProductHistorySearch {
         let unavailable: std::collections::BTreeSet<_> = unavailable.iter().collect();
         let mut owners = Vec::with_capacity(known.len());
         let mut keyed_coverage = Vec::with_capacity(known.len());
-        let mut admissions = source::Admissions::new();
         for (key, scope, cached) in known {
             check(stop)?;
             let (source, label, durable_seq) = match &scope.conversation {
@@ -171,22 +170,14 @@ impl ProductHistorySearch {
                         continue;
                     };
                     let Some(meta) = native.get(id) else { continue };
-                    let Ok(source) = self.admit_cached_native_meta(
-                        authority,
-                        workspace,
-                        id,
-                        meta,
-                        &mut admissions,
-                    ) else {
+                    let Ok(source) = self.admit_cached_native_meta(access, workspace, id, meta)
+                    else {
                         continue;
                     };
                     (source, meta.label.clone(), Some(meta.durable_fact_seq))
                 }
                 ConversationIdentity::External(_) => {
-                    match self
-                        .authorize_shared(authority, &scope, stop, &mut admissions)
-                        .await
-                    {
+                    match self.authorize(access, &scope, stop).await {
                         Ok(source) => {
                             let label = source::format_coordinates_label(&source.coordinates);
                             (source, label, None)
@@ -281,11 +272,12 @@ impl ProductHistorySearch {
         };
         authority.narrow(range)?;
         let caller = authority.principal();
+        let mut access = source::Admissions::new(&authority);
         let (owners, mut sources) = if let Request::Discover { after, .. } = &request {
-            self.discover(&authority, &caller, range, after.as_deref(), false, stop)
+            self.discover(&mut access, &caller, range, after.as_deref(), false, stop)
                 .await?
         } else if let Request::DiscoverQuery { after, .. } = &request {
-            self.discover(&authority, &caller, range, after.as_deref(), true, stop)
+            self.discover(&mut access, &caller, range, after.as_deref(), true, stop)
                 .await?
         } else {
             let epoch = if matches!(request, Request::Reset { .. }) {
@@ -302,7 +294,7 @@ impl ProductHistorySearch {
                     .unwrap_or_default()
             };
             self.visible_with_prefetch(
-                &authority,
+                &mut access,
                 range,
                 &unavailable,
                 BTreeMap::new(),
@@ -321,7 +313,7 @@ impl ProductHistorySearch {
                 .take(64)
             {
                 source::check_protection(owner.protection.as_ref())?;
-                let _check = authority.admit(self.resolver.as_ref(), &owner.coordinates)?;
+                authority.recheck(self.resolver.as_ref(), &owner.coordinates)?;
                 keys.push(key.clone());
                 status.coverage = cache::initial(owner.identity.clone());
             }
@@ -355,7 +347,7 @@ impl ProductHistorySearch {
         authority.check_revocation()?;
         for source in owners {
             source::check_protection(source.protection.as_ref())?;
-            let _check = authority.admit(self.resolver.as_ref(), &source.coordinates)?;
+            authority.recheck(self.resolver.as_ref(), &source.coordinates)?;
         }
         rsi_history_api::validate_reply(&request, &reply)?;
         Ok(reply)
@@ -406,7 +398,7 @@ impl ProductHistorySearch {
     )]
     async fn discover(
         &self,
-        authority: &HistoryAuthority,
+        access: &mut source::Admissions<'_>,
         caller: &Principal,
         range: &QueryScope,
         after: Option<&str>,
@@ -452,9 +444,7 @@ impl ProductHistorySearch {
             )
         };
         if cursor.capacity_limited {
-            return self
-                .visible(authority, range, &cursor.unavailable, stop)
-                .await;
+            return self.visible(access, range, &cursor.unavailable, stop).await;
         }
         let end = if full_slice {
             PASS_SOURCES
@@ -465,7 +455,6 @@ impl ProductHistorySearch {
         let mut discovered_scopes = Vec::new();
         let mut prefetched_native = source::NativeMetadata::new();
         let mut workspace_cache: BTreeMap<_, Option<WorkspaceKey>> = BTreeMap::new();
-        let mut discover_admissions = source::Admissions::new();
         while cursor.sources < end
             && !cursor.capacity_limited
             && !(cursor.native_done && cursor.external_done)
@@ -497,11 +486,7 @@ impl ProductHistorySearch {
                         workspace: WorkspaceKey::from_coordinates(&coordinates),
                         conversation: ConversationIdentity::External(snapshot.id),
                     };
-                    if range.contains(&scope)
-                        && self
-                            .authorize_shared(authority, &scope, stop, &mut discover_admissions)
-                            .await
-                            .is_ok()
+                    if range.contains(&scope) && self.authorize(access, &scope, stop).await.is_ok()
                     {
                         discovered_scopes.push(scope);
                     }
@@ -569,11 +554,9 @@ impl ProductHistorySearch {
                         }
                         workspace_cache.insert(coordinates.clone(), Some(scope.workspace.clone()));
                     }
-                    if self
-                        .admit_location(authority, coordinates, &mut discover_admissions)
-                        .is_err()
+                    if self.admit_location(access, coordinates).is_err()
                         || self
-                            .admit_protection(authority, entry.header.protection())
+                            .admit_protection(access.authority, entry.header.protection())
                             .is_err()
                     {
                         continue;
@@ -604,7 +587,7 @@ impl ProductHistorySearch {
         }
         let (owners, mut sources) = self
             .visible_with_prefetch(
-                authority,
+                access,
                 range,
                 &cursor.unavailable,
                 prefetched_native,
@@ -659,7 +642,9 @@ impl ProductHistorySearch {
                                 };
                                 requests.push((
                                     binding.session_id.clone(),
-                                    rsi_history_api::decimal(&sources[next].1.coverage.indexed_through)?,
+                                    rsi_history_api::decimal(
+                                        &sources[next].1.coverage.indexed_through,
+                                    )?,
                                 ));
                             }
                             windows = self
