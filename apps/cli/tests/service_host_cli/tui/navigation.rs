@@ -266,15 +266,25 @@ async fn footer_selection_shows_declared_default_and_explicit_effort_without_not
                 pixel_width: 0,
                 pixel_height: 0,
             });
-            terminal.send(format!("\x15size-{cols}-{rows}").as_bytes());
-            terminal.until(&format!("size-{cols}-{rows}")).await;
-            let screen = terminal.screen.lock().unwrap();
-            let screen = screen.screen();
-            assert!(!screen.contents().contains("OSC52"));
-            let lines = screen.rows(0, cols).collect::<Vec<_>>();
-            assert!(!lines[usize::from(rows - 1)].contains("Enter submits"));
-            assert!(lines[usize::from(rows - 1)].contains("/help"));
-            assert!(lines[usize::from(rows - 2)].starts_with("fixture-model · default"));
+            let marker = format!("size-{cols}-{rows}");
+            terminal.send(format!("\x15{marker}").as_bytes());
+            terminal
+                .until_grid(&marker, |screen| {
+                    let output = screen.contents();
+                    if !output.contains(&marker) {
+                        return false;
+                    }
+                    let mut footer = screen.rows(0, cols).skip(usize::from(rows - 2));
+                    let model = footer.next().unwrap();
+                    let help = footer.next().unwrap();
+                    if !model.starts_with("fixture-model · default") || !help.contains("/help") {
+                        return false;
+                    }
+                    assert!(!output.contains("OSC52"));
+                    assert!(!help.contains("Enter submits"));
+                    true
+                })
+                .await;
         }
         terminal.resize(PtySize {
             cols: 110,

@@ -902,6 +902,11 @@ plugin = "rsi.application.tui"
     }
 
     async fn until_screen(&mut self, text: &str, matches: impl Fn(&str) -> bool) {
+        self.until_grid(text, |screen| matches(&screen.contents()))
+            .await;
+    }
+
+    async fn until_grid(&mut self, text: &str, matches: impl Fn(&vt100::Screen) -> bool) {
         // The first view includes cold Host and application startup; subsequent
         // UI interactions retain their shorter response deadline.
         let seconds = if self.awaiting_first_screen { 210 } else { 20 };
@@ -910,8 +915,7 @@ plugin = "rsi.application.tui"
             // Observe EOF before the screen so an ended reader's final bytes
             // are included in the snapshot checked below.
             let reader_end = self.reader_end.lock().unwrap().clone();
-            let output = self.screen.lock().unwrap().screen().contents();
-            if matches(&output) {
+            if matches(self.screen.lock().unwrap().screen()) {
                 self.awaiting_first_screen = false;
                 self.capture();
                 return;
@@ -920,6 +924,7 @@ plugin = "rsi.application.tui"
             // Process exit may precede the reader's final PTY bytes.
             if Instant::now() >= deadline || reader_end.is_some() {
                 self.capture();
+                let output = self.screen.lock().unwrap().screen().contents();
                 let capture = self.output.lock().unwrap();
                 let mut tail = capture
                     .prefix
