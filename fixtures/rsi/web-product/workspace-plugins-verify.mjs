@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
 import {connectWithDeviceReceipt, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
@@ -17,8 +16,9 @@ try {
     await mkdir(dir, {recursive:true});
     await writeFile(join(dir, 'plugin.json'), JSON.stringify({
       format_version:1, id:'release-notes', title:'Release notes', kind:'declarative', slot:'transcript_card',
+      actions:{review:{kind:'prefill_prompt', template:'Review the release'}},
     }));
-    await writeFile(join(dir, 'view.json'), JSON.stringify({title:'Release notes', elements:[{kind:'text',text:'Review completed'}]}));
+    await writeFile(join(dir, 'view.json'), JSON.stringify({title:'Release notes', elements:[{kind:'button',label:'Review',action:'review'}]}));
   }});
   browser = await chromium.launch(launchBrowserOptions());
   async function device(label) {
@@ -29,14 +29,12 @@ try {
   }
   const editor = await device('approval editor');
   let editorReads = 0;
-  function countListRead(path) {
-    if (path.endsWith('/workspace-plugins/list/1/read')) editorReads++;
-  }
-  editor.on('request', request => countListRead(new URL(request.url()).pathname));
+  const listPath = '/workspace-plugins/list/1/read';
+  editor.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith(listPath)) editorReads++;
+  });
   editor.on('websocket', socket => socket.on('framesent', ({payload}) => {
-    if (Buffer.isBuffer(payload) && payload[0] === MuxFrameKind.OpenCall) {
-      countListRead(JSON.parse(Buffer.from(decodeMuxFrame(payload).jsonBytes).toString()).path);
-    }
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes(listPath + '\n')) editorReads++;
   }));
   const {id} = await registerWorkspace(editor, service.workspace);
   await editor.reload();
@@ -57,6 +55,23 @@ try {
   await viewer.locator('[data-action="enable-workspace-plugin-release-notes"]').waitFor();
   await editor.locator('[data-action="enable-workspace-plugin-release-notes"]').waitFor();
   await viewer.screenshot({path:join(report,'disabled.png')});
+  await editor.locator('[data-action="enable-workspace-plugin-release-notes"]').click();
+  await viewer.locator(disable).waitFor();
+  await viewer.locator('[data-action="close-plugins"]').click();
+  const review = viewer.locator('[data-surface-id="release-notes"]').getByRole('button', {name:'Review',exact:true});
+  const prompt = viewer.locator('textarea[name="prompt"]');
+  const retained = await review.elementHandle();
+  await review.click();
+  await viewer.waitForFunction(() => document.querySelector('textarea[name="prompt"]').value === 'Review the release');
+  await prompt.fill('Keep this draft');
+  await review.focus();
+  await editor.locator(disable).click();
+  await review.waitFor({state:'detached'});
+  await viewer.locator('textarea[name="prompt"]:focus').waitFor();
+  await retained.evaluate(button => button.click());
+  await retained.dispose();
+  assert.equal(await prompt.inputValue(), 'Keep this draft');
+  await viewer.screenshot({path:join(report,'retired.png')});
   const mutationReads = editorReads - before;
   assert.equal(mutationReads, 0);
 
@@ -81,7 +96,8 @@ try {
   assert.equal(editorReads, priorReads);
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform, browser:browser.version(),
-    devices:2, observed:['approval_required','approved','disabled'], mutation_list_reads:mutationReads,
+    devices:2, observed:['approval_required','approved','disabled','enabled','disabled'], mutation_list_reads:mutationReads,
+    management_list_reads:before, focus_restored:true, retired_action_ignored:true,
     unregistered_list_reads:editorReads - priorReads,
     provider_requests:0},null,2));
 } finally {
