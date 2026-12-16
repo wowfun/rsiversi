@@ -1687,6 +1687,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-preset-menu button:disabled { color: var(--rsi-text-muted); cursor: default; }
 .rsi-preset-menu small { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--rsi-text-muted); }
 .rsi-preset-menu [aria-pressed="true"] { background: var(--rsi-surface-muted); }
+[data-slot="conversation.hero.frame"],
+[data-slot="conversation.hero.frame"] > div:not(.rsi-conversation-body) {
+  display: contents;
+}
 .rsi-conversation-body {
   position: relative;
   flex: 1 1 auto;

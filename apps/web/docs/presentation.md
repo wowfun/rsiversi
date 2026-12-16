@@ -17,6 +17,10 @@ as a draft summary establishes an empty Session, or after history confirms
 it has no rows. An unknown history does not show the heading during loading.
 The first visible message moves the same composer below the transcript
 and enables the reading width controls in Chat.
+The root `conversation.hero.frame` layers wrap the same conversation body
+throughout. Their `hero` flag follows the empty heading. They leave room
+for the transcript and composer in both phases. Adding, removing or
+changing a frame preserves the focused prompt and its selection.
 
 The owned workbench uses a nine-layer `--rsi-*` semantic style architecture:
 base reset and window-drag guards, three-weight Montserrat (`300`, `400`, `500`)

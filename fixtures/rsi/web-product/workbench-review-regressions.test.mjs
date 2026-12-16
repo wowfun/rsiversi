@@ -4908,6 +4908,30 @@ async function checkEmptySessionLayout(context, origin, locale) {
     });
     assert(Math.abs(sheet.width-composer.width)<2 && Math.abs(sheet.y+sheet.height-composer.y)<16,
       'The empty Session row belongs directly above the composer');
+    const frame = page.locator('[data-slot="conversation.hero.frame"]');
+    assert.equal(await frame.locator(':scope > .rsi-conversation-body').count(), 1);
+    await prompt.evaluate(el => el.setSelectionRange(3, 8, 'backward'));
+    const checkSelection = () => prompt.evaluate((el,original) => [
+      el === original && el === document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection,
+    ],original);
+    const focused = [true,3,8,'backward'];
+    await page.evaluate(() => {
+      window.__frames = [];
+      window.__E2E__.slots.forGeneration('frame@1','home').register({
+        id:'background', slot:'conversation.hero.frame', order:0,
+        render(host,ctx) {
+          window.__frames.push(ctx);
+          const inner = document.createElement('section');
+          inner.style.display = 'contents';
+          inner.dataset.hero = String(ctx.props.hero);
+          host.append(inner);
+          ctx.renderChildren(inner);
+        },
+      });
+    });
+    assert.equal(await frame.locator('[data-hero="true"] .rsi-empty-state').count(), 1);
+    assert.deepEqual(await checkSelection(), focused);
+    assert.deepEqual(await bar.boundingBox(), composer);
     const midpoint = (sheet.y + composer.y + composer.height) / 2;
     assert(Math.abs(midpoint - page.viewportSize().height / 2) < 32, 'Center the empty Session controls');
     await show('unknown');
@@ -4921,7 +4945,14 @@ async function checkEmptySessionLayout(context, origin, locale) {
     assert.equal(await hero.count(), 0);
     assert.equal(await handles.count(), 2);
     assert.equal(await dock.locator('[data-composer-stat]').count(), 3);
-    assert(await prompt.evaluate((el,original) => el === original && el === document.activeElement, original));
+    assert.deepEqual(await checkSelection(), focused);
+    assert.equal(await frame.locator('[data-hero="false"] .rsi-composer').count(), 1);
+    assert.deepEqual(await page.evaluate(() => window.__frames.map(ctx => [ctx.sessionId,ctx.props.hero,ctx.isActionValid()])),
+      [[null,true,false],[null,false,false],[null,true,false],[null,false,true]]);
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('frame@1'));
+    assert.equal(await frame.locator(':scope > .rsi-conversation-body').count(), 1);
+    assert.equal(await page.evaluate(() => window.__frames.at(-1).isActionValid()), false);
+    assert.deepEqual(await checkSelection(), focused);
     assert.equal(await prompt.inputValue(), 'keep this draft');
   } finally {
     await page.close();

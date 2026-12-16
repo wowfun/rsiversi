@@ -104,7 +104,8 @@ and enforce the complete client composition contract:
   - `hoc`: composes wrapper layers around owner `children`, merging wildcard
     layers (no `key`) with exact-`entryKey` layers (exact `key` overrides
     wildcard within the same contribution `id`) and rendering `children`
-    unchanged when no layers apply. During a layer's render,
+    unchanged when no layers apply. A node provided as `children` then
+    sits directly in the outlet and stays in place on updates. During a layer's render,
     `renderChildren(host)` designates the placement for its inner content.
     The next layer mounts there once the wrapper returns. A wrapper that
     throws is skipped. It cannot start a second copy of the inner controls

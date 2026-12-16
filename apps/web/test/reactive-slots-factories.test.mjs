@@ -483,8 +483,11 @@ test("SlotRegistry enforces all 5 slot kinds (single, list, keyed, chain w/ over
   hocOutlet.update({ entryKey: "py" });
   assert.equal(hocHost.textContent, "WILD[COPY(const x = 1;)]");
   rWild();
-  rExact();
   rOuter();
+  assert.equal(hocHost.firstChild, innerNode, "The remaining TS wrapper does not match Python");
+  rExact();
+  hocOutlet.update({props: {hero: false}});
+  assert.equal(hocHost.firstChild, innerNode);
   hocOutlet.dispose();
 
   // 6. Scopes: `root` vs `session` vs `session-maybe`.

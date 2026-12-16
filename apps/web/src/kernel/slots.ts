@@ -197,6 +197,30 @@ function notifyBucket(bucket: SlotBucket): void {
   for (const listener of [...bucket.listeners]) listener();
 }
 
+function wrapperLayers(entries: readonly RegisteredSlotContribution[], key?: string) {
+  if (entries.length < 2) {
+    const only = entries[0];
+    return only?.key === undefined || only.key === key ? entries : emptySlot;
+  }
+  // Exact keys override wildcard layers with the same id.
+  const byId = new Map<string, RegisteredSlotContribution>();
+  for (const item of entries) {
+    if (item.key === undefined ? !byId.has(item.id) : item.key === key) byId.set(item.id, item);
+  }
+  return [...byId.values()].sort(compareContributions);
+}
+
+function placeChild(host: HTMLElement, child: Node) {
+  if (child.parentNode === host) return;
+  if (child.isConnected && host.isConnected && host.moveBefore) {
+    host.moveBefore(child, null);
+    return;
+  }
+  const focus = child.isConnected ? host.ownerDocument.activeElement : null;
+  host.append(child);
+  if (focus && child.contains(focus) && focus instanceof HTMLElement) focus.focus({ preventScroll: true });
+}
+
 function resolveFallbackNode(fallback: Node | (() => Node | null) | undefined): Node | null {
   if (!fallback) return null;
   return typeof fallback === "function" ? fallback() : fallback;
@@ -770,6 +794,9 @@ export class SlotRegistry {
         return;
       }
 
+      // Keep the owner's live node connected while retiring wrappers around it.
+      const child = spec.kind === "hoc" && typeof opts.children !== "function" ? opts.children : undefined;
+      if (singleCleanup && child?.isConnected && element.contains(child)) placeChild(element, child);
       singleCleanup?.();
       singleCleanup = undefined;
       winner = undefined;
@@ -794,23 +821,19 @@ export class SlotRegistry {
         return;
       }
 
-      // Exact keys override wildcard layers with the same id.
-      const byId = new Map<string, RegisteredSlotContribution>();
-      for (const item of entries) {
-        const isWildcard = item.key === undefined;
-        const isExact = opts.entryKey !== undefined && item.key === opts.entryKey;
-        if (!isWildcard && !isExact) continue;
-        const existing = byId.get(item.id);
-        if (!existing || isExact) {
-          byId.set(item.id, item);
-        }
+      element.hidden = false;
+      const layers = wrapperLayers(entries, opts.entryKey);
+      if (!layers.length && child) {
+        if (element.firstChild !== child || child.nextSibling) element.replaceChildren(child);
+        return;
       }
-      const layers = [...byId.values()].sort(compareContributions);
+
       const disposers: (() => void)[] = [];
 
-      let host: HTMLElement = doc.createElement(tag);
-      element.replaceChildren(host);
-      element.hidden = false;
+      const outer = doc.createElement(tag);
+      let host: HTMLElement = outer;
+      if (child?.parentNode === element) element.append(outer);
+      else element.replaceChildren(outer);
       singleCleanup = () => {
         for (const dispose of disposers) {
           try {
@@ -819,6 +842,7 @@ export class SlotRegistry {
             // Isolate cleanup errors.
           }
         }
+        outer.remove();
       };
 
       for (const layer of layers) {
@@ -833,7 +857,10 @@ export class SlotRegistry {
         );
         if (release) {
           disposers.push(release);
-          if (!inner) return;
+          if (!inner) {
+            if (child?.parentNode === element) element.replaceChildren(outer);
+            return;
+          }
           host = inner;
         }
         if (pending) return;
@@ -841,8 +868,9 @@ export class SlotRegistry {
       if (typeof opts.children === "function") {
         const release = opts.children(host);
         if (release) disposers.push(release);
-      } else if (opts.children) {
-        host.replaceChildren(opts.children);
+      } else if (child) {
+        if (host.firstChild) host.replaceChildren();
+        placeChild(host, child);
       }
     };
 

@@ -704,7 +704,13 @@ export function mountWorkbenchApp(
     statistics.update(displayedChat, activeTelemetry,
       controller.preferences.displayStore.getSnapshot().performance_usage);
   }
-  mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
+  const frame = doc.createElement("div");
+  frame.append(conversationBody);
+  const heroFrame = composition.handles["conversation.hero.frame"]?.mountOutlet(frame, {
+    children:conversationBody, props:{hero:false},
+  });
+  let frameHero = false;
+  mainArea.append(topbar, errorBanner, trajectoryTools, heroFrame ? frame : conversationBody);
 
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
@@ -1010,6 +1016,10 @@ export function mountWorkbenchApp(
   let headlineLayers: SlotOutletController | undefined;
   function showHome() {
     const visible = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
+    if (visible !== frameHero) {
+      frameHero = visible;
+      heroFrame?.update({props:{hero:visible}});
+    }
     switcher.sync(visible);
     preset.sync(visible);
     showHeroOptions(visible ? slots.activeSessionId ?? undefined : undefined);
