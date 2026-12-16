@@ -17,7 +17,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod isolated;
@@ -143,7 +143,7 @@ struct Service {
     #[cfg(windows)]
     temporary_root: Arc<PathBuf>,
     generation: rsi_sandbox::SandboxGeneration,
-    backend: Option<SelectedBackend>,
+    backend: Option<Arc<SelectedBackend>>,
     workers: Arc<tokio::sync::Semaphore>,
 }
 
@@ -159,38 +159,42 @@ struct StagedWrapper {
     path: PathBuf,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct SelectedBackend {
     kind: BackendKind,
-    bytes: Arc<[u8]>,
     sha256: String,
     temporary_root: PathBuf,
-    staged: Arc<std::sync::Mutex<Option<StagedWrapper>>>,
+    pending: Mutex<Vec<u8>>,
+    staged: OnceLock<StagedWrapper>,
 }
 
 impl SelectedBackend {
-    fn new(kind: BackendKind, bytes: Arc<[u8]>, sha256: String, temporary_root: PathBuf) -> Self {
+    fn new(kind: BackendKind, bytes: Vec<u8>, sha256: String, temporary_root: PathBuf) -> Self {
         Self {
             kind,
-            bytes,
             sha256,
             temporary_root,
-            staged: Arc::new(std::sync::Mutex::new(None)),
+            pending: Mutex::new(bytes),
+            staged: OnceLock::new(),
         }
     }
 
-    fn ensure_staged(&self) -> Result<PathBuf> {
-        let mut guard = self
-            .staged
+    fn ensure_staged(&self) -> Result<&Path> {
+        if let Some(staged) = self.staged.get() {
+            return Ok(&staged.path);
+        }
+
+        let mut pending = self
+            .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(staged) = guard.as_ref() {
-            return Ok(staged.path.clone());
+        // Another worker may have published the path while we waited.
+        if let Some(staged) = self.staged.get() {
+            return Ok(&staged.path);
         }
-        let staged = materialize_wrapper(&self.bytes, &self.temporary_root)?;
-        let path = staged.path.clone();
-        *guard = Some(staged);
-        Ok(path)
+        let staged = materialize_wrapper(&pending, &self.temporary_root)?;
+        *pending = Vec::new();
+        Ok(&self.staged.get_or_init(|| staged).path)
     }
 }
 
@@ -412,7 +416,7 @@ impl Service {
         }
         let backend = self
             .backend
-            .clone()
+            .as_deref()
             .ok_or(SandboxError::Unsupported(request.mode))?;
         if source_reader && backend.kind != BackendKind::Bubblewrap {
             return Err(SandboxError::Unsupported(request.mode));
@@ -433,7 +437,7 @@ impl Service {
         let target_cwd = cwd.clone().into_os_string();
         let target_workspace = workspace.clone().into_os_string();
         let (bind_source, owner) = workspace_source(&request, &cwd, &workspace)?;
-        let (wrapper, arguments) = match backend.kind {
+        let arguments = match backend.kind {
             BackendKind::Bubblewrap => {
                 let mut arguments = bubblewrap_prefix(source_reader);
                 if request.stdio == rsi_sandbox::ProcessStdio::Pty {
@@ -468,7 +472,7 @@ impl Service {
                 ]);
                 arguments.extend(["--chdir".into(), target_cwd, "--".into(), target_program]);
                 arguments.extend(request.arguments.into_iter().map(OsString::from));
-                (backend_path, arguments)
+                arguments
             }
             BackendKind::Landlock => {
                 if request.stdio == rsi_sandbox::ProcessStdio::Pty {
@@ -485,9 +489,10 @@ impl Service {
                     target_program,
                 ];
                 arguments.extend(request.arguments.into_iter().map(OsString::from));
-                (backend_path, arguments)
+                arguments
             }
         };
+        let wrapper = backend_path.to_owned();
         let (wrapper, arguments, cwd) = if request.stdio == rsi_sandbox::ProcessStdio::Pty {
             pty_launch(wrapper, arguments, PathBuf::from(bind_source))?
         } else {
@@ -496,7 +501,7 @@ impl Service {
         validate_plan(&wrapper, &arguments, &cwd, &workspace)?;
         let mut evidence = stamp(
             request.mode,
-            Some(&backend),
+            Some(backend),
             workspace,
             if source_reader {
                 SandboxNetwork::Isolated
@@ -589,13 +594,13 @@ impl SandboxLocalFactory {
             tokio::task::spawn_blocking(move || prepare_probe_candidate(kind, &path, &probe_root))
                 .await
                 .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let Ok((backend, probe_dir, probe_path, created_root)) = prepared else {
+        let Ok((backend, probe, created_root)) = prepared else {
             return Ok(None);
         };
         let available = probe_budget
-            .available(self.probe.as_ref(), &probe_path, arguments)
+            .available(self.probe.as_ref(), &probe.path, arguments)
             .await;
-        drop(probe_dir);
+        drop(probe);
         if created_root {
             let _ = std::fs::remove_dir(temporary_root);
         }
@@ -702,7 +707,7 @@ impl PluginFactory for SandboxLocalFactory {
             #[cfg(windows)]
             temporary_root: Arc::new(temporary_root),
             generation: rsi_sandbox::SandboxGeneration::default(),
-            backend: selected,
+            backend: selected.map(Arc::new),
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         });
         let supply = plan.context().provide_local::<SandboxContract>(sandbox)?;
@@ -921,7 +926,7 @@ fn validate_plan<T: AsRef<OsStr>>(
     Ok(())
 }
 
-fn read_candidate_bytes(source: &Path) -> Result<(Arc<[u8]>, String)> {
+fn read_candidate_bytes(source: &Path) -> Result<(Vec<u8>, String)> {
     use std::io::{ErrorKind, Read as _};
     let mut source = open_candidate(source)?;
     let mut bytes = Vec::new();
@@ -943,7 +948,7 @@ fn read_candidate_bytes(source: &Path) -> Result<(Arc<[u8]>, String)> {
         bytes.extend_from_slice(chunk);
         digest.update(chunk);
     }
-    Ok((Arc::from(bytes), hex::encode(digest.finalize())))
+    Ok((bytes, hex::encode(digest.finalize())))
 }
 
 fn materialize_wrapper(bytes: &[u8], temporary_root: &Path) -> Result<StagedWrapper> {
@@ -976,12 +981,12 @@ fn prepare_probe_candidate(
     kind: BackendKind,
     source: &Path,
     temporary_root: &Path,
-) -> Result<(SelectedBackend, tempfile::TempDir, PathBuf, bool)> {
+) -> Result<(SelectedBackend, StagedWrapper, bool)> {
     let (bytes, sha256) = read_candidate_bytes(source)?;
     let created_root = !temporary_root.exists();
     let staged = materialize_wrapper(&bytes, temporary_root)?;
     let backend = SelectedBackend::new(kind, bytes, sha256, temporary_root.to_owned());
-    Ok((backend, staged._directory, staged.path, created_root))
+    Ok((backend, staged, created_root))
 }
 
 #[cfg(unix)]
@@ -1114,11 +1119,14 @@ mod tests {
         let source = root.path().join("candidate");
         let contents = b"staging fixture".repeat(1800);
         std::fs::write(&source, &contents).unwrap();
-        let (backend, probe_dir, probe_path, created_root) =
+        let (backend, probe, created_root) =
             prepare_probe_candidate(BackendKind::Landlock, &source, &scratch).unwrap();
-        assert_eq!(probe_dir.path().parent(), Some(scratch.as_path()));
-        assert_eq!(std::fs::read(&probe_path).unwrap(), contents);
-        drop(probe_dir);
+        assert_eq!(
+            probe.path.parent().unwrap().parent(),
+            Some(scratch.as_path())
+        );
+        assert_eq!(std::fs::read(&probe.path).unwrap(), contents);
+        drop(probe);
         if created_root {
             let _ = std::fs::remove_dir(&scratch);
         }
@@ -1127,10 +1135,15 @@ mod tests {
             "probe cleanup must leave zero files or empty scratch root on disk while idle"
         );
         std::fs::write(&source, b"replacement").unwrap();
+        std::fs::write(&scratch, b"unavailable").unwrap();
+        assert!(backend.ensure_staged().is_err());
+        std::fs::remove_file(&scratch).unwrap();
         let staged_path = backend.ensure_staged().unwrap();
         let staged_dir = staged_path.parent().unwrap().to_owned();
         assert_eq!(staged_dir.parent(), Some(scratch.as_path()));
-        assert_eq!(std::fs::read(&staged_path).unwrap(), contents);
+        assert_eq!(std::fs::read(staged_path).unwrap(), contents);
+        assert!(std::ptr::eq(staged_path, backend.ensure_staged().unwrap()));
+        assert_eq!(backend.pending.lock().unwrap().capacity(), 0);
         assert_eq!(backend.sha256, hex::encode(Sha256::digest(&contents)));
         drop(backend);
         assert!(!staged_dir.exists());
@@ -1155,17 +1168,13 @@ mod tests {
         let source = workspace.join("source");
         std::fs::write(&source, b"launcher").unwrap();
         let (bytes, sha256) = read_candidate_bytes(&source).unwrap();
-        let backend = SelectedBackend::new(
-            BackendKind::Landlock,
-            bytes,
-            sha256,
-            workspace.join(".tmp"),
-        );
+        let backend =
+            SelectedBackend::new(BackendKind::Landlock, bytes, sha256, workspace.join(".tmp"));
         let service = Service {
             #[cfg(windows)]
             temporary_root: Arc::new(workspace.join(".tmp")),
             generation: rsi_sandbox::SandboxGeneration::default(),
-            backend: Some(backend),
+            backend: Some(Arc::new(backend)),
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         };
         let request = ProcessRequest {
@@ -1301,7 +1310,7 @@ mod worker_tests {
         let scratch = tempfile::tempdir().unwrap();
         let backend = SelectedBackend::new(
             BackendKind::Landlock,
-            Arc::from(b"worker-test".as_slice()),
+            b"worker-test".to_vec(),
             hex::encode(Sha256::digest(b"worker-test")),
             scratch.path().to_owned(),
         );
@@ -1311,7 +1320,7 @@ mod worker_tests {
             #[cfg(windows)]
             temporary_root: Arc::new(std::env::temp_dir()),
             generation: rsi_sandbox::SandboxGeneration::default(),
-            backend: Some(backend),
+            backend: Some(Arc::new(backend)),
             workers: Arc::new(tokio::sync::Semaphore::new(4)),
         };
         let runtime_thread = std::thread::current().id();
@@ -1322,6 +1331,13 @@ mod worker_tests {
             let (release, wait) = std::sync::mpsc::channel();
             releases.push(release);
             let owner = service.clone();
+            assert!(
+                std::ptr::eq(
+                    service.backend.as_deref().unwrap(),
+                    owner.backend.as_deref().unwrap(),
+                ),
+                "worker copied selected runner"
+            );
             let waiter = tokio::spawn(async move {
                 owner
                     .prepare(move |_| {

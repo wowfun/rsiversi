@@ -93,9 +93,11 @@ writes those bytes into an ephemeral temporary directory under `temporary_root`
 soon as the probe completes, leaving zero staged wrapper files on disk while the
 service is idle. The first confined process plan in that generation lazily
 materializes the pinned wrapper bytes into a generation-private temporary
-directory (`0o500` on Unix) and reuses it for every later plan in that
-generation; replacement of the configured source pathname during or after
-probing therefore cannot change the selected wrapper. Wrapper argv uses native
+directory (executable mode `0o500` on Unix). Workers share the selection.
+A failed staging attempt leaves the pinned bytes available for retry. Successful
+staging releases them. Later plans reuse the published wrapper without taking
+the staging lock. Replacing the configured source pathname during or after
+probing cannot change the selected wrapper. Wrapper argv uses native
 `OsString` values so valid non-UTF-8 Unix program, cwd, and workspace paths are
 preserved rather than rewritten.
 Staged wrappers are deliberately non-privileged. A bubblewrap installation
