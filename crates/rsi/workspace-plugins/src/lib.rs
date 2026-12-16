@@ -174,12 +174,6 @@ impl WorkspacePlugins {
         }
     }
 
-    #[doc(hidden)]
-    #[must_use]
-    pub fn verified_cache_stats(&self) -> (u64, u64, usize) {
-        self.verified_cache.stats()
-    }
-
     fn workspace_graduation_lock(&self, workspace_id: &WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self
             .workspace_locks
@@ -296,7 +290,7 @@ impl WorkspacePlugins {
                 &plugins_dir,
                 &name,
                 &mut scan_budget,
-                Some(&self.verified_cache),
+                &self.verified_cache,
             ) {
                 Ok(verified) => {
                     let key = approval_key(workspace_id, &name);
@@ -304,7 +298,7 @@ impl WorkspacePlugins {
                         Some(approved) if !approved.enabled => PluginApprovalState::Disabled,
                         Some(approved)
                             if approved.content_sha256 == verified.content_sha256
-                                && approved.capabilities == verified.manifest.capabilities =>
+                                && approved.capabilities == verified.capabilities =>
                         {
                             PluginApprovalState::Approved
                         }
@@ -315,17 +309,17 @@ impl WorkspacePlugins {
                             workspace_id: workspace_id.clone(),
                             plugin_id: name.clone(),
                             content_sha256: verified.content_sha256.clone(),
-                            slot: verified.manifest.slot,
+                            slot: verified.slot,
                             payload: verified.payload,
                         }
                     });
                     discovered.push(DiscoveredWorkspacePlugin {
                         plugin_id: name,
-                        title: verified.manifest.title,
-                        slot: verified.manifest.slot,
-                        kind: verified.manifest.kind,
+                        title: verified.title,
+                        slot: verified.slot,
+                        kind: verified.kind,
                         content_sha256: Some(verified.content_sha256),
-                        declared_capabilities: verified.manifest.capabilities,
+                        declared_capabilities: verified.capabilities,
                         approval_state,
                         diagnostic: None,
                         loaded,
@@ -381,7 +375,7 @@ impl WorkspacePlugins {
             &plugins_dir,
             plugin_id,
             &mut budget,
-            Some(&self.verified_cache),
+            &self.verified_cache,
         )?;
         let key = approval_key(workspace_id, plugin_id);
         match settings.approvals.get(&key) {
@@ -392,13 +386,13 @@ impl WorkspacePlugins {
             }),
             Some(approved)
                 if approved.content_sha256 == verified.content_sha256
-                    && approved.capabilities == verified.manifest.capabilities =>
+                    && approved.capabilities == verified.capabilities =>
             {
                 Ok(LoadedWorkspacePlugin {
                     workspace_id: workspace_id.clone(),
                     plugin_id: plugin_id.to_owned(),
                     content_sha256: verified.content_sha256,
-                    slot: verified.manifest.slot,
+                    slot: verified.slot,
                     payload: verified.payload,
                 })
             }
@@ -449,7 +443,7 @@ impl WorkspacePlugins {
                 };
                 let _ = fs_ops::recover_interrupted_backups(&plugins_dir);
                 let mut budget = MAXIMUM_SCAN_TOTAL_BYTES;
-                fs_ops::read_single_plugin_from_handle(&plugins_dir, &pid, &mut budget, Some(&cache))
+                fs_ops::read_single_plugin_from_handle(&plugins_dir, &pid, &mut budget, &cache)
             })
             .await
             .map_err(|e| WorkspacePluginDomainError {
@@ -469,7 +463,7 @@ impl WorkspacePlugins {
             }
             ApprovedPluginEntry {
                 content_sha256: verified.content_sha256,
-                capabilities: verified.manifest.capabilities,
+                capabilities: verified.capabilities,
                 enabled: true,
             }
         } else {
@@ -518,13 +512,7 @@ impl WorkspacePlugins {
         let slot = surface.slot;
         let cache = self.verified_cache.clone();
         let (content_sha256, capabilities) = tokio::task::spawn_blocking(move || {
-            fs_ops::stage_and_publish_graduated_plugin(
-                &root_buf,
-                &pid,
-                &surface,
-                overwrite,
-                Some(&cache),
-            )
+            fs_ops::stage_and_publish_graduated_plugin(&root_buf, &pid, &surface, overwrite, &cache)
         })
         .await
         .map_err(|e| WorkspacePluginDomainError {

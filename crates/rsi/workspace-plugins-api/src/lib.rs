@@ -16,7 +16,10 @@ use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Maximum discovered plugins per `.rsi/plugins/` directory scan.
 pub const MAXIMUM_DISCOVERED_PLUGINS: usize = 32;
@@ -163,16 +166,13 @@ impl WorkspacePluginManifest {
 
     /// Exact sorted set of regular depth-1 filenames permitted in `<plugin_id>/`.
     #[must_use]
-    pub fn expected_filenames(&self) -> BTreeSet<&'static str> {
+    pub fn expected_filenames(&self) -> &'static [&'static str] {
         match self.kind {
-            WorkspacePluginKind::Declarative => BTreeSet::from(["plugin.json", "view.json"]),
-            WorkspacePluginKind::SandboxEsm => {
-                let mut set = BTreeSet::from(["index.js", "plugin.json"]);
-                if self.style.as_deref() == Some("style.css") {
-                    set.insert("style.css");
-                }
-                set
+            WorkspacePluginKind::Declarative => &["plugin.json", "view.json"],
+            WorkspacePluginKind::SandboxEsm if self.style.is_some() => {
+                &["index.js", "plugin.json", "style.css"]
             }
+            WorkspacePluginKind::SandboxEsm => &["index.js", "plugin.json"],
         }
     }
 }
@@ -303,7 +303,7 @@ pub struct LoadedWorkspacePlugin {
     /// Target workbench slot.
     pub slot: SurfaceSlot,
     /// Materialized surface payload constructed from the verified in-memory bytes.
-    pub payload: SurfacePayload,
+    pub payload: Arc<SurfacePayload>,
 }
 
 /// Owner-only request for `workspace-plugins/set-approval/1`.

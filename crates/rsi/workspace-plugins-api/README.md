@@ -21,6 +21,8 @@ graduation of live [`rsi-session-surfaces`](../session-surfaces/README.md) surfa
   `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`,
   verifying `(WorkspaceId, ExecutionLocation::Local, PluginId)` approval in Settings,
   and returning those exact in-memory buffers without re-reading disk.
+  Inline and direct results share the same immutable payload in process.
+  The wire carries the complete payload in either reply.
 - `workspace-plugins/set-approval/1` (`OperationAccess::Credential`, `Control`, `Mutation`):
   owner-only (`CallOrigin::Local` or granted owner device retaining its
   `ConfigurationLease` across execution; `403 Unauthorized` on paired non-owner

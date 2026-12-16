@@ -896,7 +896,11 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
         b"export function render(root) { root.textContent = 'v001'; }",
     )
     .unwrap();
-    std::fs::write(plugin_dir.join("style.css"), b"#sandbox-root { padding: 4px; }").unwrap();
+    std::fs::write(
+        plugin_dir.join("style.css"),
+        b"#sandbox-root { padding: 4px; }",
+    )
+    .unwrap();
 
     let provider_factory = Arc::new(DurableTestSettingsProvider::default());
     let runtime = boot_settings_runtime(provider_factory).await;
@@ -904,17 +908,14 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
     let settings_reg = settings.register(settings_spec()).unwrap();
     let owner = WorkspacePlugins::new(settings_reg.scope);
 
-    // First scan is a cache miss (1 miss, 0 hits).
     let list1 = owner.list_local_sync(&ws_id, &ws_canonical).unwrap();
     let sha1 = list1.plugins[0].content_sha256.clone().unwrap();
     assert_eq!(
         list1.plugins[0].approval_state,
         PluginApprovalState::ApprovalRequired
     );
-    let (hits1, misses1, entries1) = owner.verified_cache_stats();
-    assert_eq!((hits1, misses1, entries1), (0, 1, 1));
+    assert!(list1.plugins[0].loaded.is_none());
 
-    // Approving and repeatedly reading hits the verified closure cache without re-validating.
     owner
         .set_approval(
             &ws_id,
@@ -934,10 +935,9 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
         .unwrap();
     assert_eq!(loaded1.content_sha256, sha1);
     let list2 = owner.list_local_sync(&ws_id, &ws_canonical).unwrap();
-    assert!(list2.plugins[0].loaded.is_some());
-    let (hits2, misses2, _) = owner.verified_cache_stats();
-    assert_eq!(misses2, 1, "unchanged closure must not miss cache");
-    assert!(hits2 >= 3, "set_approval + load + list must reuse cached closure: hits={hits2}");
+    let listed = list2.plugins[0].loaded.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&loaded1.payload, &listed.payload));
+    assert_eq!(listed, &loaded1);
 
     // Revoking approval immediately fails closed even when the closure bytes stay cached!
     owner
@@ -974,6 +974,11 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
         )
         .await
         .unwrap();
+    let enabled = owner
+        .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
+        .unwrap();
+    assert!(Arc::ptr_eq(&enabled.payload, &loaded1.payload));
+
     let js_path = plugin_dir.join("index.js");
     let orig_mtime = std::fs::metadata(&js_path).unwrap().modified().unwrap();
     std::fs::write(
@@ -991,8 +996,7 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
         .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
         .unwrap_err();
     assert_eq!(drift_err.code, "approval_required");
-    let (_, misses3, _) = owner.verified_cache_stats();
-    assert_eq!(misses3, 2, "same-size mtime-spoofed edit must produce a new digest miss");
+    assert_ne!(drift_err.content_sha256.unwrap(), loaded1.content_sha256);
 
     drop(settings_reg.lease);
     runtime.shutdown().await;

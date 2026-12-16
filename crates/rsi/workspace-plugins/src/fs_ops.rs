@@ -3,7 +3,9 @@ use rsi_files_native_fs::{
     create_relative_private_file_no_follow, is_link_rejection, open_absolute_directory_no_follow,
     open_relative_directory_no_follow, open_relative_file_no_follow, remove_child_tree_no_follow,
 };
-use rsi_session_surfaces_api::{MountSurfaceRequest, PublishedSurface, SurfacePayload};
+use rsi_session_surfaces_api::{
+    MountSurfaceRequest, PublishedSurface, SandboxCapability, SurfacePayload, SurfaceSlot,
+};
 use rsi_ui_protocol::UiView;
 use rsi_workspace_plugins_api::{
     MAXIMUM_DISCOVERED_PLUGINS, MAXIMUM_FILES_PER_PLUGIN, MAXIMUM_PLUGIN_JSON_BYTES,
@@ -22,80 +24,62 @@ use std::{
 const MAXIMUM_VERIFIED_CLOSURE_ENTRIES: usize = 64;
 const MAXIMUM_VERIFIED_CLOSURE_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct VerifiedDiskPlugin {
-    pub manifest: WorkspacePluginManifest,
+    pub title: String,
+    pub slot: SurfaceSlot,
+    pub kind: WorkspacePluginKind,
+    pub capabilities: Vec<SandboxCapability>,
     pub content_sha256: String,
-    pub payload: SurfacePayload,
+    pub payload: Arc<SurfacePayload>,
 }
 
 #[derive(Debug, Default)]
 struct VerifiedClosureCacheState {
-    entries: VecDeque<(String, Arc<VerifiedDiskPlugin>, usize)>,
+    entries: VecDeque<(String, Arc<SurfacePayload>, usize)>,
     total_bytes: usize,
-    hits: u64,
-    misses: u64,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct VerifiedClosureCache(Arc<Mutex<VerifiedClosureCacheState>>);
 
 impl VerifiedClosureCache {
-    pub(crate) fn get(&self, plugin_id: &str, content_sha256: &str) -> Option<VerifiedDiskPlugin> {
+    fn get(&self, digest: &str) -> Option<Arc<SurfacePayload>> {
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idx = state
-            .entries
-            .iter()
-            .position(|(sha, entry, _)| sha == content_sha256 && entry.manifest.id == plugin_id)?;
-        let item = state.entries.remove(idx)?;
-        let result = (*item.1).clone();
-        state.entries.push_back(item);
-        state.hits = state.hits.saturating_add(1);
-        Some(result)
+        let idx = state.entries.iter().position(|(sha, _, _)| sha == digest)?;
+        let entry = state.entries.remove(idx)?;
+        let payload = Arc::clone(&entry.1);
+        state.entries.push_back(entry);
+        Some(payload)
     }
 
-    pub(crate) fn insert(&self, plugin: &VerifiedDiskPlugin, approx_bytes: usize) {
+    fn insert(&self, digest: &str, payload: SurfacePayload, bytes: usize) -> Arc<SurfacePayload> {
+        let payload = Arc::new(payload);
         let mut state = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.misses = state.misses.saturating_add(1);
-        if approx_bytes > MAXIMUM_VERIFIED_CLOSURE_BYTES {
-            return;
-        }
-        if let Some(existing_idx) = state
-            .entries
-            .iter()
-            .position(|(sha, _, _)| sha == &plugin.content_sha256)
-            && let Some((_, _, old_bytes)) = state.entries.remove(existing_idx)
-        {
-            state.total_bytes = state.total_bytes.saturating_sub(old_bytes);
+        // Another reader can finish validation while this one is decoding the same files.
+        if let Some((_, existing, _)) = state.entries.iter().find(|(sha, _, _)| sha == digest) {
+            return Arc::clone(existing);
         }
         while state.entries.len() >= MAXIMUM_VERIFIED_CLOSURE_ENTRIES
-            || state.total_bytes.saturating_add(approx_bytes) > MAXIMUM_VERIFIED_CLOSURE_BYTES
+            || state.total_bytes + bytes > MAXIMUM_VERIFIED_CLOSURE_BYTES
         {
-            let Some((_, _, evicted_bytes)) = state.entries.pop_front() else {
-                break;
-            };
-            state.total_bytes = state.total_bytes.saturating_sub(evicted_bytes);
+            let (_, _, removed) = state
+                .entries
+                .pop_front()
+                .expect("a single bounded plugin fits");
+            state.total_bytes -= removed;
         }
-        state.total_bytes = state.total_bytes.saturating_add(approx_bytes);
-        state.entries.push_back((
-            plugin.content_sha256.clone(),
-            Arc::new(plugin.clone()),
-            approx_bytes,
-        ));
-    }
-
-    pub(crate) fn stats(&self) -> (u64, u64, usize) {
-        let state = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (state.hits, state.misses, state.entries.len())
+        state.total_bytes += bytes;
+        state
+            .entries
+            .push_back((digest.to_owned(), Arc::clone(&payload), bytes));
+        payload
     }
 }
 
@@ -155,7 +139,8 @@ fn read_bounded_regular_file(
             None,
         ));
     }
-    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    let mut buf =
+        Vec::with_capacity(usize::try_from(meta.len()).expect("length bounded by max_bytes"));
     file.take((cap + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|e| domain_err("io_error", format!("read `{rel_name}`: {e}"), None))?;
@@ -182,12 +167,12 @@ pub(crate) fn read_single_plugin_from_handle(
     plugins_dir: &Directory,
     plugin_id: &str,
     scan_budget_remaining: &mut usize,
-    cache: Option<&VerifiedClosureCache>,
+    cache: &VerifiedClosureCache,
 ) -> Result<VerifiedDiskPlugin, WorkspacePluginDomainError> {
     if !plugin_id_valid(plugin_id) {
         return Err(domain_err("invalid_plugin_id", "invalid plugin_id", None));
     }
-    let plugin_dir =
+    let directory =
         open_relative_directory_no_follow(plugins_dir, Path::new(plugin_id)).map_err(|e| {
             if is_link_rejection(&e) {
                 domain_err(
@@ -209,19 +194,14 @@ pub(crate) fn read_single_plugin_from_handle(
                 )
             }
         })?;
-    read_plugin_from_dir_handle(&plugin_dir, plugin_id, scan_budget_remaining, cache)
+    read_plugin_from_dir_handle(&directory, plugin_id, scan_budget_remaining, cache)
 }
 
-/// Validates `plugin.json` (`<= 128 KiB`) BEFORE reading payload files, rejects symlinks, subdirectories,
-/// dot-files, and undeclared extra files, computes `ContentSha256`, reuses verified closure cache
-/// entries by `ContentSha256` when present, and constructs `SurfacePayload` directly from those
-/// exact in-memory buffers without re-reading disk.
-pub(crate) fn read_plugin_from_dir_handle(
+fn read_manifest(
     plugin_dir: &Directory,
     plugin_id: &str,
     scan_budget_remaining: &mut usize,
-    cache: Option<&VerifiedClosureCache>,
-) -> Result<VerifiedDiskPlugin, WorkspacePluginDomainError> {
+) -> Result<(WorkspacePluginManifest, Vec<u8>), WorkspacePluginDomainError> {
     let mut observed_files = BTreeSet::new();
     for entry_res in plugin_dir
         .entries()
@@ -229,8 +209,7 @@ pub(crate) fn read_plugin_from_dir_handle(
     {
         let entry = entry_res
             .map_err(|e| domain_err("io_error", format!("dir entry `{plugin_id}`: {e}"), None))?;
-        let os_name = entry.file_name();
-        let Some(name) = os_name.to_str().map(str::to_owned) else {
+        let Ok(name) = entry.file_name().into_string() else {
             return Err(domain_err(
                 "invalid_filename",
                 "non-UTF-8 filename in plugin directory",
@@ -292,9 +271,8 @@ pub(crate) fn read_plugin_from_dir_handle(
         ));
     }
 
-    // 1. Read & validate `plugin.json` (<= 64 KiB) BEFORE reading any payload files!
     let raw_plugin_json = read_bounded_regular_file(
-        &plugin_dir,
+        plugin_dir,
         "plugin.json",
         MAXIMUM_PLUGIN_JSON_BYTES,
         scan_budget_remaining,
@@ -311,140 +289,111 @@ pub(crate) fn read_plugin_from_dir_handle(
         .validate(plugin_id)
         .map_err(|e| domain_err("invalid_manifest", e.0, None))?;
 
-    // 2. Enforce exact declared file set (no undeclared extra files)!
-    let expected: BTreeSet<&str> = manifest.expected_filenames();
-    let observed_refs: BTreeSet<&str> = observed_files.iter().map(String::as_str).collect();
-    if observed_refs != expected {
+    let expected = manifest.expected_filenames();
+    if observed_files
+        .iter()
+        .map(String::as_str)
+        .ne(expected.iter().copied())
+    {
         return Err(domain_err(
             "undeclared_files",
             format!(
-                "plugin `{plugin_id}` file set {observed_refs:?} does not match declared {expected:?}"
+                "plugin `{plugin_id}` file set {observed_files:?} does not match declared {expected:?}"
             ),
             None,
         ));
     }
 
-    // 3. Read declared payload files ONCE into memory, compute ContentSha256 first, reuse verified
-    //    closure cache on digest match, or construct and validate SurfacePayload on miss without extra clones.
-    let (content_sha256, approx_bytes, payload) = match manifest.kind {
-        WorkspacePluginKind::Declarative => {
-            let raw_view = read_bounded_regular_file(
-                plugin_dir,
-                "view.json",
-                MAXIMUM_PLUGIN_VIEW_BYTES,
-                scan_budget_remaining,
-            )?;
-            let approx_bytes = raw_plugin_json.len().saturating_add(raw_view.len());
-            let content_sha256 = compute_closure_sha256(
-                &raw_plugin_json,
-                manifest.kind,
-                &[
-                    ("plugin.json", raw_plugin_json.as_slice()),
-                    ("view.json", raw_view.as_slice()),
-                ],
-            );
-            if let Some(hit) = cache.and_then(|c| c.get(plugin_id, &content_sha256)) {
-                return Ok(hit);
-            }
-            let view: UiView = serde_json::from_slice(&raw_view).map_err(|e| {
-                domain_err(
-                    "invalid_view",
-                    format!("malformed view.json in `{plugin_id}`: {e}"),
-                    None,
-                )
-            })?;
-            let payload = SurfacePayload::Declarative {
-                view,
-                actions: manifest.actions.clone(),
-            };
-            // Reuse MountSurfaceRequest::validate() so declarative bounds & button action refs match 100%!
-            MountSurfaceRequest {
-                surface_id: plugin_id.to_owned(),
-                slot: manifest.slot,
-                payload: payload.clone(),
-            }
-            .validate()
-            .map_err(|e| domain_err("invalid_view", e.0, None))?;
-            (content_sha256, approx_bytes, payload)
-        }
-        WorkspacePluginKind::SandboxEsm => {
-            let raw_js = read_bounded_regular_file(
-                plugin_dir,
-                "index.js",
-                MAXIMUM_PLUGIN_MODULE_JS_BYTES,
-                scan_budget_remaining,
-            )?;
-            let raw_css = if manifest.style.as_deref() == Some("style.css") {
-                Some(read_bounded_regular_file(
-                    plugin_dir,
-                    "style.css",
-                    MAXIMUM_PLUGIN_STYLE_CSS_BYTES,
-                    scan_budget_remaining,
-                )?)
-            } else {
-                None
-            };
-            let approx_bytes = raw_plugin_json
-                .len()
-                .saturating_add(raw_js.len())
-                .saturating_add(raw_css.as_ref().map_or(0, Vec::len));
-            let content_sha256 = match raw_css.as_deref() {
-                Some(css) => compute_closure_sha256(
-                    &raw_plugin_json,
-                    manifest.kind,
-                    &[
-                        ("index.js", raw_js.as_slice()),
-                        ("plugin.json", raw_plugin_json.as_slice()),
-                        ("style.css", css),
-                    ],
-                ),
-                None => compute_closure_sha256(
-                    &raw_plugin_json,
-                    manifest.kind,
-                    &[
-                        ("index.js", raw_js.as_slice()),
-                        ("plugin.json", raw_plugin_json.as_slice()),
-                    ],
-                ),
-            };
-            if let Some(hit) = cache.and_then(|c| c.get(plugin_id, &content_sha256)) {
-                return Ok(hit);
-            }
-            let module_js = String::from_utf8(raw_js)
-                .map_err(|_| domain_err("invalid_utf8", "index.js must be valid UTF-8", None))?;
-            let style_css = match raw_css {
-                Some(css) => Some(String::from_utf8(css).map_err(|_| {
-                    domain_err("invalid_utf8", "style.css must be valid UTF-8", None)
-                })?),
-                None => None,
-            };
-            let payload = SurfacePayload::SandboxEsm {
-                title: manifest.title.clone(),
-                module_js,
-                style_css,
-                props: manifest.props.clone(),
-                capabilities: manifest.capabilities.clone(),
-            };
-            MountSurfaceRequest {
-                surface_id: plugin_id.to_owned(),
-                slot: manifest.slot,
-                payload: payload.clone(),
-            }
-            .validate()
-            .map_err(|e| domain_err("invalid_sandbox_esm", e.0, None))?;
-            (content_sha256, approx_bytes, payload)
-        }
-    };
+    Ok((manifest, raw_plugin_json))
+}
 
-    let verified = VerifiedDiskPlugin {
-        manifest,
+fn read_plugin_from_dir_handle(
+    plugin_dir: &Directory,
+    plugin_id: &str,
+    scan_budget_remaining: &mut usize,
+    cache: &VerifiedClosureCache,
+) -> Result<VerifiedDiskPlugin, WorkspacePluginDomainError> {
+    let (manifest, raw_plugin_json) = read_manifest(plugin_dir, plugin_id, scan_budget_remaining)?;
+    let (name, limit, error) = match manifest.kind {
+        WorkspacePluginKind::Declarative => {
+            ("view.json", MAXIMUM_PLUGIN_VIEW_BYTES, "invalid_view")
+        }
+        WorkspacePluginKind::SandboxEsm => (
+            "index.js",
+            MAXIMUM_PLUGIN_MODULE_JS_BYTES,
+            "invalid_sandbox_esm",
+        ),
+    };
+    let source = read_bounded_regular_file(plugin_dir, name, limit, scan_budget_remaining)?;
+    let style = manifest
+        .style
+        .as_deref()
+        .map(|file| {
+            read_bounded_regular_file(
+                plugin_dir,
+                file,
+                MAXIMUM_PLUGIN_STYLE_CSS_BYTES,
+                scan_budget_remaining,
+            )
+        })
+        .transpose()?;
+    let files: &[(&str, &[u8])] = match manifest.kind {
+        WorkspacePluginKind::Declarative => {
+            &[("plugin.json", &raw_plugin_json), ("view.json", &source)]
+        }
+        WorkspacePluginKind::SandboxEsm => match &style {
+            Some(css) => &[
+                ("index.js", &source),
+                ("plugin.json", &raw_plugin_json),
+                ("style.css", css),
+            ],
+            None => &[("index.js", &source), ("plugin.json", &raw_plugin_json)],
+        },
+    };
+    let content_sha256 = compute_closure_sha256(&raw_plugin_json, manifest.kind, files);
+    let payload = if let Some(hit) = cache.get(&content_sha256) {
+        hit
+    } else {
+        let bytes = raw_plugin_json.len() + source.len() + style.as_ref().map_or(0, Vec::len);
+        let payload = match manifest.kind {
+            WorkspacePluginKind::Declarative => SurfacePayload::Declarative {
+                view: serde_json::from_slice::<UiView>(&source).map_err(|e| {
+                    domain_err(
+                        "invalid_view",
+                        format!("malformed view.json in `{plugin_id}`: {e}"),
+                        None,
+                    )
+                })?,
+                actions: manifest.actions,
+            },
+            WorkspacePluginKind::SandboxEsm => SurfacePayload::SandboxEsm {
+                title: manifest.title.clone(),
+                module_js: String::from_utf8(source).map_err(|_| {
+                    domain_err("invalid_utf8", "index.js must be valid UTF-8", None)
+                })?,
+                style_css: style.map(String::from_utf8).transpose().map_err(|_| {
+                    domain_err("invalid_utf8", "style.css must be valid UTF-8", None)
+                })?,
+                props: manifest.props,
+                capabilities: manifest.capabilities.clone(),
+            },
+        };
+        let mount = MountSurfaceRequest {
+            surface_id: manifest.id,
+            slot: manifest.slot,
+            payload,
+        };
+        mount.validate().map_err(|e| domain_err(error, e.0, None))?;
+        cache.insert(&content_sha256, mount.payload, bytes)
+    };
+    Ok(VerifiedDiskPlugin {
+        title: manifest.title,
+        slot: manifest.slot,
+        kind: manifest.kind,
+        capabilities: manifest.capabilities,
         content_sha256,
         payload,
-    };
-    if let Some(cache) = cache {
-        cache.insert(&verified, approx_bytes);
-    }
-    Ok(verified)
+    })
 }
 
 /// Opens `<workspace_root>/.rsi/plugins` no-follow if it exists (`Ok(None)` when `.rsi` or `.rsi/plugins` is absent).
@@ -673,7 +622,7 @@ pub(crate) fn stage_and_publish_graduated_plugin(
     plugin_id: &str,
     surface: &PublishedSurface,
     overwrite: bool,
-    cache: Option<&VerifiedClosureCache>,
+    cache: &VerifiedClosureCache,
 ) -> Result<(String, Vec<rsi_session_surfaces_api::SandboxCapability>), WorkspacePluginDomainError>
 {
     if !plugin_id_valid(plugin_id) {
@@ -906,5 +855,5 @@ pub(crate) fn stage_and_publish_graduated_plugin(
         })?;
     }
 
-    Ok((content_sha256, verified.manifest.capabilities))
+    Ok((content_sha256, verified.capabilities))
 }

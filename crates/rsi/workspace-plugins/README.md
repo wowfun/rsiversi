@@ -24,10 +24,12 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
      memory once, computes `ContentSha256`, verifies `(WorkspaceId, ExecutionLocation::Local, PluginId) -> (ApprovedContentSha256, ApprovedCapabilities, enabled = true)`
      in [`rsi-settings`](../../rsi-settings/README.md) (`rsi.workspace-plugins`),
      and serves those exact verified in-memory buffers without re-reading disk.
-     A bounded in-process verified closure cache (`<= 64` entries, `<= 4 MiB` total)
-     keyed by `ContentSha256` reuses validated manifests and immutable `SurfacePayload`
-     buffers across reads after hashing the exact disk bytes, while always re-checking
-     live Settings approval. Any content or capability drift—even a same-size edit with
+     A bounded in-process verified closure cache (`<= 64` entries, `<= 4 MiB` total
+     by source size) shares an immutable `SurfacePayload` between listings, observers
+     and direct loads with the same `ContentSha256`. Each scan validates the manifest
+     and checks the declared file set before opening payload files. A cache hit
+     after hashing those files needs no payload parsing or copy. Approval still
+     comes from live Settings. Any content or capability drift—even a same-size edit with
      restored `mtime` loaded without `Rescan`—produces a new `ContentSha256` and fails
      closed with `approval_required`.
 3. **Owner-Only Approval & Crash-Safe Two-Phase Graduation**:
