@@ -2040,7 +2040,7 @@ export class WorkbenchController {
           `/api/v2/${SESSION_API}/session/model-observe/6/stream`,
           { target, input: null },
           {
-            onItem: ({target: reply, body}, _json, binary) => {
+            onItem: ({target: reply, body}, binary) => {
               if (seq !== this.#selectionSeq) return;
               if (reply !== target || body.session_id !== target) throw Error("Model stream target mismatch");
               if (binary.length) throw Error("Unexpected binary model data");
@@ -3476,7 +3476,7 @@ export class WorkbenchController {
         },
       },
       {
-        onItem: (page, _json, bytes) => {
+        onItem: (page, bytes) => {
           if (!this.#terminals.includes(binding)) return;
           const output = page.body;
           if (page.target !== binding.sessionId ||

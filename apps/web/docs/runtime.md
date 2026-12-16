@@ -111,9 +111,13 @@ settles its pending reads as disconnected and its dispatched mutations as
 outcome unknown. A late frame or close event from that socket cannot
 deliver to or cancel operations on its successor.
 
-Subscriptions execute synchronous handlers inline
-and replenish 32 item credits after the corresponding sinks finish. Receiving a terminal frame stops credit grants while
-previously received items finish in order. Calls, subscriptions and raw
+A subscription delivers the decoded item and the attachment view.
+Synchronous handlers run inline. Only a pending asynchronous handler
+queues later frames. A sink failure or unsubscribe discards queued data.
+Receiving a terminal frame immediately stops credit grants while earlier
+items finish in order. The [credit window](../../../crates/rsi-api/http/README.md)
+counts completed items. End-handler failures reach the error handler once.
+Calls, subscriptions and raw
 file replies use the same JSON decoder. It accepts the text envelope directly
 or decodes the HTTP bytes, leaving binary attachments untouched.
 

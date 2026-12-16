@@ -236,7 +236,7 @@ scratch before upgrade, bounds individual inbound WebSocket messages and frames 
 [device and global limits](../README.md) across sockets. One admission covers
 pending input, dispatch and delivery, including active streams and queued writes.
 Each socket maintains a 64-item pull-credit window per subscription (128-item
-ceiling, replenished by the browser at 32 items or 256 KiB),
+ceiling, replenished by the browser after each 32 consumed items),
 carries JSON control/call/reply/stream envelopes as native WebSocket Text frames
 (eliminating browser `TextEncoder`/`TextDecoder` churn) and splits outbound payloads
 exceeding 64 KiB into bounded `<= 64 KiB` Text (`0x90`/`0x91`/`0x92`) and Binary

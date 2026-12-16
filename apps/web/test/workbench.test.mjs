@@ -869,7 +869,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
           target:payload.target,
           body: {terminal:{id:"term-live-1"}, attachment:"att-live-1", stream_epoch:2,
             reset:false, cursor:0, next_cursor:17},
-        }, new Uint8Array(), new TextEncoder().encode("isolated-pty-ok\r\n")));
+        }, new TextEncoder().encode("isolated-pty-ok\r\n")));
       }
       return () => { subRequests.at(-1).stopped = true; };
     },
@@ -959,7 +959,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   assert.equal(subRequests.filter(s => s.path.includes("terminal-output")).length, 1);
   const later = {target:subscription.payload.target, body:{terminal:{id:"term-live-1"}, attachment:"att-live-1",
     stream_epoch:2, reset:false, cursor:17, next_cursor:20}};
-  subscription.handlers.onItem(later, new Uint8Array(), new TextEncoder().encode("界"));
+  subscription.handlers.onItem(later, new TextEncoder().encode("界"));
   assert.equal(controller.getActiveTerminalScreen().readVisibleText(), "isolated-pty-ok\n界");
   await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
   fakeMux.call = async () => {

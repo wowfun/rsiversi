@@ -108,6 +108,70 @@ test("late fragments allocate no attachment for an aborted call or stopped strea
   assert.equal(large, 0);
 });
 
+test("a slow sink gets ordered binary items and one end after the last sink completes", async t => {
+  const {mux, opened:[ws]} = await seeded(t);
+  const first = Promise.withResolvers();
+  const trace = [];
+  mux.subscribe("/output", {}, {
+    onItem(i, bytes) {
+      trace.push([i, ...bytes]);
+      if (i === 1) return first.promise;
+    },
+    onEnd() { trace.push("end"); },
+  });
+  ws.receive("84:1\n");
+  ws.receive("85:1:2\n1");
+  ws.receive(Uint8Array.of(0x8a, 0, 0, 0, 1, 17, 33).buffer);
+  ws.receive("85:1:1\n2");
+  ws.receive(Uint8Array.of(0x8a, 0, 0, 0, 1, 255).buffer);
+  ws.receive("88:1\n");
+  assert.deepEqual(trace, [[1, 17, 33]]);
+  first.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(trace, [[1, 17, 33], [2, 255], "end"]);
+});
+
+test("a stopped or failed sink discards queued data without delivering another terminal callback", async t => {
+  const {mux, opened:[ws]} = await seeded(t);
+  for (const mode of ["stop", "fail", "domain"]) {
+    const trace = [];
+    const first = Promise.withResolvers();
+    const stop = mux.subscribe("/stream", {}, {
+      onItem(i) { trace.push(i); if (i === 1) return first.promise; },
+      onEnd() { trace.push("end"); },
+      onError(error) { trace.push(error.kind); },
+    });
+    const id = ws.sent.at(-1).split(":")[1];
+    ws.receive("85:" + id + "\n1");
+    ws.receive("85:" + id + "\n2");
+    if (mode === "stop") stop();
+    else ws.receive("86:" + id + "\n{}");
+    assert.deepEqual(trace, [1]);
+    if (mode === "fail") first.reject(Error("sink failed"));
+    else first.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(trace, mode === "stop" ? [1] : mode === "fail" ? [1, "api"] : [1, 2, "domain"]);
+  }
+  assert.equal(ws.sent.filter(frame => frame.startsWith("07:")).length, 1);
+});
+
+test("end-handler errors reach the sink once, including after a delayed item", async t => {
+  const {mux, opened:[ws]} = await seeded(t);
+  for (const delayed of [false, true]) {
+    const failures = [];
+    mux.subscribe("/stream", {}, {
+      onItem() { if (delayed) return Promise.resolve(); },
+      onEnd() { if (delayed) return Promise.reject(Error("end")); throw Error("end"); },
+      onError(error) { failures.push(error.message); },
+    });
+    const id = ws.sent.at(-1).split(":")[1];
+    ws.receive("85:" + id + "\n{}");
+    ws.receive("88:" + id + "\n");
+    await new Promise(setImmediate);
+    assert.deepEqual(failures, ["end"]);
+  }
+});
+
 test("MuxClient.seedIdentity skips identity reads on initial connect and renegotiates on reconnect", async t => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });

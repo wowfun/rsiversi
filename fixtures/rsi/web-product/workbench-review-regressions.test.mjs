@@ -2931,7 +2931,7 @@ window.__E2E__ = {
         "\x1b[1;38;2;17;34;51;48;5;226mactual\x1b[0m \x1b[7;38;5;196;48;2;5;8;113mterminal\x1b[0m output\r\n" +
         palette.join("") + "\x1b[0m\x1b[1;8H");
       stream.handlers.onItem({target:stream.req.target,body:{terminal:{id:terminal}, attachment,stream_epoch,
-        cursor:0,next_cursor:bytes.length,reset:false}},new Uint8Array(),bytes);
+        cursor:0,next_cursor:bytes.length,reset:false}},bytes);
       store.setState(s => ({...s, reviewHunks:[...s.reviewHunks]}));
     });
     const painted = page.locator(".rsi-terminal-view .rsi-term-bold");

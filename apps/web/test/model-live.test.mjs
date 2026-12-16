@@ -41,7 +41,7 @@ test("the transcript hands off each live reply only when its own settlement arri
       offset: 0,
       status,
     });
-    live({target:"s",body:page}, new Uint8Array(), new Uint8Array());
+    live({target:"s",body:page}, new Uint8Array());
   }
   const idle = state();
   emit("reply","conversation",1,{state:"streaming"},attempt.records);
@@ -111,7 +111,7 @@ test("model observation binds both Session identifiers and checks EOF before ret
   });
   const state = controller.store.getSnapshot;
   try {
-    const deliver = (target, body, bytes = empty) => model.onItem({target,body},empty,bytes);
+    const deliver = (target, body, bytes = empty) => model.onItem({target,body},bytes);
     assert.throws(() => deliver("other", first), /target/i);
     assert.throws(() => deliver("s", {...first, session_id:"other"}), /target/i);
     assert.throws(() => deliver("s", first, Uint8Array.of(1)), /binary/i);
@@ -227,7 +227,7 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
       revision:1,offset:0,status:{state:"streaming"},eventCount:1,
       pages:[[{k:"text",i:0,t0:0,s:["answer"]}]],
     });
-    const deliver = body => model.onItem({target:"s",body},empty,empty);
+    const deliver = body => model.onItem({target:"s",body},empty);
     deliver(page);
     assert.equal(state().liveEntries[0].text, "answer");
     const original = globalThis.window;
