@@ -23,16 +23,16 @@
 | 未知模型或协议错误 | 向服务商核对准确的模型标识、接口地址和协议。 |
 | Host 已被占用 | 普通应用共享常驻 Host；维护前使用相同 home 选项运行 `rsi host stop`。不要删除所有者锁，详见 [Host 所有权](../../../../crates/rsi/service-host/README.md)。 |
 | TUI 拒绝 mintty/conhost | 在 Windows Terminal 中打开 PowerShell 或 Git Bash，不要套用 winpty，详见[终端要求](../../../../apps/terminal/README.md)。 |
-| 工作目录被拒绝 | Windows 工作区和私有状态要求固定本地 NTFS，不支持网络路径、ReFS Dev Drive 或 exFAT。详见[平台支持](../../../../crates/rsi/README.md)。 |
+| 工作目录被拒绝 | 在 Windows 上，选择固定本地磁盘中的文件夹，避开网络路径和目录联接。私有状态所在的卷须支持持久访问控制列表（ACL）。详见[平台支持](../../../../crates/rsi/README.md)。 |
 
 ## Windows 能力限制
 
 Web、TUI、Desktop 和 ACP 共享常驻 [Service Host](../../../../crates/rsi/core/README.md)。
-Web 目录浏览器暂不可用，请手工输入工作目录。
 
 标准 Agent 可以通过管道运行受限 PowerShell 命令。工作区可写模式允许在选定目录中写入，
 仍受该目录已有 ACL 约束；只读模式禁止这类写入。两种模式均使用受限令牌，并沿用宿主网络。
-受限模式暂不提供交互式 PTY。工作区审阅需要受隔离的源码读取能力，目前在 Windows 上不可用。
+受限模式暂不提供交互式 PTY。[工作区审阅](../../../../crates/rsi/workspace-review/README.md)
+以只读权限运行 Git 来列出本地文件。请检查 Git 是否可用，以及所选目录是否位于仓库中。
 
 Web 手动终端通过 ConPTY 运行原生 PowerShell，使用当前用户的操作系统权限，
 并在终端底部显示。Agent 权限不变。支持交互输入、调整尺寸和进程树清理。

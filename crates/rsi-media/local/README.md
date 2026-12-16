@@ -62,8 +62,9 @@ root component may be a platform alias). It retains the `objects` handle; shard
 acquisition, private modes, staging, publication, cleanup and synchronization
 use retained directory authority. Replacing an absolute path cannot redirect
 an active backend. Existing `objects` and shard links are rejected before their
-targets can be read or chmodded. Windows requires exact
-local NTFS no-reparse paths, creates private objects atomically, and flushes each
+targets can be read or chmodded. Windows follows the
+[private volume and path requirements](../../rsi-files/native-fs/README.md),
+creates private objects atomically and flushes each
 changed directory through retained handles. Its private CAS root retains a
 NamespaceLease through every admitted blocking operation. The `objects` directory
 and each writing shard retain their own namespace pins; child creation, immutable

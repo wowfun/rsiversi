@@ -12,9 +12,13 @@ The [Web presentation](../../apps/web/docs/presentation.md) owns the shared grap
 For ordinary use, follow [your first conversation](../../docs/user/first-conversation.md)
 ([简体中文](../../docs/i18n/zh-CN/user/first-conversation.md)).
 
-Windows native Agent/ACP workspaces and private state require fixed local NTFS;
-ReFS Dev Drives, exFAT and network roots are refused by the current filesystem
-backend. Ordinary Windows and Linux applications attach to the same resident
+On Windows, use a fixed local drive for workspaces. Ordinary file browsing
+and editing can use a volume without persistent ACLs. Private state, private
+staging and namespace leases require persistent ACLs, including on ReFS
+and Dev Drive. The [native filesystem contract](../rsi-files/native-fs/README.md)
+defines volume checks and path restrictions.
+
+Windows and Linux applications attach to the same resident
 Service Host. Closing an attachment leaves the Host and other attachments alive.
 Signed-in browser windows share the Host's browser owner, including unpublished
 drafts and pending approvals. Native API credentials identify their own callers.

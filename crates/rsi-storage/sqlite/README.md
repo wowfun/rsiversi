@@ -22,7 +22,7 @@ operation concurrency is one, including reads; WAL does not imply a read pool.
 Newly created path components and the database are private on Unix; existing
 caller-supplied parent directories retain their permissions. Unix activation
 requires the database and SQLite sidecars to be real regular files rather than
-symbolic links. Windows requires fixed local NTFS and exact no-reparse acquisition.
+symbolic links. Windows follows the [private volume and path requirements](../../rsi-files/native-fs/README.md).
 New database files are private at creation; existing database/sidecar objects are
 privatized only after a retained native handle proves a regular file owned by
 TokenUser. WAL and shared-memory sidecars are acquired or created with explicit

@@ -191,8 +191,9 @@ allocation sizes. The file limit admits ordinary unstripped debug executables,
 and the store limit leaves room for retained core generations during upgrade.
 Native filesystem handles admit all durable path transitions; descendants are
 opened relative to their retained parent, never by re-resolving absolute paths.
-Windows requires
-TokenUser-owned private fixed-NTFS roots; Unix roots must be owned and private.
+Windows requires TokenUser-owned private roots on a
+[fixed local volume with persistent ACLs](../../rsi-files/native-fs/README.md).
+Unix roots must be owned and private.
 Selected Store and install-source paths must have physical parents; the Store
 does not follow system temporary-directory aliases or caller-selected symlinks.
 

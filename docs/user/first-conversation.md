@@ -9,9 +9,9 @@ for requests. RSIversi is pre-release; saved formats can change between revision
 ## Install and open
 
 Follow [Install from source](source-install.md), then run the Web command from
-your checkout. Keep that terminal open while using RSIversi. The browser opens a
-one-time sign-in link automatically. If opening fails, copy the complete link
-printed in the terminal. Treat it as a password; do not share it.
+your checkout. `rsi web` opens a one-time sign-in link in the browser and
+returns. If the browser stays closed, copy the complete link from the terminal
+into your browser. Keep it private.
 
 You should see the conversation workspace. An empty model list is normal on
 first launch. You do not need to edit a Profile or JSON file.
@@ -24,9 +24,10 @@ A saved API key alone does not configure a model.
 
 ## Send a first message
 
-Choose **New conversation** and a local working directory. On Windows, type its
-absolute path, for example `D:\Projects\my-project`; the directory browser is
-unavailable. Use a fixed local NTFS directory.
+Check the workspace shown by the message box. To work in another folder,
+select **Add workspace**, then **Browse directories** or type the absolute path.
+On Windows choose a folder on a fixed local drive, such as `D:\Projects\my-project`.
+Select **New Session** to start there.
 
 Start with a text-only message, such as “Explain how you can help me review a
 project.” Send it and wait for the response to finish. The conversation appears
@@ -37,9 +38,10 @@ writes depend on the selected access mode. See [Windows platform limits](trouble
 
 ## Leave and return
 
-Closing a browser tab leaves the service running. To stop RSIversi, press Ctrl+C in
-the terminal that started it and wait for exit. Start Web again and reopen a
-conversation from history. On Windows, stop Web before starting the
-[terminal interface](terminal.md) or using the offline device manager.
+Closing a browser tab leaves the service running. Run `rsi web` to return,
+then reopen your conversation from history. You can also use the
+[terminal interface](terminal.md) while Web is running. To stop the browser
+listener, run `rsi web stop`. To disconnect all clients and stop the shared
+Host, run `rsi host stop`.
 
 Continue with [daily use](daily-use.md) once the first response succeeds.

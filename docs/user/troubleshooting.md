@@ -23,19 +23,19 @@ reporting a problem; remove API keys, launch tickets and device tokens.
 | Unknown model or protocol error | Check the exact model identifier, endpoint and protocol with the provider. |
 | Host already owned | Normal applications share the resident Host. For maintenance, use `rsi host stop` with the same homes. Do not delete the owner lock; see [Host ownership](../../crates/rsi/service-host/README.md). |
 | TUI refuses mintty/conhost | Open PowerShell or Git Bash inside Windows Terminal. Do not wrap it in winpty; see [terminal requirements](../../apps/terminal/README.md). |
-| Workspace rejected | Windows workspaces and private state require fixed local NTFS; network roots, ReFS Dev Drives and exFAT are unsupported. See [platform support](../../crates/rsi/README.md). |
+| Workspace rejected | On Windows, select a folder on a fixed local drive. Avoid network paths and junctions. Keep private state on a volume with persistent ACLs. See [platform support](../../crates/rsi/README.md). |
 
 ## Windows capability limits
 
 Web, TUI, Desktop and ACP share the resident [Service Host](../../crates/rsi/core/README.md).
-The Web directory browser is unavailable; type the workspace path.
 
 The standard agent can run restricted PowerShell commands through pipes. In
 workspace-write mode the sandbox permits writes in the selected workspace
 subject to its existing ACLs. Read-only mode denies those writes. These modes
 use a restricted token and retain host networking. Restricted interactive PTY
-execution is unavailable. Workspace review requires a strong source reader and
-is unavailable on Windows.
+execution is unavailable. [Workspace review](../../crates/rsi/workspace-review/README.md)
+uses Git with read-only access for local inventory. Check that Git is available
+and the selected folder belongs to a repository.
 
 Manual Web terminals use native PowerShell through ConPTY with the current user's
 OS permissions. The terminal footer shows this access; Agent permissions are

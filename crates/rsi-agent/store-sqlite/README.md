@@ -468,7 +468,8 @@ spilled effects. A duplicate invalidates the entire transaction. Bounded Turn-sc
 pre-publication durable intent lookup.
 
 Public Store preparation and open require native filesystem protection on Unix
-or fixed local Windows NTFS. Windows validates exact no-reparse paths, private
+or a [fixed Windows volume with persistent ACLs](../../rsi-files/native-fs/README.md).
+Windows validates exact no-reparse paths, private
 TokenUser owner/protected DACLs, handle-based directory publication and a retained
 namespace pin through the Store and blocking I/O. CAS creation is atomically
 private; reads retain no-follow native files and publication failures propagate.

@@ -3,7 +3,7 @@
 [简体中文](../i18n/zh-CN/user/daily-use.md)
 
 A conversation belongs to the selected workspace and keeps its own saved history.
-Choose an existing conversation to continue it, or **New conversation** for a
+Choose an existing conversation to continue it, or **New Session** for a
 fresh context. Changing the default model affects new conversations.
 
 Use the stop control to cancel an active response. Wait for its settled state
@@ -13,8 +13,8 @@ have happened before cancellation, so inspect the workspace before repeating a t
 Browsers signed in to the same Host share its workbench. You can start a draft
 in one window and approve a tool call in another. Browser reloads and additional
 tabs use the current browser cookie. If you clear
-cookies, revoke the browser device, or lose an unused launch link, restart Web and
-use its new link. The launch ticket expires after ten minutes and can be used once;
+cookies, revoke the browser device, or lose an unused launch link, run `rsi web`
+to get a new link. The launch ticket expires after ten minutes and can be used once;
 the [Web launch contract](../../apps/serve/README.md) owns this behavior.
 
 ## Stop and switch interfaces
