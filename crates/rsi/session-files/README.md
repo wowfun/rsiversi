@@ -174,9 +174,13 @@ path (both endpoints for rename), the entry kind and regular-file version
 where applicable, and the byte count for create and write. The payload travels
 once, in the request. Clients check the Session and receipt against their
 operation. A missing or mismatched success receipt leaves the outcome unknown.
-No mutation is automatically replayed after dispatch. An admitted worker
-retains its job slot until the filesystem operation returns, including when
-the caller disconnects. Once the final entry has been created, renamed
+No mutation is automatically replayed after dispatch. Retirement cancels
+pending admission and requests cancellation of queued or active work. Once
+dispatched, the registration drains the worker and keeps the Session and
+execution leases, job slot and scratch through settlement. Only the worker
+can report a pre-publication cancellation. A completed change wakes local
+watchers even when its caller has disconnected or lost access.
+Once the final entry has been created, renamed
 or removed, a failed parent sync or receipt stamp returns `OutcomeUnknown`.
 The regular-file receipt comes from the retained moved file. A rename
 syncs each affected parent, including the shared parent exactly once for

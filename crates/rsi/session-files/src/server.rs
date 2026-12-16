@@ -24,7 +24,7 @@ use rsi_execution::{ExecutionLocation, ExecutionResolver};
 use rsi_files_protocol::{FilesBinding, FilesCaller, FilesError, Result as FilesResult};
 use rsi_session_protocol::{SessionError, SessionReads};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const MAXIMUM_MUTATION_JOBS: usize = 4;
@@ -363,7 +363,7 @@ where
     json_handler(move |context, request: Request<I>| {
         let services = services.clone();
         async move {
-            let operation = async {
+            let admission = async {
                 let scratch = services
                     .scratch
                     .clone()
@@ -377,9 +377,7 @@ where
                     .clone()
                     .acquire_owned()
                     .await
-                    .map_err(|_| {
-                        SessionFilesMutationError::Mutation(FilesMutationError::Cancelled)
-                    })?;
+                    .map_err(|_| ApiError::ShuttingDown)?;
                 let lease = services
                     .reads
                     .acquire_for_workspace_write(context.origin.clone(), &request.target)
@@ -396,39 +394,54 @@ where
                 if *execution.binding().location() != ExecutionLocation::Local {
                     return Err(FilesMutationError::UnsupportedTarget.into());
                 }
-                let root_path = PathBuf::from(lease.header().canonical_cwd());
-                let cancellation = context.retiring.child_token();
-                let _on_drop = cancellation.clone().drop_guard();
-                let blocking = tokio::task::spawn_blocking(move || {
-                    let _job = job;
-                    work(&root_path, request.input, &cancellation)
-                });
-                let result = tokio::select! {
-                    biased;
-                    () = lease.fence().retired() => return Err(FilesMutationError::Cancelled.into()),
-                    joined = blocking => joined.map_err(|_| FilesMutationError::OutcomeUnknown)??,
-                };
-                services
-                    .watch_hub
-                    .notify_local(lease.header().canonical_cwd(), &notify(&result));
-                Ok::<_, SessionFilesMutationError>(Admitted {
+                Ok::<_, SessionFilesMutationError>((scratch, job, lease, execution))
+            };
+            let (scratch, job, lease, execution) = tokio::select! {
+                biased;
+                () = revoked(&context.origin) => return Err(ApiError::Unauthorized),
+                () = context.retiring.cancelled() => return Err(ApiError::ShuttingDown),
+                result = admission => match result {
+                    Ok(admitted) => admitted,
+                    Err(SessionFilesMutationError::Mutation(error)) => return Ok(Err(error)),
+                    Err(SessionFilesMutationError::Api(error)) => return Err(error),
+                },
+            };
+            let fence = lease.fence().clone();
+            let cancellation = context.retiring.child_token();
+            let cancel = cancellation.clone().drop_guard();
+            let mut blocking = tokio::task::spawn_blocking(move || {
+                let _scope = (job, execution);
+                if cancellation.is_cancelled() || lease.fence().is_retiring() {
+                    return Err(FilesMutationError::Cancelled);
+                }
+                let root = lease.header().canonical_cwd();
+                let result = work(Path::new(root), request.input, &cancellation)?;
+                services.watch_hub.notify_local(root, &notify(&result));
+                Ok(result)
+            });
+            // A cancellation request cannot establish whether publication already won.
+            let joined = tokio::select! {
+                biased;
+                () = revoked(&context.origin) => {
+                    drop(cancel);
+                    let _ = blocking.await;
+                    return Err(ApiError::Unauthorized);
+                }
+                () = fence.retired() => {
+                    drop(cancel);
+                    blocking.await
+                }
+                result = &mut blocking => result,
+            };
+            Ok(joined
+                .unwrap_or(Err(FilesMutationError::OutcomeUnknown))
+                .map(|body| Admitted {
                     value: wire::MutationReply {
                         target: request.target,
-                        body: result,
+                        body,
                     },
                     _scratch: scratch,
-                })
-            };
-            tokio::select! {
-                biased;
-                () = revoked(&context.origin) => Err(ApiError::Unauthorized),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                value = operation => match value {
-                    Ok(value) => Ok(Ok(value)),
-                    Err(SessionFilesMutationError::Mutation(error)) => Ok(Err(error)),
-                    Err(SessionFilesMutationError::Api(error)) => Err(error),
-                },
-            }
+                }))
         }
     })
 }

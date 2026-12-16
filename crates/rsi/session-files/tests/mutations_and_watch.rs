@@ -123,6 +123,7 @@ struct SessionEntry {
 #[derive(Debug, Default)]
 struct TestReads {
     service: CancellationToken,
+    write_admitted: tokio::sync::Notify,
     sessions: Mutex<BTreeMap<SessionId, SessionEntry>>,
 }
 
@@ -217,6 +218,7 @@ impl SessionReads for TestReads {
         session_id: &SessionId,
     ) -> rsi_session_protocol::Result<Option<SessionReadLease>> {
         let lease = self.acquire(origin, session_id).await?;
+        self.write_admitted.notify_one();
         Ok((lease.header().settings().sandbox() != SandboxMode::ReadOnly).then_some(lease))
     }
 }
@@ -695,6 +697,92 @@ async fn published_file_receipts_fit_even_when_the_upload_exceeds_the_response_l
         replacement
     );
     api.close().await;
+}
+
+#[test]
+fn session_retirement_drains_the_admitted_workspace_worker() {
+    queued_mutation(true);
+}
+
+#[test]
+fn endpoint_retirement_drains_the_admitted_workspace_worker() {
+    queued_mutation(false);
+}
+
+fn queued_mutation(retire_session: bool) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(drain_workspace_worker(retire_session));
+}
+
+async fn drain_workspace_worker(retire_session: bool) {
+    let workspace = tempfile::tempdir().unwrap();
+    let (api, source, registry) = service();
+    let session = source.insert(
+        "drain",
+        &canonical_root(&workspace),
+        SandboxMode::WorkspaceWrite,
+        false,
+    );
+    let lifecycle = source.sessions.lock().unwrap()[&session].lifecycle.clone();
+    let client = client(registry, CallOrigin::Local);
+    // Occupy the only blocking worker. Admission is synchronous through submission.
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let held = tokio::task::spawn_blocking(move || {
+        let _ = gate.blocking_recv();
+    });
+    let request = tokio::spawn(async move {
+        client
+            .create_entry(
+                session,
+                CreateFileRequest {
+                    path: "queued.txt".into(),
+                    kind: CreateEntryKind::File,
+                    create_parents: false,
+                    content_base64: None,
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), source.write_admitted.notified())
+        .await
+        .unwrap();
+    if retire_session {
+        let closing = SessionLifecycle::close_many(&[lifecycle]).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), closing[0].drained())
+                .await
+                .is_err(),
+            "session drained while the workspace worker was still queued"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), closing[0].drained())
+            .await
+            .unwrap();
+        api.close().await;
+    } else {
+        let mut close = tokio::spawn(api.close());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut close)
+                .await
+                .is_err(),
+            "registration retired while the workspace worker was still queued"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), close)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    held.await.unwrap();
+    assert_eq!(
+        request.await.unwrap().unwrap_err(),
+        SessionFilesMutationError::Mutation(FilesMutationError::Cancelled)
+    );
+    assert!(!workspace.path().join("queued.txt").exists());
 }
 
 #[tokio::test]
