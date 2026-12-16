@@ -73,11 +73,11 @@ impl WorkspacePluginsSettings {
             ));
         }
         for (key, entry) in &self.approvals {
-            let parts: Vec<&str> = key.split(':').collect();
-            if parts.len() != 3
-                || WorkspaceId::parse(parts[0]).is_err()
-                || parts[1] != "local"
-                || !plugin_id_valid(parts[2])
+            if !key
+                .split_once(":local:")
+                .is_some_and(|(workspace, plugin)| {
+                    WorkspaceId::parse(workspace).is_ok() && plugin_id_valid(plugin)
+                })
             {
                 return Err(SettingsError::InvalidInput(format!(
                     "invalid workspace plugin approval key `{key}`"
@@ -154,6 +154,38 @@ pub fn settings_spec() -> SettingsSpec {
     }
 }
 
+fn read_approval(
+    section: &Value,
+    key: &str,
+) -> Result<Option<ApprovedPluginEntry>, WorkspacePluginDomainError> {
+    section["approvals"]
+        .get(key)
+        .map(ApprovedPluginEntry::deserialize)
+        .transpose()
+        .map_err(|error| WorkspacePluginDomainError {
+            code: "settings_corrupt".into(),
+            message: error.to_string(),
+            content_sha256: None,
+        })
+}
+
+fn approval_state(
+    section: &Value,
+    key: &str,
+    verified: &fs_ops::VerifiedDiskPlugin,
+) -> Result<PluginApprovalState, WorkspacePluginDomainError> {
+    Ok(match read_approval(section, key)? {
+        Some(entry) if !entry.enabled => PluginApprovalState::Disabled,
+        Some(entry)
+            if entry.content_sha256 == verified.content_sha256
+                && entry.capabilities == verified.capabilities =>
+        {
+            PluginApprovalState::Approved
+        }
+        _ => PluginApprovalState::ApprovalRequired,
+    })
+}
+
 /// Domain owner coordinating `.rsi/plugins/` discovery, delivery-time verification,
 /// Settings CAS approval, and serialized per-workspace two-phase graduation.
 #[derive(Debug)]
@@ -188,48 +220,50 @@ impl WorkspacePlugins {
         )
     }
 
-    fn current_settings(&self) -> Result<WorkspacePluginsSettings, WorkspacePluginDomainError> {
-        let snap = self.settings_scope.get().map_err(settings_unavailable)?;
-        WorkspacePluginsSettings::deserialize(&*snap.value).map_err(|e| {
-            WorkspacePluginDomainError {
-                code: "settings_corrupt".into(),
-                message: e.to_string(),
-                content_sha256: None,
-            }
-        })
-    }
-
     async fn mutate_approval(
         &self,
         workspace_id: &WorkspaceId,
         plugin_id: &str,
-        entry: Option<ApprovedPluginEntry>,
+        mut entry: Option<ApprovedPluginEntry>,
     ) -> Result<(), WorkspacePluginDomainError> {
         let key = approval_key(workspace_id, plugin_id);
         for _attempt in 0..8 {
-            let (ver, raw_opt) = self.settings_scope.user_value(None).await.map_err(|e| {
-                WorkspacePluginDomainError {
-                    code: "settings_unavailable".into(),
-                    message: e.to_string(),
-                    content_sha256: None,
-                }
-            })?;
-            let mut section: WorkspacePluginsSettings = match raw_opt {
-                Some(v) => serde_json::from_value(v).unwrap_or_default(),
-                None => WorkspacePluginsSettings::default(),
-            };
-            match &entry {
-                Some(next_entry) => {
-                    section.approvals.insert(key.clone(), next_entry.clone());
-                }
-                None => {
-                    section.approvals.remove(&key);
-                }
+            let (ver, raw) = self
+                .settings_scope
+                .user_value(None)
+                .await
+                .map_err(settings_unavailable)?;
+            let mut section = raw.unwrap_or_default();
+            let previous = read_approval(&section, &key)?;
+            if let Some(next) = &mut entry
+                && !next.enabled
+            {
+                next.capabilities = previous
+                    .as_ref()
+                    .map(|old| old.capabilities.clone())
+                    .unwrap_or_default();
             }
-            let next_val = serde_json::to_value(&section).expect("serializable approvals");
-            match self.settings_scope.replace(ver.revision, next_val).await {
+            if previous == entry {
+                return Ok(());
+            }
+            let result = if let Some(next) = &entry {
+                section["approvals"][&key] =
+                    serde_json::to_value(next).expect("serializable approval");
+                self.settings_scope.replace(ver.revision, section).await
+            } else {
+                let approvals = section["approvals"]
+                    .as_object_mut()
+                    .expect("existing approval map");
+                approvals.remove(&key);
+                if approvals.is_empty() {
+                    self.settings_scope.clear(ver.revision).await
+                } else {
+                    self.settings_scope.replace(ver.revision, section).await
+                }
+            };
+            match result {
                 Ok(_) => return Ok(()),
-                Err(SettingsError::Conflict { .. }) => continue,
+                Err(SettingsError::Conflict { .. }) => {}
                 Err(err) => {
                     return Err(WorkspacePluginDomainError {
                         code: "settings_write_failed".into(),
@@ -253,7 +287,7 @@ impl WorkspacePlugins {
         workspace_id: &WorkspaceId,
         workspace_root: &Path,
     ) -> Result<WorkspacePluginsListReply, WorkspacePluginDomainError> {
-        let settings = self.current_settings()?;
+        let settings = self.settings_scope.get().map_err(settings_unavailable)?;
         let Some(plugins_dir) = fs_ops::open_existing_plugins_dir(workspace_root)? else {
             return Ok(WorkspacePluginsListReply {
                 workspace_id: workspace_id.clone(),
@@ -293,16 +327,7 @@ impl WorkspacePlugins {
             ) {
                 Ok(verified) => {
                     let key = approval_key(workspace_id, &name);
-                    let approval_state = match settings.approvals.get(&key) {
-                        Some(approved) if !approved.enabled => PluginApprovalState::Disabled,
-                        Some(approved)
-                            if approved.content_sha256 == verified.content_sha256
-                                && approved.capabilities == verified.capabilities =>
-                        {
-                            PluginApprovalState::Approved
-                        }
-                        _ => PluginApprovalState::ApprovalRequired,
-                    };
+                    let approval_state = approval_state(&settings.value, &key, &verified)?;
                     let loaded = (approval_state == PluginApprovalState::Approved).then(|| {
                         LoadedWorkspacePlugin {
                             workspace_id: workspace_id.clone(),
@@ -360,7 +385,7 @@ impl WorkspacePlugins {
         workspace_root: &Path,
         plugin_id: &str,
     ) -> Result<LoadedWorkspacePlugin, WorkspacePluginDomainError> {
-        let settings = self.current_settings()?;
+        let settings = self.settings_scope.get().map_err(settings_unavailable)?;
         let Some(plugins_dir) = fs_ops::open_existing_plugins_dir(workspace_root)? else {
             return Err(WorkspacePluginDomainError {
                 code: "not_found".into(),
@@ -376,24 +401,19 @@ impl WorkspacePlugins {
             &self.verified_cache,
         )?;
         let key = approval_key(workspace_id, plugin_id);
-        match settings.approvals.get(&key) {
-            Some(approved) if !approved.enabled => Err(WorkspacePluginDomainError {
+        match approval_state(&settings.value, &key, &verified)? {
+            PluginApprovalState::Disabled => Err(WorkspacePluginDomainError {
                 code: "plugin_disabled".into(),
                 message: format!("workspace plugin `{plugin_id}` is disabled"),
                 content_sha256: Some(verified.content_sha256),
             }),
-            Some(approved)
-                if approved.content_sha256 == verified.content_sha256
-                    && approved.capabilities == verified.capabilities =>
-            {
-                Ok(LoadedWorkspacePlugin {
-                    workspace_id: workspace_id.clone(),
-                    plugin_id: plugin_id.to_owned(),
-                    content_sha256: verified.content_sha256,
-                    slot: verified.slot,
-                    payload: verified.payload,
-                })
-            }
+            PluginApprovalState::Approved => Ok(LoadedWorkspacePlugin {
+                workspace_id: workspace_id.clone(),
+                plugin_id: plugin_id.to_owned(),
+                content_sha256: verified.content_sha256,
+                slot: verified.slot,
+                payload: verified.payload,
+            }),
             _ => Err(WorkspacePluginDomainError {
                 code: "approval_required".into(),
                 message: format!(
@@ -424,12 +444,9 @@ impl WorkspacePlugins {
             });
         }
 
-        let root_buf = workspace_root.to_path_buf();
-        let pid = req.plugin_id.clone();
-        let expected_sha = req.expected_content_sha256.clone();
-        let enabled = req.enabled;
-
-        let entry = if enabled {
+        let entry = if req.enabled {
+            let root_buf = workspace_root.to_path_buf();
+            let pid = req.plugin_id.clone();
             let cache = self.verified_cache.clone();
             let verified = tokio::task::spawn_blocking(move || {
                 let Some(plugins_dir) = fs_ops::open_existing_plugins_dir(&root_buf)? else {
@@ -448,12 +465,12 @@ impl WorkspacePlugins {
                 message: e.to_string(),
                 content_sha256: None,
             })??;
-            if verified.content_sha256 != expected_sha {
+            if verified.content_sha256 != req.expected_content_sha256 {
                 return Err(WorkspacePluginDomainError {
                     code: "content_sha256_mismatch".into(),
                     message: format!(
                         "plugin `{}` changed on disk before approval (expected {}, actual {})",
-                        req.plugin_id, expected_sha, verified.content_sha256
+                        req.plugin_id, req.expected_content_sha256, verified.content_sha256
                     ),
                     content_sha256: Some(verified.content_sha256),
                 });
@@ -464,30 +481,20 @@ impl WorkspacePlugins {
                 enabled: true,
             }
         } else {
-            let existing_caps = self
-                .current_settings()
-                .ok()
-                .and_then(|s| {
-                    s.approvals
-                        .get(&approval_key(workspace_id, &req.plugin_id))
-                        .map(|e| e.capabilities.clone())
-                })
-                .unwrap_or_default();
             ApprovedPluginEntry {
-                content_sha256: expected_sha.clone(),
-                capabilities: existing_caps,
+                content_sha256: req.expected_content_sha256.clone(),
+                capabilities: Vec::new(),
                 enabled: false,
             }
         };
 
-        let committed_sha = entry.content_sha256.clone();
         self.mutate_approval(workspace_id, &req.plugin_id, Some(entry))
             .await?;
         Ok(WorkspacePluginApprovalReceipt {
             workspace_id: workspace_id.clone(),
             plugin_id: req.plugin_id.clone(),
-            content_sha256: committed_sha,
-            enabled,
+            content_sha256: req.expected_content_sha256.clone(),
+            enabled: req.enabled,
             removed: false,
         })
     }

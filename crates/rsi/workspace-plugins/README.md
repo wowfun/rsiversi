@@ -41,6 +41,12 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
    - Both `set-approval/1` and `graduate/1` acquire and retain [`ConfigurationAccess`](../configuration-access/README.md)
      `ConfigurationLease`s across the entire mutation on `ApiContext::credential_origin()`
      (`CallOrigin::Local` or granted owner device; paired non-owner devices receive `403 Unauthorized`).
+   - Discovery and direct loads consult the matching approval in the validated
+     Settings snapshot. Edits change only the addressed user record. Disabling
+     retains the capabilities from that same revision. Identical edits leave
+     the revision untouched. Forgetting the final approval clears the user
+     section. Enabling still checks the current files before deciding whether
+     an edit is necessary.
    - Graduation enforces `expected_revision` against the live surface, serializes
      per-workspace writes, recovers any interrupted `.backup-<id>` directories and
      reclaims stale `.tmp-stage-*` trees and writes private files inside

@@ -934,7 +934,7 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
     let runtime = boot_settings_runtime(provider_factory).await;
     let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
     let settings_reg = settings.register(settings_spec()).unwrap();
-    let owner = WorkspacePlugins::new(settings_reg.scope);
+    let owner = WorkspacePlugins::new(Arc::clone(&settings_reg.scope));
 
     let list1 = owner.list_local_sync(&ws_id, &ws_canonical).unwrap();
     let sha1 = list1.plugins[0].content_sha256.clone().unwrap();
@@ -944,18 +944,15 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
     );
     assert!(list1.plugins[0].loaded.is_none());
 
+    let mut approval = SetWorkspacePluginApprovalRequest {
+        workspace_id: ws_id.clone(),
+        plugin_id: "cached_panel".into(),
+        expected_content_sha256: sha1.clone(),
+        enabled: true,
+        remove: false,
+    };
     owner
-        .set_approval(
-            &ws_id,
-            &ws_canonical,
-            &SetWorkspacePluginApprovalRequest {
-                workspace_id: ws_id.clone(),
-                plugin_id: "cached_panel".into(),
-                expected_content_sha256: sha1.clone(),
-                enabled: true,
-                remove: false,
-            },
-        )
+        .set_approval(&ws_id, &ws_canonical, &approval)
         .await
         .unwrap();
     let loaded1 = owner
@@ -967,39 +964,33 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
     assert!(Arc::ptr_eq(&loaded1.payload, &listed.payload));
     assert_eq!(listed, &loaded1);
 
-    // Revoking approval immediately fails closed even when the closure bytes stay cached!
+    approval.enabled = false;
     owner
-        .set_approval(
-            &ws_id,
-            &ws_canonical,
-            &SetWorkspacePluginApprovalRequest {
-                workspace_id: ws_id.clone(),
-                plugin_id: "cached_panel".into(),
-                expected_content_sha256: sha1.clone(),
-                enabled: false,
-                remove: false,
-            },
-        )
+        .set_approval(&ws_id, &ws_canonical, &approval)
         .await
         .unwrap();
+    let disabled = settings_reg.scope.get().unwrap();
+    let key = rsi_workspace_plugins::approval_key(&ws_id, "cached_panel");
+    assert_eq!(
+        disabled.value["approvals"][&key]["capabilities"],
+        json!(["copy_text"])
+    );
+    owner
+        .set_approval(&ws_id, &ws_canonical, &approval)
+        .await
+        .unwrap();
+    assert_eq!(
+        settings_reg.scope.get().unwrap().revision,
+        disabled.revision
+    );
     let disabled_err = owner
         .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
         .unwrap_err();
     assert_eq!(disabled_err.code, "plugin_disabled");
 
-    // Re-enable, then perform a same-size edit with restored mtime: MUST miss cache and fail with approval_required.
+    approval.enabled = true;
     owner
-        .set_approval(
-            &ws_id,
-            &ws_canonical,
-            &SetWorkspacePluginApprovalRequest {
-                workspace_id: ws_id.clone(),
-                plugin_id: "cached_panel".into(),
-                expected_content_sha256: sha1,
-                enabled: true,
-                remove: false,
-            },
-        )
+        .set_approval(&ws_id, &ws_canonical, &approval)
         .await
         .unwrap();
     let enabled = owner
@@ -1025,6 +1016,26 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
         .unwrap_err();
     assert_eq!(drift_err.code, "approval_required");
     assert_ne!(drift_err.content_sha256.unwrap(), loaded1.content_sha256);
+    let stale = owner
+        .set_approval(&ws_id, &ws_canonical, &approval)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, "content_sha256_mismatch");
+
+    approval.remove = true;
+    approval.enabled = false;
+    approval.expected_content_sha256.clear();
+    owner
+        .set_approval(&ws_id, &ws_canonical, &approval)
+        .await
+        .unwrap();
+    let cleared = settings_reg.scope.user_value(None).await.unwrap();
+    assert!(cleared.1.is_none());
+    owner
+        .set_approval(&ws_id, &ws_canonical, &approval)
+        .await
+        .unwrap();
+    assert_eq!(settings_reg.scope.user_value(None).await.unwrap(), cleared);
 
     drop(settings_reg.lease);
     runtime.shutdown().await;
