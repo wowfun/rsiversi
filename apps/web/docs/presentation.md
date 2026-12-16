@@ -1288,6 +1288,12 @@ draft and the other editor's configuration. A refused form save focuses
 the explanation beside its Save button. Creating a deployment requires
 an unused name. Saving the form writes an entered key only after the Host
 accepts the provider definition. Save Key remains an independent action.
+The editor offers to make its first model the default for new conversations.
+Only first-time setup with no configured default preselects that option.
+Changing the provider family keeps the user's choice. Saving the same default
+preserves its reasoning effort and avoids another settings write. Saving a
+different default leaves the current session and any turn override untouched.
+Only an explicit selection in the composer changes the active session model.
 An open removal confirmation expires when the provider revision changes.
 Changing or cancelling an editor discards its unsubmitted key.
 Check balance in Models requests a one-time account reading for a saved

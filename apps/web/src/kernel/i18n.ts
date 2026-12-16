@@ -2264,7 +2264,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.models.outputInvalid": "“{id}”的最大输出须为小于 {context} 的正整数。",
     "settings.models.effortsInvalid": "请为“{id}”选择 1 至 16 个不同的推理强度标识。",
     "settings.models.modelsRequired": "请至少添加一个模型标识，再保存服务商配置。",
-    "settings.models.setDefaultOnSave": "保存后设为新会话默认模型",
+    "settings.models.setDefaultOnSave": "将第一个模型设为新会话的默认模型",
     "settings.models.saveProvider": "保存服务商配置",
     "settings.plugins.hostInventory": "宿主插件运行状态",
     "settings.language": "语言",

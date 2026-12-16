@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -164,6 +164,50 @@ try {
   assert(await error.evaluate(el => {
     const rect = el.getBoundingClientRect();
     return document.activeElement === el && el.contains(document.elementFromPoint(rect.x+rect.width/2, rect.y+rect.height/2));
+  }));
+  await second.setViewportSize({width:1120,height:850});
+  await fixtureDefaultWorkspace(second, service.home);
+  const newSession = async previous => {
+    await second.locator('[data-action="new-session"]').click();
+    const row = second.locator('.rsi-session-item.is-active');
+    await row.waitFor();
+    await second.waitForFunction(id => {
+      const current = document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId;
+      return current && current !== id;
+    }, previous);
+    return row.getAttribute('data-session-id');
+  };
+  const sessionModel = async target => {
+    const response = await rsiApi(second,protocols.session,'session','model-selection',1,'read',{target,input:null});
+    assert.equal(response.status,200);
+    const {revision,current_model} = response.body.body;
+    return {revision,selection:current_model.selection};
+  };
+  const active = await newSession(null);
+  const before = await sessionModel(active);
+  assert.equal(before.selection.model.model,modelId);
+  await second.locator('[data-action="open-settings"]').click();
+  await second.locator('[data-settings-tab="models"]').click();
+  await second.locator('[data-action="edit-provider-collaboration"]').click();
+  const makeDefault = second.getByRole('checkbox',{name:'Set first model as default for new conversations'});
+  const firstModel = await second.locator('#rsi-model-id-0').inputValue();
+  assert.notEqual(firstModel, modelId);
+  await makeDefault.check();
+  await second.locator('[data-action="save-provider"]').click();
+  await second.locator('[data-section="provider-editor"]').waitFor({state:'hidden'});
+  const later = await sessionModel(active);
+  assert.deepEqual(later,before,'a provider default must not issue a session command');
+  await second.locator('[data-action="add-provider"]').click();
+  assert(!(await makeDefault.isChecked()),'adding another provider preserves an established default');
+  await makeDefault.check();
+  await second.locator('#rsi-prov-family').selectOption('openai');
+  assert(await makeDefault.isChecked());
+  await second.locator('[data-action="close-settings"]').click();
+  const next = await sessionModel(await newSession(active));
+  assert.deepEqual(next.selection.model,{deployment:'collaboration',model:firstModel});
+  await writeFile(join(report,'model-scope.json'),JSON.stringify({
+    platform:process.platform, activeSelectionPreserved:true, activeRevisionPreserved:true,
+    newSessionUsesFirstModel:true, providerRequests:service.provider.requests.length,
   }));
   assert.equal(service.provider.requests.length, 0);
 } finally {

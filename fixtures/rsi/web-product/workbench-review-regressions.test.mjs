@@ -3443,7 +3443,10 @@ window.__E2E__ = {
     assert.equal(settingsPreserved.activeIsSecret, true);
     assert.equal(settingsPreserved.secretVal, 'sk-live-unwiped');
 
+    const useDefault = page.getByRole('checkbox', {name: locale === 'en'
+      ? 'Set first model as default for new conversations' : '将第一个模型设为新会话的默认模型'});
     await page.locator('[data-action="add-provider"]').click();
+    assert.equal(await useDefault.isChecked(), false, 'preserve the existing default on Add Provider');
     assert.equal(await secretField.inputValue(), '');
     await secretField.fill('fixture-new-draft');
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
@@ -3456,6 +3459,9 @@ window.__E2E__ = {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('provider-credentials/set/3')).length), 0);
     await page.evaluate(() => { window.__E2E__.rejectProvider = false; });
     await secretField.fill('fixture-accepted-key');
+    assert.equal(await useDefault.isChecked(), false);
+    await useDefault.check();
+    assert.equal(await page.locator('#rsi-model-id-0').inputValue(), 'deepseek-reasoner');
     await page.locator('[data-action="add-model-row"]').click();
     await page.locator('#rsi-model-id-1').fill('__proto__');
     await page.locator('#rsi-prov-endpoint').fill('https://api.deepseek.com/');
@@ -3494,7 +3500,9 @@ window.__E2E__ = {
     const setFieldsCountAfterEdit = await page.evaluate(
       () => window.__E2E__.rpcLog.filter(c => c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent').length,
     );
-    assert.equal(setFieldsCountAfterEdit, 0, 'editing existing provider must not overwrite global default model');
+    assert.equal(setFieldsCountAfterEdit, 0, 'saving the same default must not clear its effort');
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.setup.store.getSnapshot().defaultReasoningEffort), 'high');
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1'))), false);
 
     // Tab wrap trap + Escape close (`R14`)
     await page.evaluate(() => {

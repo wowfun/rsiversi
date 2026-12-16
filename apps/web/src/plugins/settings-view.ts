@@ -80,7 +80,12 @@ function credentialLabel(status?: CredentialStatusWire): string {
   }
 }
 
-function providerDraft(entry: ManagedProviderWire, openedAt: string, existing = false): ProviderEditorDraft {
+function providerDraft(
+  entry: ManagedProviderWire,
+  openedAt: string,
+  options: {existing?: boolean; setAsDefault?: boolean},
+): ProviderEditorDraft {
+  const {existing = false, setAsDefault = false} = options;
   const cfg = entry.config ?? {};
   const deployment = typeof cfg.deployment === "string" ? cfg.deployment : entry.provider;
   const endpoint = typeof cfg.endpoint === "string" ? cfg.endpoint : "";
@@ -131,7 +136,7 @@ function providerDraft(entry: ManagedProviderWire, openedAt: string, existing = 
     allowImageInput: Boolean(cfg.allow_image_input ?? false),
     openaiImage: Boolean(cfg.image ?? false),
     rows,
-    setAsDefault: !existing,
+    setAsDefault,
   };
 }
 
@@ -333,9 +338,10 @@ export function createSettingsDialogController(
         void controller.setup.checkCredentialStatus(provider, slot);
       }
     };
-    const startProvider = (provider: ProviderKind, revision: string) => {
+    const firstSetup = deployments.length === 0 && !setupSnap.defaultModel;
+    const startProvider = (provider: ProviderKind, revision: string, setAsDefault = firstSetup) => {
       localValidationError = null;
-      draft = providerDraft(buildNewProviderDefinition(provider, undefined, deployments), revision);
+      draft = providerDraft(buildNewProviderDefinition(provider, undefined, deployments), revision, {setAsDefault});
       checkKey(draft);
       rerender();
     };
@@ -344,7 +350,7 @@ export function createSettingsDialogController(
     if (pendingDelete && pendingDelete.revision !== revision) pendingDelete = null;
     if (!editorAutoOpenedOnce && revision !== undefined && setupSnap.allowed && deployments.length === 0) {
       editorAutoOpenedOnce = true;
-      draft ??= providerDraft(buildNewProviderDefinition("deepseek"), revision);
+      draft ??= providerDraft(buildNewProviderDefinition("deepseek"), revision, {setAsDefault: firstSetup});
     }
 
     if (!setupSnap.allowed && !setupSnap.loading) {
@@ -520,7 +526,7 @@ export function createSettingsDialogController(
         editBtn.textContent = t("settings.models.edit");
         editBtn.addEventListener("click", () => {
           localValidationError = null;
-          draft = providerDraft(entry, revision, true);
+          draft = providerDraft(entry, revision, {existing:true});
           rerender();
         });
         actions.appendChild(editBtn);
@@ -630,7 +636,7 @@ export function createSettingsDialogController(
         opt.selected = d.provider === val;
         kindSelect.appendChild(opt);
       }
-      kindSelect.addEventListener("change", () => startProvider(kindSelect.value as ProviderKind, d.openedAt));
+      kindSelect.addEventListener("change", () => startProvider(kindSelect.value as ProviderKind, d.openedAt, d.setAsDefault));
 
       const depInput = doc.createElement("input");
       depInput.type = "text";
@@ -971,7 +977,6 @@ export function createSettingsDialogController(
           const slot = d.slot;
           const model = {deployment: String(built.definition.config.deployment), model: built.firstModelId};
           const setDefault = d.setAsDefault;
-          const sessionId = controller.store.getSnapshot().activeSessionId;
           d.secret = "";
           secretInput.value = "";
           const saved = await controller.setup.saveProviderDeployment(built.definition, d.openedAt, d.editingExistingName);
@@ -985,9 +990,9 @@ export function createSettingsDialogController(
           if (key.trim() && !await controller.setup.saveCredential(d.provider, slot, key)) return;
           if (saved.applying || saved.applied_revision !== saved.desired_revision || saved.diagnostic) return;
           if (setDefault) {
-            if (!await controller.setup.setDefaultConversationModel(model, null)) return;
-            if (sessionId && controller.store.getSnapshot().activeSessionId === sessionId) {
-              await controller.selectSessionModel({model, reasoning_effort: null});
+            const current = controller.setup.store.getSnapshot().defaultModel;
+            if (current?.deployment !== model.deployment || current.model !== model.model) {
+              if (!await controller.setup.setDefaultConversationModel(model, null)) return;
             }
           }
           if (draft === d) {
