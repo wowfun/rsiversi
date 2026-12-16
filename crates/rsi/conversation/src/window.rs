@@ -41,14 +41,8 @@ impl FieldWindow {
     /// Rejects limits outside 4 through [`MAXIMUM_WINDOW_BYTES`].
     pub fn text(text: &str, start: usize, maximum: usize) -> Result<Self, WindowError> {
         limit(maximum)?;
-        let mut start = start.min(text.len());
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
-        let mut end = start + maximum.min(text.len() - start);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let start = text.ceil_char_boundary(start);
+        let end = text.floor_char_boundary(start + maximum);
         Ok(Self {
             text: text[start..end].into(),
             start,
@@ -56,66 +50,38 @@ impl FieldWindow {
             more: end < text.len(),
         })
     }
-    /// Reads concatenated UTF-8 parts without materializing the entire source.
-    ///
-    /// # Errors
-    /// Rejects invalid window limits, offset overflow and failed source parts.
-    pub fn text_parts(
-        parts: impl Iterator<Item = Result<String, WindowError>>,
+    // The admitted attempt bounds the total source bytes of these borrowed runs.
+    pub(crate) fn text_parts<'a>(
+        parts: impl Iterator<Item = &'a str>,
         start: usize,
         maximum: usize,
     ) -> Result<Self, WindowError> {
         limit(maximum)?;
-        let mut position = 0_usize;
-        let mut selected_start = None;
+        let mut skip = start;
+        let mut start = 0;
         let mut text = String::new();
+        let mut more = false;
         for part in parts {
-            let part = part?;
-            let length = part.len();
-            if position.saturating_add(length) <= start {
-                position += length;
+            if skip >= part.len() {
+                skip -= part.len();
+                start += part.len();
                 continue;
             }
-            if text.len() == maximum && !part.is_empty() {
-                let start = selected_start.unwrap_or(position);
-                return Ok(Self {
-                    end: start + text.len(),
-                    start,
-                    text,
-                    more: true,
-                });
-            }
-            let mut begin = start.saturating_sub(position).min(length);
-            while !part.is_char_boundary(begin) {
-                begin += 1;
-            }
-            let mut end = begin + (maximum - text.len()).min(length - begin);
-            while !part.is_char_boundary(end) {
-                end -= 1;
-            }
-            if begin < length {
-                selected_start.get_or_insert(position + begin);
-            }
+            let begin = part.ceil_char_boundary(skip);
+            skip = 0;
+            start += begin;
+            let end = part.floor_char_boundary(begin + (maximum - text.len()));
             text.push_str(&part[begin..end]);
-            if end < length {
-                let start = selected_start.unwrap_or(position + begin);
-                return Ok(Self {
-                    end: start + text.len(),
-                    start,
-                    text,
-                    more: true,
-                });
+            if end < part.len() {
+                more = true;
+                break;
             }
-            position = position
-                .checked_add(length)
-                .ok_or_else(|| WindowError::Serialization("field offset overflow".into()))?;
         }
-        let start = selected_start.unwrap_or(position);
         Ok(Self {
             end: start + text.len(),
             start,
             text,
-            more: false,
+            more,
         })
     }
 
@@ -203,12 +169,7 @@ mod stream_tests {
         for start in 0..whole.len() + 4 {
             for maximum in 4..20 {
                 assert_eq!(
-                    super::FieldWindow::text_parts(
-                        parts.iter().map(|part| Ok((*part).to_owned())),
-                        start,
-                        maximum
-                    )
-                    .unwrap(),
+                    super::FieldWindow::text_parts(parts.into_iter(), start, maximum).unwrap(),
                     super::FieldWindow::text(&whole, start, maximum).unwrap(),
                     "start={start}, max={maximum}"
                 );

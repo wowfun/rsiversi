@@ -1,8 +1,9 @@
 use crate::{FieldWindow, WindowError};
 use rsi_agent_session_protocol::{
-    AgentMessageContent, SessionFact, SessionFactBody, ToolRejection, TurnOutcome,
+    AgentMessageContent, ModelStreamRecord, SessionFact, SessionFactBody, ToolRejection,
+    TurnOutcome,
 };
-use rsi_ai_protocol::{ContentDelta, LanguageEvent, PreparedCallSnapshot};
+use rsi_ai_protocol::{ContentStart, LanguageEvent, PreparedCallSnapshot};
 use rsi_media_protocol::MediaRef;
 use rsi_tools_protocol::ToolContent;
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,23 @@ pub enum FactField {
     ImageOutput,
 }
 impl FactField {
+    /// Identifies an exact block from its recorded start, even if it has no deltas.
+    pub fn model_block(record: &ModelStreamRecord) -> Option<Self> {
+        let ModelStreamRecord::Event {
+            e: LanguageEvent::ContentStarted { index, content },
+            ..
+        } = record
+        else {
+            return None;
+        };
+        let index = u16::try_from(*index).ok()?;
+        Some(match content {
+            ContentStart::Text => Self::ModelText { index },
+            ContentStart::Reasoning => Self::ModelReasoning { index },
+            ContentStart::ToolCall { .. } => Self::ModelToolArguments { index },
+        })
+    }
+
     /// Exact input field for a claimed or authored block at its Fact-local position.
     pub fn input(index: u32, content: &AgentMessageContent) -> Self {
         match content {
@@ -217,8 +235,8 @@ pub enum FieldValue<'a> {
     Rejection(&'a ToolRejection),
     /// Redacted provider preparation.
     Model(&'a PreparedCallSnapshot),
-    /// One compact attempt's semantic text field.
-    Attempt(&'a rsi_agent_session_protocol::ModelAttemptLog, FactField),
+    /// Records following a matching block start and the original block index.
+    Attempt(&'a [ModelStreamRecord], u32),
     /// Immutable image reference.
     Media(&'a MediaRef),
     /// Immutable verbatim file reference.
@@ -232,14 +250,19 @@ impl FieldValue<'_> {
     pub fn window(&self, start: usize, maximum: usize) -> Result<FieldWindow, WindowError> {
         match self {
             Self::Text(text) => FieldWindow::text(text, start, maximum),
-            Self::Attempt(attempt, field) => FieldWindow::text_parts(
-                attempt.events().filter_map(|item| match item {
-                    Err(error) => Some(Err(WindowError::Serialization(error.to_string()))),
-                    Ok((_, event)) => model_text(event, *field).map(Ok),
-                }),
-                start,
-                maximum,
-            ),
+            Self::Attempt(records, index) => {
+                let parts = records.iter()
+                    .take_while(|record| !matches!(record,ModelStreamRecord::Event {e:LanguageEvent::ContentFinished {index:i},..} if i==index))
+                    .filter_map(|record| match record {
+                        ModelStreamRecord::Text {i,s,..}
+                        | ModelStreamRecord::Reasoning {i,s,..}
+                        | ModelStreamRecord::ToolArgs {i,s,..} if i==index => Some(s),
+                        _=>None
+                    })
+                    .flatten()
+                    .map(AsRef::as_ref);
+                FieldWindow::text_parts(parts, start, maximum)
+            }
             Self::Json(value) => FieldWindow::json(value, start, maximum),
             Self::Outcome(value) => FieldWindow::json(value, start, maximum),
             Self::Rejection(value) => FieldWindow::json(value, start, maximum),
@@ -262,18 +285,17 @@ pub fn select_field(fact: &SessionFact, source: SourceRef) -> Option<FieldValue<
         {
             return Some(FieldValue::Text(Cow::Owned(error.to_string())));
         }
-        if matches!(
-            source.field,
-            FactField::ModelText { .. }
-                | FactField::ModelReasoning { .. }
-                | FactField::ModelToolArguments { .. }
-        ) && attempt
-            .events()
-            .any(|item| item.is_ok_and(|(_, event)| model_text(event, source.field).is_some()))
-        {
-            return Some(FieldValue::Attempt(attempt, source.field));
-        }
-        return None;
+        let (FactField::ModelText { index }
+        | FactField::ModelReasoning { index }
+        | FactField::ModelToolArguments { index }) = source.field
+        else {
+            return None;
+        };
+        let records = attempt.records();
+        let start = records
+            .iter()
+            .position(|record| FactField::model_block(record) == Some(source.field))?;
+        return Some(FieldValue::Attempt(&records[start + 1..], u32::from(index)));
     }
     let text = match (fact.body(), source.field) {
         (
@@ -320,15 +342,15 @@ pub fn select_field(fact: &SessionFact, source: SourceRef) -> Option<FieldValue<
             SessionFactBody::TurnAccepted { text, .. }
             | SessionFactBody::ImportedExchange { question: text, .. },
             FactField::TurnInput,
-        ) => text,
-        (
+        )
+        | (
             SessionFactBody::ImportedExchange {
                 reply: rsi_agent_session_protocol::ImportedReply::Answer { text, .. },
                 ..
             },
             FactField::ModelText { index: 0 },
-        ) => text,
-        (
+        )
+        | (
             SessionFactBody::ImportedExchange {
                 reply:
                     rsi_agent_session_protocol::ImportedReply::Answer {
@@ -387,33 +409,6 @@ fn command_text(body: &SessionFactBody) -> Option<&str> {
         | SessionFactBody::ToolRejected {
             name, arguments, ..
         } if matches!(name.as_str(), "bash" | "pwsh") => arguments.get("command")?.as_str(),
-        _ => None,
-    }
-}
-
-fn model_text(event: LanguageEvent, field: FactField) -> Option<String> {
-    match (event, field) {
-        (
-            LanguageEvent::ContentDelta {
-                index,
-                delta: ContentDelta::Text(text),
-            },
-            FactField::ModelText { index: expected },
-        )
-        | (
-            LanguageEvent::ContentDelta {
-                index,
-                delta: ContentDelta::Reasoning(text),
-            },
-            FactField::ModelReasoning { index: expected },
-        )
-        | (
-            LanguageEvent::ContentDelta {
-                index,
-                delta: ContentDelta::ToolArguments(text),
-            },
-            FactField::ModelToolArguments { index: expected },
-        ) if index == u32::from(expected) => Some(text),
         _ => None,
     }
 }

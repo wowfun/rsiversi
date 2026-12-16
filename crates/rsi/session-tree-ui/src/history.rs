@@ -345,19 +345,7 @@ fn read_fields<R>(
             &[FactField::TurnInput]
         }
         SessionFactBody::ModelAttemptSettled { attempt, .. } => {
-            let fields = attempt.events().filter_map(|event| {
-                let (_, LanguageEvent::ContentStarted { index, content }) = event.ok()? else {
-                    return None;
-                };
-                let index = u16::try_from(index).expect("validated model index");
-                Some(match content {
-                    rsi_ai_protocol::ContentStart::Text => FactField::ModelText { index },
-                    rsi_ai_protocol::ContentStart::Reasoning => FactField::ModelReasoning { index },
-                    rsi_ai_protocol::ContentStart::ToolCall { .. } => {
-                        FactField::ModelToolArguments { index }
-                    }
-                })
-            });
+            let fields = attempt.records().iter().filter_map(FactField::model_block);
             return read(
                 &mut fields.chain(
                     matches!(attempt.terminal(), LanguageEvent::Failed { .. })
@@ -411,4 +399,52 @@ fn preview(fact: &SessionFact, source: Option<SourceRef>) -> Result<String> {
     } else {
         String::new()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_agent_session_protocol::{EffectId, ModelAttemptLog, ModelEventPurpose, TurnId};
+    use rsi_ai_protocol::{ContentStart, FinishReason};
+
+    #[test]
+    fn empty_started_block_can_open_in_history() {
+        let attempt = ModelAttemptLog::from_events(
+            [
+                (
+                    0,
+                    LanguageEvent::ContentStarted {
+                        index: 0,
+                        content: ContentStart::Text,
+                    },
+                ),
+                (
+                    1,
+                    LanguageEvent::Finished {
+                        reason: FinishReason::Cancelled,
+                        replay: None,
+                    },
+                ),
+            ],
+            false,
+        )
+        .unwrap();
+        let fact = SessionFact::new(
+            1,
+            1,
+            SessionFactBody::ModelAttemptSettled {
+                turn_id: TurnId::new("turn").unwrap(),
+                effect_id: EffectId::new("request").unwrap(),
+                purpose: ModelEventPurpose::Conversation,
+                attempt,
+            },
+        )
+        .unwrap();
+        let field = read_fields(&fact, |fields| fields.next()).unwrap();
+        assert_eq!(field, FactField::ModelText { index: 0 });
+        assert_eq!(
+            preview(&fact, Some(SourceRef { seq: 1, field })).unwrap(),
+            ""
+        );
+    }
 }

@@ -494,6 +494,79 @@ fn input_sources_preserve_text_and_media_kinds() {
 }
 
 #[test]
+fn empty_and_interleaved_model_blocks_have_exact_readable_fields() {
+    use rsi_agent_session_protocol::{ModelAttemptBuilder, ModelEventPurpose};
+    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+    let mut builder = ModelAttemptBuilder::new();
+    for index in 0..3 {
+        builder
+            .push(
+                0,
+                LanguageEvent::ContentStarted {
+                    index,
+                    content: if index == 0 {
+                        ContentStart::Reasoning
+                    } else {
+                        ContentStart::Text
+                    },
+                },
+            )
+            .unwrap();
+    }
+    for (index, part) in [(2, "ab界"), (1, "other"), (2, "🤝c"), (2, "tail")] {
+        builder
+            .push(
+                1,
+                LanguageEvent::ContentDelta {
+                    index,
+                    delta: ContentDelta::Text(part.into()),
+                },
+            )
+            .unwrap();
+    }
+    builder
+        .push(
+            2,
+            LanguageEvent::Finished {
+                reason: FinishReason::MaxTokens,
+                replay: None,
+            },
+        )
+        .unwrap();
+    let attempt = builder.finish(true).unwrap();
+    let fact = SessionFact::new(
+        9,
+        1,
+        SessionFactBody::ModelAttemptSettled {
+            purpose: ModelEventPurpose::Conversation,
+            turn_id: TurnId::new("turn").unwrap(),
+            effect_id: EffectId::new("model").unwrap(),
+            attempt,
+        },
+    )
+    .unwrap();
+    let field = |field| select_field(&fact, SourceRef { seq: 9, field });
+    let empty = field(FactField::ModelReasoning { index: 0 }).expect("started field");
+    assert_eq!(
+        empty.window(7, 4).unwrap(),
+        FieldWindow::text("", 7, 4).unwrap()
+    );
+    assert!(field(FactField::ModelText { index: 0 }).is_none());
+    assert!(field(FactField::ModelText { index: 3 }).is_none());
+    for (index, expected) in [(1, "other"), (2, "ab界🤝ctail")] {
+        let selected = field(FactField::ModelText { index }).unwrap();
+        for start in (0..=expected.len()).chain([usize::MAX]) {
+            for maximum in 4..=14 {
+                assert_eq!(
+                    selected.window(start, maximum).unwrap(),
+                    FieldWindow::text(expected, start, maximum).unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // One source matrix covers model content, errors and generated media.
 fn model_sources_preserve_delta_failure_and_generated_image_kinds() {
     use rsi_ai_protocol::{

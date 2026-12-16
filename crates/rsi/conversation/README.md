@@ -32,8 +32,10 @@ the flattened text blocks of their messages. Details and recorded references use
 the same positions. Input indices cover the full preparation Fact.
 
 Assistant source fields address the ordered text, reasoning or Tool-argument
-deltas of one ModelAttemptSettled Fact. Field windows stream the compact log and
-retain only the requested UTF-8 window. Request and metric reducers read usage
+deltas of one ModelAttemptSettled Fact. A block's start establishes its field
+and kind, even if the attempt ends before its first delta. A missing or
+different block stays unavailable. Field windows borrow matching runs from
+the recorded block onward and copy only the requested UTF-8 range. Request and metric reducers read usage
 and terminal timing from that same packed attempt. One settlement advances
 the Fact cursor once, irrespective of its original fragment count. Failed
 attempts contribute any usage that was reported. A missing start excludes
