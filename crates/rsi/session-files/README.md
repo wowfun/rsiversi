@@ -144,7 +144,13 @@ once, in the request. Clients check the Session and receipt against their
 operation. A missing or mismatched success receipt leaves the outcome unknown.
 No mutation is automatically replayed after dispatch. An admitted worker
 retains its job slot until the filesystem operation returns, including when
-the caller disconnects.
+the caller disconnects. Once the final entry has been created, renamed
+or removed, a failed parent sync or receipt stamp returns `OutcomeUnknown`.
+The regular-file receipt comes from the retained moved file. A rename
+syncs each affected parent, including the shared parent exactly once for
+a same-directory move. Recursive removal also syncs the containing directory.
+A traversal failure once recursive removal has started can leave partial
+changes, so the caller must inspect the tree before retrying.
 
 - `files/create/2` (`Data` / `Mutation`): creates a new workspace-relative
   regular file (`<= 16 MiB`) or directory via handle-relative `rsi-files-native-fs`
@@ -165,7 +171,8 @@ the caller disconnects.
   Refuses `SandboxMode::ReadOnly` sessions, symlinks, and non-regular targets.
 - `files/rename/2` (`Data` / `Mutation`): atomically moves/renames a
   workspace-relative regular file or directory across retained parent directory
-  handles (`move_workspace_child`, default `replace = false`), rejecting
+  handles (`move_workspace_child`, default `replace = false`). The native
+  operation owns the destination check. The endpoint rejects
   `SandboxMode::ReadOnly`, symlinks at any source, destination, or ancestor
   component, and directory self/descendant cycles.
 - `files/delete/2` (`Data` / `Mutation`): removes a workspace-relative regular

@@ -297,7 +297,7 @@ pub(super) fn move_workspace_child(
     destination: &[u16],
     kind: EntryKind,
     replace: bool,
-) -> io::Result<()> {
+) -> io::Result<Option<File>> {
     let directory = match kind {
         EntryKind::File => false,
         EntryKind::Directory => true,
@@ -307,28 +307,12 @@ pub(super) fn move_workspace_child(
             ));
         }
     };
-    match child_kind(destination_parent, destination) {
-        Ok(EntryKind::Link) => {
-            return Err(io::Error::from_raw_os_error(
-                ERROR_REPARSE_POINT_ENCOUNTERED,
-            ));
-        }
-        Ok(_) if !replace => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "workspace move destination already exists",
-            ));
-        }
-        Ok(existing) if existing != kind => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "workspace move destination kind differs from source",
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
+    crate::check_move_destination(
+        child_kind(destination_parent, destination),
+        kind,
+        replace,
+        ERROR_REPARSE_POINT_ENCOUNTERED,
+    )?;
     let (file, _) = acquire_with_access(
         source_parent,
         source,
@@ -353,7 +337,8 @@ pub(super) fn move_workspace_child(
         destination,
         replace,
         if replace && !directory { 65 } else { 10 },
-    )
+    )?;
+    Ok((!directory).then_some(file))
 }
 
 pub(super) fn private_file(parent: &Directory, name: &[u16], create: bool) -> io::Result<File> {

@@ -169,6 +169,7 @@ impl Directory {
     }
     /// Atomically move one regular file or directory child from this retained directory handle to
     /// `destination_parent` without following reparse points or requiring private state ACLs.
+    /// A file move returns its retained handle for metadata inspection. A directory move returns `None`.
     pub fn move_workspace_child(
         &self,
         source: &Path,
@@ -176,7 +177,7 @@ impl Directory {
         destination: &Path,
         kind: EntryKind,
         replace: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<File>> {
         native::move_workspace_child(
             &self.0,
             &single_name(source)?,

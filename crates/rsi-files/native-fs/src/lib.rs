@@ -84,6 +84,27 @@ impl EntryKind {
     }
 }
 
+fn check_move_destination(
+    destination: std::io::Result<EntryKind>,
+    source: EntryKind,
+    replace: bool,
+    link_error: i32,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    match destination {
+        Ok(EntryKind::Link) => Err(Error::from_raw_os_error(link_error)),
+        Ok(_) if !replace => Err(ErrorKind::AlreadyExists.into()),
+        Ok(existing) if existing != source => Err(if source.is_file() {
+            ErrorKind::IsADirectory
+        } else {
+            ErrorKind::NotADirectory
+        }
+        .into()),
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Whether an error happened before or after a directory was created.
 #[derive(Debug)]
 pub enum DirectoryCreationError {
@@ -144,6 +165,25 @@ mod lookup_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn retained_move_receipt_survives_reuse_of_the_destination_name() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let dir = open_absolute_directory_no_follow(&path).unwrap();
+        std::fs::write(path.join("a"), b"first").unwrap();
+        let moved = dir
+            .move_workspace_child(Path::new("a"), &dir, Path::new("b"), EntryKind::File, false)
+            .unwrap()
+            .unwrap();
+        std::fs::rename(path.join("b"), path.join("c")).unwrap();
+        std::fs::write(path.join("b"), b"other").unwrap();
+        let original = std::fs::File::open(path.join("c")).unwrap();
+        let newer = std::fs::File::open(path.join("b")).unwrap();
+        assert_eq!(file_stamp(&moved).unwrap(), file_stamp(&original).unwrap());
+        assert_ne!(file_stamp(&moved).unwrap(), file_stamp(&newer).unwrap());
+    }
+
     #[test]
     fn workspace_create_and_move_respect_replace_and_no_follow() {
         use std::io::Write as _;
@@ -153,7 +193,8 @@ mod lookup_tests {
         #[cfg(unix)]
         let path = &path.canonicalize().unwrap();
         let dir = open_absolute_directory_no_follow(path).unwrap();
-        let mut created = create_relative_workspace_file_no_follow(&dir, Path::new("alpha.txt")).unwrap();
+        let mut created =
+            create_relative_workspace_file_no_follow(&dir, Path::new("alpha.txt")).unwrap();
         created.write_all(b"hello").unwrap();
         created.sync_all().unwrap();
         drop(created);
@@ -166,18 +207,30 @@ mod lookup_tests {
         );
 
         let sub = create_directory_no_follow(&dir, std::ffi::OsStr::new("sub")).unwrap();
-        dir.move_workspace_child(
-            Path::new("alpha.txt"),
-            &sub,
-            Path::new("beta.txt"),
-            EntryKind::File,
-            false,
-        )
-        .unwrap();
-        assert_eq!(std::fs::read(root.path().join("sub/beta.txt")).unwrap(), b"hello");
+        let moved = dir
+            .move_workspace_child(
+                Path::new("alpha.txt"),
+                &sub,
+                Path::new("beta.txt"),
+                EntryKind::File,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        let observed = file_stamp(&moved).unwrap();
+        drop(moved);
+        assert_eq!(
+            observed,
+            file_stamp(&std::fs::File::open(path.join("sub/beta.txt")).unwrap()).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(root.path().join("sub/beta.txt")).unwrap(),
+            b"hello"
+        );
         assert!(!root.path().join("alpha.txt").exists());
 
-        let mut second = create_relative_workspace_file_no_follow(&dir, Path::new("gamma.txt")).unwrap();
+        let mut second =
+            create_relative_workspace_file_no_follow(&dir, Path::new("gamma.txt")).unwrap();
         second.write_all(b"next").unwrap();
         drop(second);
         assert_eq!(
@@ -199,8 +252,12 @@ mod lookup_tests {
             EntryKind::File,
             true,
         )
+        .unwrap()
         .unwrap();
-        assert_eq!(std::fs::read(root.path().join("sub/beta.txt")).unwrap(), b"next");
+        assert_eq!(
+            std::fs::read(root.path().join("sub/beta.txt")).unwrap(),
+            b"next"
+        );
 
         #[cfg(unix)]
         {

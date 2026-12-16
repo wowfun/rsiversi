@@ -344,6 +344,17 @@ fn entry_parts(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
+fn sync_change(parent: &Directory) -> Result<(), FilesMutationError> {
+    parent
+        .sync_all()
+        .map_err(|_| FilesMutationError::OutcomeUnknown)
+}
+
+fn published_version(file: &std::fs::File) -> Result<String, FilesMutationError> {
+    let stamp = file_stamp(file).map_err(|_| FilesMutationError::OutcomeUnknown)?;
+    Ok(stamp_version(&stamp))
+}
+
 fn create_folder(parent: &Directory, name: &str) -> Result<Directory, FilesMutationError> {
     let child = create_workspace_directory_no_follow(parent, OsStr::new(name)).map_err(
         |error| match error {
@@ -351,9 +362,7 @@ fn create_folder(parent: &Directory, name: &str) -> Result<Directory, FilesMutat
             DirectoryCreationError::Created(_) => FilesMutationError::OutcomeUnknown,
         },
     )?;
-    parent
-        .sync_all()
-        .map_err(|_| FilesMutationError::OutcomeUnknown)?;
+    sync_change(parent)?;
     Ok(child)
 }
 
@@ -441,7 +450,7 @@ fn stage_and_publish_file(
     if cancel.is_cancelled() {
         return Err(FilesMutationError::Cancelled);
     }
-    parent
+    let moved = parent
         .move_workspace_child(
             Path::new(&guard.tmp_name),
             parent,
@@ -451,12 +460,8 @@ fn stage_and_publish_file(
         )
         .map_err(|error| map_io_error(&error))?;
     guard.armed = false;
-    parent.sync_all().map_err(|error| map_io_error(&error))?;
-
-    let opened = open_relative_file_no_follow(parent, Path::new(leaf))
-        .map_err(|error| map_io_error(&error))?;
-    let stamp = file_stamp(&opened).map_err(|error| map_io_error(&error))?;
-    Ok(stamp_version(&stamp))
+    sync_change(parent)?;
+    published_version(&moved.expect("a regular-file move retains the file"))
 }
 
 pub(crate) fn execute_create(
@@ -579,24 +584,10 @@ pub(crate) fn execute_rename(
         .map(|dir| descend_parent_dir(dir, to_parents, false, cancel))
         .transpose()?;
     let to_dir = destination.as_ref().unwrap_or(&from_dir);
-    match to_dir.child_kind(Path::new(to_leaf)) {
-        Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
-        Ok(_) if !request.replace => return Err(FilesMutationError::AlreadyExists),
-        Ok(existing) if existing != src_kind => {
-            return Err(if src_kind == EntryKind::File {
-                FilesMutationError::NotRegularFile
-            } else {
-                FilesMutationError::NotDirectory
-            });
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(map_io_error(&error)),
-    }
     if cancel.is_cancelled() {
         return Err(FilesMutationError::Cancelled);
     }
-    from_dir
+    let moved = from_dir
         .move_workspace_child(
             Path::new(from_leaf),
             to_dir,
@@ -605,17 +596,13 @@ pub(crate) fn execute_rename(
             request.replace,
         )
         .map_err(|error| map_io_error(&error))?;
-    from_dir.sync_all().map_err(|error| map_io_error(&error))?;
-    if destination.is_some() {
-        to_dir.sync_all().map_err(|error| map_io_error(&error))?;
+    sync_change(&from_dir)?;
+    if let Some(parent) = destination {
+        sync_change(&parent)?;
     }
-    let (kind, version) = if src_kind == EntryKind::File {
-        let opened = open_relative_file_no_follow(to_dir, Path::new(to_leaf))
-            .map_err(|error| map_io_error(&error))?;
-        let stamp = file_stamp(&opened).map_err(|error| map_io_error(&error))?;
-        (CreateEntryKind::File, Some(stamp_version(&stamp)))
-    } else {
-        (CreateEntryKind::Directory, None)
+    let (kind, version) = match moved {
+        Some(file) => (CreateEntryKind::File, Some(published_version(&file)?)),
+        None => (CreateEntryKind::Directory, None),
     };
     Ok(RenameEntryReceipt {
         from: request.from,
@@ -644,16 +631,11 @@ pub(crate) fn execute_delete(
                 .remove_child(Path::new(leaf))
                 .map_err(|error| map_io_error(&error))?;
         }
+        Ok(EntryKind::Directory) if request.recursive => {
+            remove_child_tree_no_follow(&parent, OsStr::new(leaf))
+                .map_err(|_| FilesMutationError::OutcomeUnknown)?;
+        }
         Ok(EntryKind::Directory) => {
-            if request.recursive {
-                #[cfg(unix)]
-                remove_child_tree_no_follow(parent.into_std_file(), OsStr::new(leaf))
-                    .map_err(|error| map_io_error(&error))?;
-                #[cfg(windows)]
-                remove_child_tree_no_follow(&parent, OsStr::new(leaf))
-                    .map_err(|error| map_io_error(&error))?;
-                return Ok(DeleteEntryReceipt { path: request.path });
-            }
             parent
                 .remove_empty_directory(Path::new(leaf))
                 .map_err(|error| map_io_error(&error))?;
@@ -665,13 +647,91 @@ pub(crate) fn execute_delete(
         }
         Err(error) => return Err(map_io_error(&error)),
     }
-    parent.sync_all().map_err(|error| map_io_error(&error))?;
+    sync_change(&parent)?;
     Ok(DeleteEntryReceipt { path: request.path })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_checks_the_destination_before_replacing_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = &tmp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = tmp.path();
+        std::fs::write(root.join("file"), b"unchanged").unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        let rename = |from: &str, to: &str, replace| {
+            execute_rename(
+                root,
+                RenameEntryRequest {
+                    from: from.into(),
+                    to: to.into(),
+                    replace,
+                },
+                &CancellationToken::new(),
+            )
+        };
+        assert_eq!(
+            rename("file", "folder", false),
+            Err(FilesMutationError::AlreadyExists)
+        );
+        assert_eq!(
+            rename("file", "folder", true),
+            Err(FilesMutationError::NotRegularFile)
+        );
+        assert_eq!(
+            rename("folder", "file", true),
+            Err(FilesMutationError::NotDirectory)
+        );
+        assert_eq!(std::fs::read(root.join("file")).unwrap(), b"unchanged");
+        let moved = rename("folder", "moved", false).unwrap();
+        assert_eq!(moved.kind, CreateEntryKind::Directory);
+        assert!(moved.version.is_none());
+        assert!(root.join("moved").is_dir());
+    }
+
+    #[test]
+    fn a_failed_receipt_after_publication_cannot_report_a_rejection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stamp_source = tempfile::tempfile_in(tmp.path()).unwrap();
+        assert!(published_version(&stamp_source).is_ok());
+        #[cfg(unix)]
+        assert_eq!(
+            published_version(&std::fs::File::open(tmp.path()).unwrap()),
+            Err(FilesMutationError::OutcomeUnknown)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rename_needs_directory_authority_without_content_read_access() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let source = root.join("unreadable");
+        std::fs::write(&source, b"moved").unwrap();
+        let file = std::fs::File::open(&source).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let receipt = execute_rename(
+            &root,
+            RenameEntryRequest {
+                from: "unreadable".into(),
+                to: "renamed".into(),
+                replace: false,
+            },
+            &CancellationToken::new(),
+        );
+        assert!(!source.exists());
+        assert!(root.join("renamed").exists());
+        assert_eq!(
+            receipt.unwrap().version,
+            Some(stamp_version(&file_stamp(&file).unwrap()))
+        );
+    }
 
     #[test]
     fn create_workspace_directory_can_materialize_missing_parents_without_replacing_a_child() {

@@ -240,8 +240,14 @@ Unix keeps owner-only directory creation and applies the process umask to
 ordinary files. Both directory creation operations take one component,
 refuse replacement and distinguish failure after creation from refusal.
 `Directory::move_workspace_child` provides atomic same-parent or cross-parent
-moves with explicit replacement control. All of these operations stay relative
-to retained handles without symlink or reparse traversal.
+moves with explicit replacement control. One destination lookup enforces
+link refusal, no-replace and matching file or directory types immediately
+before the native move. A regular-file move returns its
+retained source handle for the version receipt. Callers inspect its metadata
+after the rename and release it before notifying readers. Directory moves
+return no file. All operations stay relative to retained handles without
+symlink or reparse traversal. Linux uses a metadata-only file descriptor.
+Windows reuses the source handle held for the native move.
 
 Run `cargo test -p rsi-files-native-fs` on the native host. Windows tests use
 isolated fixed-NTFS temporary roots and create their own junctions without a

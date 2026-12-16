@@ -438,6 +438,7 @@ impl Directory {
     }
     /// Atomically move one regular file or directory child from this retained directory handle to
     /// `destination_parent` without following symbolic links.
+    /// A file move returns its retained handle for metadata inspection. A directory move returns `None`.
     pub fn move_workspace_child(
         &self,
         source: &Path,
@@ -445,7 +446,7 @@ impl Directory {
         destination: &Path,
         kind: EntryKind,
         replace: bool,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<Option<File>> {
         if !matches!(kind, EntryKind::File | EntryKind::Directory) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -454,36 +455,39 @@ impl Directory {
         }
         single_name(source)?;
         single_name(destination)?;
-        let source_kind = self.child_kind(source)?;
-        if source_kind == EntryKind::Link {
-            return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
-        }
-        if source_kind != kind {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "workspace move source kind mismatch",
-            ));
-        }
-        match destination_parent.child_kind(destination) {
-            Ok(EntryKind::Link) => {
+        let moved = if kind == EntryKind::File {
+            use rustix::fs::{Mode, OFlags, openat};
+            #[cfg(target_os = "linux")]
+            let access = OFlags::PATH;
+            #[cfg(not(target_os = "linux"))]
+            let access = OFlags::RDONLY | OFlags::NONBLOCK;
+            let file = File::from(openat(
+                self,
+                source,
+                access | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )?);
+            let metadata = file.metadata()?;
+            if metadata.is_symlink() {
                 return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
             }
-            Ok(_) if !replace => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "workspace move destination already exists",
-                ));
+            if !metadata.is_file() {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
             }
-            Ok(existing) if existing != kind => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "workspace move destination kind differs from source",
-                ));
+            Some(file)
+        } else {
+            match self.child_kind(source)? {
+                EntryKind::Link => return Err(std::io::Error::from_raw_os_error(libc::ELOOP)),
+                EntryKind::Directory => None,
+                _ => return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)),
             }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        };
+        crate::check_move_destination(
+            destination_parent.child_kind(destination),
+            kind,
+            replace,
+            libc::ELOOP,
+        )?;
         rustix::fs::renameat_with(
             self,
             source,
@@ -494,8 +498,8 @@ impl Directory {
             } else {
                 rustix::fs::RenameFlags::NOREPLACE
             },
-        )
-        .map_err(Into::into)
+        )?;
+        Ok(moved)
     }
     /// Publish a staging child through two retained parents, never replacing a destination.
     pub fn link_child(
