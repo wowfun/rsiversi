@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
-import { conversationTitle, matchesTitle, readNavigationEntries } from "../models/navigation.ts";
+import { conversationTitle, matchesTitle, readNavigationEntries, searchRow } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Coverage {
@@ -188,8 +188,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
             for (let i = 0; i < found.length; ++i) positions.set(found[i]!.sessionId, i);
           }
           for (const hit of matches.entries) {
-            const draftKind = hit.blank ? "shared" : undefined;
-            const item: Row = {sessionId:hit.session, title:hit.metadata.title, draftKind, archived:hit.metadata.archived, cwd:hit.working_directory ?? hit.path};
+            const item = searchRow(hit);
             titles.set(hit.session, item);
             const position = positions.get(hit.session) ?? found.length;
             positions.set(hit.session, position);
@@ -288,10 +287,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         const entries = await readNavigationEntries(controller.mux, [...missing], signal).catch(() => []);
         if (signal.aborted) return;
         for (const entry of entries) {
-          if (entry) titles.set(entry.session, {
-            sessionId: entry.session, title: entry.metadata.title, archived: entry.metadata.archived,
-            draftKind: entry.blank ? "shared" : undefined,
-          });
+          if (entry) titles.set(entry.session, searchRow(entry));
         }
       }
       for (const match of page.matches) {

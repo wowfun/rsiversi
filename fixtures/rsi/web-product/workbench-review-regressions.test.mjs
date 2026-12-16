@@ -818,7 +818,8 @@ const mockMux = {
           body:{is_root:true,durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
       }
       if (target === "usage-fixture") {
-        return {target,body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,last_terminal_turn:"two",entries:[
+        return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
+          body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,last_terminal_turn:"two",entries:[
           {fact_seq:1,role:"user",turn_id:"one",text:"Find the smallest file."},
           {fact_seq:5,effect_id:"a",role:"assistant",turn_id:"one",text:"The smallest file is notes.txt."},
           {fact_seq:8,role:"user",turn_id:"two",text:"How long is it?"},
@@ -1101,6 +1102,7 @@ window.__E2E__ = {
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
+    await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -4525,6 +4527,46 @@ async function checkWorkspaceActions(context, origin, locale) {
   }
 }
 
+async function checkRemoteEnvironment(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const panel = page.locator('[data-session-panel]');
+    const folder = panel.locator('[data-action="session-details"]');
+    await folder.waitFor();
+    await page.evaluate(() => {
+      window.__opening = window.__E2E__.controller.selectSession({
+        sessionId:'remote-review',title:'Remote search result',cwd:'/repo/a/packages',
+      });
+    });
+    await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');
+    const pending = await folder.isVisible();
+    await page.evaluate(() => {
+      window.__E2E__.releaseReviewHistory();
+      return window.__opening;
+    });
+    await folder.click();
+    const target = panel.locator('[data-session-target]');
+    if (process.env.RSI_WEB_REPORT) await panel.locator('[data-panel-section="environment"]').screenshot({
+      path:join(process.env.RSI_WEB_REPORT,'remote-environment-'+locale+'.png'),
+    });
+    assert.deepEqual({
+      pending, name:await folder.locator('span').first().innerText(),
+      target:await target.getAttribute('data-session-target'), description:await target.innerText(),
+    }, {pending:false,name:'packages',target:'ssh',description:'SSH build'});
+    assert.match(await folder.getAttribute('aria-label'), /[/]repo[/]a[/]packages.*SSH build/);
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.localSessionWorkspace), undefined);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    await folder.click();
+    assert.equal(await target.getAttribute('data-session-target'), 'local');
+    assert.equal(await folder.locator('span').first().innerText(), 'a');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkWorkspaceRefresh(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -6539,6 +6581,17 @@ async function checkUsageControls(context, origin, locale) {
     await turn.locator('span').waitFor({state:'hidden'});
     assert.match(await activity.innerText(), /40 (?:tok\/s|Token\/秒)/);
     assert.equal(await usage.textContent(), locale === "en" ? "240 tokens · 80% cached" : "240 Token · 命中 80%");
+    await page.setViewportSize({width:320,height:260});
+    const cardClose = page.locator('.rsi-surface-strip').getByRole('button',{name:/Workspace A Card$/});
+    await cardClose.focus();
+    assert(await cardClose.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const reader = el.closest('.rsi-transcript');
+      return reader?.clientHeight >= box.height && reader.scrollHeight > reader.clientHeight &&
+        document.activeElement === el && el.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2));
+    }), 'A keyboard user can reach the workspace card in the short transcript');
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'short-card-'+locale+'.png')});
+    await page.setViewportSize({width:390,height:844});
     const initial = await reads();
     const checkReadings = async (scroll = false) => {
       assert(await popup.evaluate((el, scroll) => {
@@ -6563,6 +6616,9 @@ async function checkUsageControls(context, origin, locale) {
           transcript.scrollTop = transcript.scrollHeight;
         });
         await checkReadings(true);
+        if (process.env.RSI_WEB_REPORT && size.width === 320 && !scrollTurn) {
+          await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'short-usage-'+locale+'.png')});
+        }
       }
     };
     for (const button of [activity.getByRole("button"), usage.getByRole("button")]) {

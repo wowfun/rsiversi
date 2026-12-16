@@ -1654,7 +1654,9 @@ places related readings below the composer. Built-in `activity`, `usage`
 and `context` have orders 0, 1 and 2. Each yields to a contribution with
 the same ID and order. Other contributions keep their own positions.
 An empty conversation has no statistics row. Its optional workspace
-cards share the centered width of the composer. Active Chat reserves one row
+cards share the centered width of the composer. Transcript cards follow
+the messages in the same scroll area. They leave the input and statistics
+controls reachable even in short windows. Active Chat reserves one row
 for readings so their arrival leaves the composer in place. The row aligns with the transcript's reading column,
 including the scrollbar gutter. Compact controls preserve a 44px touch
 target and keep the context percentage visible. In narrow touch Chat the
@@ -1764,7 +1766,11 @@ of start clearance the panel follows the [docking preference](persistence.md).
 The narrower presentation opens a `280px` overlay on request. Both presentations
 use the header toggle to show and hide the panel. Its expanded state identifies
 the open panel. A short Environment heading leaves room for a single working
-folder action. Each panel reserves its scrollbar gutter and scrolls within the
+folder action. It identifies the attached Session's execution target and
+uses the current working directory from navigation when available, falling
+back to the original directory. It waits for the execution target before
+offering the folder, including for search results outside recent conversations
+or registered workspaces. Each panel reserves its scrollbar gutter and scrolls within the
 transcript area, keeping the composer and Send accessible below it.
 
 Only an open overlay observes outside presses. The toggle, context meter,

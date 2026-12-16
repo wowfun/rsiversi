@@ -20,8 +20,8 @@ export interface SessionPanelStorage {
 export interface SessionPanelViewData {
   sessionId: string | null;
   viewMode: "chat" | "trajectory";
-  cwd: string;
-  location: WorkspaceLocation;
+  cwd?: string;
+  location?: WorkspaceLocation;
   workspacePluginCount: number;
   activeSessionRunning: boolean;
   foldMode: TranscriptViewMode;
@@ -151,8 +151,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let lastData: SessionPanelViewData = {
     sessionId: null,
     viewMode: "chat",
-    cwd: "/",
-    location: { kind: "local" },
     workspacePluginCount: 0,
     activeSessionRunning: false,
     foldMode: "standard",
@@ -229,7 +227,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const usage = doc.createElement("section");
   usage.className = "rsi-session-panel-section";
   usage.dataset.panelSection = "usage";
-  environment.append(heading, folder, details);
+  environment.append(details);
 
   const mcpLine = doc.createElement("p");
   mcpLine.className = "rsi-session-panel-note";
@@ -382,14 +380,21 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       return;
     }
     if (environment.parentNode !== panel) panel.append(environment);
-    heading.textContent = t("sessionPanel.environment");
-    const { leaf, parent } = splitCwd(lastData.cwd);
-    name.textContent = leaf;
-    origin.textContent = lastData.location.kind === "ssh"
-      ? t("sessionPanel.targetSsh", { target: lastData.location.target }) : parent;
-    folder.title = t("sessionPanel.workingFolder") + " · " + lastData.cwd;
-    folder.setAttribute("aria-label", t("sessionPanel.details", { folder: lastData.cwd }) +
-      (lastData.location.kind === "ssh" ? " · " + origin.textContent : ""));
+    const {cwd, location} = lastData;
+    if (cwd && location) {
+      if (!folder.parentNode) environment.prepend(heading, folder);
+      heading.textContent = t("sessionPanel.environment");
+      const {leaf, parent} = splitCwd(cwd);
+      name.textContent = leaf;
+      origin.textContent = location.kind === "ssh"
+        ? t("sessionPanel.targetSsh", {target:location.target}) : parent;
+      folder.title = t("sessionPanel.workingFolder") + " · " + cwd;
+      folder.setAttribute("aria-label", t("sessionPanel.details", {folder:cwd}) +
+        (location.kind === "ssh" ? " · " + origin.textContent : ""));
+    } else {
+      heading.remove();
+      folder.remove();
+    }
     const agents = lastData.details?.subagents;
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
@@ -406,18 +411,22 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function renderDetails() {
     info.replaceChildren();
 
-    const targetRow = doc.createElement("div");
-    targetRow.className = "rsi-session-panel-row";
-    const targetLabel = doc.createElement("span");
-    targetLabel.className = "rsi-session-panel-key";
-    targetLabel.textContent = t("sessionPanel.target");
-    const targetVal = doc.createElement("span");
-    targetVal.className = "rsi-session-panel-val";
-    targetVal.dataset.sessionTarget = lastData.location.kind;
-    targetVal.textContent = lastData.location.kind === "ssh"
-      ? t("sessionPanel.targetSsh", { target: lastData.location.target })
-      : t("sessionPanel.targetLocal");
-    targetRow.append(targetLabel, targetVal);
+    const {location} = lastData;
+    if (location) {
+      const targetRow = doc.createElement("div");
+      targetRow.className = "rsi-session-panel-row";
+      const targetLabel = doc.createElement("span");
+      targetLabel.className = "rsi-session-panel-key";
+      targetLabel.textContent = t("sessionPanel.target");
+      const targetVal = doc.createElement("span");
+      targetVal.className = "rsi-session-panel-val";
+      targetVal.dataset.sessionTarget = location.kind;
+      targetVal.textContent = location.kind === "ssh"
+        ? t("sessionPanel.targetSsh", {target:location.target})
+        : t("sessionPanel.targetLocal");
+      targetRow.append(targetLabel, targetVal);
+      info.append(targetRow);
+    }
 
     const sandboxRow = doc.createElement("div");
     sandboxRow.className = "rsi-session-panel-row";
@@ -427,7 +436,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     sandboxVal.textContent = t(sandboxLabels[sandboxMode]);
     sandboxRow.append(sandboxLabel, sandboxVal);
 
-    info.append(targetRow, sandboxRow);
+    info.append(sandboxRow);
 
     const ctxSection = doc.createElement("section");
     ctxSection.className = "rsi-session-panel-section";
@@ -589,8 +598,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (viewChanged || meterChanged) {
         contextMeterPill.hidden = data.sessionId === null || data.viewMode !== "chat" || !occupancy;
       }
-      const environmentChanged = previous.location.kind !== data.location.kind ||
-        (previous.location.kind === "ssh" && data.location.kind === "ssh" && previous.location.target !== data.location.target);
+      const environmentChanged = previous.location?.kind !== data.location?.kind ||
+        (previous.location?.kind === "ssh" && data.location?.kind === "ssh" && previous.location.target !== data.location.target);
       if (!details.hidden) {
         if (meterChanged || environmentChanged || previous.telemetry?.incomplete !== data.telemetry?.incomplete ||
             previous.workspacePluginCount !== data.workspacePluginCount) renderDetails();

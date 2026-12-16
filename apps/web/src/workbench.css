@@ -1720,6 +1720,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-conversation-body::-webkit-scrollbar-thumb { background: var(--rsi-border); border-radius: 4px; }
 .rsi-new-conversation .rsi-transcript {
   flex: none;
+  gap: 0;
   margin-top: auto;
   margin-inline-end: 0;
   padding: 0;
@@ -3558,23 +3559,16 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-surface-strip {
-  flex-shrink: 0;
-  padding: 8px 16px;
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 36vh;
-  overflow-y: auto;
-  border-top: 1px solid var(--rsi-border);
-  background: var(--rsi-surface-muted);
 }
 
 .rsi-new-conversation .rsi-surface-strip {
   width: var(--rsi-column-width);
   align-self: center;
-  padding: 0 0 8px;
-  border: none;
-  background: transparent;
+  padding-bottom: 8px;
 }
 
 .rsi-surface-card {
@@ -3601,6 +3595,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 8px;
   flex-wrap: wrap;
 }
+
 
 .rsi-surface-title-group {
   display: flex;
@@ -5025,7 +5020,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   text-align: center;
 }
 
-.rsi-surface-strip,
 .rsi-interactions,
 .rsi-composer {
   position: relative;

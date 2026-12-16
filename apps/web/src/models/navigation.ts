@@ -16,6 +16,14 @@ interface Entry {
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
 const api = "/api/v2/rsi-navigation-api/21/navigation/";
 
+export function searchRow(entry: Entry) {
+  return {
+    sessionId: entry.session, title: entry.metadata.title, archived: entry.metadata.archived,
+    draftKind: entry.blank ? "shared" as const : undefined,
+    cwd: entry.working_directory ?? entry.path,
+  };
+}
+
 export interface RenameTarget {
   session: string;
   title: string | null;

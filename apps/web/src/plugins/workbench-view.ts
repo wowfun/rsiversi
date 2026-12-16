@@ -698,7 +698,7 @@ export function mountWorkbenchApp(
   );
   transcriptArea.append(transcript, sessionPanel.panel);
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
-    surfaceStrip, interactionZone, inputDock, composerForm, statistics.dock, statistics.popup);
+    interactionZone, inputDock, composerForm, statistics.dock, statistics.popup);
   function syncStatistics() {
     statistics.update(displayedChat, activeTelemetry,
       controller.preferences.displayStore.getSnapshot().performance_usage);
@@ -707,15 +707,11 @@ export function mountWorkbenchApp(
 
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
-    const summaryItem = state.sessions.find(item => item.sessionId === state.activeSessionId);
-    const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId);
-    const location = summaryItem?.workspaceCoordinates?.location ?? activeWs?.location ?? { kind: "local" as const };
-    const cwd = summaryItem?.cwd || state.activeWorkspace?.path || activeWs?.path || "/";
     sessionPanel.update({
       sessionId: state.activeSessionId,
       viewMode: state.viewMode,
-      cwd,
-      location,
+      cwd: state.activeSummary?.cwd || state.activeWorkspace?.path,
+      location: state.activeWorkspace?.location,
       workspacePluginCount: state.mountedWorkspacePlugins.length,
       activeSessionRunning: state.activeSessionRunning,
       foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
@@ -2666,7 +2662,7 @@ export function mountWorkbenchApp(
     };
   };
   const durableRows = makeTranscriptRows("current");
-  transcript.append(durableRows.root);
+  transcript.append(durableRows.root, surfaceStrip);
 
   function mountInheritedHistory() {
     const rows = makeTranscriptRows("inherited");
@@ -2774,7 +2770,7 @@ export function mountWorkbenchApp(
       }
       if (!emptyPlaceholderEl.parentElement) {
         mainArea.classList.add("rsi-new-conversation");
-        transcript.append(emptyPlaceholderEl);
+        transcript.insertBefore(emptyPlaceholderEl, surfaceStrip);
       }
     } else {
       if (emptyPlaceholderEl.parentElement) {
@@ -3512,11 +3508,9 @@ export function mountWorkbenchApp(
     }
     if (
       sessionChanged ||
-      next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
-      next.activeSummary !== prevModel.activeSummary ||
-      next.workspaces !== prevModel.workspaces ||
+      next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins ||
       next.viewMode !== prevModel.viewMode
     ) {

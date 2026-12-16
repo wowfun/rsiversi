@@ -164,7 +164,7 @@ export interface SessionSkillDescriptor {
   modelReadable: boolean;
 }
 
-export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind" | "archived">;
+export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind" | "archived"> & {cwd?: string};
 
 export function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinates | undefined): boolean {
   return !!coordinates && ws.path === coordinates.path && (ws.location.kind === "local"
