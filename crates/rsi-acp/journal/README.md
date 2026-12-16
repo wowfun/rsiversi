@@ -36,7 +36,10 @@ updates do not consume the observation quota. A crashed Ready/Running/Starting/L
 conversation reopens as Unknown, retaining its last confirmed remote identity.
 Startup recovery commits all conversation resets and unpublished replay cleanup
 in one transaction; rejecting a later corrupt snapshot cannot partially recover
-earlier conversations.
+earlier conversations. Recovery reads snapshots in ordered pages. Only a
+staged replay needs observation cleanup or a refund. Only an interrupted
+conversation needs a new status. Reopening settled histories performs no
+writes to their rows.
 Opening validates the stored accounting against record lengths before accepting
 new writes. This scans the bounded journal metadata; it is not constant-time
 startup. The database page ceiling reserves room for the rollback image and its

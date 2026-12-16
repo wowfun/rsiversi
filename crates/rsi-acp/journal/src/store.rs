@@ -138,47 +138,50 @@ fn install_accounting(connection: &Connection) -> Result<()> {
 }
 
 fn recover_conversations(connection: &rusqlite::Transaction<'_>, limits: Limits) -> Result<()> {
-    let ids = {
-        let mut statement = connection
-            .prepare("SELECT id FROM sessions ORDER BY id LIMIT 4097")
-            .map_err(|error| sql(&error))?;
-        statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| sql(&error))?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|error| sql(&error))?
-    };
-    if ids.len() > MAX_SESSIONS {
-        return Err(Error::Corrupt);
-    }
-    validate_counters(connection, limits)?;
+    let (mut remaining, replays) = validate_counters(connection, limits)?;
     install_accounting(connection)?;
-    for id in ids {
-        let id = ConversationId::new(id).map_err(|_| Error::Corrupt)?;
+    for id in replays {
         discard_replay(connection, &id)?;
-        let mut snapshot = get(connection, &id)?;
-        if matches!(
-            snapshot.status,
-            Status::Starting | Status::Running | Status::Loading | Status::Ready
-        ) {
-            snapshot.status = Status::Unknown;
-            save(connection, &snapshot)?;
-            connection
-                .execute(
-                    "UPDATE sessions SET write_epoch=visible_epoch WHERE id=?",
-                    [id.as_str()],
-                )
-                .map_err(|error| sql(&error))?;
+    }
+    let mut after = None;
+    while remaining != 0 {
+        let mut page = list(connection, after.as_ref())?;
+        for snapshot in &mut page {
+            if matches!(
+                snapshot.status,
+                Status::Starting | Status::Running | Status::Loading | Status::Ready
+            ) {
+                snapshot.status = Status::Unknown;
+                save(connection, snapshot)?;
+            }
         }
+        remaining -= page.len();
+        // The ordered scan must cover every validated row, including its first key.
+        after = Some(page.pop().ok_or(Error::Corrupt)?.id);
     }
     Ok(())
 }
 
-fn validate_counters(connection: &Connection, limits: Limits) -> Result<()> {
-    let mut statement = connection.prepare("SELECT s.sequence,s.bytes,s.epoch_counter,count(o.seq),coalesce(max(o.seq),0),16384+coalesce(sum(length(o.payload)+128),0),coalesce(max(o.epoch),1),coalesce(max(length(o.payload)),0) FROM sessions s LEFT JOIN observations o ON o.session=s.id GROUP BY s.id LIMIT 4097").map_err(|error| sql(&error))?;
+fn validate_counters(
+    connection: &Connection,
+    limits: Limits,
+) -> Result<(usize, Vec<ConversationId>)> {
+    let mut statement = connection.prepare("SELECT s.sequence,s.bytes,s.epoch_counter,count(o.seq),coalesce(max(o.seq),0),16384+coalesce(sum(length(o.payload)+128),0),coalesce(max(o.epoch),1),coalesce(max(length(o.payload)),0),CASE WHEN s.write_epoch!=s.visible_epoch THEN s.id END FROM sessions s LEFT JOIN observations o ON o.session=s.id GROUP BY s.id LIMIT 4097").map_err(|error| sql(&error))?;
     let mut rows = statement.query([]).map_err(|error| sql(&error))?;
     let mut total = 0_usize;
+    let mut sessions = 0;
+    let mut replays = Vec::new();
     while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        sessions += 1;
+        if sessions > MAX_SESSIONS {
+            return Err(Error::Corrupt);
+        }
+        if let Some(id) = row
+            .get::<_, Option<String>>(8)
+            .map_err(|error| sql(&error))?
+        {
+            replays.push(ConversationId::new(id).map_err(|_| Error::Corrupt)?);
+        }
         let sequence = unsigned(row, 0).map_err(|error| sql(&error))?;
         let retained = size(row, 1).map_err(|error| sql(&error))?;
         if sequence < unsigned(row, 3).map_err(|error| sql(&error))?
@@ -199,7 +202,7 @@ fn validate_counters(connection: &Connection, limits: Limits) -> Result<()> {
     if orphan {
         return Err(Error::Corrupt);
     }
-    Ok(())
+    Ok((sessions, replays))
 }
 
 fn validate_schema(connection: &Connection) -> Result<()> {
@@ -549,7 +552,7 @@ fn discard_replay(connection: &Connection, id: &ConversationId) -> Result<()> {
     connection.execute("DELETE FROM observations WHERE session=?1 AND epoch=(SELECT write_epoch FROM sessions WHERE id=?1 AND write_epoch!=visible_epoch)", [id.as_str()]).map_err(|error| sql(&error))?;
     connection
         .execute(
-            "UPDATE sessions SET bytes=bytes-?,write_epoch=visible_epoch WHERE id=?",
+            "UPDATE sessions SET bytes=bytes-?,write_epoch=visible_epoch WHERE id=? AND write_epoch!=visible_epoch",
             params![integer(charged)?, id.as_str()],
         )
         .map_err(|error| sql(&error))?;
@@ -758,6 +761,29 @@ mod tests {
         db.execute("UPDATE sessions SET metadata=(SELECT metadata FROM sessions WHERE id='saved-001') WHERE id='saved-000'", []).unwrap();
         assert_eq!(list(&db, None), Err(Error::Corrupt));
         assert_eq!(get(&db, &id(0)), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn settled_histories_reopen_without_any_session_writes() {
+        fn reopen(db: &mut Connection) -> Result<()> {
+            db.execute_batch(
+                "DROP TRIGGER account_insert; DROP TRIGGER account_update; DROP TABLE accounting;",
+            )
+            .unwrap();
+            recover(db, Limits::default())
+        }
+        let mut db = journal(65);
+        reopen(&mut db).unwrap();
+        assert_eq!(get(&db, &id(64)).unwrap().status, Status::Unknown);
+        db.execute_batch(
+            "CREATE TEMP TRIGGER unchanged BEFORE UPDATE ON sessions
+            BEGIN SELECT RAISE(ABORT, 'unexpected recovery write'); END;",
+        )
+        .unwrap();
+        reopen(&mut db).unwrap();
+        assert_eq!(get(&db, &id(0)).unwrap().status, Status::Unknown);
+        db.execute("INSERT INTO sessions SELECT '',metadata,generation,visible_epoch,write_epoch,epoch_counter,sequence,bytes FROM sessions WHERE id='saved-000'", []).unwrap();
+        assert_eq!(reopen(&mut db), Err(Error::Corrupt));
     }
 
     #[test]
