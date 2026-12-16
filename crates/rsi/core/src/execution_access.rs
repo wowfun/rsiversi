@@ -8,8 +8,7 @@ use rsi_execution::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Semaphore;
-use tokio_util::sync::CancellationToken;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 pub(crate) fn register(
     builder: &mut crate::StandardAddonBuilder,
@@ -70,12 +69,10 @@ impl PluginFactory for Factory {
             self.programs.clone(),
         )
         .map_err(|_| MetaError::Activation("Local execution provider unavailable".into()))?;
-        let stop = CancellationToken::new();
+        let slots = Arc::new(ExecutionSlots::new(64));
         let owner = Arc::new(Resolver {
             local,
-            stop: stop.clone(),
-            slots: Arc::new(Semaphore::new(64)),
-            operations: Arc::new(Semaphore::new(64)),
+            slots: slots.clone(),
             #[cfg(target_os = "linux")]
             ssh: plan.local::<crate::ssh_targets::Contract>()?,
         });
@@ -86,7 +83,7 @@ impl PluginFactory for Factory {
             "withdraw execution resolver",
             Box::new(move || {
                 Box::pin(async move {
-                    stop.cancel();
+                    slots.close();
                     drop(supply);
                     Ok(())
                 })
@@ -97,9 +94,7 @@ impl PluginFactory for Factory {
 #[derive(Debug)]
 struct Resolver {
     local: ExecutionProvider,
-    stop: CancellationToken,
-    slots: Arc<Semaphore>,
-    operations: Arc<Semaphore>,
+    slots: Arc<ExecutionSlots>,
     #[cfg(target_os = "linux")]
     ssh: Arc<crate::ssh_targets::Manager>,
 }
@@ -118,22 +113,17 @@ impl ExecutionResolver for Resolver {
         &self,
         origin: &CallOrigin,
     ) -> rsi_api_protocol::Result<rsi_execution::ExecutionVisibility> {
-        let local = self.admit(origin, &ExecutionLocation::Local)?;
+        self.slots.check_local(origin).map_err(process_error)?;
+        let local = self.slots.scope().map_err(process_error)?;
         #[cfg(target_os = "linux")]
-        {
-            let visibility = self.ssh.visibility(origin)?;
-            Ok(rsi_execution::ExecutionVisibility::new(
-                visibility.locations().clone(),
-                ExecutionOperation::new((local, visibility)),
-            ))
-        }
+        return self.ssh.visibility(origin, local);
         #[cfg(not(target_os = "linux"))]
         Ok(rsi_execution::ExecutionVisibility::new(
             rsi_execution::ExecutionLocations::only(std::collections::BTreeSet::from([
                 ExecutionLocation::Local,
             ]))
             .map_err(|_| ApiError::Capacity)?,
-            local,
+            ExecutionOperation::new(local),
         ))
     }
     fn admit_for(
@@ -142,18 +132,11 @@ impl ExecutionResolver for Resolver {
         location: &ExecutionLocation,
         kind: ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
-        if self.stop.is_cancelled() {
-            return Err(ApiError::ShuttingDown);
-        }
         match location {
-            ExecutionLocation::Local => LocalAdmission {
-                origin: origin.clone(),
-                stop: self.stop.clone(),
-                slots: self.slots.clone(),
-                operations: self.operations.clone(),
+            ExecutionLocation::Local => self.slots.local(origin, kind).map_err(process_error),
+            ExecutionLocation::Ssh { .. } if self.slots.scopes.is_closed() => {
+                Err(ApiError::ShuttingDown)
             }
-            .admit(kind)
-            .map_err(process_error),
             #[cfg(target_os = "linux")]
             ExecutionLocation::Ssh { target } => self.ssh.admit(origin, target, kind),
             #[cfg(not(target_os = "linux"))]
@@ -165,19 +148,17 @@ impl ExecutionResolver for Resolver {
         origin: CallOrigin,
         location: &ExecutionLocation,
     ) -> rsi_api_protocol::Result<ExecutionLease> {
-        if self.stop.is_cancelled() {
-            return Err(ApiError::ShuttingDown);
-        }
         match location {
             ExecutionLocation::Local => self
                 .local
                 .lease(Arc::new(LocalAdmission {
                     origin,
-                    stop: self.stop.clone(),
                     slots: self.slots.clone(),
-                    operations: self.operations.clone(),
                 }))
                 .map_err(process_error),
+            ExecutionLocation::Ssh { .. } if self.slots.scopes.is_closed() => {
+                Err(ApiError::ShuttingDown)
+            }
             #[cfg(target_os = "linux")]
             ExecutionLocation::Ssh { target } => self.ssh.lease(origin, target),
             #[cfg(not(target_os = "linux"))]
@@ -186,33 +167,74 @@ impl ExecutionResolver for Resolver {
     }
 }
 #[derive(Debug)]
-struct LocalAdmission {
-    origin: CallOrigin,
-    stop: CancellationToken,
-    slots: Arc<Semaphore>,
+pub(super) struct ExecutionSlots {
+    scopes: Arc<Semaphore>,
     operations: Arc<Semaphore>,
 }
-impl ExecutionAdmission for LocalAdmission {
-    fn admit(&self, kind: ExecutionAdmissionKind) -> rsi_process::Result<ExecutionOperation> {
-        if self.stop.is_cancelled() {
+impl ExecutionSlots {
+    pub(super) fn new(capacity: usize) -> Self {
+        Self {
+            scopes: Arc::new(Semaphore::new(capacity)),
+            operations: Arc::new(Semaphore::new(capacity)),
+        }
+    }
+    fn close(&self) {
+        self.scopes.close();
+        self.operations.close();
+    }
+    fn check_local(&self, origin: &CallOrigin) -> rsi_process::Result<()> {
+        if self.scopes.is_closed() {
             return Err(rsi_process::ProcessError::ShuttingDown);
         }
-        if let CallOrigin::Device(device) = &self.origin
+        if let CallOrigin::Device(device) = origin
             && device.revoked.is_cancelled()
         {
             return Err(rsi_process::ProcessError::Api(ApiError::Unauthorized));
         }
-        let slots = match kind {
-            ExecutionAdmissionKind::Scope => &self.slots,
-            ExecutionAdmissionKind::Operation => &self.operations,
-            ExecutionAdmissionKind::Publication => return Ok(ExecutionOperation::new(())),
+        Ok(())
+    }
+    fn local(
+        &self,
+        origin: &CallOrigin,
+        kind: ExecutionAdmissionKind,
+    ) -> rsi_process::Result<ExecutionOperation> {
+        self.check_local(origin)?;
+        self.admit(kind, ())
+    }
+    fn acquire(slots: &Arc<Semaphore>) -> rsi_process::Result<OwnedSemaphorePermit> {
+        slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|error| match error {
+                TryAcquireError::Closed => rsi_process::ProcessError::ShuttingDown,
+                TryAcquireError::NoPermits => rsi_process::ProcessError::Capacity,
+            })
+    }
+    pub(super) fn scope(&self) -> rsi_process::Result<OwnedSemaphorePermit> {
+        Self::acquire(&self.scopes)
+    }
+    pub(super) fn admit(
+        &self,
+        kind: ExecutionAdmissionKind,
+        grant: impl Send + Sync + 'static,
+    ) -> rsi_process::Result<ExecutionOperation> {
+        let permit = match kind {
+            ExecutionAdmissionKind::Scope => self.scope()?,
+            ExecutionAdmissionKind::Operation => Self::acquire(&self.operations)?,
+            ExecutionAdmissionKind::Publication => return Ok(ExecutionOperation::new(grant)),
         };
-        Ok(ExecutionOperation::new(
-            slots
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| rsi_process::ProcessError::Capacity)?,
-        ))
+        Ok(ExecutionOperation::new((permit, grant)))
+    }
+}
+
+#[derive(Debug)]
+struct LocalAdmission {
+    origin: CallOrigin,
+    slots: Arc<ExecutionSlots>,
+}
+impl ExecutionAdmission for LocalAdmission {
+    fn admit(&self, kind: ExecutionAdmissionKind) -> rsi_process::Result<ExecutionOperation> {
+        self.slots.local(&self.origin, kind)
     }
 }
 fn process_error(error: rsi_process::ProcessError) -> ApiError {
@@ -228,20 +250,18 @@ fn process_error(error: rsi_process::ProcessError) -> ApiError {
 mod tests {
     use super::*;
     use rsi_api_protocol::{AuthenticatedDevice, DeviceId};
+    use tokio_util::sync::CancellationToken;
 
     #[test]
     fn local_admission_revokes_new_work_without_releasing_an_accepted_operation() {
         let revoked = CancellationToken::new();
-        let slots = Arc::new(Semaphore::new(1));
-        let stop = CancellationToken::new();
+        let slots = Arc::new(ExecutionSlots::new(1));
         let gate = LocalAdmission {
             origin: CallOrigin::Device(AuthenticatedDevice {
                 id: DeviceId::from_bytes([1; 16]),
                 revoked: revoked.clone(),
             }),
-            stop: stop.clone(),
             slots: slots.clone(),
-            operations: Arc::new(Semaphore::new(1)),
         };
         let accepted = gate.admit(ExecutionAdmissionKind::Scope).unwrap();
         assert!(matches!(
@@ -257,26 +277,37 @@ mod tests {
         drop(io);
         revoked.cancel();
         assert!(matches!(
+            slots.local(&gate.origin, ExecutionAdmissionKind::Publication),
+            Err(rsi_process::ProcessError::Api(ApiError::Unauthorized))
+        ));
+        assert!(matches!(
             gate.admit(ExecutionAdmissionKind::Scope),
             Err(rsi_process::ProcessError::Api(ApiError::Unauthorized))
         ));
-        assert_eq!(slots.available_permits(), 0);
+        assert_eq!(slots.scopes.available_permits(), 0);
         drop(accepted);
-        assert_eq!(slots.available_permits(), 1);
+        assert_eq!(slots.scopes.available_permits(), 1);
         let local = LocalAdmission {
             origin: CallOrigin::Local,
-            stop: stop.clone(),
             slots,
-            operations: Arc::new(Semaphore::new(1)),
         };
         let accepted = local.admit(ExecutionAdmissionKind::Scope).unwrap();
-        stop.cancel();
+        local.slots.close();
+        for kind in [
+            ExecutionAdmissionKind::Publication,
+            ExecutionAdmissionKind::Operation,
+        ] {
+            assert!(matches!(
+                local.admit(kind),
+                Err(rsi_process::ProcessError::ShuttingDown)
+            ));
+        }
         assert!(matches!(
             local.admit(ExecutionAdmissionKind::Scope),
             Err(rsi_process::ProcessError::ShuttingDown)
         ));
-        assert_eq!(local.slots.available_permits(), 0);
+        assert_eq!(local.slots.scopes.available_permits(), 0);
         drop(accepted);
-        assert_eq!(local.slots.available_permits(), 1);
+        assert_eq!(local.slots.scopes.available_permits(), 1);
     }
 }

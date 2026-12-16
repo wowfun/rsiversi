@@ -230,7 +230,13 @@ Their existing admission, revision and retirement fences remain with each owner.
 Execution admission reserves separate pools of 64 scopes and 64 backend operations
 for Local and for SSH. Publication checks retain the current grant without
 reserving effect capacity, including after an idle stream read and when
-rechecking metadata under an already retained location scope.
+rechecking metadata under an already retained location scope. Metadata checks
+borrow the current caller and execution owner. Only a live lease retains the
+identity and access owner. Visibility moves the selected locations and both
+pool permits into one result. Withdrawing the resolver closes local pools.
+Closing SSH task admission prevents further SSH use without invalidating work
+already in flight. Provider selection still requires current Use before checking
+connection presence and when binding the lease.
 
 Mutations serialize per target. A slow handshake, identity read or disconnect
 does not block unrelated targets. A separate short publication gate protects

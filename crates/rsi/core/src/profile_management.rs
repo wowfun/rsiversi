@@ -305,43 +305,34 @@ impl Manager {
         if matches!(principal, Principal::Agent(_)) {
             return Ok(Ok(None));
         }
-        self.admit_scope(
-            principal,
-            wire::GrantScope::Profile {
-                target: target.clone(),
-                operation,
-            },
-        )
-        .map(|result| result.map(Some))
-    }
-    pub(crate) fn admit_scope(
-        &self,
-        principal: &Principal,
-        scope: wire::GrantScope,
-    ) -> Reply<TaskTrackerToken> {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        let state = self.state.lock().expect("Profile leaf grants");
-        let grant = Grant {
+        let permit = self.grant_token(&Grant {
             principal: principal.clone(),
-            scope,
-        };
+            scope: wire::GrantScope::Profile {
+                target: target.clone(),
+                operation,
+            },
+        });
+        Ok(permit.map(Some).ok_or(Failure::Unauthorized))
+    }
+    fn grant_token(&self, grant: &Grant) -> Option<TaskTrackerToken> {
+        let state = self.state.lock().expect("Profile leaf grants");
         if state.closed {
-            return Ok(Err(Failure::Unauthorized));
+            return None;
         }
-        Ok(state
+        state
             .gates
-            .get(&grant)
+            .get(grant)
             .filter(|gate| gate.open)
             .map(|gate| gate.tasks.token())
-            .ok_or(Failure::Unauthorized))
     }
     #[cfg(target_os = "linux")]
     pub(crate) fn admit_execution_scope(
         &self,
         origin: &CallOrigin,
-        scope: wire::GrantScope,
+        scope: impl FnOnce() -> wire::GrantScope,
     ) -> rsi_api_protocol::Result<TaskTrackerToken> {
         self.domain
             .ensure_available()
@@ -358,8 +349,11 @@ impl Manager {
                 if device.revoked.is_cancelled() {
                     return Err(ApiError::Unauthorized);
                 }
-                self.admit_scope(&Principal::Device(device.id.clone()), scope)?
-                    .map_err(|_| ApiError::Unauthorized)
+                self.grant_token(&Grant {
+                    principal: Principal::Device(device.id.clone()),
+                    scope: scope(),
+                })
+                .ok_or(ApiError::Unauthorized)
             }
         }
     }

@@ -74,15 +74,18 @@ impl PluginFactory for Factory {
         let description = plan.local::<rsi_api_protocol::ConnectionDescriptionContract>()?;
         let owner = Arc::new(Manager {
             context: plan.context().clone(),
-            domain,
-            grants: plan.local::<crate::profile_management::Contract>()?,
+            access: Arc::new(super::UseAccess {
+                domain,
+                grants: plan.local::<crate::profile_management::Contract>()?,
+                slots: crate::execution_access::ExecutionSlots::new(64),
+                tasks: TaskTracker::new(),
+            }),
             configuration: plan.local::<rsi_configuration_access::ConfigurationAccessContract>()?,
             epoch: description.host_epoch.clone(),
             service: description.endpoint_id.as_str().into(),
             packages: self.0.data().join("packages"),
             temporary_root: self.0.tmp().to_owned(),
             state: Mutex::new(State {
-                closed: false,
                 records,
                 connections: BTreeMap::new(),
                 next_epoch: first_connection_epoch(&description.host_epoch),
@@ -90,10 +93,6 @@ impl PluginFactory for Factory {
             writer: Arc::new(Semaphore::new(1)),
             target_writers: super::TargetWriters::default(),
             slots: Arc::new(Semaphore::new(4)),
-            effects: Arc::new(Semaphore::new(64)),
-            operations: Arc::new(Semaphore::new(64)),
-            tasks: TaskTracker::new(),
-            stop: tokio_util::sync::CancellationToken::new(),
         });
         let registrations = api::register(
             plan.local::<rsi_api_protocol::ApiRegistrarContract>()?

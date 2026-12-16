@@ -59,6 +59,10 @@ impl Manager {
     pub(crate) fn execution_visibility(
         &self,
         origin: &CallOrigin,
+        scopes: (
+            tokio::sync::OwnedSemaphorePermit,
+            tokio::sync::OwnedSemaphorePermit,
+        ),
     ) -> rsi_api_protocol::Result<rsi_execution::ExecutionVisibility> {
         use rsi_execution::{
             ExecutionLocation, ExecutionLocations, ExecutionOperation, ExecutionVisibility,
@@ -73,7 +77,7 @@ impl Manager {
         let CallOrigin::Device(device) = origin else {
             return Ok(ExecutionVisibility::new(
                 ExecutionLocations::all(),
-                ExecutionOperation::new(self.tasks.token()),
+                ExecutionOperation::new((scopes, self.tasks.token())),
             ));
         };
         if device.revoked.is_cancelled() {
@@ -95,7 +99,7 @@ impl Manager {
         }
         Ok(ExecutionVisibility::new(
             ExecutionLocations::only(locations).map_err(|_| ApiError::Capacity)?,
-            ExecutionOperation::new(permits),
+            ExecutionOperation::new((scopes, permits)),
         ))
     }
     pub(super) fn grants(&self) -> Reply<Arc<GrantDocument>> {

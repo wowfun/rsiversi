@@ -73,7 +73,6 @@ struct Live {
     _package: rsi_packages::PackageLease,
 }
 struct State {
-    closed: bool,
     records: BTreeMap<ExecutionTargetId, Record>,
     connections: BTreeMap<ExecutionTargetId, Live>,
     next_epoch: u64,
@@ -86,8 +85,7 @@ impl LocalContract for Contract {
 }
 pub(crate) struct Manager {
     context: Context,
-    domain: Domain,
-    grants: Arc<crate::profile_management::Manager>,
+    access: Arc<UseAccess>,
     configuration: Arc<rsi_configuration_access::ConfigurationAccess>,
     epoch: HostEpoch,
     service: String,
@@ -97,10 +95,6 @@ pub(crate) struct Manager {
     writer: Arc<Semaphore>,
     target_writers: TargetWriters,
     slots: Arc<Semaphore>,
-    effects: Arc<Semaphore>,
-    operations: Arc<Semaphore>,
-    tasks: TaskTracker,
-    stop: tokio_util::sync::CancellationToken,
 }
 impl std::fmt::Debug for Manager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -147,25 +141,20 @@ impl Drop for TargetWriter<'_> {
 }
 impl Manager {
     fn available(&self) -> rsi_api_protocol::Result<()> {
-        self.domain
-            .ensure_available()
-            .map_err(rsi_storage_domain::storage_error)?;
-        if self.state.lock().expect("SSH state").closed {
-            return Err(ApiError::ShuttingDown);
-        }
-        Ok(())
+        self.access.available().map_err(execution_error)
     }
     fn run<T: Send + 'static>(
         self: &Arc<Self>,
         origin: CallOrigin,
         work: impl FnOnce(Arc<Self>, CallOrigin) -> BoxFuture<'static, Reply<T>>,
     ) -> rsi_api_protocol::Result<BoxFuture<'static, Reply<T>>> {
-        self.domain
+        self.access
+            .domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
         principal(&origin)?;
         let state = self.state.lock().expect("SSH admission");
-        if state.closed {
+        if self.access.tasks.is_closed() {
             return Err(ApiError::ShuttingDown);
         }
         let permit = self
@@ -178,7 +167,7 @@ impl Manager {
             .context
             .runtime()
             .execution()
-            .spawn(self.tasks.track_future(async move {
+            .spawn(self.access.tasks.track_future(async move {
                 let _permit = permit;
                 future.await
             }));
@@ -192,18 +181,22 @@ impl Manager {
         origin: &CallOrigin,
         target: &ExecutionTargetId,
     ) -> rsi_api_protocol::Result<wire::Permissions> {
-        let permitted = |scope| match self.grants.admit_execution_scope(origin, scope) {
+        let permitted = |result| match result {
             Ok(_) => Ok(true),
             Err(ApiError::Unauthorized) => Ok(false),
             Err(error) => Err(error),
         };
         Ok(wire::Permissions {
-            use_target: permitted(GrantScope::SshUse {
-                target: target.clone(),
-            })?,
-            manage: permitted(GrantScope::SshManage {
-                target: target.clone(),
-            })?,
+            use_target: permitted(self.access.grants.admit_execution_scope(origin, || {
+                GrantScope::SshUse {
+                    target: target.clone(),
+                }
+            }))?,
+            manage: permitted(self.access.grants.admit_execution_scope(origin, || {
+                GrantScope::SshManage {
+                    target: target.clone(),
+                }
+            }))?,
         })
     }
     fn project(
@@ -276,7 +269,8 @@ impl Manager {
     }
     async fn publish(&self, origin: &CallOrigin, record: Record) -> Reply<wire::Target> {
         record.validate()?;
-        self.domain
+        self.access
+            .domain
             .table::<Record>("targets")
             .map_err(rsi_storage_domain::storage_error)?
             .put(record.candidate.target.as_str(), record.clone())
@@ -307,12 +301,11 @@ impl Manager {
         } else {
             (
                 None,
-                Some(self.grants.admit_execution_scope(
-                    &origin,
+                Some(self.access.grants.admit_execution_scope(&origin, || {
                     GrantScope::SshManage {
                         target: input.candidate.target.clone(),
-                    },
-                )?),
+                    }
+                })?),
             )
         };
         let Some(_target_writer) = self.target_writers.admit(&input.candidate.target) else {
@@ -402,12 +395,12 @@ impl Manager {
     ) -> Reply<wire::Target> {
         input.validate(&self.epoch)?;
         self.available()?;
-        let _admission = self.grants.admit_execution_scope(
-            &origin,
-            GrantScope::SshUse {
-                target: input.selection.target.clone(),
-            },
-        )?;
+        let _admission =
+            self.access
+                .grants
+                .admit_execution_scope(&origin, || GrantScope::SshUse {
+                    target: input.selection.target.clone(),
+                })?;
         let Some(_target_writer) = self.target_writers.admit(&input.selection.target) else {
             return Ok(Err(wire::Failure::Busy {}));
         };
@@ -476,7 +469,8 @@ impl Manager {
             record.revision,
         )
         .map_err(|_| ApiError::Unavailable)?;
-        self.domain
+        self.access
+            .domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
         let mut state = self.state.lock().expect("SSH connection publication");
@@ -498,12 +492,12 @@ impl Manager {
     ) -> Reply<wire::Target> {
         input.validate(&self.epoch)?;
         self.available()?;
-        let _admission = self.grants.admit_execution_scope(
-            &origin,
-            GrantScope::SshManage {
-                target: input.selection.target.clone(),
-            },
-        )?;
+        let _admission =
+            self.access
+                .grants
+                .admit_execution_scope(&origin, || GrantScope::SshManage {
+                    target: input.selection.target.clone(),
+                })?;
         let Some(_target_writer) = self.target_writers.admit(&input.selection.target) else {
             return Ok(Err(wire::Failure::Busy {}));
         };
@@ -536,12 +530,12 @@ impl Manager {
     ) -> Reply<rsi_execution::ExecutionCoordinates> {
         input.validate(&self.epoch)?;
         self.available()?;
-        let _admission = self.grants.admit_execution_scope(
-            &origin,
-            GrantScope::SshUse {
-                target: input.connection.selection.target.clone(),
-            },
-        )?;
+        let _admission =
+            self.access
+                .grants
+                .admit_execution_scope(&origin, || GrantScope::SshUse {
+                    target: input.connection.selection.target.clone(),
+                })?;
         let lease = {
             let Some(_target_writer) = self
                 .target_writers
@@ -568,52 +562,33 @@ impl Manager {
         target: &ExecutionTargetId,
         kind: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_api_protocol::Result<ExecutionOperation> {
-        self.available()?;
-        UseAdmission {
-            origin: origin.clone(),
-            target: target.clone(),
-            grants: self.grants.clone(),
-            domain: self.domain.clone(),
-            effects: self.effects.clone(),
-            operations: self.operations.clone(),
-            stop: self.stop.clone(),
-        }
-        .admit(kind)
-        .map_err(execution_error)
+        self.access
+            .admit(origin, target, kind)
+            .map_err(execution_error)
     }
     pub(crate) fn visibility(
         &self,
         origin: &CallOrigin,
+        local: tokio::sync::OwnedSemaphorePermit,
     ) -> rsi_api_protocol::Result<rsi_execution::ExecutionVisibility> {
         self.available()?;
-        let permit = self
-            .effects
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-        let visibility = self.grants.execution_visibility(origin)?;
-        Ok(rsi_execution::ExecutionVisibility::new(
-            visibility.locations().clone(),
-            ExecutionOperation::new((permit, visibility)),
-        ))
+        let remote = self.access.slots.scope().map_err(execution_error)?;
+        self.access
+            .grants
+            .execution_visibility(origin, (local, remote))
     }
     pub(crate) fn visibility_revision(&self) -> u64 {
-        self.grants.visibility_revision()
+        self.access.grants.visibility_revision()
     }
     pub(crate) fn lease(
         &self,
         origin: CallOrigin,
         target: &ExecutionTargetId,
     ) -> rsi_api_protocol::Result<ExecutionLease> {
-        self.available()?;
         let admission = Arc::new(UseAdmission {
             origin,
             target: target.clone(),
-            grants: self.grants.clone(),
-            domain: self.domain.clone(),
-            effects: self.effects.clone(),
-            operations: self.operations.clone(),
-            stop: self.stop.clone(),
+            access: self.access.clone(),
         });
         let _admitted = admission
             .admit(rsi_execution::ExecutionAdmissionKind::Publication)
@@ -629,13 +604,11 @@ impl Manager {
     }
     async fn close(&self) {
         {
-            let mut state = self.state.lock().expect("SSH retirement");
-            state.closed = true;
-            self.stop.cancel();
-            self.tasks.close();
+            let _state = self.state.lock().expect("SSH retirement");
+            self.access.tasks.close();
         }
-        self.tasks.wait().await;
-        self.domain.close().await;
+        self.access.tasks.wait().await;
+        self.access.domain.close().await;
         let connections = std::mem::take(
             &mut self
                 .state
@@ -649,47 +622,50 @@ impl Manager {
     }
 }
 #[derive(Debug)]
-struct UseAdmission {
-    stop: tokio_util::sync::CancellationToken,
-    origin: CallOrigin,
-    target: ExecutionTargetId,
+struct UseAccess {
     grants: Arc<crate::profile_management::Manager>,
     domain: Domain,
-    effects: Arc<Semaphore>,
-    operations: Arc<Semaphore>,
+    slots: crate::execution_access::ExecutionSlots,
+    tasks: TaskTracker,
+}
+impl UseAccess {
+    fn available(&self) -> rsi_process::Result<()> {
+        if self.tasks.is_closed() {
+            return Err(rsi_process::ProcessError::ShuttingDown);
+        }
+        self.domain.ensure_available().map_err(|error| {
+            rsi_process::ProcessError::Api(rsi_storage_domain::storage_error(error))
+        })
+    }
+    fn admit(
+        &self,
+        origin: &CallOrigin,
+        target: &ExecutionTargetId,
+        kind: rsi_execution::ExecutionAdmissionKind,
+    ) -> rsi_process::Result<ExecutionOperation> {
+        self.available()?;
+        let grant = self
+            .grants
+            .admit_execution_scope(origin, || GrantScope::SshUse {
+                target: target.clone(),
+            })
+            .map_err(rsi_process::ProcessError::Api)?;
+        self.slots.admit(kind, grant)
+    }
+}
+
+#[derive(Debug)]
+struct UseAdmission {
+    origin: CallOrigin,
+    target: ExecutionTargetId,
+    access: Arc<UseAccess>,
 }
 impl ExecutionAdmission for UseAdmission {
     fn admit(
         &self,
         kind: rsi_execution::ExecutionAdmissionKind,
     ) -> rsi_process::Result<ExecutionOperation> {
-        if self.stop.is_cancelled() {
-            return Err(rsi_process::ProcessError::ShuttingDown);
-        }
-        self.domain.ensure_available().map_err(|error| {
-            rsi_process::ProcessError::Api(rsi_storage_domain::storage_error(error))
-        })?;
-        let grant = self
-            .grants
-            .admit_execution_scope(
-                &self.origin,
-                GrantScope::SshUse {
-                    target: self.target.clone(),
-                },
-            )
-            .map_err(rsi_process::ProcessError::Api)?;
-        let slots = match kind {
-            rsi_execution::ExecutionAdmissionKind::Scope => &self.effects,
-            rsi_execution::ExecutionAdmissionKind::Operation => &self.operations,
-            rsi_execution::ExecutionAdmissionKind::Publication => {
-                return Ok(ExecutionOperation::new(grant));
-            }
-        };
-        let permit = slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| rsi_process::ProcessError::Capacity)?;
-        Ok(ExecutionOperation::new((permit, grant)))
+        self.access.admit(&self.origin, &self.target, kind)
     }
 }
 
