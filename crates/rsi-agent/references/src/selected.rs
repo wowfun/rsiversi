@@ -101,13 +101,41 @@ pub fn reference_texts(fact: &SessionFact) -> Vec<ReferenceText<'_>> {
     }
 }
 
+/// Matches a single-Fact Store window to a native selection before slicing.
+/// The caller verifies the full text digest and retains the read authorization.
+pub fn selected_native_text<'a>(
+    window: &'a rsi_agent_store_protocol::StoreFactWindow,
+    selection: &ReferenceSelection,
+    original_bytes: usize,
+) -> Result<std::borrow::Cow<'a, str>> {
+    if window.durable_seq < selection.through_seq
+        || !window.omitted.is_empty()
+        || window.encoded_bytes != selection.scanned_bytes
+    {
+        return Err(invalid(
+            "selected original cutoff or encoded length mismatch",
+        ));
+    }
+    let fact = window
+        .facts
+        .first()
+        .ok_or_else(|| invalid("selected original is unavailable"))?;
+    let original = reference_texts(fact)
+        .into_iter()
+        .find(|text| text.record == selection.record)
+        .ok_or_else(|| invalid("selected content is not exportable"))?;
+    if original.text.len() != original_bytes {
+        return Err(invalid("selected original full length mismatch"));
+    }
+    Ok(original.text)
+}
+
 fn envelope(
     source: ReferenceSource,
     target: &SessionHeader,
     selection: ReferenceSelection,
     text: &str,
 ) -> Result<export::ValidatedEnvelope> {
-    selection.validate().map_err(invalid)?;
     if text.len() > MAXIMUM_REFERENCE_TEXT_BYTES
         || hex::encode(Sha256::digest(text.as_bytes())) != selection.text_sha256
     {
@@ -171,25 +199,21 @@ impl References {
     /// Rereads one precise native original, even outside the current suffix.
     pub async fn capture_selected(
         &self,
-        source: ReferenceBinding,
+        original_bytes: usize,
         context: super::CaptureContext,
         selection: ReferenceSelection,
         cancellation: CancellationToken,
     ) -> Result<FrozenReference> {
-        source.validate().map_err(invalid)?;
         context.check()?;
-        if context.source()
-            != &(ReferenceSource::Native {
-                binding: source.clone(),
-            })
-        {
-            return Err(invalid("capture source binding mismatch"));
-        }
         selection.validate().map_err(invalid)?;
         let pending = self.pending.clone();
         let reservation = pending.reserve(context.target().session_id())?;
         let (reference, object, reservation) = self
             .run(cancellation, move |store, stop, _| async move {
+                let source = context
+                    .source()
+                    .native()
+                    .ok_or_else(|| invalid("expected a native capture source"))?;
                 let header = store.header(&source.session_id).await?;
                 check(&stop)?;
                 context.check()?;
@@ -211,28 +235,9 @@ impl References {
                     )
                     .await?;
                 check(&stop)?;
-                if window.durable_seq < selection.through_seq
-                    || !window.omitted.is_empty()
-                    || window.encoded_bytes != selection.scanned_bytes
-                {
-                    return Err(invalid(
-                        "selected original cutoff or encoded length mismatch",
-                    ));
-                }
-                let fact = window
-                    .facts
-                    .first()
-                    .ok_or_else(|| invalid("selected original is unavailable"))?;
-                let original = reference_texts(fact)
-                    .into_iter()
-                    .find(|text| text.record == selection.record)
-                    .ok_or_else(|| invalid("selected content is not exportable"))?;
-                let envelope = envelope(
-                    ReferenceSource::Native { binding: source },
-                    context.target(),
-                    selection,
-                    &original.text,
-                )?;
+                let text = selected_native_text(&window, &selection, original_bytes)?;
+                let envelope =
+                    envelope(context.source().clone(), context.target(), selection, &text)?;
                 context.check()?;
                 let (reference, object) =
                     publish(&*store, envelope, &stop, reservation.id.clone()).await?;
@@ -262,6 +267,7 @@ impl References {
         {
             return Err(invalid("observed source kind or workspace mismatch"));
         }
+        original.selection.validate().map_err(invalid)?;
         let envelope = envelope(
             original.source,
             context.target(),

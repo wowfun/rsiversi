@@ -526,7 +526,7 @@ async fn exact_old_selection_is_reread_and_frozen_across_growth_with_unicode_and
     assert!(
         owner
             .capture_selected(
-                binding.clone(),
+                text.len(),
                 CaptureContext::new(
                     ReferenceSource::Native {
                         binding: binding.clone()
@@ -547,15 +547,29 @@ async fn exact_old_selection_is_reread_and_frozen_across_growth_with_unicode_and
             .is_err(),
         "equal path on another machine must not authorize the original"
     );
+    assert!(
+        owner
+            .capture_selected(
+                text.len() - 1,
+                selected_context(&binding, target.clone()),
+                selection.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .is_err(),
+        "a forged full length is invalid even when the selection fits"
+    );
+    let before = store.history_read_counts();
     let frozen = owner
         .capture_selected(
-            binding.clone(),
+            text.len(),
             selected_context(&binding, target.clone()),
             selection.clone(),
             CancellationToken::new(),
         )
         .await
         .unwrap();
+    assert_eq!(store.history_read_counts().2 - before.2, 1);
     assert_eq!(frozen.preview, "🦀精确");
     assert_eq!(frozen.metadata.retained_interval(), (1, 1));
     for changed in [
@@ -586,7 +600,7 @@ async fn exact_old_selection_is_reread_and_frozen_across_growth_with_unicode_and
         assert!(
             owner
                 .capture_selected(
-                    binding.clone(),
+                    text.len(),
                     selected_context(&binding, target.clone()),
                     changed,
                     CancellationToken::new()
@@ -606,7 +620,7 @@ async fn exact_old_selection_is_reread_and_frozen_across_growth_with_unicode_and
     assert!(
         owner
             .capture_selected(
-                binding.clone(),
+                text.len(),
                 selected_context(&binding, foreign),
                 selection.clone(),
                 CancellationToken::new()
@@ -624,7 +638,7 @@ async fn exact_old_selection_is_reread_and_frozen_across_growth_with_unicode_and
     .await;
     let again = owner
         .capture_selected(
-            binding.clone(),
+            text.len(),
             selected_context(&binding, target.clone()),
             selection,
             CancellationToken::new(),

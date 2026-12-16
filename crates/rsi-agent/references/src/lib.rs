@@ -8,7 +8,7 @@ mod export;
 mod pending;
 mod selected;
 pub use capture_context::CaptureContext;
-pub use selected::{ObservedReferenceText, ReferenceText, reference_texts};
+pub use selected::{ObservedReferenceText, ReferenceText, reference_texts, selected_native_text};
 mod plugin;
 mod tools;
 pub use plugin::{ReferencesContract, ReferencesFactory};

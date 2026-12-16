@@ -1,5 +1,5 @@
 //! No TTL: only explicit acceptance/removal or owner retirement releases captures.
-use super::*;
+use super::{Arc, Mutex, ReferenceError, Result, Semaphore};
 use rsi_agent_session_protocol::SessionId;
 use rsi_agent_store_protocol::PreparedCasObject;
 use std::collections::BTreeMap;

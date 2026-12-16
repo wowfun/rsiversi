@@ -179,10 +179,6 @@ impl ProductHistorySearch {
         self.tasks.wait().await;
         self.cache.close().await;
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "One exhaustive owner dispatch retains authorization and settlement for every History operation."
-    )]
     async fn execute(
         &self,
         authority: HistoryAuthority,
@@ -206,6 +202,11 @@ impl ProductHistorySearch {
         let mut access = source::Admissions::new(&authority);
         let source = self.authorize(&mut access, scope, stop).await?;
         source::check_protection(source.protection.as_ref())?;
+        if let Request::Read { hit, .. } | Request::Freeze { hit, .. } = &request
+            && hit.source != source.identity
+        {
+            return Err(invalid("history source Header or observed epoch changed"));
+        }
         let reply = match &request {
             Request::Advance { .. } => {
                 let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
@@ -256,20 +257,7 @@ impl ProductHistorySearch {
                     )
                     .await?
             }
-            Request::Read { hit, offset, .. } => {
-                let original = self.original(&source, hit, stop).await?;
-                let start = original.text.floor_char_boundary(*offset);
-                let end = original
-                    .text
-                    .floor_char_boundary((start + 65536).min(original.text.len()));
-                Reply::Original {
-                    hit: hit.clone(),
-                    offset: start,
-                    next_offset: end,
-                    has_more: end < original.text.len(),
-                    text: original.text[start..end].into(),
-                }
-            }
+            Request::Read { hit, offset, .. } => self.read_original(hit, *offset, stop).await?,
             Request::Freeze {
                 hit,
                 target,
@@ -330,7 +318,6 @@ impl ProductHistorySearch {
         }
         check(stop)?;
         self.admit_location(&mut access, target.coordinates())?;
-        let original = self.original(&source, hit, stop).await?;
         let mut selection = hit.original.clone();
         selection.start = range.start;
         selection.end = range.end;
@@ -357,19 +344,22 @@ impl ProductHistorySearch {
             },
         )
         .map_err(invalid)?;
-        let reference = match context.source().clone() {
-            rsi_agent_session_protocol::ReferenceSource::Native { binding } => {
+        let reference = match &hit.source {
+            rsi_agent_session_protocol::ReferenceSource::Native { .. } => {
                 self.references
-                    .capture_selected(binding, context, selection, stop.clone())
+                    .capture_selected(hit.original.end, context, selection, stop.clone())
                     .await
             }
             observed @ rsi_agent_session_protocol::ReferenceSource::Observed { .. } => {
+                let text = self
+                    .observed_original(observed, &hit.original, stop)
+                    .await?;
                 self.references
                     .capture_observed(
                         rsi_agent_references::ObservedReferenceText {
-                            source: observed,
+                            source: observed.clone(),
                             coordinates: context.coordinates().clone(),
-                            text: original.text,
+                            text,
                             selection,
                         },
                         context,

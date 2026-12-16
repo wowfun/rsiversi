@@ -20,9 +20,14 @@ target Header, and the model Tool obtains it from AgentCallerAuthority.
 Version 3 envelopes separate native immutable Header bindings from product-owned
 observations. Capture provenance is either the existing bounded suffix or one
 exact selected record/content field, UTF-8 byte range, full original text digest
-and source cutoff. Selected native originals cross the Store's forward-window
-budget before decoding; observed originals are reread and authorized by their
-product source owner before the trusted in-process capture boundary. Reasoning,
+and source cutoff. For a native selection, the capture context supplies the
+source binding. References reads one forward window under the Store budget,
+matches the indexed full field length and digest, then slices on UTF-8
+boundaries. For an observation, the product owner rereads and authorizes
+the original before the trusted in-process capture boundary. References checks
+the digest against those bytes before slicing. Native reads and capture use the
+same window and export-field checks. A reader may borrow the original for the
+duration of the window and return just the requested slice. Reasoning,
 raw provider requests and arbitrary Tool JSON are never reference exports.
 Only direct human text, conversation assistant text, and explicit Tool text
 evidence can be selected. Source growth does not change an already frozen CAS

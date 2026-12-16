@@ -1,4 +1,4 @@
-use super::{CancellationToken, Hit, ProductHistorySearch, Result, Scope, check, invalid};
+use super::{CancellationToken, Hit, ProductHistorySearch, Reply, Result, Scope, check, invalid};
 use rsi_acp_protocol::observation::{ConversationId, Record, RecordKind};
 use rsi_agent_session_protocol::{
     MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceBinding,
@@ -57,9 +57,6 @@ pub(super) fn check_protection(protection: Option<&CancellationToken>) -> Result
     Ok(())
 }
 
-pub(super) struct Original {
-    pub text: String,
-}
 pub(super) struct Document {
     pub metadata_json: String,
     pub text: String,
@@ -531,20 +528,17 @@ impl ProductHistorySearch {
         }
         Ok(batch)
     }
-    pub(super) async fn original(
+    pub(super) async fn read_original(
         &self,
-        source: &Source,
         hit: &Hit,
+        offset: usize,
         stop: &CancellationToken,
-    ) -> Result<Original> {
-        hit.validate()?;
-        if hit.source != source.identity {
-            return Err(invalid("history source Header or observed epoch changed"));
-        }
+    ) -> Result<Reply> {
         let selected = &hit.original;
-        let (text, encoded) = match &source.identity {
+        let window;
+        let text = match &hit.source {
             ReferenceSource::Native { binding } => {
-                let window = self
+                window = self
                     .store
                     .read_fact_window(
                         &binding.session_id,
@@ -555,77 +549,85 @@ impl ProductHistorySearch {
                     .await
                     .map_err(invalid)?;
                 check(stop)?;
-                if window.durable_seq < selected.through_seq {
-                    return Err(invalid("original cutoff is unavailable"));
-                }
-                let fact = window
-                    .facts
-                    .first()
-                    .ok_or_else(|| invalid("original was omitted by the scan budget"))?;
-                let field = rsi_agent_references::reference_texts(fact)
-                    .into_iter()
-                    .find(|field| field.record == selected.record)
-                    .ok_or_else(|| invalid("original content is not exportable"))?;
-                if field.text.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
-                    return Err(invalid("original text exceeds limit"));
-                }
-                (field.text.into_owned(), window.encoded_bytes)
+                rsi_agent_references::selected_native_text(&window, selected, selected.end)
+                    .map_err(invalid)?
             }
             ReferenceSource::Observed { .. } => {
-                let (id, epoch) = observed(&source.identity)?;
-                let page = self
-                    .external
-                    .page(&id, epoch, selected.record.sequence - 1)
-                    .await
-                    .map_err(invalid)?;
-                check(stop)?;
-                let record = page
-                    .records
-                    .into_iter()
-                    .next()
-                    .filter(|r| r.sequence == selected.record.sequence)
-                    .ok_or_else(|| invalid("observed original is unavailable"))?;
-                if record.bytes > MAXIMUM_REFERENCE_SCAN_BYTES - 512 * 1024 {
-                    return Err(invalid("original exceeds retained read budget"));
-                }
-                if selected.through_seq != selected.record.sequence {
-                    let horizon = self
-                        .external
-                        .page(&id, epoch, selected.through_seq - 1)
-                        .await
-                        .map_err(invalid)?;
-                    check(stop)?;
-                    if horizon
-                        .records
-                        .first()
-                        .is_none_or(|r| r.sequence != selected.through_seq)
-                    {
-                        return Err(invalid("observed original cutoff is unavailable"));
-                    }
-                }
-                let bytes = record.bytes;
-                let kind = record.kind;
-                let value = self.external_value(&id, epoch, record, stop).await?;
-                let text = external_texts(kind, &value)
-                    .into_iter()
-                    .find(|(kind, index, _)| {
-                        *kind == selected.record.kind && *index == selected.record.content_index
-                    })
-                    .map(|(_, _, text)| text)
-                    .ok_or_else(|| invalid("observed content is not exportable"))?;
-                if text.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
-                    return Err(invalid("original text exceeds limit"));
-                }
-                (text.to_owned(), bytes)
+                std::borrow::Cow::Owned(self.observed_original(&hit.source, selected, stop).await?)
             }
         };
-        if encoded != selected.scanned_bytes
-            || text.len() != selected.end
-            || hex::encode(Sha256::digest(text.as_bytes())) != selected.text_sha256
-        {
+        if hex::encode(Sha256::digest(text.as_bytes())) != selected.text_sha256 {
             return Err(invalid("indexed candidate does not match the original"));
         }
-        Ok(Original { text })
+        let start = text.floor_char_boundary(offset);
+        let end = text.floor_char_boundary((start + 65536).min(text.len()));
+        Ok(Reply::Original {
+            hit: hit.clone(),
+            offset: start,
+            next_offset: end,
+            has_more: end < text.len(),
+            text: if start == 0 && end == text.len() {
+                text.into_owned()
+            } else {
+                text[start..end].to_owned()
+            },
+        })
+    }
+
+    pub(super) async fn observed_original(
+        &self,
+        source: &ReferenceSource,
+        selected: &ReferenceSelection,
+        stop: &CancellationToken,
+    ) -> Result<String> {
+        let (id, epoch) = observed(source)?;
+        let page = self
+            .external
+            .page(&id, epoch, selected.record.sequence - 1)
+            .await
+            .map_err(invalid)?;
+        check(stop)?;
+        let record = page
+            .records
+            .into_iter()
+            .next()
+            .filter(|r| r.sequence == selected.record.sequence)
+            .ok_or_else(|| invalid("observed original is unavailable"))?;
+        if record.bytes > MAXIMUM_REFERENCE_SCAN_BYTES - 512 * 1024 {
+            return Err(invalid("original exceeds retained read budget"));
+        }
+        if selected.through_seq != selected.record.sequence {
+            let horizon = self
+                .external
+                .page(&id, epoch, selected.through_seq - 1)
+                .await
+                .map_err(invalid)?;
+            check(stop)?;
+            if horizon
+                .records
+                .first()
+                .is_none_or(|r| r.sequence != selected.through_seq)
+            {
+                return Err(invalid("observed original cutoff is unavailable"));
+            }
+        }
+        let bytes = record.bytes;
+        let kind = record.kind;
+        let value = self.external_value(&id, epoch, record, stop).await?;
+        let text = external_texts(kind, &value)
+            .into_iter()
+            .find(|(kind, index, _)| {
+                *kind == selected.record.kind && *index == selected.record.content_index
+            })
+            .map(|(_, _, text)| text)
+            .ok_or_else(|| invalid("observed content is not exportable"))?;
+        if text.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
+            return Err(invalid("original text exceeds limit"));
+        }
+        if bytes != selected.scanned_bytes || text.len() != selected.end {
+            return Err(invalid("indexed candidate does not match the original"));
+        }
+        Ok(text.to_owned())
     }
 }
 

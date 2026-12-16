@@ -96,7 +96,12 @@ no access after Use withdrawal. Freeze independently admits the source and actua
 receiving Header through caller-scoped Session ingress. A typed in-process capture
 context retains both permissions and binds their identities; capture follows
 [References' protection rules](../../rsi-agent/references/README.md). References owns integrity and CAS; this product owns
-grants.
+grants. History checks the hit against the authorized source before reading it.
+For native freezes it passes the indexed full length and selected byte range to
+References without pre-reading the Fact. For observed freezes History checks the
+actual record, horizon, encoded byte count and full length. References verifies
+the full digest for both kinds of capture. Direct reads verify it here and
+copy only the requested page of a borrowed field.
 Session authentication refusals retain Unauthorized; unavailable Session identities
 and backend reads surface Unavailable through the History API.
 

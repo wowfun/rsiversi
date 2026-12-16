@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    AgentMessageContent, EffectId, FrozenReference, InputMessageSource,
+    MAXIMUM_REFERENCE_PREVIEW_BYTES, MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_SCAN_FACTS,
+    MAXIMUM_REFERENCE_TEXT_BYTES, ModelEventPurpose, ReferenceBinding, ReferenceCapture,
+    ReferenceMetadata, ReferenceOmission, ReferenceSnapshotEnvelope, ReferenceSnapshotRef,
+    ReferenceSource, ReferenceSuffix, Result, SessionFact, SessionFactBody, SessionHeader, TurnId,
+    invalid,
+};
 use rsi_agent_store_protocol::StoreFactSuffix;
 #[cfg(test)]
 use rsi_ai_protocol::{ContentDelta, LanguageEvent};
@@ -250,9 +257,12 @@ fn append_group<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ReferenceError;
     use rsi_agent_session_protocol::{
         AgentPresetId, ContributionId, FrozenAgentSettings, MessageId, SessionId, StepId,
     };
+    use rsi_agent_store_protocol::SessionStore;
+    use tokio_util::sync::CancellationToken;
     fn header() -> SessionHeader {
         SessionHeader::new_local(
             SessionId::new("test").unwrap(),
@@ -649,7 +659,7 @@ mod tests {
         let header = header();
         let store = rsi_agent_testkit::MemoryStore::default();
         let cache = std::sync::Mutex::new(crate::VerifiedEnvelopes::default());
-        let stop = tokio_util::sync::CancellationToken::new();
+        let stop = CancellationToken::new();
         let mut saved = Vec::new();
         for text in ["first", "second", "third"] {
             let envelope = capture(
