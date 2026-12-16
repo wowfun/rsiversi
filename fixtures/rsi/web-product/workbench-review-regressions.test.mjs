@@ -1105,6 +1105,7 @@ window.__E2E__ = {
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
       await checkWorkspaceActions(touch, serverOrigin, locale);
+      await checkHeroOptions(touch, serverOrigin, locale);
       await checkActionCards(touch,serverOrigin,locale,true);
       const touchPage = await touch.newPage();
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
@@ -4597,6 +4598,77 @@ async function checkWorkspaceMarks(context, origin, locale) {
       window.__E2E__.controller.store.setState(s => ({...s,entries:[{id:'done',role:'user',text:'Done',turnId:'done'}]}));
     });
     assert.equal(await page.evaluate(() => window.__marks.at(-1).isActionValid()), false);
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkHeroOptions(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const row = page.locator('.rsi-blank-choices');
+    const workspace = row.locator('.rsi-workspace-chip');
+    const actions = row.locator('[data-slot="conversation.hero.options"]');
+    const label = locale === 'en' ? 'Check setup' : '检查配置';
+    const button = actions.getByRole('button',{name:label, exact:true});
+    const before = await workspace.boundingBox();
+    await page.evaluate(label => {
+      const {slots} = window.__E2E__;
+      window.__option = {mounts:[], clicks:[]};
+      window.__offer = (generation, name) => slots.forGeneration(generation, 'setup').register({
+        slot:'conversation.hero.options', id:generation.split('@')[0], order:0,
+        render(host,ctx) {
+          const control = document.createElement('button');
+          control.type = 'button';
+          control.className = 'rsi-btn-ghost';
+          control.textContent = name;
+          control.onclick = () => {
+            if (ctx.isActionValid()) window.__option.clicks.push(ctx.sessionId);
+          };
+          window.__option.mounts.push(ctx);
+          host.append(control);
+        },
+      });
+      window.__offer('check@1', label);
+    }, label);
+    assert.equal(await button.count(), 1, 'The empty Session must display late options');
+    const retired = await button.elementHandle();
+    assert(await button.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      return [[0,-21],[0,21],[-21,0],[21,0]].every(([dx,dy]) => el.contains(document.elementFromPoint(x+dx,y+dy)));
+    }), 'A Session option needs a touch target');
+    await button.tap();
+    await button.focus();
+    assert.deepEqual(await page.evaluate(() => window.__option.clicks), ['sess_a']);
+    await page.evaluate(() => window.__offer('peer@1', 'Peer'));
+    assert(await button.evaluate((now, original) => now === original && now === document.activeElement, retired));
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('peer@1'));
+    assert(await button.evaluate(el => el === document.activeElement));
+    assert(await actions.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const row = el.parentElement;
+      return Math.abs(box.right - row.getBoundingClientRect().right) < 1 && row.scrollWidth <= row.clientWidth;
+    }));
+    if (process.env.RSI_WEB_REPORT) await row.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-options-'+locale+'.png')});
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('check@1'));
+    assert(await workspace.evaluate(el => el === document.activeElement));
+    assert.equal(await actions.isVisible(), false);
+    assert.deepEqual(await workspace.boundingBox(), before);
+    await retired.evaluate(el => el.click());
+    assert.deepEqual(await page.evaluate(() => window.__option.clicks), ['sess_a']);
+    await page.evaluate(label => window.__offer('check@2', label),label);
+    await selectBlankWorkspace(page, '2'.repeat(64));
+    assert.equal(await button.count(), 0);
+    assert(await page.evaluate(() => window.__option.mounts.every(ctx => !ctx.isActionValid())));
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    assert.equal(await button.count(), 1);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s,entries:[{id:'done',role:'user',text:'Done',turnId:'done'}],
+    })));
+    assert(await page.evaluate(() => window.__option.mounts.every(ctx => !ctx.isActionValid())));
   } finally {
     await page.close();
   }

@@ -1647,6 +1647,14 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   align-items: center;
   gap: 4px;
 }
+.rsi-blank-choices:has([data-slot="conversation.hero.options"]:not([hidden])) { flex-wrap: wrap; }
+[data-slot="conversation.hero.options"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
 .rsi-blank-choices > button {
   display: inline-flex;
   align-items: center;
@@ -2267,6 +2275,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-workspace-menu > button { flex: none; border-top: 1px solid var(--rsi-border); border-radius: 0 0 8px 8px; }
 .rsi-workspace-menu [role="status"] { color: var(--rsi-text-muted); padding: 10px; }
 @media (pointer: coarse) {
+  [data-slot="conversation.hero.options"] button { min-width: 44px; min-height: 44px; }
   .rsi-blank-choices > button, .rsi-preset-menu button, .rsi-workspace-menu :is(.rsi-search-field,button) {
     min-height: 44px;
     font-size: 16px;

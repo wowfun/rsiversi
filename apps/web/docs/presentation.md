@@ -749,7 +749,10 @@ Search and collapsed layouts remove the actions. Removing a focused
 contribution returns focus to Add workspace. The heading truncates before
 the controls do.
 The blank conversation aligns the workspace and preset choices with the
-start of the composer. At 390 CSS pixels the default workspace and default
+start of the composer. In an empty Session, [additional options](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
+align to the opposite edge. The group can wrap on a narrow screen and
+reserves no space while empty. Its buttons have at least 44 by 44 CSS
+pixels on touchscreens. At 390 CSS pixels the default workspace and default
 preset names fit in full. Longer names can truncate within their buttons.
 Both touch targets are at least 44 pixels high, including the workspace
 action before any registration. The workspace button identifies the current

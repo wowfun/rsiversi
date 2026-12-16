@@ -1019,6 +1019,7 @@ export function mountWorkbenchApp(
   function showHome() {
     const empty = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
     switcher.sync(empty);
+    showHeroOptions(empty ? slots.activeSessionId ?? undefined : undefined);
     const visible = empty && !slots.activeSessionId;
     heroMark.show(visible);
     if (visible) {
@@ -1037,9 +1038,13 @@ export function mountWorkbenchApp(
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden));
   const switcher = workspaceSwitcher(doc, controller, slots, workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
   const preset = agentPresetPicker(doc, controller);
+  const heroOptions = doc.createElement("div");
+  const showHeroOptions = slotList<string>(heroOptions, slots, "conversation.hero.options",
+    (item, host) => slots.mountContribution(item, host, `hero-option:${item.pluginId}:${item.id}`),
+    {tag:"div", focusOnRemoval:() => switcher.button.focus()});
   const blankChoices = doc.createElement("div");
   blankChoices.className = "rsi-blank-choices";
-  blankChoices.append(switcher.button, switcher.menu, preset.button, preset.menu);
+  blankChoices.append(switcher.button, switcher.menu, preset.button, preset.menu, heroOptions);
   emptyPlaceholderEl.append(emptyHeading, blankChoices);
 
   let composing = false;
@@ -4010,6 +4015,7 @@ export function mountWorkbenchApp(
       showFooterSlots(undefined);
       workspaceAdd.show(false);
       switcher.sync(false);
+      showHeroOptions(undefined);
       showOverlay(undefined);
       panels.unmountActions();
       unmountRightPlugin();

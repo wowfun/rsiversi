@@ -61,6 +61,11 @@ and enforce the complete client composition contract:
   about this Session. The list mounts only while the button names that
   Session's workspace and the conversation is visible. Switching Sessions,
   hiding the conversation or showing a private draft retires those mounts.
+- `conversation.hero.options` is a Session list for actions after the workspace
+  and preset controls in an empty conversation. It mounts only while a
+  Session owns that row. Replacing or retiring a contribution releases its
+  actions without remounting peers. Removing the focused action returns
+  focus to the workspace button while the row remains visible.
 - **Five slot kinds**:
   - `single` tries contributions in priority order (`order`, `pluginId`, `id`,
     `pluginGenerationId`). A renderer receives its host inside the outlet.
