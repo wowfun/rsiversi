@@ -4,7 +4,7 @@ use rsi_directory_picker_api::{
     MAXIMUM_REPLY, Result, validate_path,
 };
 use rsi_files_native_fs::{
-    Directory as Dir, create_directory_no_follow, open_absolute_directory_no_follow,
+    Directory as Dir, create_workspace_directory_no_follow, open_absolute_directory_no_follow,
 };
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
@@ -427,12 +427,10 @@ fn create_at(
     check(stop)?;
     identity(directory, canonical)?;
     check(stop)?;
-    let created =
-        create_directory_no_follow(directory, std::ffi::OsStr::new(name)).map_err(|error| {
-            match error {
-                rsi_files_native_fs::DirectoryCreationError::NotCreated(error) => io(error),
-                rsi_files_native_fs::DirectoryCreationError::Created(_) => Failure::OutcomeUnknown,
-            }
+    let created = create_workspace_directory_no_follow(directory, std::ffi::OsStr::new(name))
+        .map_err(|error| match error {
+            rsi_files_native_fs::DirectoryCreationError::NotCreated(error) => io(error),
+            rsi_files_native_fs::DirectoryCreationError::Created(_) => Failure::OutcomeUnknown,
         })?;
     // mkdir has succeeded. Subsequent failures cannot claim the operation was undone.
     check(stop)

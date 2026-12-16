@@ -148,7 +148,12 @@ the caller disconnects.
 
 - `files/create/2` (`Data` / `Mutation`): creates a new workspace-relative
   regular file (`<= 16 MiB`) or directory via handle-relative `rsi-files-native-fs`
-  primitives without symlink traversal. Refuses `SandboxMode::ReadOnly` sessions
+  primitives without symlink traversal. New folders, including explicitly
+  requested missing parents, use the [ordinary workspace policy](../../rsi-files/native-fs/README.md).
+  A failed verification or parent sync after directory creation returns
+  `OutcomeUnknown`. Only an actual pre-creation collision can cause the
+  parent walk to open an existing directory.
+  Refuses `SandboxMode::ReadOnly` sessions
   with `ReadOnly`, rejects symlink ancestors/targets with `SymlinkRejected`, and
   fails closed with `AlreadyExists` if the destination already exists.
 - `files/write/2` (`Data` / `Mutation`): atomically stages and publishes a

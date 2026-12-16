@@ -56,6 +56,17 @@ fn descendants_without_persistent_acls_support_only_workspace_writes() {
         io::ErrorKind::NotFound
     );
     assert_eq!(child.entries().unwrap().count(), 1);
+    let folder = create_workspace_directory_no_follow(&child, "folder".as_ref()).unwrap();
+    assert_eq!(folder.verify_private().unwrap_err().kind(), unsupported);
+    drop(create_relative_workspace_file_no_follow(&folder, Path::new("nested")).unwrap());
+    assert!(matches!(
+        create_workspace_directory_no_follow(&child, "folder".as_ref()),
+        Err(DirectoryCreationError::NotCreated(err)) if err.kind() == io::ErrorKind::AlreadyExists
+    ));
+    assert!(matches!(
+        create_workspace_directory_no_follow(&child, "a/b".as_ref()),
+        Err(DirectoryCreationError::NotCreated(err)) if err.kind() == io::ErrorKind::InvalidInput
+    ));
 }
 
 #[test]
@@ -635,7 +646,7 @@ fn creation_collision_acquires_only_an_existing_no_follow_directory() {
     );
     fs::create_dir(base.join("existing")).unwrap();
     let existing = open_relative_directory_no_follow(&root, Path::new("existing")).unwrap();
-    assert!(matches!(native::create_directory(&root, &name),
+    assert!(matches!(native::create_directory(&root, &name, true),
         Err(DirectoryCreationError::NotCreated(error)) if error.kind() == io::ErrorKind::AlreadyExists));
     let (acquired, created) = create_or_open_directory(&root, &name).unwrap();
     assert!(

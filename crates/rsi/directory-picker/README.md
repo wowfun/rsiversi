@@ -28,8 +28,9 @@ unknown outcome; no rollback can safely delete that name. Entries with names or
 resolved targets outside the [picker bounds](../directory-picker-api/README.md)
 are skipped with a notice. Windows enumeration already checks the native
 component length before it emits the UTF-8 name.
-Windows uses shared fixed-local-NTFS, no-reparse directory handles with volume/file
-identity checks before and after enumeration or creation. Replies normalize drive
+Windows uses [fixed local volumes](../../rsi-files/native-fs/README.md)
+and no-reparse directory handles with volume and file identity checks before
+and after enumeration or creation. A new folder inherits workspace permissions. Replies normalize drive
 roots to uppercase and separators to forward slashes, removing trailing separators
 except the drive root. UNC, device paths and
 reparse entries are not selectable. This also applies when opening an existing

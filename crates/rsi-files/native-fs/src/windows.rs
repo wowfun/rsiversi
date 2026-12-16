@@ -585,7 +585,7 @@ fn create_absolute_directory(path: &Path, sync: bool) -> io::Result<Directory> {
 }
 
 fn create_or_open_directory(parent: &Directory, name: &[u16]) -> io::Result<(File, bool)> {
-    match native::create_directory(parent, name) {
+    match native::create_directory(parent, name, true) {
         Ok(file) => Ok((file, true)),
         Err(DirectoryCreationError::NotCreated(error))
             if error.kind() == io::ErrorKind::AlreadyExists =>
@@ -606,6 +606,20 @@ pub fn create_directory_no_follow(
     parent: &Directory,
     name: &std::ffi::OsStr,
 ) -> Result<Directory, DirectoryCreationError> {
+    native::create_directory(parent, &creation_name(name)?, true)
+        .map(|file| parent.same_volume(file))
+}
+
+/// Create one ordinary workspace directory with inherited permissions and no replacement.
+pub fn create_workspace_directory_no_follow(
+    parent: &Directory,
+    name: &std::ffi::OsStr,
+) -> Result<Directory, DirectoryCreationError> {
+    native::create_directory(parent, &creation_name(name)?, false)
+        .map(|file| parent.same_volume(file))
+}
+
+fn creation_name(name: &std::ffi::OsStr) -> Result<Vec<u16>, DirectoryCreationError> {
     use std::os::windows::ffi::OsStrExt as _;
     // Capture one unit beyond the limit to reject overlong input without a full scan.
     let units: Vec<_> = name
@@ -613,7 +627,7 @@ pub fn create_directory_no_follow(
         .take(names::MAX_COMPONENT_UNITS + 1)
         .collect();
     names::validate_component(&units).map_err(DirectoryCreationError::NotCreated)?;
-    native::create_directory(parent, &units).map(|file| parent.same_volume(file))
+    Ok(units)
 }
 
 #[cfg(test)]

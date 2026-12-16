@@ -325,6 +325,9 @@ pub fn is_link_rejection(error: &std::io::Error) -> bool {
         .is_some_and(|code| code == libc::ELOOP || code == libc::ENOTDIR)
 }
 
+/// Workspace and private directories both start with owner-only access on Unix.
+pub use create_directory_no_follow as create_workspace_directory_no_follow;
+
 /// Creates exactly one directory under a retained parent and opens it without links.
 /// An existing target is an error; no intermediate directory is created.
 pub fn create_directory_no_follow(

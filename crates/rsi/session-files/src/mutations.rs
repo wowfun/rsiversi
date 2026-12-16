@@ -1,8 +1,8 @@
 //! Handle-relative, symlink-safe workspace file mutations under explicit Session write authority.
 use base64::Engine as _;
 use rsi_files_native_fs::{
-    Directory, DirectoryCreationError, EntryKind, create_directory_no_follow,
-    create_relative_workspace_file_no_follow, file_stamp, is_link_rejection,
+    Directory, DirectoryCreationError, EntryKind, create_relative_workspace_file_no_follow,
+    create_workspace_directory_no_follow, file_stamp, is_link_rejection,
     open_absolute_directory_no_follow, open_relative_directory_no_follow,
     open_relative_file_no_follow, remove_child_tree_no_follow, stamp_version,
 };
@@ -344,6 +344,19 @@ fn entry_parts(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
+fn create_folder(parent: &Directory, name: &str) -> Result<Directory, FilesMutationError> {
+    let child = create_workspace_directory_no_follow(parent, OsStr::new(name)).map_err(
+        |error| match error {
+            DirectoryCreationError::NotCreated(error) => map_io_error(&error),
+            DirectoryCreationError::Created(_) => FilesMutationError::OutcomeUnknown,
+        },
+    )?;
+    parent
+        .sync_all()
+        .map_err(|_| FilesMutationError::OutcomeUnknown)?;
+    Ok(child)
+}
+
 fn descend_parent_dir(
     mut current: Directory,
     parent: &str,
@@ -363,21 +376,13 @@ fn descend_parent_dir(
                 return Err(FilesMutationError::SymlinkRejected);
             }
             Err(error) if create_parents && error.kind() == std::io::ErrorKind::NotFound => {
-                match create_directory_no_follow(&current, OsStr::new(segment)) {
-                    Ok(child) => {
-                        current.sync_all().map_err(|err| map_io_error(&err))?;
-                        child
-                    }
-                    Err(DirectoryCreationError::NotCreated(err))
-                        if err.kind() == std::io::ErrorKind::AlreadyExists =>
-                    {
+                match create_folder(&current, segment) {
+                    Ok(child) => child,
+                    Err(FilesMutationError::AlreadyExists) => {
                         open_relative_directory_no_follow(&current, Path::new(segment))
-                            .map_err(|err2| map_io_error(&err2))?
+                            .map_err(|error| map_io_error(&error))?
                     }
-                    Err(DirectoryCreationError::NotCreated(err))
-                    | Err(DirectoryCreationError::Created(err)) => {
-                        return Err(map_io_error(&err));
-                    }
+                    Err(error) => return Err(error),
                 }
             }
             Err(error) => return Err(map_io_error(&error)),
@@ -478,12 +483,7 @@ pub(crate) fn execute_create(
             if cancel.is_cancelled() {
                 return Err(FilesMutationError::Cancelled);
             }
-            let _created =
-                create_directory_no_follow(&parent, OsStr::new(leaf)).map_err(|err| match err {
-                    DirectoryCreationError::NotCreated(io_err)
-                    | DirectoryCreationError::Created(io_err) => map_io_error(&io_err),
-                })?;
-            parent.sync_all().map_err(|error| map_io_error(&error))?;
+            create_folder(&parent, leaf)?;
             Ok(FileMutationReceipt {
                 path: request.path,
                 kind: CreateEntryKind::Directory,
@@ -667,4 +667,38 @@ pub(crate) fn execute_delete(
     }
     parent.sync_all().map_err(|error| map_io_error(&error))?;
     Ok(DeleteEntryReceipt { path: request.path })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_workspace_directory_can_materialize_missing_parents_without_replacing_a_child() {
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = &tmp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = tmp.path();
+        let cancel = CancellationToken::new();
+        let mut request = CreateFileRequest {
+            path: "new/folder".into(),
+            kind: CreateEntryKind::Directory,
+            create_parents: false,
+            content_base64: None,
+        };
+        assert_eq!(
+            execute_create(root, request.clone(), &cancel),
+            Err(FilesMutationError::NotFound)
+        );
+        assert!(!root.join("new").exists());
+        request.create_parents = true;
+        let receipt = execute_create(root, request.clone(), &cancel).unwrap();
+        assert_eq!(receipt.kind, CreateEntryKind::Directory);
+        assert!(root.join("new/folder").is_dir());
+        assert_eq!(
+            execute_create(root, request, &cancel),
+            Err(FilesMutationError::AlreadyExists)
+        );
+    }
 }

@@ -208,30 +208,10 @@ pub(super) fn root(drive: u16, require_acls: bool) -> io::Result<Directory> {
 }
 
 pub(super) fn relative(parent: &File, name: &[u16], directory: bool) -> io::Result<File> {
-    let (file, _) = acquire(parent, name, directory, None)?;
+    let access = if directory { DIRECTORY_READ } else { FILE_READ };
+    let (file, _) = acquire_with_access(parent, name, directory, None, access, FILE_OPEN, 7)?;
     check_opened(&file, name, directory)?;
     Ok(file)
-}
-
-fn acquire(
-    parent: &File,
-    name: &[u16],
-    directory: bool,
-    private: Option<&security::PrivateDescriptor>,
-) -> io::Result<(File, usize)> {
-    acquire_with_access(
-        parent,
-        name,
-        directory,
-        private,
-        if directory { DIRECTORY_READ } else { FILE_READ },
-        if private.is_some() {
-            FILE_CREATE
-        } else {
-            FILE_OPEN
-        },
-        7,
-    )
 }
 
 fn acquire_with_access(
@@ -733,18 +713,34 @@ pub(super) fn child_kind(parent: &File, name: &[u16]) -> io::Result<crate::Entry
 pub(super) fn create_directory(
     parent: &Directory,
     name: &[u16],
+    private: bool,
 ) -> Result<File, crate::DirectoryCreationError> {
     use crate::DirectoryCreationError::{Created, NotCreated};
-    let parent = parent.private_handle().map_err(NotCreated)?;
-    let private = security::PrivateDescriptor::new(true).map_err(NotCreated)?;
-    let (file, receipt) = acquire(parent, name, true, Some(&private)).map_err(NotCreated)?;
+    let descriptor = if private {
+        parent.private_handle().map_err(NotCreated)?;
+        Some(security::PrivateDescriptor::new(true).map_err(NotCreated)?)
+    } else {
+        None
+    };
+    let (file, receipt) = acquire_with_access(
+        &parent.0,
+        name,
+        true,
+        descriptor.as_ref(),
+        DIRECTORY_READ,
+        FILE_CREATE,
+        7,
+    )
+    .map_err(NotCreated)?;
     if receipt != 2 {
         return Err(Created(io::Error::other(
             "native creation receipt was not FILE_CREATED",
         )));
     }
     check_opened(&file, name, true).map_err(Created)?;
-    private.verify(&file).map_err(Created)?;
+    if let Some(private) = descriptor {
+        private.verify(&file).map_err(Created)?;
+    }
     Ok(file)
 }
 
