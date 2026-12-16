@@ -4352,7 +4352,26 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
   try {
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => Boolean(window.__E2E__));
-    await page.locator('textarea[name="prompt"]').press('Control+/');
+    const header = page.locator('.rsi-workspace-actions');
+    const add = header.locator('[data-action="add-workspace"]');
+    const search = header.locator('[data-action="search-history"]');
+    const addName = locale === 'en' ? 'Add workspace' : '添加工作区';
+    const searchName = locale === 'en' ? 'Search sessions' : '搜索会话';
+    async function checkHint(button, name, key) {
+      assert.equal(await button.getAttribute('aria-label'), name);
+      assert.equal(await button.getAttribute('aria-keyshortcuts'), key ? 'Control+Alt+' + key : null);
+      assert.equal(await button.getAttribute('title'), key ? name + ' (Ctrl + Alt + ' + key + ')' : name);
+    }
+    await checkHint(search, searchName, 'K');
+    await checkHint(add, addName, 'O');
+    const savedSearch = await search.elementHandle();
+    const prompt = page.locator('textarea[name="prompt"]');
+    await prompt.press('Control+Alt+b');
+    const rail = page.locator('#rsi-navigation.is-rail [data-action="search-history"]');
+    await checkHint(rail, searchName, 'K');
+    assert(await rail.evaluate((current, previous) => current === previous, savedSearch));
+    await prompt.press('Control+Alt+b');
+    await prompt.press('Control+/');
     const dialog = page.locator('dialog.rsi-shortcuts[open]');
     const command = dialog.locator('[data-shortcut="search-history"]');
     await command.click();
@@ -4375,7 +4394,20 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
       const file = await (await navigator.storage.getDirectory()).getFileHandle('rsi-shortcuts.json');
       return (await file.getFile()).text();
     }), initial);
+    await checkHint(add, addName, 'J');
     if (process.env.RSI_WEB_REPORT) await dialog.screenshot({path:join(process.env.RSI_WEB_REPORT,'shortcut-conflict-'+locale+'.png')});
+    await dialog.locator('[data-clear-shortcut="search-history"]').click();
+    await dialog.locator('[data-reset-shortcut="search-history"]').waitFor();
+    await checkHint(search, searchName);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached'});
+    if (process.env.RSI_WEB_REPORT) await header.screenshot({path:join(process.env.RSI_WEB_REPORT,'header-shortcuts-'+locale+'.png')});
+    await page.evaluate(other => window.__E2E__.controller.preferences.saveLocale(other), locale === 'en' ? 'zh-CN' : 'en');
+    await checkHint(search, locale === 'en' ? '搜索会话' : 'Search sessions');
+    await checkHint(add, locale === 'en' ? '添加工作区' : 'Add workspace', 'J');
+    assert(await search.evaluate((current, previous) => current === previous, savedSearch));
+    await page.locator('textarea[name="prompt"]').press('Control+Alt+j');
+    await page.locator('dialog.rsi-workspace-picker[open]').waitFor();
   } finally {
     await page.close();
   }
@@ -4390,6 +4422,14 @@ async function checkWorkspaceActions(context, origin, locale) {
     const title = locale === 'en' ? 'Add shared folder' : '添加共享目录';
     const header = page.locator('.rsi-workspace-actions');
     const add = header.locator('[data-action="add-workspace"]');
+    if (await page.evaluate(() => navigator.platform.startsWith('Linux'))) {
+      for (const button of [add, header.locator('[data-action="search-history"]')]) {
+        assert.equal(await button.getAttribute('aria-keyshortcuts'), null);
+        const name = await button.getAttribute('aria-label');
+        assert(name);
+        assert.equal(await button.getAttribute('title'), name);
+      }
+    }
     const action = header.getByRole('button',{name:title});
     await page.evaluate(title => {
       const {slots} = window.__E2E__;

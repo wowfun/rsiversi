@@ -232,13 +232,19 @@ function bind(item: Item, keys: ParsedBinding | null, platform: ShortcutPlatform
   item.binding = keys?.binding ?? "";
   const button = item.button;
   if (!button) return;
-  const hint = button.querySelector("kbd");
-  const label = keyLabelsFor(keys, platform).join(platform === "windows" ? " + " : " ");
-  if (hint) hint.textContent = label;
-  else if (label) button.title = label;
-  else button.removeAttribute("title");
   if (keys) button.setAttribute("aria-keyshortcuts", ariaShortcutFor(keys));
   else button.removeAttribute("aria-keyshortcuts");
+  showButtonHint(item, button, platform);
+}
+
+function showButtonHint(item: Item, button: HTMLButtonElement, platform: ShortcutPlatform) {
+  const hint = button.querySelector("kbd");
+  const label = keyLabelsFor(item.keys, platform).join(platform === "windows" ? " + " : " ");
+  if (hint) hint.textContent = label;
+  else {
+    const name = item.label();
+    button.title = label ? name + " (" + label + ")" : name;
+  }
 }
 
 export class ShortcutRegistry {
@@ -279,6 +285,12 @@ export class ShortcutRegistry {
         if (spec.id in this.#overrides || (spec.fixed && this.#ready)) this.#apply(this.#overrides);
       }
     };
+  }
+
+  localizeButtons() {
+    for (const item of this.#items.values()) {
+      if (item.button) showButtonHint(item, item.button, this.#platform);
+    }
   }
 
   bindings(): Iterable<ShortcutCommand> {

@@ -1158,6 +1158,17 @@ export function mountWorkbenchApp(
     settingsDialog.open();
   }
   const workspaceAdd = workspaceHeaderActions(shell, controller, bridge, slots, startSessionIn);
+  const searchBtn = doc.createElement("button");
+  searchBtn.type = "button";
+  searchBtn.className = "rsi-btn-ghost";
+  searchBtn.dataset.action = "search-history";
+  searchBtn.append(icon(doc, "search"));
+  searchBtn.onclick = searchConversations;
+  function localizeShortcutButtons() {
+    searchBtn.setAttribute("aria-label", t("history.title"));
+    workspaceAdd.add.setAttribute("aria-label", t("workspace.add"));
+    shortcuts.localizeButtons();
+  }
   const workspaceActions = doc.createElement("div");
   workspaceActions.className = "rsi-workspace-actions";
   let historySearch: ReturnType<typeof createHistorySearch> | undefined;
@@ -1312,14 +1323,6 @@ export function mountWorkbenchApp(
     settingsBtn.title = t("nav.settings");
     settingsBtn.setAttribute("aria-label", settingsBtn.title);
     settingsLabel.data = rail ? "" : settingsBtn.title;
-    const searchBtn = doc.createElement("button");
-    searchBtn.type = "button";
-    searchBtn.className = "rsi-btn-ghost";
-    searchBtn.dataset.action = "search-history";
-    searchBtn.title = t("history.title");
-    searchBtn.setAttribute("aria-label", searchBtn.title);
-    searchBtn.append(icon(doc, "search"));
-    searchBtn.addEventListener("click", searchConversations);
     const footer = doc.createElement("div");
     footer.className = "rsi-sidebar-footer";
     footer.append(footerOutlet, settingsSlot.element);
@@ -3572,6 +3575,7 @@ export function mountWorkbenchApp(
 
   const unsubLocale = localeStore.subscribe(() => {
     windowsMenu?.localize();
+    localizeShortcutButtons();
     leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
     rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
     for (const [index, file] of listedFiles.entries()) {
@@ -3698,6 +3702,7 @@ export function mountWorkbenchApp(
       label: () => t("history.title"),
       defaults: desktopAndWebWinMac("Mod+KeyK", "Mod+Alt+KeyK"),
       allowInInput: true,
+      button: searchBtn,
       handler: searchConversations,
     });
     shortcuts.register({
@@ -3706,6 +3711,7 @@ export function mountWorkbenchApp(
       label: () => t("workspace.add"),
       defaults: desktopAndWebWinMac("Mod+KeyO", "Mod+Alt+KeyO"),
       allowInInput: true,
+      button: workspaceAdd.add,
       handler: workspaceAdd.open,
     });
     shortcuts.register({
@@ -3922,6 +3928,7 @@ export function mountWorkbenchApp(
     window.addEventListener("keyup", release, { ...options, capture: true });
     window.addEventListener("blur", reset, options);
     window.addEventListener("keydown", onKey, options);
+    localizeShortcutButtons();
     shortcuts.connect(listeners.signal);
     window.addEventListener("resize", onResize, options);
     return () => listeners.abort();

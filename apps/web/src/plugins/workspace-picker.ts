@@ -13,7 +13,7 @@ export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchC
   add.type = "button";
   add.className = "rsi-btn";
   add.dataset.action = "add-workspace";
-  add.append(icon(doc, "plus"));
+  add.append(icon(doc, "folder-plus"));
   add.onclick = open;
   const extras = doc.createElement("div");
   group.append(add, extras);
@@ -73,12 +73,8 @@ export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchC
   }, {focusOnRemoval:() => add.focus()});
 
   return {
-    group, open,
+    group, add, open,
     show(visible: boolean) {
-      if (visible) {
-        add.title = t("workspace.add");
-        add.setAttribute("aria-label", add.title);
-      }
       showActions(visible ? true : undefined);
     },
   };

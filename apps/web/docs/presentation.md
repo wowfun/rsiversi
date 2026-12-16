@@ -726,8 +726,12 @@ Opening a native match selects its session. External matches reread the selected
 original through History. Escape or Close search restores focus to the opener.
 Selecting a session closes a compact drawer and returns focus to the composer.
 
-The Add workspace button sits beside the workspace selector and accepts a
-directory on the Host or a named SSH target. Browse reads the directory
+Search sessions and Add workspace keep their localized names in the sidebar.
+The title of each button includes its current shortcut when assigned, and
+`aria-keyshortcuts` exposes the same keys. An unassigned action keeps its
+name alone. Search keeps its binding in the collapsed rail.
+The folder with a plus sign beside the workspace selector opens Add workspace
+for a directory on the Host or a named SSH target. Browse reads the directory
 picker on request and displays the returned physical directory and its
 selectable children. A new selection, edit, registration or dismissal cancels
 an outstanding browse. Only the current result may update the dialog.
