@@ -195,6 +195,23 @@ impl Journal {
         })
         .await
     }
+    /// Reads the visible positions of saved conversations together without reading payloads.
+    pub async fn history_heads(
+        &self,
+        ids: Vec<ConversationId>,
+    ) -> Result<Vec<(ConversationId, ObservationHead)>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if ids.len() > MAX_OBSERVATION_HEADS {
+            return Err(Error::Input);
+        }
+        self.run(move |storage, _| match &storage.connection {
+            Some(db) => store::history_heads(db, &ids),
+            None => Ok(Vec::new()),
+        })
+        .await
+    }
     /// Fences old peers before starting a new explicitly requested connection.
     pub async fn connect(&self, id: &ConversationId) -> Result<Snapshot> {
         let id = id.clone();

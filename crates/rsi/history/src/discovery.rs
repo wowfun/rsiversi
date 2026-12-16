@@ -3,6 +3,7 @@ use super::{
     Scope, cache, check, invalid, source,
 };
 use crate::authority::Principal;
+use rsi_acp_protocol::observation::{ConversationId, MAX_OBSERVATION_HEADS, ObservationHead};
 use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceSource, SessionId};
 use rsi_agent_store_protocol::{
     MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, StoreHistoryWindow,
@@ -77,6 +78,18 @@ impl Pass {
     }
 }
 
+struct Metadata {
+    workspaces: BTreeMap<WorkspaceKey, Option<WorkspaceRecord>>,
+    heads: BTreeMap<ConversationId, ObservationHead>,
+    unavailable: bool,
+}
+
+struct Visibility {
+    owners: Vec<source::Source>,
+    sources: Vec<(String, SourceCoverage)>,
+    metadata_unavailable: bool,
+}
+
 fn visible_source<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
         Err(
@@ -96,7 +109,7 @@ impl ProductHistorySearch {
         range: &QueryScope,
         unavailable: &[String],
         stop: &CancellationToken,
-    ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
+    ) -> Result<Visibility> {
         self.visible_with_prefetch(access, range, unavailable, BTreeMap::new(), None, stop)
             .await
     }
@@ -142,8 +155,10 @@ impl ProductHistorySearch {
         native: &mut source::NativeMetadata,
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
-    ) -> Result<BTreeMap<WorkspaceKey, Option<WorkspaceRecord>>> {
+    ) -> Result<Metadata> {
         let mut workspaces = BTreeMap::new();
+        let mut unavailable = false;
+        let mut observed = Vec::new();
         let mut missing = Vec::new();
         for (_, scope, _) in known {
             check(stop)?;
@@ -151,17 +166,21 @@ impl ProductHistorySearch {
                 let record = match self.workspaces.find(&scope.workspace).await {
                     Ok(record) => record,
                     Err(_) if matches!(scope.conversation, ConversationIdentity::External(_)) => {
+                        unavailable = true;
                         continue;
                     }
                     Err(error) => return Err(invalid(error)),
                 };
                 workspaces.insert(scope.workspace.clone(), record);
             }
-            if let ConversationIdentity::Native(id) = &scope.conversation
-                && workspaces[&scope.workspace].is_some()
-                && !native.contains_key(id)
-            {
-                missing.push(id);
+            if workspaces[&scope.workspace].is_some() {
+                match &scope.conversation {
+                    ConversationIdentity::Native(id) if !native.contains_key(id) => {
+                        missing.push(id);
+                    }
+                    ConversationIdentity::External(id) => observed.push(id),
+                    ConversationIdentity::Native(_) => {}
+                }
             }
         }
         if let Some(epoch) = warm_native_epoch {
@@ -187,7 +206,24 @@ impl ProductHistorySearch {
             self.cache_native_sources(rows.into_iter().flatten(), None, native);
         }
 
-        Ok(workspaces)
+        let mut heads = BTreeMap::new();
+        for ids in observed.chunks(MAX_OBSERVATION_HEADS) {
+            check(stop)?;
+            if let Ok(current) = self
+                .external
+                .heads(ids.iter().copied().cloned().collect())
+                .await
+            {
+                heads.extend(current);
+            } else {
+                unavailable = true;
+            }
+        }
+        Ok(Metadata {
+            workspaces,
+            heads,
+            unavailable,
+        })
     }
 
     async fn visible_with_prefetch(
@@ -198,12 +234,12 @@ impl ProductHistorySearch {
         mut native: source::NativeMetadata,
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
-    ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
+    ) -> Result<Visibility> {
         let known = self
             .cache
             .known_and_coverages(range.clone(), stop.clone())
             .await?;
-        let workspaces = self
+        let metadata = self
             .load_metadata(&known, &mut native, warm_native_epoch, stop)
             .await?;
         // The catalog already yields key order. Keep owners and coverage in the same pass.
@@ -212,10 +248,14 @@ impl ProductHistorySearch {
         let mut keyed_coverage = Vec::with_capacity(known.len());
         for (key, scope, cached) in known {
             check(stop)?;
-            let Some(workspace) = workspaces.get(&scope.workspace).and_then(Option::as_ref) else {
+            let Some(workspace) = metadata
+                .workspaces
+                .get(&scope.workspace)
+                .and_then(Option::as_ref)
+            else {
                 continue;
             };
-            let (source, label, durable_seq) = match &scope.conversation {
+            let (source, label) = match &scope.conversation {
                 ConversationIdentity::Native(id) => {
                     let Some(meta) = native.get(id) else { continue };
                     let Some(source) =
@@ -223,18 +263,22 @@ impl ProductHistorySearch {
                     else {
                         continue;
                     };
-                    (source, meta.label.clone(), Some(meta.durable_fact_seq))
+                    (source, meta.label.clone())
                 }
-                ConversationIdentity::External(_) => {
-                    let Some(source) = visible_source(
-                        self.authorize_registered(access, workspace, &scope.conversation, stop)
-                            .await,
-                    )?
+                ConversationIdentity::External(id) => {
+                    let Some(head) = metadata.heads.get(id) else {
+                        continue;
+                    };
+                    let Some(source) =
+                        visible_source(source::Source::observed(workspace, id, head))?
                     else {
                         continue;
                     };
+                    if visible_source(self.admit_location(access, &source.coordinates))?.is_none() {
+                        continue;
+                    }
                     let label = source::format_coordinates_label(&source.coordinates);
-                    (source, label, None)
+                    (source, label)
                 }
             };
             let mut coverage = match cached {
@@ -242,28 +286,11 @@ impl ProductHistorySearch {
                 _ => cache::initial(source.identity.clone()),
             };
             let indexed = rsi_history_api::decimal(&coverage.indexed_through)?;
-            let horizon = if let Some(seq) = durable_seq {
-                Ok((seq, seq > indexed))
-            } else {
-                self.horizon(&source, indexed, stop).await
-            };
-            let offline = match horizon {
-                Ok((seq, more)) => {
-                    coverage.observed_through = seq.to_string();
-                    coverage.has_more = more;
-                    false
-                }
-                Err(
-                    ApiError::Unauthorized
-                    | ApiError::Unavailable
-                    | ApiError::Invalid(_)
-                    | ApiError::Backend(_),
-                ) => true,
-                Err(error) => return Err(error),
-            };
+            coverage.observed_through = source.through.to_string();
+            coverage.has_more = source.through > indexed;
             let status = SourceCoverage {
                 label,
-                unavailable: offline || unavailable.contains(&key),
+                unavailable: unavailable.contains(&key),
                 scope,
                 coverage,
                 reference_allowed: source.protection.is_none(),
@@ -271,13 +298,18 @@ impl ProductHistorySearch {
             owners.push(source);
             keyed_coverage.push((key, status));
         }
-        Ok((owners, keyed_coverage))
+        Ok(Visibility {
+            owners,
+            sources: keyed_coverage,
+            metadata_unavailable: metadata.unavailable,
+        })
     }
     fn progress(
         &self,
         caller: &Principal,
         range: &QueryScope,
         sources: &[(String, SourceCoverage)],
+        metadata_unavailable: bool,
     ) -> QueryProgress {
         let pending_sources = sources
             .iter()
@@ -286,9 +318,10 @@ impl ProductHistorySearch {
         let guard = self.discovery.lock().expect("history discovery");
         let pass = guard.iter().rfind(|p| p.matches(caller, range));
         QueryProgress {
-            discovery_complete: pass.is_some_and(|p| p.cursor.complete()),
+            discovery_complete: !metadata_unavailable && pass.is_some_and(|p| p.cursor.complete()),
             capacity_limited: pass.is_some_and(|p| p.cursor.capacity_limited),
-            metadata_unavailable: pass.is_some_and(|p| p.cursor.metadata_unavailable),
+            metadata_unavailable: metadata_unavailable
+                || pass.is_some_and(|p| p.cursor.metadata_unavailable),
             visible_sources: sources.len(),
             pending_sources,
             continuation: pass
@@ -318,7 +351,11 @@ impl ProductHistorySearch {
         authority.narrow(range)?;
         let caller = authority.principal();
         let mut access = source::Admissions::new(&authority);
-        let (owners, mut sources) = if let Request::Discover { after, .. } = &request {
+        let Visibility {
+            owners,
+            mut sources,
+            metadata_unavailable,
+        } = if let Request::Discover { after, .. } = &request {
             self.discover(&mut access, &caller, range, after.as_deref(), false, stop)
                 .await?
         } else if let Request::DiscoverQuery { after, .. } = &request {
@@ -364,7 +401,7 @@ impl ProductHistorySearch {
             }
             self.cache.rebuild_sources(keys, stop.clone()).await?;
         }
-        let progress = self.progress(&caller, range, &sources);
+        let progress = self.progress(&caller, range, &sources, metadata_unavailable);
         let reply = match &request {
             Request::Query { query, .. } | Request::DiscoverQuery { query, .. } => {
                 let after = match &request {
@@ -449,7 +486,7 @@ impl ProductHistorySearch {
         after: Option<&str>,
         full_slice: bool,
         stop: &CancellationToken,
-    ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
+    ) -> Result<Visibility> {
         let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
         let write_epoch_before = self.store.history_write_epoch();
         let mut warm_native_epoch: Option<u64> = None;
@@ -621,7 +658,7 @@ impl ProductHistorySearch {
                 Err(error) => return Err(error),
             }
         }
-        let (owners, mut sources) = self
+        let mut result = self
             .visible_with_prefetch(
                 access,
                 range,
@@ -631,6 +668,8 @@ impl ProductHistorySearch {
                 stop,
             )
             .await?;
+        let owners = &result.owners;
+        let sources = &mut result.sources;
         // Rotate by the previous source key and advance a bounded multi-source batch in one SQLite commit.
         if !sources.is_empty() {
             let max_index_sources = if full_slice { PASS_SOURCES } else { 256 };
@@ -790,7 +829,7 @@ impl ProductHistorySearch {
             cursor,
             store_write_epoch,
         });
-        Ok((owners, sources))
+        Ok(result)
     }
 }
 

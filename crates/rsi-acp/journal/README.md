@@ -4,6 +4,11 @@
 materializing payloads. Replay publication fences the epoch; an obsolete epoch
 returns `Stale` and cannot be mistaken for a reading position in the new history.
 
+A History metadata read admits up to 64 identities together. It returns
+each saved directory and visible epoch with the last sequence in that epoch
+or zero for an empty epoch. Use the epoch index and read no record bodies.
+Missing identities contribute no result.
+
 This store owns locally observed external ACP conversation history. It never
 opens the Agent Store or writes native Agent Facts. The product supplies its
 dedicated `state/acp` directory. Schema 1 is exact: unknown versions and unrelated

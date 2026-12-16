@@ -14,7 +14,7 @@ struct Fixture {
     workspace: rsi_workspace_protocol::WorkspaceRecord,
     gets: AtomicUsize,
     observed: Vec<rsi_acp_protocol::observation::Snapshot>,
-    views: AtomicUsize,
+    head_reads: AtomicUsize,
     scopes: Arc<tokio::sync::Semaphore>,
     admits: AtomicUsize,
     revoke_admit_at: AtomicUsize,
@@ -71,7 +71,7 @@ mod sessions {
 mod external {
     use super::Fixture;
     use rsi_acp_protocol::{
-        observation::{ConversationId, Page, Snapshot},
+        observation::{ConversationId, ObservationHead, Page, Snapshot},
         service::*,
     };
 
@@ -92,62 +92,45 @@ mod external {
     }
 
     #[async_trait::async_trait]
-    impl ExternalConversations for Fixture {
-        async fn endpoints(&self) -> Result<Vec<Endpoint>> {
-            panic!("unused history fixture facet")
-        }
-        async fn residents(&self) -> Result<Vec<Resident>> {
-            panic!("unused history fixture facet")
-        }
+    impl ObservationHistory for Fixture {
         async fn list(&self, after: Option<ConversationId>) -> Result<Vec<Snapshot>> {
             assert!(after.is_none());
             Ok(self.observed.clone())
         }
-        async fn view(&self, id: &ConversationId) -> Result<View> {
-            self.views
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let mut snapshot = self.observed.iter().find(|s| &s.id == id).unwrap().clone();
-            if id.as_str() == "observed-3" {
-                snapshot.cwd = "/moved".into();
-            }
-            snapshot.epoch += 1;
-            Ok(View {
-                snapshot,
-                connected: false,
-                permissions: vec![],
-            })
-        }
-        async fn start(&self, id: ConversationId, endpoint: &str) -> Result<Snapshot> {
-            panic!("unused history fixture facet")
-        }
-        async fn reconnect(&self, id: &ConversationId, setup: Setup) -> Result<Snapshot> {
-            panic!("unused history fixture facet")
-        }
-        async fn submit(&self, id: &ConversationId, text: &str) -> Result<Snapshot> {
-            panic!("unused history fixture facet")
-        }
-        async fn cancel(&self, id: &ConversationId) -> Result<Snapshot> {
-            panic!("unused history fixture facet")
-        }
-        async fn close(&self, id: &ConversationId) -> Result<Snapshot> {
-            panic!("unused history fixture facet")
-        }
-        async fn answer(
+        async fn heads(
             &self,
-            id: &ConversationId,
-            generation: u64,
-            permission: &str,
-            option: &str,
-        ) -> Result<()> {
-            panic!("unused history fixture facet")
+            ids: Vec<ConversationId>,
+        ) -> Result<Vec<(ConversationId, ObservationHead)>> {
+            if self
+                .head_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                == 1
+            {
+                return Err(Error::Busy);
+            }
+            assert_eq!(ids.len(), 4);
+            Ok(ids
+                .into_iter()
+                .map(|id| {
+                    let saved = self.observed.iter().find(|s| s.id == id).unwrap();
+                    let cwd = if id.as_str() == "observed-3" {
+                        "/moved".into()
+                    } else {
+                        saved.cwd.clone()
+                    };
+                    (
+                        id,
+                        ObservationHead {
+                            cwd,
+                            epoch: saved.epoch + 1,
+                            through: 0,
+                        },
+                    )
+                })
+                .collect())
         }
-        async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<Page> {
-            assert_ne!(id.as_str(), "observed-3");
-            assert_eq!((epoch, after), (2, 0));
-            Ok(Page {
-                records: vec![],
-                has_more: false,
-            })
+        async fn page(&self, _id: &ConversationId, _epoch: u64, _after: u64) -> Result<Page> {
+            panic!("a current source with no new records needs no observation bodies")
         }
         async fn window(
             &self,
@@ -314,7 +297,7 @@ async fn catalog_case(case: CatalogCase) {
         } else {
             vec![]
         },
-        views: AtomicUsize::new(0),
+        head_reads: AtomicUsize::new(0),
         scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),
@@ -410,7 +393,7 @@ async fn catalog_case(case: CatalogCase) {
     let mut previous_failures = Vec::new();
     if complete_prefix {
         let mut access = source::Admissions::new(&authority);
-        let (_, sources) = owner
+        let Visibility { sources, .. } = owner
             .visible(&mut access, &range, &[], &stop)
             .await
             .unwrap();
@@ -493,10 +476,10 @@ async fn catalog_case(case: CatalogCase) {
         assert_eq!(
             (
                 fixture.gets.load(Ordering::Relaxed),
-                fixture.views.load(Ordering::Relaxed)
+                fixture.head_reads.load(Ordering::Relaxed)
             ),
-            (2, 4),
-            "one registry lookup per phase and one current observation per listed conversation"
+            (2, 1),
+            "one registry lookup per phase and one read of the four current observation heads"
         );
         303 // the fourth observed source moved after listing
     } else {
@@ -511,6 +494,28 @@ async fn catalog_case(case: CatalogCase) {
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
         (300, indexed, indexed)
     );
+    if accessible_host {
+        // The second read cannot admit a journal worker. Other sources remain visible.
+        for count in [300, 303] {
+            let reply = owner
+                .execute_query(
+                    authority.clone(),
+                    Request::Progress {
+                        scope: range.clone(),
+                        after: None,
+                    },
+                    &stop,
+                )
+                .await
+                .unwrap();
+            let Reply::Progress { progress, .. } = reply else {
+                panic!("discovery progress")
+            };
+            assert_eq!(progress.visible_sources, count);
+            assert_eq!(progress.metadata_unavailable, count == 300);
+            assert_eq!(progress.discovery_complete, count == 303);
+        }
+    }
     if complete_prefix || accessible_host {
         owner.close().await;
         references.close().await;
@@ -615,7 +620,7 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
         ),
         gets: AtomicUsize::new(0),
         observed: vec![],
-        views: AtomicUsize::new(0),
+        head_reads: AtomicUsize::new(0),
         scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),
@@ -903,7 +908,7 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
         ),
         gets: AtomicUsize::new(0),
         observed: vec![],
-        views: AtomicUsize::new(0),
+        head_reads: AtomicUsize::new(0),
         scopes: Arc::new(tokio::sync::Semaphore::new(1)),
         admits: AtomicUsize::new(0),
         revoke_admit_at: AtomicUsize::new(0),

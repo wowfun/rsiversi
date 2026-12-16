@@ -12,7 +12,7 @@ mod source;
 mod tools;
 pub use authority::HistoryAuthority;
 pub use plugin::{HistoryApiFactory, HistoryContract, HistoryFactory};
-use rsi_acp_protocol::service::ExternalConversations;
+use rsi_acp_protocol::service::ObservationHistory;
 use rsi_agent_references::References;
 use rsi_agent_store_protocol::SessionStore;
 use rsi_api_protocol::{ApiError, Result};
@@ -51,7 +51,7 @@ pub struct ProductHistorySearch {
     store: Arc<dyn SessionStore>,
     sessions: Arc<dyn rsi_session_protocol::SessionService>,
     ingress: Arc<dyn rsi_session_protocol::SessionIngress>,
-    external: Arc<dyn ExternalConversations>,
+    external: Arc<dyn ObservationHistory>,
     workspaces: Arc<dyn WorkspaceRegistry>,
     references: Arc<References>,
     resolver: Arc<dyn rsi_execution::ExecutionResolver>,
@@ -75,8 +75,8 @@ pub struct HistorySources {
     pub sessions: Arc<dyn rsi_session_protocol::SessionService>,
     /// Actual human-origin Session narrowing, including live drafts.
     pub ingress: Arc<dyn rsi_session_protocol::SessionIngress>,
-    /// External observed conversation owner.
-    pub external: Arc<dyn ExternalConversations>,
+    /// Read-only access to saved ACP observations.
+    pub external: Arc<dyn ObservationHistory>,
     /// Registered coordinate authority.
     pub workspaces: Arc<dyn WorkspaceRegistry>,
     /// Exact reference capture owner.
@@ -237,15 +237,9 @@ impl ProductHistorySearch {
                     .cache
                     .coverage(key.clone(), source.identity.clone(), stop.clone())
                     .await?;
-                let (horizon, has_more) = self
-                    .horizon(
-                        &source,
-                        rsi_history_api::decimal(&coverage.indexed_through)?,
-                        stop,
-                    )
-                    .await?;
-                coverage.observed_through = horizon.to_string();
-                coverage.has_more = has_more;
+                coverage.observed_through = source.through.to_string();
+                coverage.has_more =
+                    source.through > rsi_history_api::decimal(&coverage.indexed_through)?;
                 self.cache
                     .search(
                         key,

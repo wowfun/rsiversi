@@ -213,6 +213,20 @@ impl RecordKind {
         }
     }
 }
+/// Maximum number of current journal heads read together.
+pub const MAX_OBSERVATION_HEADS: usize = 64;
+
+/// Latest visible source metadata for a Host-local history query.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ObservationHead {
+    /// Canonical absolute workspace directory.
+    pub cwd: String,
+    /// Complete visible projection epoch.
+    pub epoch: u64,
+    /// Last visible sequence in that epoch, or zero if empty.
+    pub through: u64,
+}
+
 /// One exact source descriptor, optionally including its bounded inline payload.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {

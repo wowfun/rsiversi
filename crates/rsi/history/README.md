@@ -4,7 +4,7 @@ ProductHistorySearch owns a rebuildable SQLite FTS5 cache in an exclusively leas
 private directory outside the Agent Store root. On Unix, only the trusted first
 absolute path component may be a platform root alias; every suffix component is
 acquired without following links. It consumes the public Store,
-external conversation, Workspace and References contracts. Kernel, Meta and the
+[observed history](../../rsi-acp/protocol/README.md), Workspace and References contracts. Kernel, Meta and the
 Agent Store do not own search semantics or the FTS database. The
 [wire contract](../history-api/README.md) owns user-visible bounds and scope.
 
@@ -115,6 +115,15 @@ listing pass. Check each listed source against the requested range and location
 before registration. Resolve each registered workspace once again when reading
 the catalog. An observed listing supplies its own directory. Read the current
 observed epoch and directory at visibility time, excluding sources that moved.
+Read their visible tails in the same bounded metadata calls. A search
+reports the last visible sequence even when the journal spans several
+pages. A failed observation metadata read leaves the affected sources
+invisible on that request. Report the metadata gap and incomplete
+discovery on that reply. Retry on the next request without blocking
+authorized native results. Only indexing and original reads need the
+observation bodies.
+For an exact native source the nonblank summary supplies both the Header
+and its durable sequence.
 Native discovery reads batched metadata-only Store source pages (`list_history_sources`
 / `history_sources_by_id`), memoizes
 the metadata of non-blank native Headers, and loads known scopes and coverages

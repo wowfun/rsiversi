@@ -36,7 +36,7 @@ impl PluginFactory for HistoryFactory {
             .requiring_local::<rsi_session_protocol::SessionIngressContract>()
             .requiring_local::<rsi_agent_references::ReferencesContract>()
             .requiring_local::<rsi_execution::ExecutionResolverContract>()
-            .requiring_local::<rsi_acp_protocol::service::ExternalConversationsContract>()
+            .requiring_local::<rsi_acp_protocol::service::ObservationHistoryContract>()
             .requiring_local::<rsi_workspace_protocol::WorkspaceRegistryContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
@@ -48,8 +48,7 @@ impl PluginFactory for HistoryFactory {
                 store: plan.local::<rsi_agent_store_protocol::SessionStoreContract>()?,
                 sessions: plan.local::<rsi_session_protocol::SessionContract>()?,
                 ingress: plan.local::<rsi_session_protocol::SessionIngressContract>()?,
-                external: plan
-                    .local::<rsi_acp_protocol::service::ExternalConversationsContract>()?,
+                external: plan.local::<rsi_acp_protocol::service::ObservationHistoryContract>()?,
                 workspaces: plan.local::<rsi_workspace_protocol::WorkspaceRegistryContract>()?,
                 references: plan.local::<rsi_agent_references::ReferencesContract>()?,
                 protection: Some(std::sync::Arc::new({

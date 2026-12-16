@@ -1,7 +1,7 @@
 use crate::{Owner, client, journal, lifecycle};
 use async_trait::async_trait;
 use rsi_acp_client::Handle;
-use rsi_acp_journal::{ConversationId, Page, Snapshot};
+use rsi_acp_journal::{ConversationId, ObservationHead, Page, Snapshot};
 use rsi_acp_protocol::{
     schema::{ContentBlock, TextContent},
     service::{
@@ -15,6 +15,31 @@ fn view(handle: &Handle) -> View {
         permissions: handle.permissions(),
     }
 }
+#[async_trait]
+impl rsi_acp_protocol::service::ObservationHistory for Owner {
+    async fn heads(
+        &self,
+        ids: Vec<ConversationId>,
+    ) -> Result<Vec<(ConversationId, ObservationHead)>> {
+        self.state.journal.history_heads(ids).await.map_err(journal)
+    }
+    async fn list(&self, after: Option<ConversationId>) -> Result<Vec<Snapshot>> {
+        ExternalConversations::list(self, after).await
+    }
+    async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<Page> {
+        ExternalConversations::page(self, id, epoch, after).await
+    }
+    async fn window(
+        &self,
+        id: &ConversationId,
+        epoch: u64,
+        sequence: u64,
+        start: usize,
+    ) -> Result<Vec<u8>> {
+        ExternalConversations::window(self, id, epoch, sequence, start).await
+    }
+}
+
 #[async_trait]
 impl ExternalConversations for Owner {
     async fn endpoints(&self) -> Result<Vec<Endpoint>> {

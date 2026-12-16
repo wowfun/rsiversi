@@ -53,6 +53,13 @@ local observations; they are neither native Fact identities nor remote durabilit
 receipts. The journal implementation and endpoint launch authority remain outside
 this protocol library.
 
+The Host-only `ObservationHistory` Local service gives History read access to
+the journal. It exposes saved listings, current directory, visible epoch and
+last visible sequence for at most 64 requested identities per call, and
+bounded observation pages and windows. Missing identities are omitted.
+This capability carries no peer controls, permission requests or launch data.
+It has no client projection.
+
 The external-conversation Local service exposes only configured endpoint IDs,
 explicit new/resume/load, one-shot text submission, bounded observations and exact
 permission replies. Resident activity reports live prompt completions for the

@@ -207,39 +207,28 @@ async fn host_owns_peers_across_detach_reconciles_start_and_reopens_after_retire
     assert!(!resident.failed);
     let projection = service.page(&identity, snapshot.epoch, 0).await.unwrap();
     assert_eq!(projection.records.len(), 2);
+    let history = runtime
+        .root()
+        .lookup_local::<rsi_acp_protocol::service::ObservationHistoryContract>()
+        .unwrap();
+    let heads = history
+        .heads(vec![identity.clone(), id("missing")])
+        .await
+        .unwrap();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].1.cwd, snapshot.cwd);
+    assert_eq!(
+        (heads[0].1.epoch, heads[0].1.through),
+        (snapshot.epoch, projection.records.last().unwrap().sequence)
+    );
     assert_eq!(
         service.close(&identity).await.unwrap().status,
         Status::Closed
     );
     assert_reaped(root.path());
-    assert_eq!(
-        service
-            .reconnect(&identity, Setup::Resume)
-            .await
-            .unwrap()
-            .epoch,
-        1
-    );
-    assert_eq!(
-        service.page(&identity, 1, 0).await.unwrap().records.len(),
-        2
-    );
-    assert_eq!(service.residents().await.unwrap()[0].sequence, "1");
-    service.close(&identity).await.unwrap();
-    assert_eq!(
-        service
-            .reconnect(&identity, Setup::Load)
-            .await
-            .unwrap()
-            .epoch,
-        2
-    );
-    assert_eq!(
-        service.page(&identity, 2, 0).await.unwrap().records.len(),
-        1
-    );
-    assert_eq!(service.residents().await.unwrap()[0].sequence, "0");
+    assert_reconnected_history(service.as_ref(), history.as_ref(), &identity).await;
     assert!(fiber.dispose().await.is_clean());
+    assert!(history.heads(vec![identity.clone()]).await.is_err());
     assert_reaped(root.path());
     assert!(service.list(None).await.is_err());
     // Retained obsolete service handles do not keep the writer lease after retirement.
@@ -258,6 +247,40 @@ async fn host_owns_peers_across_detach_reconciles_start_and_reopens_after_retire
             .any(|window| window == b"private-fixture-secret")
     );
     assert!(runtime.shutdown().await.is_clean());
+}
+
+async fn assert_reconnected_history(
+    service: &dyn ExternalConversations,
+    history: &dyn rsi_acp_protocol::service::ObservationHistory,
+    identity: &ConversationId,
+) {
+    assert_eq!(
+        service
+            .reconnect(identity, Setup::Resume)
+            .await
+            .unwrap()
+            .epoch,
+        1
+    );
+    assert_eq!(service.page(identity, 1, 0).await.unwrap().records.len(), 2);
+    assert_eq!(service.residents().await.unwrap()[0].sequence, "1");
+    service.close(identity).await.unwrap();
+    assert_eq!(
+        service
+            .reconnect(identity, Setup::Load)
+            .await
+            .unwrap()
+            .epoch,
+        2
+    );
+    assert_eq!(service.page(identity, 2, 0).await.unwrap().records.len(), 1);
+    assert_eq!(service.residents().await.unwrap()[0].sequence, "0");
+    assert_eq!(
+        history.heads(vec![identity.clone()]).await.unwrap()[0]
+            .1
+            .epoch,
+        2
+    );
 }
 
 #[tokio::test]

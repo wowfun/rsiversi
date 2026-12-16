@@ -2157,6 +2157,7 @@ fn register_contracts(builder: &mut StandardAddonBuilder) -> rsi_host::Result<()
     builder.register_local_contract::<rsi_mcp::McpOwnerContract>()?;
     builder
         .register_local_contract::<rsi_acp_protocol::service::ExternalConversationsContract>()?;
+    builder.register_local_contract::<rsi_acp_protocol::service::ObservationHistoryContract>()?;
     builder.register_local_contract::<rsi_retrieval::RetrievalContract>()?;
     #[cfg(not(unix))]
     builder.register_local_contract::<rsi_agent_composition::AgentCompositionSourceContract>()?;

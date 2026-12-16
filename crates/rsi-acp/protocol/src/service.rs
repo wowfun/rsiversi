@@ -1,6 +1,6 @@
 //! Host-owned external conversation capability without launch configuration.
 #![allow(clippy::missing_errors_doc)]
-use crate::observation::{ConversationId, Page, Snapshot};
+use crate::observation::{ConversationId, ObservationHead, Page, Snapshot};
 use async_trait::async_trait;
 use rsi_meta_contract::LocalContract;
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,36 @@ pub struct Resident {
     pub connected: bool,
     /// At most 32 exact outstanding interaction targets.
     pub permissions: Vec<PermissionSummary>,
+}
+
+/// Read-only Host access to saved observations, independent of running peers.
+#[async_trait]
+pub trait ObservationHistory: std::fmt::Debug + Send + Sync + 'static {
+    /// Reads at most 64 saved observations after the supplied identity.
+    async fn list(&self, after: Option<ConversationId>) -> Result<Vec<Snapshot>>;
+    /// Reads the saved subset of up to 64 identities in one journal operation.
+    async fn heads(
+        &self,
+        ids: Vec<ConversationId>,
+    ) -> Result<Vec<(ConversationId, ObservationHead)>>;
+    /// Reads one bounded page for indexing.
+    async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<Page>;
+    /// Reads part of an exact encoded record.
+    async fn window(
+        &self,
+        id: &ConversationId,
+        epoch: u64,
+        sequence: u64,
+        start: usize,
+    ) -> Result<Vec<u8>>;
+}
+
+/// Host-only read access for product History.
+#[derive(Debug)]
+pub struct ObservationHistoryContract;
+impl LocalContract for ObservationHistoryContract {
+    const KEY: &'static str = "rsi.acp.observation-history";
+    type Service = dyn ObservationHistory;
 }
 
 /// One authority for direct interaction and delegation to configured endpoints.

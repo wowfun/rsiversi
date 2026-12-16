@@ -1,5 +1,5 @@
 use super::{CancellationToken, Hit, ProductHistorySearch, Reply, Result, Scope, check, invalid};
-use rsi_acp_protocol::observation::{ConversationId, Record, RecordKind};
+use rsi_acp_protocol::observation::{ConversationId, ObservationHead, Record, RecordKind};
 use rsi_agent_session_protocol::{
     MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceBinding,
     ReferenceContentKind, ReferenceRecord, ReferenceSelection, ReferenceSource,
@@ -46,8 +46,33 @@ pub(super) fn format_coordinates_label(
 
 pub(super) struct Source {
     pub identity: ReferenceSource,
+    pub through: u64,
     pub coordinates: rsi_workspace_protocol::ExecutionCoordinates,
     pub protection: Option<CancellationToken>,
+}
+
+impl Source {
+    pub fn observed(
+        workspace: &rsi_workspace_protocol::WorkspaceRecord,
+        id: &ConversationId,
+        head: &ObservationHead,
+    ) -> Result<Self> {
+        if workspace.coordinates.location() != &rsi_execution::ExecutionLocation::Local
+            || workspace.coordinates.path() != head.cwd
+        {
+            return Err(invalid("history source is outside the requested workspace"));
+        }
+        Ok(Self {
+            identity: ReferenceSource::Observed {
+                owner: "acp".into(),
+                id: id.as_str().into(),
+                epoch: head.epoch,
+            },
+            through: head.through,
+            coordinates: workspace.coordinates.clone(),
+            protection: None,
+        })
+    }
 }
 
 pub(super) fn check_protection(protection: Option<&CancellationToken>) -> Result<()> {
@@ -329,6 +354,7 @@ impl ProductHistorySearch {
                     header_sha256: meta.header_sha256.clone(),
                 },
             },
+            through: meta.durable_fact_seq,
             coordinates: meta.coordinates.clone(),
             protection,
         })
@@ -346,87 +372,43 @@ impl ProductHistorySearch {
             .await
             .map_err(invalid)?
             .ok_or_else(|| invalid("Workspace is not registered"))?;
-        self.authorize_registered(access, &workspace, &scope.conversation, stop)
-            .await
-    }
-
-    pub(super) async fn authorize_registered(
-        &self,
-        access: &mut Admissions<'_>,
-        workspace: &rsi_workspace_protocol::WorkspaceRecord,
-        conversation: &ConversationIdentity,
-        stop: &CancellationToken,
-    ) -> Result<Source> {
         check(stop)?;
         self.admit_location(access, &workspace.coordinates)?;
-        let source = match conversation {
+        let source = match &scope.conversation {
             ConversationIdentity::Native(id) => {
-                let header = self.store.header(id).await.map_err(invalid)?;
-                let protection = self.admit_protection(access.authority, header.protection())?;
+                let summary = self.store.session_summary(id).await.map_err(invalid)?;
+                if summary.is_blank() || summary.header.coordinates() != &workspace.coordinates {
+                    return Err(invalid(
+                        "native history source is unavailable for this workspace",
+                    ));
+                }
+                let protection =
+                    self.admit_protection(access.authority, summary.header.protection())?;
                 Source {
                     identity: ReferenceSource::Native {
                         binding: ReferenceBinding {
                             session_id: id.clone(),
-                            header_sha256: header.fingerprint().to_owned(),
+                            header_sha256: summary.header.fingerprint().to_owned(),
                         },
                     },
-                    coordinates: header.coordinates().clone(),
+                    through: summary.durable_fact_seq,
+                    coordinates: workspace.coordinates,
                     protection,
                 }
             }
             ConversationIdentity::External(id) => {
-                let view = self.external.view(id).await.map_err(invalid)?;
-                Source {
-                    identity: ReferenceSource::Observed {
-                        owner: "acp".into(),
-                        id: id.as_str().into(),
-                        epoch: view.snapshot.epoch,
-                    },
-                    coordinates: rsi_workspace_protocol::ExecutionCoordinates::new(
-                        rsi_workspace_protocol::ExecutionLocation::Local,
-                        view.snapshot.cwd,
-                    )
-                    .map_err(invalid)?,
-                    protection: None,
-                }
-            }
-        };
-        check(stop)?;
-        if workspace.coordinates != source.coordinates {
-            return Err(invalid("history source is outside the requested workspace"));
-        }
-        Ok(source)
-    }
-    pub(super) async fn horizon(
-        &self,
-        source: &Source,
-        after: u64,
-        stop: &CancellationToken,
-    ) -> Result<(u64, bool)> {
-        let result = match &source.identity {
-            ReferenceSource::Native { binding } => {
-                let page = self
-                    .store
-                    .read_watermarks(&binding.session_id)
-                    .await
-                    .map_err(invalid)?;
-                (page.durable_fact_seq, page.durable_fact_seq > after)
-            }
-            ReferenceSource::Observed { .. } => {
-                let (id, epoch) = observed(&source.identity)?;
-                let page = self
+                let (_, head) = self
                     .external
-                    .page(&id, epoch, after)
+                    .heads(vec![id.clone()])
                     .await
-                    .map_err(invalid)?;
-                (
-                    page.records.last().map_or(after, |r| r.sequence),
-                    !page.records.is_empty(),
-                )
+                    .map_err(invalid)?
+                    .pop()
+                    .ok_or_else(|| invalid("observed history source is unavailable"))?;
+                Source::observed(&workspace, id, &head)?
             }
         };
         check(stop)?;
-        Ok(result)
+        Ok(source)
     }
     async fn external_value(
         &self,

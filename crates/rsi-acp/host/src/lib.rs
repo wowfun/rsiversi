@@ -154,6 +154,10 @@ impl PluginFactory for Factory {
             }),
         )?;
         plan.context()
+            .provide_local::<rsi_acp_protocol::service::ObservationHistoryContract>(
+                owner.clone(),
+            )?;
+        plan.context()
             .provide_local::<ExternalConversationsContract>(owner)?;
         Ok(())
     }

@@ -21,6 +21,13 @@ coordinates, re-read through the source owner, and check workspace scope separat
 for searching, reading and freezing a reference. Never manufacture native Facts
 from external observations.
 
+Give History a read-only view of the ACP journal. A live peer's pending
+permission requests have no role in identifying a searchable source. Reading
+a page to infer its extent would decode text before deciding whether to
+index it and could report only the end of the first page. Use the last
+sequence of the visible epoch. A global sequence can also include a staged
+or discarded replay.
+
 Discovery enumerates saved native and external metadata directly. Workspace
 authority is checked for each source rather than through a discarded preliminary
 registry sweep. The one indexing slot selects pending work from freshly observed

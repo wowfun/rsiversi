@@ -51,7 +51,9 @@ cannot change a running peer. Sandbox validates the selected confinement mode.
 Process owns pipes, termination and reaping.
 The product supplies the dedicated journal directory independently of endpoint data.
 Observed history and local settlement retain the journal's separate durability
-contract; they are never promoted into native Agent Facts.
+contract. The same Host supplies the
+[read-only History capability](../protocol/README.md) from that journal
+even when a peer is running. Reading it never acquires the resident map.
 
 Preparation failure before any resource is acquired releases its resident slot.
 An operation failure is distinct from a cleanup failure; only an unproven cleanup

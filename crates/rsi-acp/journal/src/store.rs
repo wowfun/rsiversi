@@ -699,6 +699,39 @@ fn read_inline(connection: &Connection, id: &ConversationId, records: &mut [Reco
     Ok(())
 }
 
+pub(super) fn history_heads(
+    connection: &Connection,
+    ids: &[ConversationId],
+) -> Result<Vec<(ConversationId, crate::ObservationHead)>> {
+    let statement = format!(
+        "SELECT id,CASE WHEN length(metadata)=16384 THEN metadata END,generation,visible_epoch,
+                coalesce((SELECT max(seq) FROM observations WHERE session=s.id AND epoch=s.visible_epoch),0)
+         FROM sessions s WHERE id IN ({}?)",
+        "?,".repeat(ids.len()-1),
+    );
+    let mut query = connection
+        .prepare_cached(&statement)
+        .map_err(|error| sql(&error))?;
+    let mut rows = query
+        .query(rusqlite::params_from_iter(
+            ids.iter().map(ConversationId::as_str),
+        ))
+        .map_err(|error| sql(&error))?;
+    let mut heads = Vec::with_capacity(ids.len());
+    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        let saved = snapshot(row)?;
+        heads.push((
+            saved.id,
+            crate::ObservationHead {
+                cwd: saved.cwd,
+                epoch: saved.epoch,
+                through: unsigned(row, 4).map_err(|error| sql(&error))?,
+            },
+        ));
+    }
+    Ok(heads)
+}
+
 pub(super) fn position(connection: &Connection, id: &ConversationId, epoch: u64) -> Result<u64> {
     let mut query = connection
         .prepare_cached(
@@ -1037,6 +1070,34 @@ mod tests {
         assert_eq!(get(&db, &id(0)).unwrap().status, Status::Unknown);
         db.execute("INSERT INTO sessions SELECT '',metadata,generation,visible_epoch,write_epoch,epoch_counter,sequence,bytes FROM sessions WHERE id='saved-000'", []).unwrap();
         assert_eq!(reopen(&mut db), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn history_heads_skip_missing_ids_and_ignore_hidden_epochs_without_reading_bodies() {
+        let mut db = journal(2);
+        db.execute(
+            "INSERT INTO observations VALUES ('saved-000',70,1,'update',?1),('saved-000',81,2,'update',?1)",
+            [b"true"],
+        ).unwrap();
+        db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "observations",
+                column_name: "payload",
+                ..
+            } => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        let selects = count_selects(&mut db);
+        let heads: std::collections::BTreeMap<_, _> = history_heads(&db, &[id(1), id(2), id(0)])
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(heads.len(), 2);
+        assert_eq!(heads[&id(1)].through, 0);
+        assert_eq!((heads[&id(0)].epoch, heads[&id(0)].through), (1, 70));
+        assert_eq!(heads[&id(0)].cwd, "/workspace");
+        assert_eq!(selects.load(Ordering::Relaxed), 1);
     }
 
     #[test]
