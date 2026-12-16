@@ -606,6 +606,8 @@ const mockMux = {
         truncated: false, unrepresentable: false };
     }
     if (path.endsWith("/workspace/register/6/mutation")) {
+      if (req.path === "/shared") await new Promise(resolve => { window.__E2E__.acceptShared = resolve; });
+      if (req.path === "/denied") throw new Error("Folder unavailable");
       return { id: "ws_extra", coordinates: { location: req.location, path: req.path } };
     }
     if (path.endsWith("/workspace/list/6/read")) {
@@ -1101,6 +1103,7 @@ window.__E2E__ = {
     await checkSidebarPanels(context, serverOrigin, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
+      await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkActionCards(touch,serverOrigin,locale,true);
       const touchPage = await touch.newPage();
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
@@ -4343,6 +4346,107 @@ async function checkSidebarPanels(context, origin, locale) {
   }
 }
 
+async function checkWorkspaceActions(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const title = locale === 'en' ? 'Add shared folder' : '添加共享目录';
+    const header = page.locator('.rsi-workspace-actions');
+    const add = header.locator('[data-action="add-workspace"]');
+    const action = header.getByRole('button',{name:title});
+    await page.evaluate(title => {
+      const {slots} = window.__E2E__;
+      window.__folders = [];
+      slots.forGeneration('shared@1','shared').register({
+        slot:'sidebar.workspaces.header.action', id:'shared', order:0,
+        render(host,ctx) {
+          const button = document.createElement('button');
+          button.className = 'rsi-btn';
+          button.setAttribute('aria-label',title);
+          button.title = title;
+          button.textContent = '↗';
+          button.onclick = () => {window.__folderResult = ctx.props.addWorkspace('/shared')};
+          host.append(button);
+          window.__folders.push(ctx);
+        },
+      });
+    }, title);
+    assert(await action.isVisible(), 'The expanded workspace header must mount its registered actions');
+    await add.focus();
+    await page.keyboard.press('Tab');
+    assert(await action.evaluate(el => document.activeElement === el));
+    const snapshot = async mode => {
+      const box = await header.boundingBox();
+      assert(await header.locator('h2').evaluate(el => el.scrollWidth <= el.clientWidth), 'A single extra action must leave room for the heading');
+      assert(await action.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2));
+      }));
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({
+        path:join(process.env.RSI_WEB_REPORT,'workspace-actions-'+mode+'-'+locale+'.png'),
+        clip:{x:box.x-6,y:box.y-6,width:box.width+12,height:box.height+12},
+      });
+    };
+    await snapshot('wide');
+    const busy = () => page.evaluate(() => window.__folders.at(-1).props.busy);
+    const tryAdding = path => page.evaluate(path => window.__folders.at(-1).props.addWorkspace(path), path);
+    await add.click();
+    assert(await action.isDisabled());
+    assert.equal(await busy(), true);
+    assert.equal(await tryAdding('/duplicate'), false);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !window.__folders.at(-1).props.busy);
+    assert(await add.evaluate(el => document.activeElement === el));
+    await action.press('Enter');
+    assert.equal(await busy(), true);
+    assert(await add.isDisabled());
+    assert(await action.isDisabled());
+    assert.equal(await tryAdding('/duplicate'), false);
+    await page.evaluate(() => window.__E2E__.acceptShared());
+    assert.equal(await page.evaluate(() => window.__folderResult), true);
+    await page.waitForFunction(() => window.__E2E__.rpcLog.some(r => r.path.includes('/session/create/')));
+    assert.equal(await busy(), false);
+    assert.equal(await page.evaluate(() => window.__folders.length), 1);
+    assert.equal(await tryAdding('/denied'), false);
+    const error = page.getByRole('alertdialog');
+    assert(await error.getByText('Folder unavailable').isVisible());
+    assert.equal(await error.getByRole('button').count(), 1);
+    await error.getByRole('button').click();
+    await action.tap();
+    await header.locator('[data-action="search-history"]').click();
+    await page.evaluate(() => window.__E2E__.acceptShared());
+    assert.equal(await page.evaluate(() => window.__folderResult), false);
+    assert.equal(await tryAdding('/hidden'), false);
+    await page.keyboard.press('Escape');
+    await action.waitFor();
+    const navigation = page.locator('.rsi-pane-left [data-action="toggle-navigation"]');
+    await navigation.click();
+    assert.equal(await action.count(), 0);
+    assert.equal(await tryAdding('/collapsed'), false);
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await action.focus();
+    await snapshot('drawer');
+    assert(await action.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.width >= 44 && r.height >= 44 && [[-21,0],[21,0],[0,-21],[0,21]].every(
+        ([x,y]) => el.contains(document.elementFromPoint(r.x+r.width/2+x,r.y+r.height/2+y)));
+    }));
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('shared@1'));
+    assert(await add.evaluate(el => document.activeElement === el));
+    assert.equal(await tryAdding('/retired'), false);
+    const requests = await page.evaluate(() => window.__E2E__.rpcLog.filter(r =>
+      r.path.includes('/workspace/register/') || r.path.includes('/session/create/')).map(r =>
+      r.path.includes('/session/create/') ? 'create' : r.req));
+    assert.deepEqual(requests, [{location:{kind:'local'},path:'/shared'},'create',
+      {location:{kind:'local'},path:'/denied'},{location:{kind:'local'},path:'/shared'}]);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkWorkspaceMarks(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -4353,6 +4457,8 @@ async function checkWorkspaceMarks(context, origin, locale) {
     const label = locale === 'en' ? 'Build host' : '构建主机';
     const choose = locale === 'en' ? 'Choose workspace' : '选择工作区';
     assert(await button.isVisible(), 'An empty Session must offer a workspace choice');
+    const marks = button.locator('[data-slot="conversation.hero.workspace.mark"]');
+    assert.equal(await marks.count(), 0);
     const plainName = choose + ' · Repo A';
     assert.equal(await page.getByRole('button',{name:plainName, exact:true}).count(), 1);
     await prompt.fill('keep with session');
@@ -4376,6 +4482,8 @@ async function checkWorkspaceMarks(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.slots.discardGeneration('machine@1'));
     assert.equal(await page.getByRole('button',{name:plainName, exact:true}).count(), 1);
     assert.equal(await page.evaluate(() => window.__marks[0].isActionValid()), false);
+    assert.equal(await marks.count(), 0);
+    assert.equal(await button.getAttribute('aria-labelledby'), null);
     await page.evaluate(() => window.__registerMark('machine@2'));
     await button.press('Enter');
     await page.keyboard.press('Escape');
@@ -4388,7 +4496,7 @@ async function checkWorkspaceMarks(context, origin, locale) {
     assert.equal(await prompt.inputValue(), 'keep with session');
     assert.deepEqual(await page.evaluate(() => window.__marks.map(ctx => [ctx.sessionId,ctx.isActionValid()])),
       [['sess_a', false], ['sess_a', false], ['sess_a', true]]);
-    const mark = button.locator('[data-slot="conversation.hero.workspace.mark"] > span');
+    const mark = marks.locator('span');
     await mark.evaluate(el => {el.textContent = el.textContent.repeat(40);});
     if (process.env.RSI_WEB_REPORT) await page.locator('.rsi-empty-state').screenshot({path:join(process.env.RSI_WEB_REPORT,'marked-workspace-narrow-'+locale+'.png')});
     const title = button.getByText('Repo A',{exact:true});

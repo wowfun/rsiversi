@@ -738,6 +738,12 @@ or Back button, focus moves to the displayed path. A failed read keeps that
 path available for manual entry. On narrow screens or touch devices, fields
 and buttons have a minimum height of 44 pixels.
 Registration selects the returned workspace.
+[Additional header actions](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
+follow Add workspace and use the New Session flow in the returned workspace.
+A Host rejection opens a dismissible error with no automatic retry.
+Search and collapsed layouts remove the actions. Removing a focused
+contribution returns focus to Add workspace. The heading truncates before
+the controls do.
 The blank conversation aligns the workspace and preset choices with the
 start of the composer. At 390 CSS pixels the default workspace and default
 preset names fit in full. Longer names can truncate within their buttons.

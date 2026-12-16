@@ -1496,12 +1496,26 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 }
 .rsi-workspace-actions h2 {
   margin: 0 auto 0 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 14px;
   line-height: 20px;
   font-weight: 400;
   color: light-dark(rgb(129, 133, 140), rgb(173, 178, 184));
 }
-.rsi-workspace-actions > button {
+.rsi-workspace-actions:has([data-slot="sidebar.workspaces.header.action"] button) {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 36px;
+}
+.rsi-workspace-actions fieldset,
+[data-slot="sidebar.workspaces.header.action"],
+[data-slot="sidebar.workspaces.header.action"] > span { display: contents; }
+.rsi-workspace-actions fieldset:disabled button { opacity: .5; cursor: default; }
+.rsi-workspace-actions > button, .rsi-workspace-actions fieldset button {
+  flex: none;
   justify-content: center;
   width: 28px;
   height: 28px;
@@ -1599,11 +1613,15 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-workspace-draft[aria-current="page"] { background: var(--rsi-hover-bg); }
 @media (pointer: coarse) {
   .rsi-panel-row [data-action="pin-schedules"] { min-width: 44px; }
+  .rsi-workspace-actions:has([data-slot="sidebar.workspaces.header.action"] button) {
+    gap: 0;
+    padding-inline: 0;
+  }
   .rsi-pane-left button.rsi-new-session { margin-block: -3px 3px; }
   .rsi-pane-left .rsi-brand-bar button,
   .rsi-pane-left > button,
   .rsi-pane-left .rsi-sidebar-footer .rsi-btn-ghost[data-action],
-  .rsi-workspace-actions, .rsi-workspace-actions > button {
+  .rsi-workspace-actions, .rsi-workspace-actions > button, .rsi-workspace-actions fieldset button {
     min-width: 44px;
     min-height: 44px;
   }

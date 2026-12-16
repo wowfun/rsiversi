@@ -39,7 +39,7 @@ import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.
 import { sidebarPanels } from "./sidebar-panels.ts";
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
-import { openWorkspacePicker } from "./workspace-picker.ts";
+import { openWorkspacePicker, workspaceHeaderActions } from "./workspace-picker.ts";
 import { createTeamMode } from "../features/composer/team-mode.ts";
 import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
@@ -1143,9 +1143,11 @@ export function mountWorkbenchApp(
     dock.closeCompactDrawers();
   }
   function startSession() {
+    startSessionIn(controller.store.getSnapshot().activeWorkspaceId);
+  }
+  function startSessionIn(workspace: string | null) {
     clearHistorySearch();
     navigateToConversation();
-    const workspace = controller.store.getSnapshot().activeWorkspaceId;
     if (workspace) {
       void controller.startNewSession(workspace);
       promptInput.focus();
@@ -1155,9 +1157,7 @@ export function mountWorkbenchApp(
     settingsOpener = "open-settings";
     settingsDialog.open();
   }
-  function addWorkspaceDirectory() {
-    openWorkspacePicker(shell, controller, "recent", bridge);
-  }
+  const workspaceAdd = workspaceHeaderActions(shell, controller, bridge, slots, startSessionIn);
   const workspaceActions = doc.createElement("div");
   workspaceActions.className = "rsi-workspace-actions";
   let historySearch: ReturnType<typeof createHistorySearch> | undefined;
@@ -1167,6 +1167,7 @@ export function mountWorkbenchApp(
     historySearch.element.remove();
     historySearch = undefined;
     workspaceActions.hidden = false;
+    workspaceAdd.show(dock.store.getSnapshot().leftOpen);
     workspaceBrowser.root.hidden = false;
   }
   function searchConversations() {
@@ -1191,6 +1192,7 @@ export function mountWorkbenchApp(
       }
     });
     workspaceActions.hidden = true;
+    workspaceAdd.show(false);
     workspaceBrowser.root.hidden = true;
     workspaceActions.after(historySearch.element);
     historySearch.focus();
@@ -1282,7 +1284,10 @@ export function mountWorkbenchApp(
   const renderSidebarFrame = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
-    if (!dockState.leftOpen) clearHistorySearch();
+    if (!dockState.leftOpen) {
+      clearHistorySearch();
+      workspaceAdd.show(false);
+    }
     windowsMenu?.navigation.setAttribute("aria-expanded", String(dockState.leftOpen));
     const rail = !windowsMenu && !dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.hidden = !dockState.leftOpen && !rail;
@@ -1383,15 +1388,7 @@ export function mountWorkbenchApp(
       }
     });
 
-    const addWorkspace = doc.createElement("button");
-    addWorkspace.type = "button";
-    addWorkspace.className = "rsi-btn";
-    addWorkspace.dataset.action = "add-workspace";
-    addWorkspace.title = t("workspace.add");
-    addWorkspace.setAttribute("aria-label", t("workspace.add"));
-    addWorkspace.append(icon(doc, "plus"));
-    addWorkspace.addEventListener("click", addWorkspaceDirectory);
-    workspaceActions.replaceChildren(heading, searchBtn, options, menu, addWorkspace);
+    workspaceActions.replaceChildren(heading, searchBtn, options, menu, workspaceAdd.group);
     workspaceBrowser.render();
     const sessionContainer = workspaceBrowser.root;
 
@@ -1403,6 +1400,7 @@ export function mountWorkbenchApp(
     footer.append(logoutBtn, logoutStatus);
     leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
     if (historySearch) workspaceActions.after(historySearch.element);
+    workspaceAdd.show(!historySearch);
     settingsSlot.show(true, expandedSettings);
     showFooterSlots(true);
     sidebarMark.show(true);
@@ -3708,7 +3706,7 @@ export function mountWorkbenchApp(
       label: () => t("workspace.add"),
       defaults: desktopAndWebWinMac("Mod+KeyO", "Mod+Alt+KeyO"),
       allowInInput: true,
-      handler: addWorkspaceDirectory,
+      handler: workspaceAdd.open,
     });
     shortcuts.register({
       id: "rename-session",
@@ -4003,6 +4001,7 @@ export function mountWorkbenchApp(
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);
+      workspaceAdd.show(false);
       switcher.sync(false);
       showOverlay(undefined);
       panels.unmountActions();

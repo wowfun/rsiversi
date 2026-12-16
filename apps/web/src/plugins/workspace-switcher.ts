@@ -14,11 +14,23 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
   const title = doc.createElement("span");
   const chevron = icon(doc, "chevron-down");
   const marks = doc.createElement("span");
-  const showMarks = slotList<string>(marks, slots, "conversation.hero.workspace.mark",
-    (item, host) => slots.mountContribution(item, host, `workspace-mark:${item.pluginId}:${item.id}`));
   marks.id = "rsi-workspace-marks";
   button.id = "rsi-workspace-choice";
-  button.append(marks, icon(doc, "folder-open"), title, chevron);
+  button.append(icon(doc, "folder-open"), title, chevron);
+  const showMarks = slotList<string>(marks, slots, "conversation.hero.workspace.mark", (item, host) => {
+    if (!marks.parentNode) {
+      button.prepend(marks);
+      button.setAttribute("aria-labelledby", marks.id + " " + button.id);
+    }
+    const dispose = slots.mountContribution(item, host, `workspace-mark:${item.pluginId}:${item.id}`);
+    return () => {
+      dispose();
+      if (marks.childElementCount === 1) {
+        marks.remove();
+        button.removeAttribute("aria-labelledby");
+      }
+    };
+  });
   const menu = doc.createElement("div");
   menu.className = "rsi-workspace-menu";
   menu.popover = "auto";
@@ -41,10 +53,7 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
     button.title = path ?? label;
     title.textContent = name ?? label;
     button.setAttribute("aria-label", name ? label + " · " + name : label);
-    const session = name ? activeSessionId : null;
-    if (session) button.setAttribute("aria-labelledby", marks.id + " " + button.id);
-    else button.removeAttribute("aria-labelledby");
-    showMarks(session ?? undefined);
+    showMarks(name && activeSessionId ? activeSessionId : undefined);
     menu.setAttribute("aria-label", label);
   }
 

@@ -152,6 +152,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "sidebar.toggle.badge": slot("single", "root", true),
   "sidebar.workspaces": slot("single", "root"),
   "sidebar.workspaces.directoryFlow": slot("single", "root"),
+  "sidebar.workspaces.header.action": slot("list", "root"),
   "sidebar.workspaces.session.menu.item": slot("list", "root"),
   "sidebar.workspaces.session.row.action": slot("list", "root"),
   "tool.call.images": slot("single", "session"),

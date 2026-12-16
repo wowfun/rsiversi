@@ -281,6 +281,19 @@ across section changes. Each contribution owns its
 accessible name and operation. Removing a focused action returns focus to
 Close. Closing Settings releases the actions.
 
+The root list `sidebar.workspaces.header.action` follows Add workspace in the
+expanded sidebar and open drawer. Each entry supplies one named icon button
+and owns any separate chooser it opens. The owner disables the group for
+the lifetime of its directory picker and during registration. The live
+`busy` property reflects that state without remounting controls.
+`addWorkspace(path)` accepts an absolute local Host directory through the
+same registration operation as the picker. It resolves to true once a new
+Session has been requested. A busy group, a retired action and a rejected
+registration return false. If the action retires during registration, the
+Host can still register the folder, but the result cannot open a Session
+or display an error. The callback belongs to the in-process renderer.
+Sandboxed documents receive no directory access through it.
+
 The root list slot `sidebar.footer.action` shows plugin actions above Settings.
 Contributions receive `wide: true` in the expanded sidebar or mobile drawer
 and `wide: false` in the rail. Switching between rail and expanded layouts

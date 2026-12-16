@@ -1,6 +1,88 @@
 import { t } from "../kernel/i18n.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
 import type { WorkbenchController, WorkspaceLocation } from "../models/session-store.ts";
+import { icon } from "../primitives/icon.ts";
+import { slotList } from "./slot-list.ts";
+
+export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchController,
+  bridge: DesktopBridgeClient, slots: SlotRegistry, startSession: (workspace: string) => void) {
+  const doc = root.ownerDocument;
+  const group = doc.createElement("fieldset");
+  const add = doc.createElement("button");
+  add.type = "button";
+  add.className = "rsi-btn";
+  add.dataset.action = "add-workspace";
+  add.append(icon(doc, "plus"));
+  add.onclick = open;
+  const extras = doc.createElement("div");
+  group.append(add, extras);
+
+  function open() {
+    if (group.disabled) return;
+    const dialog = openWorkspacePicker(root, controller, "recent", bridge);
+    group.disabled = true;
+    // Enable the opener before the dialog restores focus.
+    dialog.addEventListener("close", () => { group.disabled = false; }, {capture:true, once:true});
+  }
+
+  function showFailure(message: string) {
+    const dialog = doc.createElement("dialog");
+    dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-label", t("workspace.add"));
+    dialog.className = "rsi-workspace-picker";
+    const body = doc.createElement("p");
+    body.id = "rsi-workspace-failure";
+    body.textContent = message;
+    dialog.setAttribute("aria-describedby", body.id);
+    const close = doc.createElement("button");
+    close.type = "button";
+    close.className = "rsi-btn";
+    close.textContent = t("settings.close");
+    close.onclick = () => dialog.close();
+    dialog.append(body, close);
+    dialog.onclose = () => {
+      dialog.remove();
+      add.focus();
+    };
+    root.append(dialog);
+    dialog.showModal();
+  }
+
+  const showActions = slotList<true>(extras, slots, "sidebar.workspaces.header.action", (item, host) => {
+    let live = true;
+    const dispose = slots.mountContribution(item, host, `workspace-action:${item.pluginId}:${item.id}`, {
+      get busy() { return group.disabled; },
+      async addWorkspace(path: string) {
+        if (!live || group.disabled) return false;
+        group.disabled = true;
+        try {
+          const workspace = await controller.registerWorkspace({kind:"local"}, path);
+          if (!live) return false;
+          startSession(workspace);
+          return true;
+        } catch (error) {
+          if (live) showFailure(error instanceof Error ? error.message : String(error));
+          return false;
+        } finally {
+          group.disabled = false;
+        }
+      },
+    }, "root");
+    return () => { live = false; dispose(); };
+  }, {focusOnRemoval:() => add.focus()});
+
+  return {
+    group, open,
+    show(visible: boolean) {
+      if (visible) {
+        add.title = t("workspace.add");
+        add.setAttribute("aria-label", add.title);
+      }
+      showActions(visible ? true : undefined);
+    },
+  };
+}
 
 export function openWorkspacePicker(
   root: HTMLElement,
@@ -191,4 +273,5 @@ export function openWorkspacePicker(
     }
   }, { once: true });
   dialog.showModal();
+  return dialog;
 }

@@ -246,11 +246,11 @@ test("Signal, Computed, selectStore, and MountScope enforce glitch-free memoizat
   ]);
 });
 
-test("CLIENT_SLOT_CATALOG (141) and CLIENT_FACTORY_CATALOG (22) match exact authoritative kind and scope distributions", () => {
+test("CLIENT_SLOT_CATALOG (142) and CLIENT_FACTORY_CATALOG (22) match exact authoritative kind and scope distributions", () => {
   const clientSlots = Object.entries(CLIENT_SLOT_CATALOG);
-  assert.equal(clientSlots.length, 141);
+  assert.equal(clientSlots.length, 142);
   assert.equal(Object.keys(NATIVE_SURFACE_SLOT_CATALOG).length, 4);
-  assert.equal(Object.keys(ALL_SLOT_CATALOG).length, 145);
+  assert.equal(Object.keys(ALL_SLOT_CATALOG).length, 146);
   assert.equal(Object.keys(CLIENT_FACTORY_CATALOG).length, 22);
 
   const byKind = { single: 0, list: 0, keyed: 0, chain: 0, hoc: 0 };
@@ -260,9 +260,10 @@ test("CLIENT_SLOT_CATALOG (141) and CLIENT_FACTORY_CATALOG (22) match exact auth
     byKind[spec.kind] += 1;
     byScope[spec.scope] += 1;
   }
-  assert.deepEqual(byKind, { single: 50, list: 54, keyed: 28, chain: 5, hoc: 4 });
-  assert.deepEqual(byScope, { root: 68, session: 68, "session-maybe": 5 });
+  assert.deepEqual(byKind, { single: 50, list: 55, keyed: 28, chain: 5, hoc: 4 });
+  assert.deepEqual(byScope, { root: 69, session: 68, "session-maybe": 5 });
 
+  assert.deepEqual(CLIENT_SLOT_CATALOG["sidebar.workspaces.header.action"], {kind: "list", scope: "root"});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.workspace.mark"], {kind: "list", scope: "session", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.headline"], {kind: "hoc", scope: "root", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["plugins.item.control"], {kind: "keyed", scope: "root"});
@@ -895,7 +896,7 @@ test("SlotRegistry enforces children ownership (SlotOwnershipError / StaleAuthor
   owner2.dispose();
 });
 
-test("installWorkbenchComposition declares all 141 slots + 22 factories with operable mount and deterministic disposal", () => {
+test("installWorkbenchComposition declares all 142 slots + 22 factories with operable mount and deterministic disposal", () => {
   setLocale("en");
   const doc = createMiniDocument();
   const slots = new SlotRegistry();
@@ -940,7 +941,7 @@ test("installWorkbenchComposition declares all 141 slots + 22 factories with ope
     remove();
     mountedSlots += 1;
   }
-  assert.equal(mountedSlots, 141);
+  assert.equal(mountedSlots, 142);
 
   // Verify all 22 factories mount, respond to user interactions, and dispose cleanly!
   const factoryEvents = [];
