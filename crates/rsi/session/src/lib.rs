@@ -2186,7 +2186,7 @@ impl SessionHandle for LocalSessionHandle {
             ManualCompactionAdmission::Recorded(outcome) => Ok(outcome),
             ManualCompactionAdmission::Idle(lease) => {
                 let compactor = self.compactor()?;
-                let (model, _) = self.current_model_selection().await?;
+                let model = self.current_model_selection().await?;
                 compactor
                     .compact(lease, model)
                     .await
@@ -2213,7 +2213,7 @@ impl SessionHandle for LocalSessionHandle {
         let _operation = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
         let compactor = self.compactor()?;
-        let (model, _) = self.current_model_selection().await?;
+        let model = self.current_model_selection().await?;
         compactor
             .compact_region(self.session_id(), region, model)
             .await
@@ -2340,7 +2340,7 @@ impl SessionHandle for LocalSessionHandle {
                     reasoning_effort: request.reasoning_effort.clone(),
                 }
             } else {
-                self.current_model_selection().await?.0
+                self.current_model_selection().await?
             };
             self.validate_model_selection(&selected)?;
         }
@@ -2883,41 +2883,41 @@ impl SessionHandle for LocalSessionHandle {
     async fn model_selection(&self) -> Result<rsi_session_protocol::SessionModelView> {
         self.read_until_retired(async {
             let _admission = self.admit()?;
-            self.reconcile_fresh_read().await?;
-            self.current_model_read().await
+            Ok(self.current_model_read().await?.0)
         })
         .await
     }
     async fn metrics(&self) -> Result<rsi_session_protocol::MetricsRead> {
+        use rsi_session_protocol::{MetricsRead, ModelAvailability};
         self.read_until_retired(async {
-        let _admission = self.admit()?;
-        let durable = self.reconcile_fresh_read().await?;
-        let current_model = self.current_model_read().await?.current_model;
-        if !durable {
-            return Ok(rsi_session_protocol::MetricsRead {
+            let _admission = self.admit()?;
+            let (model, durable) = self.current_model_read().await?;
+            let current_model = model.current_model;
+            let Some((header, watermark)) = durable else {
+                return Ok(MetricsRead {
+                    current_model,
+                    session_id: self.session_id.clone(),
+                    watermark: 0,
+                    complete: true,
+                    summary: rsi_conversation::SessionMetrics::default(),
+                });
+            };
+            let mut progress = tokio::select! {
+                biased;
+                () = self.projection_stopped.cancelled() => return Err(SessionError::ShuttingDown),
+                result = self.metrics.read(self.store.as_ref(), &header, watermark) => result?,
+            };
+            if let Some(context) = &progress.summary.last_context
+                && !matches!(&current_model.availability, ModelAvailability::Available {description} if context.description() == description) {
+                progress.summary.last_context = None;
+            }
+            Ok(MetricsRead {
                 current_model,
-                session_id: self.session_id.clone(),
-                watermark: 0,
-                complete: true,
-                summary: rsi_conversation::SessionMetrics::default(),
-            });
-        }
-        tokio::select! {
-            biased;
-            () = self.projection_stopped.cancelled() => Err(SessionError::ShuttingDown),
-            result = self.metrics.read(self.store.as_ref(), &self.session_id) => {
-                let mut progress = result?;
-                if let Some(context) = &progress.summary.last_context {
-                    let matches = match &current_model.availability {
-                        rsi_session_protocol::ModelAvailability::Available {description} => context.description() == description,
-                        rsi_session_protocol::ModelAvailability::Unavailable {..} => false,
-                    };
-                    if !matches {progress.summary.last_context = None;}
-                }
-                Ok(rsi_session_protocol::MetricsRead {current_model,session_id:self.session_id.clone(),watermark:progress.watermark,complete:progress.complete,summary:progress.summary})
-            },
-        }
-
+                session_id:self.session_id.clone(),
+                watermark:progress.watermark,
+                complete:progress.complete,
+                summary:progress.summary,
+            })
         }).await
     }
 

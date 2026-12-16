@@ -1,5 +1,5 @@
 //! Bounded acquisition and reusable forward scans; no transcript or Fact retention.
-use super::{Result, SessionError, map_store_error};
+use super::{Result, SessionError, SessionHeader, map_store_error};
 use rsi_agent_session_protocol::SessionId;
 use rsi_agent_store_protocol::SessionStore;
 use rsi_conversation::MetricsReducer;
@@ -79,65 +79,61 @@ impl MetricsCache {
     pub(super) async fn read(
         &self,
         store: &dyn SessionStore,
-        session: &SessionId,
+        header: &SessionHeader,
+        watermark: u64,
     ) -> Result<Progress> {
+        let session = header.session_id();
         let entry = self.entry(session)?;
         let mut scan = entry.lock().await;
         let _permit = self
             .workers
             .try_acquire()
             .map_err(|_| SessionError::Capacity)?;
-        if scan.reducer.summary().through_seq == scan.watermark {
-            scan.watermark = store
-                .inspect_session(session)
-                .await
-                .map_err(map_store_error)?
-                .durable_fact_seq;
-        }
-        if scan.reducer.summary().through_seq == 0 && scan.watermark > 0 {
-            let header = store.header(session).await.map_err(map_store_error)?;
-            scan.reducer = MetricsReducer::new(header.settings().output_budgets().clone());
-        }
-        let mut bytes = 0usize;
-        for _ in 0..8 {
-            if scan.reducer.summary().through_seq == scan.watermark {
-                break;
+        let through = scan.reducer.summary().through_seq;
+        if through == scan.watermark && watermark > through {
+            scan.watermark = watermark;
+            if through == 0 {
+                scan.reducer = MetricsReducer::new(header.settings().output_budgets().clone());
             }
-            let page = store
-                .read_facts(
-                    session,
-                    scan.reducer.summary().through_seq,
-                    128,
-                    rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-                )
-                .await
-                .map_err(map_store_error)?;
-            if page.facts.is_empty() {
-                return Err(SessionError::Backend(
-                    "metrics fixed cut contains a missing Fact".into(),
-                ));
-            }
-            for fact in &page.facts {
-                if fact.seq() > scan.watermark {
+        }
+        if through != scan.watermark {
+            let mut bytes = 0;
+            'pages: for _ in 0..8 {
+                let after = scan.reducer.summary().through_seq;
+                let remaining = scan.watermark - after;
+                if remaining == 0 {
                     break;
                 }
-                if bytes > 0 && bytes.saturating_add(fact.encoded_len()) > 16 * 1024 * 1024 {
-                    break;
+                let page = store
+                    .read_facts(
+                        session,
+                        after,
+                        usize::try_from(remaining.min(128)).expect("bounded page size"),
+                        rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+                    )
+                    .await
+                    .map_err(map_store_error)?;
+                if page.facts.is_empty() {
+                    return Err(SessionError::Backend(
+                        "metrics fixed cut contains a missing Fact".into(),
+                    ));
                 }
-                scan.reducer
-                    .observe(fact)
-                    .map_err(|error| SessionError::Backend(error.into()))?;
-                bytes = bytes.saturating_add(fact.encoded_len());
+                for fact in &page.facts {
+                    let next = bytes + fact.encoded_len();
+                    if bytes > 0 && next > 16 * 1024 * 1024 {
+                        break 'pages;
+                    }
+                    scan.reducer
+                        .observe(fact)
+                        .map_err(|error| SessionError::Backend(error.into()))?;
+                    bytes = next;
+                    if bytes >= 16 * 1024 * 1024 {
+                        break 'pages;
+                    }
+                }
             }
-            if bytes >= 16 * 1024 * 1024
-                || page.facts.iter().any(|fact| {
-                    fact.seq() <= scan.watermark && fact.seq() > scan.reducer.summary().through_seq
-                })
-            {
-                break;
-            }
+            check_charge(&mut scan)?;
         }
-        check_charge(&mut scan)?;
         Ok(Progress {
             watermark: scan.watermark,
             complete: scan.reducer.summary().through_seq == scan.watermark,
@@ -429,7 +425,13 @@ mod tests {
         let header = header();
         append(&store, &header, 0, 1026).await;
         let cache = MetricsCache::default();
-        let first = cache.read(&store, header.session_id()).await.unwrap();
+        let before = store.activity_read_counts().2;
+        let first = cache.read(&store, &header, 1026).await.unwrap();
+        assert_eq!(
+            store.activity_read_counts().2,
+            before,
+            "duplicate Header lookup"
+        );
         assert!(!first.complete);
         assert_eq!(first.watermark, 1026);
         assert_eq!(first.summary.through_seq, 1024);
@@ -438,18 +440,29 @@ mod tests {
             vec![0, 128, 256, 384, 512, 640, 768, 896]
         );
         append(&store, &header, 1026, 1028).await;
-        let second = cache.read(&store, header.session_id()).await.unwrap();
+        let second = cache.read(&store, &header, 1028).await.unwrap();
         assert!(second.complete);
         assert_eq!(second.watermark, 1026);
         assert_eq!(second.summary.through_seq, 1026);
         assert_eq!(store.take_fact_read_cursors(), vec![1024]);
-        let third = cache.read(&store, header.session_id()).await.unwrap();
+        let third = cache.read(&store, &header, 1028).await.unwrap();
         assert!(third.complete);
         assert_eq!(third.watermark, 1028);
         assert_eq!(store.take_fact_read_cursors(), vec![1026]);
-        let same = cache.read(&store, header.session_id()).await.unwrap();
+        let same = cache.read(&store, &header, 1026).await.unwrap();
+        assert_eq!(
+            same.watermark, third.watermark,
+            "an older caller cannot rewind the cached cut"
+        );
         assert_eq!(same.summary, third.summary);
         assert!(store.take_fact_read_cursors().is_empty());
+        append(&store, &header, 1028, 1030).await;
+        let older = cache.read(&store, &header, 1029).await.unwrap();
+        assert_eq!(
+            older.summary.through_seq, 1029,
+            "stop at the model selection cut"
+        );
+        assert!(older.complete);
     }
 
     #[tokio::test]
@@ -479,10 +492,7 @@ mod tests {
         let permits = cache.workers.acquire_many(4).await.unwrap();
         assert!(matches!(
             cache
-                .read(
-                    &rsi_agent_testkit::MemoryStore::new(),
-                    &SessionId::new("blocked").unwrap()
-                )
+                .read(&rsi_agent_testkit::MemoryStore::new(), &header(), 1)
                 .await,
             Err(SessionError::Capacity)
         ));
@@ -578,7 +588,7 @@ mod tests {
         assert_eq!(done.totals.attempts, 256);
         assert_eq!(done.totals.configured_cost.missing_price, 256);
         assert_eq!(cache.entries.lock().unwrap().len(), 1);
-        let own = cache.read(&store, root.session_id()).await.unwrap();
+        let own = cache.read(&store, &root, 1028).await.unwrap();
         assert_eq!(own.summary.attempts, 1);
         assert_eq!(cache.entries.lock().unwrap().len(), 2);
         store.take_fact_read_cursors();
@@ -601,12 +611,12 @@ mod tests {
     #[tokio::test]
     async fn callers_waiting_for_one_scan_do_not_consume_worker_capacity() {
         let cache = Arc::new(MetricsCache::default());
-        let entry = cache.entry(&SessionId::new("coalesced").unwrap()).unwrap();
+        let header = header();
+        let entry = cache.entry(header.session_id()).unwrap();
         let held = entry.lock().await;
         let store = rsi_agent_testkit::MemoryStore::new();
-        let id = SessionId::new("coalesced").unwrap();
         let mut futures = (0..8)
-            .map(|_| Box::pin(cache.read(&store, &id)))
+            .map(|_| Box::pin(cache.read(&store, &header, 0)))
             .collect::<Vec<_>>();
         for future in &mut futures {
             assert!(futures_util::poll!(future.as_mut()).is_pending());

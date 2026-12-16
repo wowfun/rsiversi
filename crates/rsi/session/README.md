@@ -331,6 +331,13 @@ reads the draft baseline or the single permission domain of a published
 Session. It resolves the sandbox under the Agent's delegation ceiling without
 activating an Agent or changing the Header.
 
+A Session metrics read samples the selected model and durable Fact watermark
+in the same Domain read. Its attached Header supplies the frozen output
+caps. A draft without a durable cut reports empty usage. A scan finishes
+its current cut before accepting a newer one. A reader that waited with
+an older cut cannot rewind the shared result. Pages stop at that cut even
+when later Facts already exist.
+
 Metrics cache admission reserves at most 64 own-Session or tree slots, conservatively charged
 as 256 KiB each (16 MiB total), and four concurrent readers. A Session has one
 serialized forward scan; concurrent callers wait on its cursor before acquiring

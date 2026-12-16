@@ -6,12 +6,25 @@ use super::{
 use rsi_agent_session_protocol::{CommandRevision, DomainSnapshot, ModelSelection};
 use std::sync::Arc;
 
+struct SelectedModel {
+    selection: ModelSelection,
+    revision: CommandRevision,
+    durable: Option<(Arc<SessionHeader>, u64)>,
+}
+
 impl LocalSessionHandle {
     pub(super) async fn current_model_read(
         &self,
-    ) -> Result<rsi_session_protocol::SessionModelView> {
+    ) -> Result<(
+        rsi_session_protocol::SessionModelView,
+        Option<(Arc<SessionHeader>, u64)>,
+    )> {
         use rsi_session_protocol::{ModelAvailability, ModelSelectionRead, SessionModelView};
-        let (selection, revision) = self.current_model_selection().await?;
+        let SelectedModel {
+            selection,
+            revision,
+            durable,
+        } = self.model_at(self.reconciled_state().await?).await?;
         let availability = match self.language.describe(&selection.model) {
             Ok(description) => match description
                 .profile()
@@ -27,35 +40,44 @@ impl LocalSessionHandle {
                 reason: error.to_string().chars().take(512).collect(),
             },
         };
-        Ok(SessionModelView {
-            revision,
-            current_model: ModelSelectionRead {
-                selection,
-                availability,
+        Ok((
+            SessionModelView {
+                revision,
+                current_model: ModelSelectionRead {
+                    selection,
+                    availability,
+                },
             },
-        })
+            durable,
+        ))
     }
-    pub(super) async fn current_model_selection(
+    pub(super) async fn current_model_selection(&self) -> Result<ModelSelection> {
+        Ok(self.model_at(self.state.lock().await).await?.selection)
+    }
+    async fn model_at(
         &self,
-    ) -> Result<(ModelSelection, CommandRevision)> {
+        state: tokio::sync::MutexGuard<'_, HandleState>,
+    ) -> Result<SelectedModel> {
         self.lifecycle.check()?;
         let resolve = |header: &SessionHeader, snapshot: Option<&DomainSnapshot>| {
             rsi_agent_model_selection::resolve_selection(header, snapshot, None)
                 .map_err(|error| SessionError::Invalid(error.to_string()))
         };
-        let header = {
-            let state = self.state.lock().await;
-            match &*state {
-                HandleState::Fresh(draft) => {
-                    let snapshot = draft
-                        .baseline()
-                        .initial_state(rsi_agent_model_selection::DOMAIN);
-                    return Ok((resolve(draft.header(), snapshot)?, draft.revision()));
-                }
-                HandleState::Attached(header) => Arc::clone(header),
-                HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
+        let header = match &*state {
+            HandleState::Fresh(draft) => {
+                let snapshot = draft
+                    .baseline()
+                    .initial_state(rsi_agent_model_selection::DOMAIN);
+                return Ok(SelectedModel {
+                    selection: resolve(draft.header(), snapshot)?,
+                    revision: draft.revision(),
+                    durable: None,
+                });
             }
+            HandleState::Attached(header) => Arc::clone(header),
+            HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
         };
+        drop(state);
         let page = self
             .store
             .read_domain_states(
@@ -66,12 +88,13 @@ impl LocalSessionHandle {
             .await
             .map_err(map_store_error)?;
         let selection = resolve(&header, page.states.first().map(|state| &state.snapshot))?;
-        Ok((
+        Ok(SelectedModel {
             selection,
-            CommandRevision::Durable {
+            revision: CommandRevision::Durable {
                 control_seq: page.durable_control_seq,
             },
-        ))
+            durable: Some((header, page.durable_fact_seq)),
+        })
     }
     pub(super) fn validate_model_selection(&self, selection: &ModelSelection) -> Result<()> {
         selection

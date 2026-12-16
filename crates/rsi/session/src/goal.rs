@@ -221,7 +221,7 @@ impl GoalSession for LocalSessionHandle {
     ) -> GoalResult<MessageReceipt> {
         let _activity = self.begin_activity().map_err(goal_error)?;
         let header = self.reconciled_header().await.map_err(goal_error)?;
-        let (selected, _) = self.current_model_selection().await.map_err(goal_error)?;
+        let selected = self.current_model_selection().await.map_err(goal_error)?;
         self.validate_model_selection(&selected)
             .map_err(goal_error)?;
         let mut state = self.state.lock().await;
