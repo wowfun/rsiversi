@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::{
     collections::BTreeMap,
     sync::{
-        LazyLock, Mutex, MutexGuard, Weak,
+        LazyLock, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
@@ -28,7 +28,10 @@ static JOBS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAXIMUM_FILE_JOBS)));
 static TOKENS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAXIMUM_FILE_TOKENS)));
-static TOKEN_OWNERS: Mutex<BTreeMap<u64, Weak<Owner>>> = Mutex::new(BTreeMap::new());
+static TOKEN_OWNERS: Mutex<TokenOwners> = Mutex::new(TokenOwners {
+    owners: BTreeMap::new(),
+    next_expiry: None,
+});
 static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
@@ -49,7 +52,7 @@ struct State {
 struct Owner {
     state: Mutex<State>,
     stopped: CancellationToken,
-    changed: Notify,
+    drained: Notify,
 }
 #[derive(Debug)]
 struct Job {
@@ -62,12 +65,16 @@ enum JobAdmission {
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        self.owner
+        let mut state = self
+            .owner
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .jobs -= 1;
-        self.owner.changed.notify_waiters();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.jobs -= 1;
+        if state.closed && state.jobs == 0 {
+            drop(state);
+            self.owner.drained.notify_waiters();
+        }
     }
 }
 
@@ -90,7 +97,7 @@ impl LocalFiles {
     }
     /// Stop admission, revoke retained tokens and await actual blocking work.
     pub async fn close(&self) {
-        {
+        let pending = {
             let mut state = self
                 .owner
                 .state
@@ -98,23 +105,11 @@ impl LocalFiles {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.closed = true;
             state.tokens.clear();
-        }
+            (state.jobs != 0).then(|| self.owner.drained.notified())
+        };
         self.owner.stopped.cancel();
-        loop {
-            let changed = self.owner.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self
-                .owner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .jobs
-                == 0
-            {
-                break;
-            }
-            changed.await;
+        if let Some(drained) = pending {
+            drained.await;
         }
     }
     async fn acquire(
@@ -145,7 +140,6 @@ impl LocalFiles {
         if state.closed {
             return Err(FilesError::Cancelled);
         }
-        prune(&mut state);
         state.jobs += 1;
         Ok(Job {
             owner: self.owner.clone(),
@@ -182,7 +176,7 @@ impl LocalFiles {
         if state.closed {
             return Err(FilesError::Cancelled);
         }
-        prune(&mut state);
+        prune(&mut state, Instant::now());
         let resource = state.tokens.get(token).ok_or(FilesError::Unavailable)?;
         if &resource.binding != binding {
             return Err(FilesError::Binding);
@@ -202,29 +196,58 @@ impl Drop for LocalFiles {
         state.tokens.clear();
     }
 }
-fn prune(state: &mut State) {
-    let now = Instant::now();
-    state.tokens.retain(|_, resource| resource.expires > now);
+// Fixed-width tokens sort by publication sequence. Their lifetimes never renew.
+fn prune(state: &mut State, now: Instant) -> Option<Instant> {
+    while let Some((_, first)) = state.tokens.first_key_value() {
+        if first.expires > now {
+            return Some(first.expires);
+        }
+        state.tokens.pop_first();
+    }
+    None
 }
-// Global token ownership is locked before any provider state. Only owners with
-// retained tokens are registered, so this scan is bounded by the token budget.
-fn reclaim_tokens() -> MutexGuard<'static, BTreeMap<u64, Weak<Owner>>> {
-    let mut owners = TOKEN_OWNERS
+
+// Always take this registry before a provider state. The earliest expiry may
+// be conservative after a release, but never later than a live deadline.
+struct TokenOwners {
+    owners: BTreeMap<u64, Weak<Owner>>,
+    next_expiry: Option<Instant>,
+}
+impl TokenOwners {
+    fn reclaim(&mut self, now: Instant) {
+        let mut next = None;
+        self.owners.retain(|_, weak| {
+            let Some(owner) = weak.upgrade() else {
+                return false;
+            };
+            let mut state = owner
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(expires) = prune(&mut state, now) else {
+                return false;
+            };
+            next = Some(next.map_or(expires, |old: Instant| old.min(expires)));
+            true
+        });
+        self.next_expiry = next;
+    }
+}
+
+fn token_slot() -> Result<OwnedSemaphorePermit> {
+    if let Ok(permit) = TOKENS.clone().try_acquire_owned() {
+        return Ok(permit);
+    }
+    let mut registry = TOKEN_OWNERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    owners.retain(|_, owner| {
-        let Some(owner) = owner.upgrade() else {
-            return false;
-        };
-        let mut state = owner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        prune(&mut state);
-        !state.tokens.is_empty()
-    });
-    owners
+    registry.reclaim(Instant::now());
+    TOKENS
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| FilesError::Capacity)
 }
+
 fn check(cancellation: &CancellationToken) -> Result<()> {
     if cancellation.is_cancelled() {
         Err(FilesError::Cancelled)
@@ -277,7 +300,7 @@ impl Files for LocalFiles {
         state
             .tokens
             .retain(|_, resource| resource.binding.caller() != caller);
-        prune(&mut state);
+        prune(&mut state, Instant::now());
     }
     fn describe(&self, binding: &FilesBinding, token: &FileToken) -> Result<OpenedFile> {
         let resource = self.resource(binding, token)?;
@@ -290,30 +313,28 @@ impl Files for LocalFiles {
         kind: FileKind,
         cancellation: CancellationToken,
     ) -> Result<OpenedFile> {
-        let resource = self
+        let (binding, data, permit) = self
             .run(
                 JobAdmission::Immediate,
                 cancellation.clone(),
                 move |stopped| {
-                    let permit = {
-                        let _owners = reclaim_tokens();
-                        Arc::clone(&TOKENS)
-                            .try_acquire_owned()
-                            .map_err(|_| FilesError::Capacity)?
-                    };
+                    let permit = token_slot()?;
                     let data = platform::open(&binding, path, kind, &stopped)?;
                     check(&stopped)?;
-                    Ok(Resource {
-                        binding,
-                        expires: Instant::now() + FILE_TOKEN_LIFETIME,
-                        _permit: permit,
-                        data,
-                    })
+                    Ok((binding, data, permit))
                 },
             )
             .await?;
         check(&cancellation)?;
-        let mut owners = reclaim_tokens();
+        let mut registry = TOKEN_OWNERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if registry.next_expiry.is_some_and(|deadline| deadline <= now)
+            || registry.owners.len() >= MAXIMUM_FILE_TOKENS
+        {
+            registry.reclaim(now);
+        }
         let mut state = self
             .owner
             .state
@@ -325,9 +346,22 @@ impl Files for LocalFiles {
         let next = state.next.checked_add(1).ok_or(FilesError::Capacity)?;
         state.next = next;
         let token = FileToken::try_from(format!("{:016x}{next:016x}", self.generation))?;
-        let opened = resource.data.describe(token.clone());
-        state.tokens.insert(token.clone(), Arc::new(resource));
-        owners.insert(self.generation, Arc::downgrade(&self.owner));
+        let opened = data.describe(token.clone());
+        let expires = now + FILE_TOKEN_LIFETIME;
+        state.tokens.insert(
+            token,
+            Arc::new(Resource {
+                binding,
+                expires,
+                _permit: permit,
+                data,
+            }),
+        );
+        registry
+            .owners
+            .entry(self.generation)
+            .or_insert_with(|| Arc::downgrade(&self.owner));
+        registry.next_expiry.get_or_insert(expires);
         Ok(opened)
     }
 
@@ -371,7 +405,7 @@ impl Files for LocalFiles {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        prune(&mut state);
+        prune(&mut state, Instant::now());
         if state
             .tokens
             .get(token)
@@ -494,6 +528,61 @@ mod tests {
         active.close().await;
     }
 
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn publication_reclaims_only_due_tokens_and_bounds_inactive_generations() {
+        let _serial = SERIAL.lock().await;
+        let temporary = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = temporary.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = temporary.path().to_owned();
+        std::fs::write(root.join("file"), "body").unwrap();
+        let binding = FilesBinding::new(FilesCaller::default(), "session", "header", root).unwrap();
+        let old = LocalFiles::new().unwrap();
+        let open = || {
+            old.open(
+                binding.clone(),
+                RelativePath::new(b"file").unwrap(),
+                FileKind::File,
+                CancellationToken::new(),
+            )
+        };
+        let expired = open().await.unwrap();
+        let valid = open().await.unwrap();
+        {
+            let mut registry = TOKEN_OWNERS.lock().unwrap();
+            let mut state = old.owner.state.lock().unwrap();
+            let now = Instant::now();
+            Arc::get_mut(state.tokens.get_mut(&expired.token).unwrap())
+                .unwrap()
+                .expires = now;
+            registry.next_expiry = Some(now);
+        }
+        for _ in 0..=MAXIMUM_FILE_TOKENS {
+            let other = LocalFiles::new().unwrap();
+            let opened = other
+                .open(
+                    binding.clone(),
+                    RelativePath::new(b"file").unwrap(),
+                    FileKind::File,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(TOKEN_OWNERS.lock().unwrap().owners.len() <= MAXIMUM_FILE_TOKENS);
+            assert_eq!(TOKENS.available_permits(), MAXIMUM_FILE_TOKENS - 2);
+            other.release(&binding, &opened.token).unwrap();
+        }
+        assert_eq!(
+            old.describe(&binding, &expired.token),
+            Err(FilesError::Unavailable)
+        );
+        assert_eq!(old.describe(&binding, &valid.token).unwrap(), valid);
+        old.close().await;
+        assert_eq!(TOKENS.available_permits(), MAXIMUM_FILE_TOKENS);
+    }
+
     #[tokio::test]
     async fn dropped_waiters_and_retirement_keep_actual_jobs_charged_across_generations() {
         let _serial = SERIAL.lock().await;
@@ -534,6 +623,10 @@ mod tests {
         });
         old.owner.stopped.cancelled().await;
         assert!(!close.is_finished());
+        let second = old.clone();
+        let drain = tokio::spawn(async move { second.close().await });
+        tokio::task::yield_now().await;
+        assert!(!drain.is_finished());
         assert_eq!(old.owner.state.lock().unwrap().jobs, MAXIMUM_FILE_JOBS);
         assert!(matches!(
             old.acquire(JobAdmission::Immediate, &CancellationToken::new())
@@ -544,6 +637,10 @@ mod tests {
             release.send(()).unwrap();
         }
         tokio::time::timeout(std::time::Duration::from_secs(2), close)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), drain)
             .await
             .unwrap()
             .unwrap();

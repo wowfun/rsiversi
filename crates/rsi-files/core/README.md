@@ -18,10 +18,16 @@ its version before reading because the handle can outlive its original call.
 namespace and owns its handles; process-wide job/token permits survive waiter
 cancellation and generation retirement. Cleanup closes admission, cancels jobs,
 withdraws retained tokens and waits for actual blocking work to finish.
-Token admission reclaims expired retained tokens across all provider generations.
-The process-wide reclamation registry weakly references only owners with retained
-tokens and is pruned on admission and publication. A read that already retained
-an expired resource keeps its permit until its actual work releases that resource.
+Only the final job exiting during shutdown wakes drain waiters.
+Token publication assigns a sequence and a fixed expiry together, so expired
+entries form a prefix of each owner's ordered tokens. Local continuation and
+release remove that prefix. A free token slot needs no cross-generation scan.
+When capacity is exhausted the process reclaims expired tokens before refusing
+admission. Publication checks other generations once expiry is due or the weak
+registry fills. The registry holds at most one weak reference per process token
+slot, including owners that have released their last token since the last scan.
+It never holds a resource alive. A running read keeps its token permit until
+the actual work releases the resource.
 
 On Unix and Windows, every root and relative component uses the shared
 [native filesystem library](../native-fs/README.md). Content reads check the
