@@ -8,9 +8,20 @@ use std::path::Path;
 
 const ID: u32 = 0x5253_4143;
 const DATABASE_PAGE_BYTES: usize = 4096;
-const SCHEMA: &str = "CREATE TABLE sessions (id TEXT PRIMARY KEY, metadata BLOB NOT NULL CHECK(length(metadata)=16384), generation INTEGER NOT NULL CHECK(generation>=0), visible_epoch INTEGER NOT NULL CHECK(visible_epoch>0), write_epoch INTEGER NOT NULL CHECK(write_epoch>0), epoch_counter INTEGER NOT NULL CHECK(epoch_counter>=visible_epoch AND epoch_counter>=write_epoch), sequence INTEGER NOT NULL CHECK(sequence>=0), bytes INTEGER NOT NULL CHECK(bytes>=16384)) STRICT;
-CREATE TABLE observations (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL CHECK(seq>0), epoch INTEGER NOT NULL CHECK(epoch>0), kind TEXT NOT NULL CHECK(kind IN ('user','update','permission')), payload BLOB NOT NULL CHECK(length(payload)<=1048576), PRIMARY KEY(session,seq)) STRICT;
-CREATE INDEX observations_epoch ON observations(session,epoch,seq);";
+const SCHEMA: [(&str, &str); 3] = [
+    (
+        "sessions",
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, metadata BLOB NOT NULL CHECK(length(metadata)=16384), generation INTEGER NOT NULL CHECK(generation>=0), visible_epoch INTEGER NOT NULL CHECK(visible_epoch>0), write_epoch INTEGER NOT NULL CHECK(write_epoch>0), epoch_counter INTEGER NOT NULL CHECK(epoch_counter>=visible_epoch AND epoch_counter>=write_epoch), sequence INTEGER NOT NULL CHECK(sequence>=0), bytes INTEGER NOT NULL CHECK(bytes>=16384)) STRICT",
+    ),
+    (
+        "observations",
+        "CREATE TABLE observations (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL CHECK(seq>0), epoch INTEGER NOT NULL CHECK(epoch>0), kind TEXT NOT NULL CHECK(kind IN ('user','update','permission')), payload BLOB NOT NULL CHECK(length(payload)<=1048576), PRIMARY KEY(session,seq)) STRICT",
+    ),
+    (
+        "observations_epoch",
+        "CREATE INDEX observations_epoch ON observations(session,epoch,seq)",
+    ),
+];
 
 pub(super) fn sql(error: &rusqlite::Error) -> Error {
     match error {
@@ -70,9 +81,11 @@ pub(super) fn open(path: &Path, limits: Limits) -> Result<(Connection, bool)> {
 
 pub(super) fn initialize(connection: &mut Connection) -> Result<()> {
     let transaction = connection.transaction().map_err(|error| sql(&error))?;
-    transaction
-        .execute_batch(SCHEMA)
-        .map_err(|error| sql(&error))?;
+    for (_, definition) in SCHEMA {
+        transaction
+            .execute(definition, [])
+            .map_err(|error| sql(&error))?;
+    }
     transaction
         .pragma_update(None, "application_id", ID)
         .map_err(|error| sql(&error))?;
@@ -222,23 +235,25 @@ fn restore_accounting(
 }
 
 fn validate_schema(connection: &Connection) -> Result<()> {
-    let expected = Connection::open_in_memory().map_err(|error| sql(&error))?;
-    expected
-        .execute_batch(SCHEMA)
+    use rusqlite::types::ValueRef;
+
+    let mut missing = SCHEMA.map(|(name, ddl)| Some((ValueRef::from(name), ValueRef::from(ddl))));
+    let mut statement = connection
+        .prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL")
         .map_err(|error| sql(&error))?;
-    let schema = |connection: &Connection| -> Result<Vec<(String, String)>> {
-        let mut statement = connection
-            .prepare(
-                "SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name LIMIT 5",
-            )
-            .map_err(|error| sql(&error))?;
-        statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|error| sql(&error))?
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|error| sql(&error))
-    };
-    if schema(connection)? != schema(&expected)? {
+    let mut rows = statement.query([]).map_err(|error| sql(&error))?;
+    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        let entry = Some((
+            row.get_ref(0).map_err(|error| sql(&error))?,
+            row.get_ref(1).map_err(|error| sql(&error))?,
+        ));
+        let slot = missing
+            .iter_mut()
+            .find(|expected| **expected == entry)
+            .ok_or(Error::Corrupt)?;
+        *slot = None;
+    }
+    if missing.iter().any(Option::is_some) {
         return Err(Error::Corrupt);
     }
     Ok(())
@@ -776,6 +791,23 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn reopening_requires_every_declared_definition_and_no_others() {
+        for mutation in [
+            "DROP INDEX observations_epoch",
+            "DROP INDEX observations_epoch;
+             CREATE INDEX observations_epoch ON observations(session,seq)",
+            "ALTER TABLE sessions ADD COLUMN other TEXT",
+            "DROP TABLE observations",
+            "CREATE TRIGGER extra AFTER INSERT ON sessions BEGIN SELECT 1; END",
+        ] {
+            let db = journal(0);
+            validate_schema(&db).unwrap();
+            db.execute_batch(mutation).unwrap();
+            assert_eq!(validate_schema(&db), Err(Error::Corrupt), "{mutation}");
+        }
+    }
 
     fn journal(count: usize) -> Connection {
         let mut db = Connection::open_in_memory().unwrap();

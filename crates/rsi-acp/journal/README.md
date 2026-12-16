@@ -61,7 +61,10 @@ Opening validates the stored accounting against record lengths before accepting
 new writes. This scans the bounded journal metadata; it is not constant-time
 startup. The database page ceiling reserves room for the rollback image and its
 overhead, so physical storage can exhaust before the logical payload limit.
-Schema 1 requires 4,096-byte pages. Opening rejects other geometry and an existing
+Schema 1 opens only with the exact named table and index definitions used
+for creation. Compare them directly against the stored SQL in any order,
+ignoring SQLite's implicit indexes. Reject an extra, missing or altered
+definition before recovery. Schema 1 requires 4,096-byte pages. Opening rejects other geometry and an existing
 database whose allocated pages or file bytes exceed one third of the owner limit,
 including freelist pages. It verifies SQLite accepted the exact page cap before
 any startup rewrite; it never vacuums or migrates a rejected database.
