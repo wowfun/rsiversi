@@ -28,7 +28,11 @@ can invalidate the cache even if it later rolls back. Reads, writes affecting ze
 and ordinary blank stubs keep the same epoch. Promotion changes the SQLite rows.
 The SQLite reader takes ownership of each History request vector, including its Session IDs.
 Batched history reads share one reader snapshot and one encoded-byte allowance across
-the requested sources, validating cold sessions in place with cached statements. The projection advances
+the requested sources, validating cold sessions in place with cached statements.
+For one cold history window, control replay passes its open log file and
+up to four decoded control frames (4 MiB total) directly to the Fact reader.
+The handoff ends with that window. Remaining frames are read on demand.
+The projection advances
 over syntax-checked non-reference Facts and materializes the bodies used by history.
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
@@ -294,8 +298,9 @@ remain inline.
 
 When a Fact page or replay needs mailbox bodies from a frame, the reader locates
 its control records in one traversal. Claims borrow the selected JSON until
-decoding. Cross-frame replay keeps those locations with the existing bounded
-control-frame cache.
+decoding. A page moves each cross-frame acceptance's source and content
+directly into its unique claim. Cross-frame replay keeps control locations
+with the existing bounded control-frame cache.
 
 Point reads of controls within a Session snapshot keep only the current
 decoded frame and its control offsets. A mailbox read or atomic append
@@ -303,6 +308,10 @@ shares that reader across its selections. Switching frames drops the prior
 bytes. Each selection checks the requested byte bound and the index
 watermark and decodes only its own body. Staged controls are borrowed
 directly. The reader and open log file never outlive the operation.
+Each open log covers one snapshot. Its length must cover the committed
+watermark. Each selected segment must fit that watermark. Adjacent sealed
+reads use the current file position. Gaps and backward reads seek to the
+indexed byte offset.
 
 Control pages retain admitted positions in order and write records and
 Fact cursors straight to the result. Only metadata is needed to reject a
@@ -318,10 +327,14 @@ control checks the body and records that coordinate. The Store checks
 durable tail metadata when loading the catalog row.
 Sealing transfers the frame's metadata into the index.
 
-All Fact reads return self-contained logical values. The reader groups selected
-Facts and their required acceptances by log frame or catalog tail and decompresses
-each touched segment once per batch. It decodes the acceptance identity and
-message projection needed for each referenced claim. Canonical control replay
+All Fact reads return self-contained logical values. Internal selections supply
+increasing Fact coordinates. The reader scans adjacent selections from each log
+frame or catalog tail in order, including gaps in filtered pages. An absent or
+out-of-order selected Fact is corruption. The reader groups required acceptances
+by frame and decompresses each touched segment once per batch. The acceptance
+may physically follow its claim in a shared append. The reader selects it by
+control sequence and decodes the message projection for that claim.
+Canonical control replay
 validates its routing and options. Each decoded Fact must match its indexed
 logical length and Turn. The reader compares the decoded Turn directly with
 the hot or paged index entry when admitting the Fact to the result.

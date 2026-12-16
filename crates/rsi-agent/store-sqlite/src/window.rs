@@ -28,26 +28,23 @@ fn blank_window(after_seq: u64) -> Result<StoreFactWindow> {
     })
 }
 
-struct WindowLimits {
+struct WindowRequest {
+    after_seq: u64,
     facts: usize,
     original_bytes: usize,
     available_bytes: usize,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Internal transaction helper shares reader snapshot across single and batched Fact window reads."
-)]
 fn fact_window_in_tx(
     root: &Path,
     transaction: &Connection,
     session_id: &SessionId,
-    after_seq: u64,
-    limits: WindowLimits,
-    history_only: bool,
-    state: session_log::SessionLogState,
+    request: &WindowRequest,
+    frames: session_log::FactFrames,
+    state: &session_log::SessionLogState,
     #[cfg(any(test, feature = "test-support"))] materializations: &std::sync::atomic::AtomicU64,
 ) -> Result<StoreHistoryWindow> {
+    let after_seq = request.after_seq;
     let durable_seq = state.durable_seq;
     if after_seq > durable_seq {
         return Err(StoreError::Invalid(
@@ -73,7 +70,7 @@ fn fact_window_in_tx(
             &state.index,
             &mut cache,
             after_seq + 1,
-            durable_seq.min(after_seq.saturating_add(limits.facts as u64)),
+            durable_seq.min(after_seq.saturating_add(request.facts as u64)),
             |seq, meta| {
                 let length = meta.logical_bytes();
                 if length == 0 || length > MAXIMUM_SESSION_FACT_BYTES {
@@ -81,13 +78,13 @@ fn fact_window_in_tx(
                         "Fact exceeds durable byte bound".into(),
                     ));
                 }
-                if length > limits.original_bytes {
+                if length > request.original_bytes {
                     window.omitted.push(StoreFactOmission {
                         seq,
                         encoded_bytes: length,
                     });
                 } else {
-                    if length > limits.available_bytes - window.encoded_bytes {
+                    if length > request.available_bytes - window.encoded_bytes {
                         return Ok(ControlFlow::Break(()));
                     }
                     window.encoded_bytes += length;
@@ -98,25 +95,15 @@ fn fact_window_in_tx(
             },
         )?;
     }
-    window.facts = if history_only {
-        session_log::read_history_facts_admitted(
-            root,
-            transaction,
-            session_id,
-            &state,
-            &mut cache,
-            &admitted,
-        )?
-    } else {
-        session_log::read_facts_admitted(
-            root,
-            transaction,
-            session_id,
-            &state,
-            &mut cache,
-            &admitted,
-        )?
-    };
+    window.facts = session_log::read_facts_admitted_mode(
+        root,
+        transaction,
+        session_id,
+        state,
+        &mut cache,
+        &admitted,
+        frames,
+    )?;
     #[cfg(any(test, feature = "test-support"))]
     materializations.fetch_add(
         window.facts.len() as u64,
@@ -149,14 +136,14 @@ impl SqliteStore {
                 &root,
                 &transaction,
                 &session_id,
-                after_seq,
-                WindowLimits {
+                &WindowRequest {
+                    after_seq,
                     facts: limit,
                     original_bytes: maximum_bytes,
                     available_bytes: maximum_bytes,
                 },
-                false,
-                session_log::load_live_session_log_state(&transaction, &session_id)?,
+                session_log::FactFrames::all(),
+                &session_log::load_live_session_log_state(&transaction, &session_id)?,
                 #[cfg(any(test, feature = "test-support"))]
                 materializations.as_ref(),
             )?;
@@ -218,6 +205,7 @@ impl SqliteStore {
                     results.push(blank_window(after_seq).map(Into::into));
                     continue;
                 }
+                let mut frames = session_log::FactFrames::history();
                 let state = if owner.touch_validated_session(&session_id) {
                     let state = session_log::load_live_session_log_state(&transaction, &session_id);
                     view.take();
@@ -237,7 +225,7 @@ impl SqliteStore {
                         results.push(Err(StoreError::NotFound(session_id.to_string())));
                         continue;
                     }
-                    let state = owner.validate_selected_with_state(&transaction, &session_id);
+                    let state = owner.validate_selected_with_state(&transaction, &session_id, Some(&mut frames));
                     if state.is_ok() {
                         newly_validated.push(session_id.clone());
                     }
@@ -247,10 +235,9 @@ impl SqliteStore {
                     &owner.root,
                     &transaction,
                     &session_id,
-                    after_seq,
-                    WindowLimits { facts: limit, original_bytes: maximum_bytes, available_bytes: remaining },
-                    true,
-                    state,
+                    &WindowRequest { after_seq, facts: limit, original_bytes: maximum_bytes, available_bytes: remaining },
+                    frames,
+                    &state,
                     #[cfg(any(test, feature = "test-support"))]
                     owner.fact_materializations.as_ref(),
                 ));

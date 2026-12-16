@@ -218,6 +218,36 @@ async fn settlement_projection_is_atomic_persistent_and_validated() {
 }
 
 #[tokio::test]
+async fn control_reader_follows_adjacent_skipped_and_earlier_sealed_frames() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "sealed-reads").await;
+    let mut expected = Vec::new();
+    for previous in [0, 2, 4] {
+        let group = append(&id, previous);
+        expected.extend(group.controls.iter().cloned());
+        store.commit_agent(commit(vec![group])).await.unwrap();
+        let path = store.inner.root.clone();
+        store
+            .with_writer(move |db| session_log::seal_all_open_tails(db, &path))
+            .await
+            .unwrap();
+    }
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let state = session_log::load_live_session_log_state(&db, &id).unwrap();
+    let mut reader = session_log::ControlReader::new(root.path(), &db, &id);
+    for index in [0, 2, 5, 0, 4, 2, 4] {
+        let record = &expected[index];
+        assert_eq!(
+            reader
+                .read(&state, record.seq(), record.encoded_len())
+                .unwrap(),
+            *record
+        );
+    }
+}
+
+#[tokio::test]
 async fn control_pages_cross_a_sealed_frame_only_for_admitted_records() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

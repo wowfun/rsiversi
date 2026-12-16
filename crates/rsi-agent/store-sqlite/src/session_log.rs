@@ -16,13 +16,14 @@ use super::{
 use records::{FrameRecord, iter_frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
 use rsi_agent_session_protocol::{
-    AgentMessageSourceKind, MessageDelivery, MessageDiscardReason, MessageTarget,
+    AgentMessageContent, AgentMessageSourceKind, InputMessageSource, MessageDelivery,
+    MessageDiscardReason, MessageTarget,
 };
 use rsi_agent_store_protocol::StoreProgramHead;
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -2102,7 +2103,11 @@ fn read_sealed_segment_bytes(
             "segment byte range exceeds committed log_bytes watermark".into(),
         ));
     }
-    if log_file.is_none() {
+    // The handle and cursor belong to this snapshot. Publish the next
+    // position only after the full segment has been read.
+    let (mut file, position) = if let Some(open) = log_file.take() {
+        open
+    } else {
         let path = session_log_path(root, session_id);
         let (file, metadata) = cas::open_cas_file(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -2113,22 +2118,17 @@ fn read_sealed_segment_bytes(
                 io_error(error)
             }
         })?;
-        let actual_len = metadata.len();
-        if actual_len < committed_log_bytes {
+        if metadata.len() < committed_log_bytes {
             return Err(StoreError::Corrupt(
                 "session .log.zst file is shorter than committed log_bytes".into(),
             ));
         }
-        *log_file = Some((file, actual_len));
+        (file, 0)
+    };
+    if position != seg.byte_offset {
+        file.seek(SeekFrom::Start(seg.byte_offset))
+            .map_err(io_error)?;
     }
-    let (file, actual_len) = log_file.as_mut().expect("opened log file");
-    if end_offset > *actual_len {
-        return Err(StoreError::Corrupt(
-            "segment byte range exceeds physical .log.zst length".into(),
-        ));
-    }
-    file.seek(SeekFrom::Start(seg.byte_offset))
-        .map_err(io_error)?;
     let mut compressed = vec![0_u8; seg.byte_len as usize];
     file.read_exact(&mut compressed).map_err(|error| {
         if error.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -2137,6 +2137,7 @@ fn read_sealed_segment_bytes(
             io_error(error)
         }
     })?;
+    *log_file = Some((file, end_offset));
     decompress_frame(&compressed, seg.raw_len as usize)
 }
 
@@ -2254,6 +2255,13 @@ fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<Age
         .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
+type Claim = (InputMessageSource, Vec<AgentMessageContent>);
+
+fn decode_claim(text: &str) -> Result<Claim> {
+    let ClaimAcceptance::MessageAccepted { message } = decode_body(text.as_bytes())?;
+    Ok(message.into_claimed_parts())
+}
+
 fn decode_logical_fact(
     connection: &Connection,
     session_id: &SessionId,
@@ -2261,7 +2269,7 @@ fn decode_logical_fact(
     cache: &mut PagedIndexCache,
     meta: FactEntryMeta,
     record: FrameRecord<'_>,
-    acceptance_json: Option<&str>,
+    claim: Option<Claim>,
 ) -> Result<SessionFact> {
     #[cfg(test)]
     FACT_BODY_DECODES.set(FACT_BODY_DECODES.get() + 1);
@@ -2286,10 +2294,8 @@ fn decode_logical_fact(
                 "claim acceptance coordinate differs".into(),
             ));
         }
-        let acceptance = acceptance_json
+        let (source, content) = claim
             .ok_or_else(|| StoreError::Corrupt("claim acceptance control is absent".into()))?;
-        let ClaimAcceptance::MessageAccepted { message } = decode_body(acceptance.as_bytes())?;
-        let (source, content) = message.into_claimed_parts();
         (
             SessionFactBody::InputMessageClaimed {
                 turn_id,
@@ -2364,6 +2370,60 @@ impl FactReadMode {
     }
 }
 
+struct FactPosition {
+    seq: u64,
+    meta: FactEntryMeta,
+    source: SegmentSource,
+}
+
+pub(super) struct FactFrames {
+    mode: FactReadMode,
+    file: Option<(File, u64)>,
+    cached: BTreeMap<SegmentSource, (Vec<u8>, FrameControls)>,
+}
+
+impl FactFrames {
+    fn new(mode: FactReadMode) -> Self {
+        Self {
+            mode,
+            file: None,
+            cached: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn all() -> Self {
+        Self::new(FactReadMode::All)
+    }
+
+    pub(super) fn history() -> Self {
+        Self::new(FactReadMode::HistoryReferenceOnly)
+    }
+
+    fn take(
+        &mut self,
+        root: &Path,
+        connection: &Connection,
+        session_id: &SessionId,
+        state: &SessionLogState,
+        cache: &mut PagedIndexCache,
+        source: SegmentSource,
+    ) -> Result<(Vec<u8>, FrameControls)> {
+        if let Some(frame) = self.cached.remove(&source) {
+            return Ok(frame);
+        }
+        let raw = read_decompressed_segment(
+            root,
+            connection,
+            session_id,
+            state,
+            cache,
+            source,
+            &mut self.file,
+        )?;
+        Ok((raw, FrameControls::default()))
+    }
+}
+
 /// Materializes an ordered slice of pre-admitted Fact sequences, decompressing each touched
 /// segment at most once across paged and hot `SessionIndex` slices.
 pub(super) fn read_facts_admitted(
@@ -2381,7 +2441,7 @@ pub(super) fn read_facts_admitted(
         state,
         cache,
         seqs,
-        FactReadMode::All,
+        FactFrames::all(),
     )
 }
 
@@ -2402,45 +2462,25 @@ pub(super) fn read_conversation_facts_admitted(
         state,
         cache,
         seqs,
-        FactReadMode::ConversationOnly,
+        FactFrames::new(FactReadMode::ConversationOnly),
     )
 }
 
-/// Materializes only history-reference-exportable Facts while verifying frame length
-/// and zero-allocation JSON syntax for skipped internal Fact records.
-pub(super) fn read_history_facts_admitted(
+pub(super) fn read_facts_admitted_mode(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
     cache: &mut PagedIndexCache,
     seqs: &[u64],
+    mut frames: FactFrames,
 ) -> Result<Vec<SessionFact>> {
-    read_facts_admitted_mode(
-        root,
-        connection,
-        session_id,
-        state,
-        cache,
-        seqs,
-        FactReadMode::HistoryReferenceOnly,
-    )
-}
-
-fn read_facts_admitted_mode(
-    root: &Path,
-    connection: &Connection,
-    session_id: &SessionId,
-    state: &SessionLogState,
-    cache: &mut PagedIndexCache,
-    seqs: &[u64],
-    mode: FactReadMode,
-) -> Result<Vec<SessionFact>> {
+    let mode = frames.mode;
     if seqs.is_empty() {
         return Ok(Vec::new());
     }
-    let mut fact_by_source: BTreeMap<SegmentSource, BTreeMap<u64, FactEntryMeta>> = BTreeMap::new();
-    let mut needed_acceptances: BTreeMap<SegmentSource, BTreeSet<u64>> = BTreeMap::new();
+    let mut positions = Vec::with_capacity(seqs.len());
+    let mut needed_acceptances = Vec::new();
 
     for &seq in seqs {
         let (meta, source) = cache.locate_fact(connection, session_id, &state.index, seq)?;
@@ -2458,62 +2498,45 @@ fn read_facts_admitted_mode(
                 ));
             }
             if ctrl_source != source {
-                needed_acceptances
-                    .entry(ctrl_source)
-                    .or_default()
-                    .insert(acc_seq);
+                needed_acceptances.push((ctrl_source, acc_seq));
             }
         }
-        fact_by_source.entry(source).or_default().insert(seq, meta);
+        positions.push(FactPosition { seq, meta, source });
     }
 
-    let mut log_file: Option<(File, u64)> = None;
-    let mut acceptance_payloads: BTreeMap<u64, String> = BTreeMap::new();
-    let mut cached_frames = BTreeMap::new();
+    let mut claims = BTreeMap::new();
 
-    for (ctrl_source, ctrl_seqs) in &needed_acceptances {
-        let raw = read_decompressed_segment(
-            root,
-            connection,
-            session_id,
-            state,
-            cache,
-            *ctrl_source,
-            &mut log_file,
-        )?;
-        let mut controls = FrameControls::default();
-        for &ctrl_seq in ctrl_seqs {
-            let text = controls.acceptance(&raw, ctrl_seq)?;
-            acceptance_payloads.insert(ctrl_seq, text.to_owned());
+    needed_acceptances.sort_unstable_by_key(|&(source, _)| source);
+    for group in needed_acceptances.chunk_by(|a, b| a.0 == b.0) {
+        let source = group[0].0;
+        let (raw, mut controls) =
+            frames.take(root, connection, session_id, state, cache, source)?;
+        for &(_, seq) in group {
+            let text = controls.acceptance(&raw, seq)?;
+            claims.insert(seq, decode_claim(text)?);
         }
-        if fact_by_source.contains_key(ctrl_source) {
-            cached_frames.insert(*ctrl_source, (raw, controls));
+        if positions
+            .binary_search_by_key(&source, |p| p.source)
+            .is_ok()
+        {
+            frames.cached.insert(source, (raw, controls));
         }
     }
 
-    let mut decoded_facts: BTreeMap<u64, Option<SessionFact>> = BTreeMap::new();
-    for (source, wanted) in fact_by_source {
-        let (raw, mut controls) = if let Some(cached) = cached_frames.remove(&source) {
-            cached
-        } else {
-            (
-                read_decompressed_segment(
-                    root,
-                    connection,
-                    session_id,
-                    state,
-                    cache,
-                    source,
-                    &mut log_file,
-                )?,
-                FrameControls::default(),
-            )
-        };
+    let mut out = Vec::with_capacity(if mode == FactReadMode::All {
+        seqs.len()
+    } else {
+        seqs.len() / 2
+    });
+    for group in positions.chunk_by(|a, b| a.source == b.source) {
+        let (raw, mut controls) =
+            frames.take(root, connection, session_id, state, cache, group[0].source)?;
+        let mut wanted = group.iter().peekable();
         iter_frame_records(&raw, |_, _, record| {
-            let seq = record.seq;
             if record.fact_watermark.is_none()
-                && let Some(&meta) = wanted.get(&seq)
+                && let Some(position) = wanted.next_if(|p| p.seq == record.seq)
             {
+                let meta = position.meta;
                 if meta.acceptance_control_seq().is_none() && !mode.includes(record.body) {
                     if record.line_bytes != meta.logical_bytes() + 3 {
                         return Err(StoreError::Corrupt(
@@ -2525,18 +2548,14 @@ fn read_facts_admitted_mode(
                             |error| StoreError::Corrupt(format!("corrupt Fact JSON: {error}")),
                         )?;
                     }
-                    decoded_facts.insert(seq, None);
                     return Ok(());
                 }
-                let acc_json = match meta.acceptance_control_seq() {
+                let claim = match meta.acceptance_control_seq() {
+                    Some(seq) => Some(match claims.remove(&seq) {
+                        Some(claim) => claim,
+                        None => decode_claim(controls.acceptance(&raw, seq)?)?,
+                    }),
                     None => None,
-                    Some(acc_seq) => {
-                        if let Some(s) = acceptance_payloads.get(&acc_seq) {
-                            Some(s.as_str())
-                        } else {
-                            Some(controls.acceptance(&raw, acc_seq)?)
-                        }
-                    }
                 };
                 let fact = decode_logical_fact(
                     connection,
@@ -2545,25 +2564,16 @@ fn read_facts_admitted_mode(
                     cache,
                     meta,
                     record,
-                    acc_json,
+                    claim,
                 )?;
-                decoded_facts.insert(seq, Some(fact));
+                out.push(fact);
             }
             Ok(())
         })?;
-    }
-
-    let mut out = Vec::with_capacity(if mode == FactReadMode::All {
-        seqs.len()
-    } else {
-        seqs.len() / 2
-    });
-    for seq in seqs {
-        let entry = decoded_facts
-            .remove(seq)
-            .ok_or_else(|| StoreError::Corrupt("indexed Fact missing from segment frame".into()))?;
-        if let Some(fact) = entry {
-            out.push(fact);
+        if wanted.next().is_some() {
+            return Err(StoreError::Corrupt(
+                "indexed Fact missing from segment frame".into(),
+            ));
         }
     }
     Ok(out)
@@ -2747,8 +2757,10 @@ pub(super) fn stream_merged_controls(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
+    mut history: Option<&mut FactFrames>,
     mut visit: impl FnMut(AgentControlRecord, u64, usize) -> Result<()>,
 ) -> Result<()> {
+    let mut remaining = STREAM_FACTS_CONTROL_LRU_BYTES;
     let mut log_file: Option<(File, u64)> = None;
     let mut cache = PagedIndexCache::default();
 
@@ -2784,6 +2796,18 @@ pub(super) fn stream_merged_controls(
             &mut log_file,
         )?;
         decode_streamed_control_frame(&raw, first_seq, metas, &mut visit)?;
+        if let Some(frames) = history.as_deref_mut()
+            && frames.cached.len() < STREAM_FACTS_CONTROL_LRU_SEGMENTS
+            && raw.len() <= remaining
+        {
+            remaining -= raw.len();
+            frames
+                .cached
+                .insert(source, (raw, FrameControls::default()));
+        }
+    }
+    if let Some(frames) = history {
+        frames.file = log_file;
     }
     Ok(())
 }
@@ -2982,7 +3006,7 @@ fn decode_streamed_fact_frame(
                 cache,
                 meta,
                 record,
-                acceptance_json,
+                acceptance_json.map(decode_claim).transpose()?,
             )?;
             visit(fact, meta.turn_ord())?;
         }

@@ -117,7 +117,7 @@ pub(super) fn validate_session(
     connection: &Connection,
     session_id: &SessionId,
 ) -> Result<ControlReplaySummary> {
-    replay_session_controls(root, connection, session_id, &mut Unobserved)
+    replay_session_controls(root, connection, session_id, &mut Unobserved, None)
         .map(|(controls, _)| controls)
 }
 
@@ -125,8 +125,9 @@ pub(super) fn validate_session_state(
     root: &Path,
     connection: &Connection,
     session_id: &SessionId,
+    history: Option<&mut session_log::FactFrames>,
 ) -> Result<SessionLogState> {
-    replay_session_controls(root, connection, session_id, &mut Unobserved)
+    replay_session_controls(root, connection, session_id, &mut Unobserved, history)
         .map(|(_, state)| state)
 }
 
@@ -136,7 +137,7 @@ pub(super) fn audit_session(
     session_id: &SessionId,
     observer: &mut impl CanonicalObserver,
 ) -> Result<u64> {
-    let (controls, state) = replay_session_controls(root, connection, session_id, observer)?;
+    let (controls, state) = replay_session_controls(root, connection, session_id, observer, None)?;
     let facts = validate_canonical_facts(root, connection, session_id, &state, observer)?;
     Ok(controls.activity_ms.max(facts))
 }
@@ -146,6 +147,7 @@ fn replay_session_controls(
     connection: &Connection,
     session_id: &SessionId,
     observer: &mut impl CanonicalObserver,
+    history: Option<&mut session_log::FactFrames>,
 ) -> Result<(ControlReplaySummary, SessionLogState)> {
     let session = read_session_summary(connection, session_id)?;
     let header = &session.header;
@@ -183,6 +185,7 @@ fn replay_session_controls(
         &state,
         indexed_terminals,
         observer,
+        history,
     )?;
     Ok((controls, state))
 }
@@ -1608,6 +1611,7 @@ fn validate_agent_indexes_observed(
     state: &SessionLogState,
     indexed_terminals: u64,
     observer: &mut impl CanonicalObserver,
+    history: Option<&mut session_log::FactFrames>,
 ) -> Result<ControlReplaySummary> {
     let header = &session.header;
     let selected = header.session_id();
@@ -1653,6 +1657,7 @@ fn validate_agent_indexes_observed(
         connection,
         selected,
         state,
+        history,
         |record, anchor, bytes| {
             if !matches!(
                 record.body(),

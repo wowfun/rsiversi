@@ -114,6 +114,25 @@ async fn history_batch_reads_preserve_selection_and_slots() {
 
 async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFact]) {
     let maximum = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    // On reopen, run the projections before another indexed read warms the proof.
+    let projections = store
+        .read_history_fact_windows(vec![(id.clone(), 0), (id.clone(), 2)], 64, maximum)
+        .await
+        .unwrap();
+    assert_eq!(projections.len(), 2);
+    for (after, result) in [0, 2].into_iter().zip(projections) {
+        let window = result.unwrap();
+        assert_eq!((window.through_seq, window.durable_seq), (4, 4));
+        assert_eq!(window.facts, expected[2..]);
+        assert!(window.omitted.is_empty());
+        assert_eq!(
+            window.encoded_bytes,
+            expected[after..]
+                .iter()
+                .map(SessionFact::encoded_len)
+                .sum::<usize>()
+        );
+    }
     assert_eq!(
         store.read_facts(id, 0, 64, maximum).await.unwrap().facts,
         expected
@@ -146,24 +165,6 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
         store.read_fact_suffix(id, 64, maximum).await.unwrap().facts,
         expected
     );
-    let projections = store
-        .read_history_fact_windows(vec![(id.clone(), 0), (id.clone(), 2)], 64, maximum)
-        .await
-        .unwrap();
-    assert_eq!(projections.len(), 2);
-    for (after, result) in [0, 2].into_iter().zip(projections) {
-        let window = result.unwrap();
-        assert_eq!((window.through_seq, window.durable_seq), (4, 4));
-        assert_eq!(window.facts, expected[2..]);
-        assert!(window.omitted.is_empty());
-        assert_eq!(
-            window.encoded_bytes,
-            expected[after..]
-                .iter()
-                .map(SessionFact::encoded_len)
-                .sum::<usize>()
-        );
-    }
     let bound = expected[2].encoded_len();
     // The second source's first Fact fits a fresh batch, but not this batch's remainder.
     let projections = store
@@ -216,6 +217,43 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
     let suffix = store.read_fact_suffix(id, 64, bound - 1).await.unwrap();
     assert!(suffix.byte_limited);
     assert_eq!(suffix.facts, expected[3..]);
+}
+
+#[tokio::test]
+async fn sparse_fact_selection_respects_the_physical_frame_order() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (header, expected) = seed(&store, false).await;
+    let id = header.session_id();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let mut state = session_log::load_live_session_log_state(&db, id).unwrap();
+    let read = |state: &session_log::SessionLogState| {
+        session_log::read_facts_admitted(
+            root.path(),
+            &db,
+            id,
+            state,
+            &mut Default::default(),
+            &[1, 3],
+        )
+    };
+    assert_eq!(
+        read(&state).unwrap(),
+        [expected[0].clone(), expected[2].clone()]
+    );
+    let raw = session_log::decompress_frame(
+        state.tail_frame.as_ref().unwrap(),
+        state.index.tail.raw_len as usize,
+    )
+    .unwrap();
+    let reordered: Vec<u8> = raw
+        .split_inclusive(|b| *b == b'\n')
+        .rev()
+        .flatten()
+        .copied()
+        .collect();
+    state.tail_frame = Some(session_log::compress_frame(&reordered).unwrap());
+    assert!(matches!(read(&state), Err(StoreError::Corrupt(_))));
 }
 
 #[tokio::test]
