@@ -499,8 +499,11 @@ Messages displayed the same way in both views retain their controls and
 the user's disclosure choices when the view changes.
 When the displayed transcript exceeds 160 rows, Chat and Trajectory virtualize
 the list with dynamic per-mode measured heights and exact flex-gap spacer math
-so only the visible viewport window plus overscan mounts at a time. Opening a
-conversation or switching views near the bottom synchronously mounts the tail
+so only the visible viewport window plus overscan mounts at a time. When
+scrolling or measuring the rows changes that window, render only keys
+entering it. Keep mounted controls and their bindings intact. Updating
+the list refreshes the displayed items even if their keys are unchanged.
+Opening a conversation or switching views near the bottom synchronously mounts the tail
 window at the scroll bottom. A jump to the end also keeps the last row in
 view while the visible range and spacer heights change. Preserve the
 reader's distance from the end when a layout pass temporarily shortens

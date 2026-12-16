@@ -75,7 +75,7 @@ import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { bindInspectorDrag, createInspectorDivider, createSplitDivider } from "../primitives/inspector-divider.ts";
-import { createVirtualList, nearListEnd, type VirtualListAnchor } from "../primitives/virtual-list.ts";
+import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   BUILTIN_RIGHT_DOCK_TABS,
@@ -2603,7 +2603,7 @@ export function mountWorkbenchApp(
         modeChanged: boolean,
         localeChanged: boolean,
         query?: RegExp,
-        layoutOpts?: { anchorToEnd?: boolean; anchor?: VirtualListAnchor | null; resetMeasurements?: boolean },
+        layoutOpts?: VirtualListUpdateOptions & { resetMeasurements?: boolean },
       ) {
         const filterChanged = activeQuery !== query;
         const state = controller.store.getSnapshot();
@@ -2648,11 +2648,7 @@ export function mountWorkbenchApp(
           }));
         }
         const items = replies.length ? historyItems.concat(replies) : historyItems;
-        virtualList.update(items, mode, {
-          forceReRender: modeChanged || localeChanged || foldChanged,
-          anchorToEnd: layoutOpts?.anchorToEnd,
-          anchor: layoutOpts?.anchor,
-        });
+        virtualList.update(items, mode, layoutOpts);
         return items.length;
       },
       getTurns: () => lastTurns,

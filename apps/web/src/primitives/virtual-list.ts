@@ -6,7 +6,6 @@ export interface VirtualListAnchor {
 export interface VirtualListUpdateOptions {
   anchorToEnd?: boolean;
   anchor?: VirtualListAnchor | null;
-  forceReRender?: boolean;
 }
 
 export interface VirtualListOptions<T, M extends string = string> {
@@ -103,7 +102,6 @@ export function createVirtualList<T, M extends string = string>(
   let virtualized = false;
   let windowStart = 0;
   let windowEnd = 0;
-  let hasReconciledVirtualized = false;
   const noPins: readonly number[] = [];
   let lastPinned = noPins;
   let cachedHostTopOffset = 0;
@@ -319,10 +317,9 @@ export function createVirtualList<T, M extends string = string>(
     return [start, end];
   };
 
-  const reconcile = (forceReRender: boolean, explicitWindow?: [number, number]) => {
+  const reconcile = (refreshRows: boolean, explicitWindow?: [number, number]) => {
     const n = items.length;
     if (!virtualized) {
-      hasReconciledVirtualized = false;
       lastPinned = noPins;
       for (const sp of spacers) {
         sp.hidden = true;
@@ -348,17 +345,14 @@ export function createVirtualList<T, M extends string = string>(
         if (el !== cursor) host.insertBefore(el, cursor);
         else cursor = cursor.nextSibling;
       }
-      windowStart = 0;
-      windowEnd = n;
       return false;
     }
 
     const [start, end] = explicitWindow ?? computeWindow(false);
     const pinned = collectPinnedIndices();
     if (
-      !forceReRender &&
+      !refreshRows &&
       !explicitWindow &&
-      hasReconciledVirtualized &&
       start === windowStart &&
       end === windowEnd &&
       (pinned === lastPinned || (pinned.length === lastPinned.length && pinned.every((idx, i) => idx === lastPinned[i])))
@@ -368,7 +362,6 @@ export function createVirtualList<T, M extends string = string>(
     windowStart = start;
     windowEnd = end;
     lastPinned = pinned;
-    hasReconciledVirtualized = true;
     const indices: number[] = [];
     for (const idx of pinned) {
       if (idx < start) indices.push(idx);
@@ -415,7 +408,9 @@ export function createVirtualList<T, M extends string = string>(
         existing = recycledEl;
         previousKey = oldKey;
       }
-      const el = renderItem(items[idx]!, existing, mode);
+      const el = existing && previousKey === key && !refreshRows
+        ? existing
+        : renderItem(items[idx]!, existing, mode);
       if (previousKey !== key || el !== existing) {
         if (existing && el !== existing) unmountElement(previousKey, existing);
         mounted.set(key, el);
@@ -552,7 +547,6 @@ export function createVirtualList<T, M extends string = string>(
     update(nextItems, nextMode, opts = {}) {
       if (disposed) return;
       hostTopDirty = true;
-      hasReconciledVirtualized = false;
       items = nextItems;
       mode = nextMode;
       gap = getGap(nextMode);
@@ -581,7 +575,7 @@ export function createVirtualList<T, M extends string = string>(
 
       if (!virtualized) {
         pinnedToEnd = Boolean(opts.anchorToEnd);
-        reconcile(Boolean(opts.forceReRender));
+        reconcile(true);
         return;
       }
 
@@ -595,7 +589,7 @@ export function createVirtualList<T, M extends string = string>(
             hostTop + offsets[anchorIdx]! - opts.anchor.offsetFromViewportTop,
           );
           scrollPort.scrollTop = targetScrollTop;
-          reconcile(Boolean(opts.forceReRender));
+          reconcile(true);
           // Re-align precisely if hostTop shifted once spacers settled.
           const mountedAnchor = mounted.get(opts.anchor.key);
           if (
@@ -619,13 +613,13 @@ export function createVirtualList<T, M extends string = string>(
       if (opts.anchorToEnd) {
         pinnedToEnd = true;
         const tailWindow = computeWindow(true);
-        reconcile(Boolean(opts.forceReRender), tailWindow);
+        reconcile(true, tailWindow);
         scrollPort.scrollTop = scrollPort.scrollHeight;
         return;
       }
 
       pinnedToEnd = false;
-      reconcile(Boolean(opts.forceReRender));
+      reconcile(true);
       if (hostTopDirty) getHostTopOffset();
     },
 

@@ -233,7 +233,7 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   const anchor = vlist.captureAnchor();
   assert.ok(anchor, "captureAnchor must return top visible key");
   scrollPort._gap = 0;
-  vlist.update(items480, "trajectory", { anchor, forceReRender: true });
+  vlist.update(items480, "trajectory", { anchor });
   assert.equal(vlist.getTotalHeight(), 480 * 37);
   assert.ok(vlist.getMountedElement(anchor.key), "anchor row must be mounted after mode switch");
   assert.ok(vlist.getMountedCount() < 60, `trajectory mount count should stay bounded, got ${vlist.getMountedCount()}`);
@@ -241,6 +241,45 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   vlist.dispose();
   assert.equal(vlist.getMountedCount(), 0);
   assert.equal(host.children.length, 0);
+});
+
+test("scroll and measurement reuse mounted bindings until the list updates", () => {
+  for (const fixedHeights of [false, true]) {
+    const doc = makeFakeDoc();
+    const scrollPort = doc.createElement("section");
+    scrollPort.clientHeight = 380;
+    const host = doc.createElement("div");
+    host.className = "rsi-transcript-rows";
+    scrollPort.append(host);
+    doc.root.append(scrollPort);
+    const rendered = [];
+    const list = createVirtualList({
+      doc, host, scrollPort, fixedHeights, getKey: String, estimateHeight: () => 100, overscanPx: 0,
+      renderItem(id, existing, mode) {
+        rendered.push(id);
+        const row = existing ?? doc.createElement("article");
+        row.textContent = mode + id;
+        return row;
+      },
+    });
+    const items = Array.from({ length: 300 }, (_, i) => i);
+    list.update(items, "a");
+    assert.deepEqual(rendered.splice(0), [0, 1, 2, 3]);
+    const first = list.getMountedElement("0");
+    const retained = list.getMountedElement("1");
+    scrollPort.scrollTop = 100;
+    scrollPort.dispatch("scroll");
+    assert.deepEqual(rendered.splice(0), [4]);
+    assert.equal(list.getMountedElement("1"), retained);
+    assert.equal(list.getMountedElement("4").textContent, "a4");
+    if (fixedHeights) assert.equal(list.getMountedElement("4"), first);
+    else list.measureKey("2", 110);
+    assert.deepEqual(rendered, []);
+    list.update(items, "b");
+    assert.deepEqual(rendered, [1, 2, 3, 4]);
+    assert.equal(retained.textContent, "b1");
+    list.dispose();
+  }
 });
 
 test("a layout read while rendering the last window cannot clamp a jump to the end", () => {
