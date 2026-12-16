@@ -185,9 +185,8 @@ and enforce the complete client composition contract:
     deterministic Blob URL cleanup on cancel, session switch, tab close, or
     `pagehide`, and runs zero-WASM binary parsing (`.pdf` with O(1) `xref`
     byte-offset indexing, header-window `stream` probing, and lazy on-demand
-    per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with fast
-    non-`xmlns` streaming worksheet XML parsing and inline cell-reference
-    decoding) directly inside the sandboxed
+    per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with
+    namespace-aware streaming XML parsing) directly inside the sandboxed
     `/preview-local.html` document. Delimited files share a small
     `assets/preview-delimited.js` worker script, and legacy XLS uses
     `assets/preview-xls.js`. Each Files pane fetches a script on first use

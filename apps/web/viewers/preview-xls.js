@@ -33,7 +33,7 @@ function legacyWorkbook(bytes) {
       row.forEach((cell, c) => {
         if (!cell || cell.t === "z" || colInfo?.[c]?.hidden) return;
         const text = cell.f && cell.v == null ? undefined : cell.w ?? utils.format_cell(cell);
-        values[c] = previewCell(text, cell.f);
+        values[c] = previewCell(result, text, cell.f);
       });
       rows[r] = values;
     });

@@ -41,8 +41,7 @@ const labels = {
     invalid: "The file could not be read in this preview format.",
     timeout: "The document took too long to open.",
     empty: "This worksheet has no visible cells.",
-    formulaWarn: "Cached formulas",
-    formulaTip: "Workbooks show saved formula results without recalculating.",
+    formulaWarn: "Formula results may be missing or out of date.",
     fit: "Fit",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",
@@ -67,8 +66,7 @@ const labels = {
     invalid: "无法将此文件按此预览格式读取。",
     timeout: "打开文档超时。",
     empty: "此工作表没有可见单元格。",
-    formulaWarn: "缓存公式",
-    formulaTip: "工作簿显示已保存的公式结果，不会重新计算。",
+    formulaWarn: "公式结果可能缺失或已过期。",
     fit: "适应宽度",
     zoomIn: "放大",
     zoomOut: "缩小",
@@ -1283,9 +1281,9 @@ function mountSheet(sheets, strings) {
   document.body.className = "sheet";
   const toolbar = node("div", "sheet-toolbar");
   const address = node("b"), value = node("output");
-  const formulaBadge = node("span", "sheet-formula-badge", strings.formulaWarn);
-  formulaBadge.title = strings.formulaTip;
-  formulaBadge.hidden = true;
+  const notice = node("div", "sheet-formula-notice", strings.formulaWarn);
+  notice.id = "formula-notice";
+  notice.setAttribute("role", "note");
 
   let zoomPct = 100;
   const zoomWrap = node("div", "sheet-zoom");
@@ -1314,8 +1312,8 @@ function mountSheet(sheets, strings) {
     tabs.addEventListener("change", () => display(tabs.selectedIndex));
     toolbar.append(tabs);
   }
-  toolbar.append(address, value, formulaBadge, zoomWrap);
-  document.body.replaceChildren(toolbar, grid);
+  toolbar.append(address, value, zoomWrap);
+  document.body.replaceChildren(toolbar, notice, grid);
   const rowHeight = 28, gutter = 52;
   let columnWidth, firstColumn, lastColumn, firstRow, lastRow;
   let sheet, height, columns, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
@@ -1422,14 +1420,12 @@ function mountSheet(sheets, strings) {
     if (!height || !columns) {
       address.textContent = "";
       value.textContent = strings.empty;
-      formulaBadge.hidden = true;
       return;
     }
     const sourceRow = worksheetIndex(row, sheet.rowJumps), sourceCol = worksheetIndex(col, sheet.columnJumps);
     address.textContent = columnName(sourceCol) + (sourceRow + 1);
     const cell = sheet.rows[sourceRow]?.[sourceCol];
     value.textContent = cell?.formula ?? cell ?? "";
-    formulaBadge.hidden = !(cell && typeof cell === "object" && cell.formula);
   }
   function select(r, c, extend) {
     if (!height || !columns) return;
@@ -1447,6 +1443,9 @@ function mountSheet(sheets, strings) {
   }
   function display(index) {
     sheet = sheets[index];
+    notice.hidden = !sheet.hasFormulas;
+    if (sheet.hasFormulas) grid.setAttribute("aria-describedby", notice.id);
+    else grid.removeAttribute("aria-describedby");
     height = sheet.height - (sheet.rowJumps?.at(-1)[1] ?? 0);
     columns = sheet.columns - (sheet.columnJumps?.at(-1)[1] ?? 0);
     grid.setAttribute("aria-label", sheet.name);

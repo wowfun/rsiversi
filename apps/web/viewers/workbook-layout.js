@@ -3,7 +3,8 @@ const maxDisplayChars = 32 * 1024 * 1024;
 
 export function workbookCells() {
   let chars = 0;
-  return (text, expression) => {
+  return (sheet, text, expression) => {
+    if (expression) sheet.hasFormulas = true;
     const formula = expression ? "=" + expression : "";
     chars += (text?.length ?? 0) + formula.length;
     if (chars > maxDisplayChars) throw new Error("large");

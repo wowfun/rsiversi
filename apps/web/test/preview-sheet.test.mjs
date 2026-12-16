@@ -52,7 +52,15 @@ test("Open XML resolves namespaced relationships, relocated parts and CDATA", ()
   };
   assert.deepEqual(decode("xlsx", zipSync(parts)).sheets,
     [{name:"统计", rows:[["值<&","3.50",{text:"57",formula:"=1+2"},"=SUM(B1:C1)",
-      {text:"",formula:'=""'},{text:"FALSE",formula:"=TRUE()"}]], height:1, columns:6}]);
+      {text:"",formula:'=""'},{text:"FALSE",formula:"=TRUE()"}]], height:1, columns:6, hasFormulas:true}]);
+  const varied = '<worksheet xmlns="' + main + '" xmlns:s="' + main + '" xmlns:e="urn:extension">' +
+    '<sheetData><row r="1"><c t="inlineStr"><is><t>One</t  ></is></c>' +
+    '<c t="inlineStr"><is><e:t>Skip</e:t><s:t>Two</s:t></is></c>' +
+    '<c><v>3</v ></c><s:c><s:v>4</s:v></s:c><c><f>C1+D1</f></c></row></sheetData></worksheet>';
+  parts["data/grid.xml"] = strToU8(varied);
+  const [mixed] = decode("xlsx", zipSync(parts)).sheets;
+  assert.deepEqual(mixed.rows, [["One", "Two", "3", "4", "=C1+D1"]]);
+  assert.equal(mixed.hasFormulas, true);
   parts["data/grid.xml"] = strToU8(source.replace('<sheetData>',
     '<cols><col min="3" max="4" hidden="1"/><col min="2" max="3" hidden="true"/>' +
     '<col min="6" max="16384" hidden="1"/></cols><sheetData>').replace('</sheetData>',
@@ -79,7 +87,7 @@ test("binary Excel preserves display formats and visible worksheet order", () =>
   for (const format of ["xls","xlsx"]) {
     const bytes = write(book, {bookType:format, type:"buffer", bookSST:true});
     assert.deepEqual(decode(format, bytes).sheets,
-      [{name:"库存", rows:[["货号","价格"],["0007",{text:"1.20",formula:"=1+2"}]], height:2, columns:2}]);
+      [{name:"库存", rows:[["货号","价格"],["0007",{text:"1.20",formula:"=1+2"}]], height:2, columns:2, hasFormulas:true}]);
   }
   sheet["!cols"] = [{hidden:true}];
   for (const format of ["xls","xlsx"]) {

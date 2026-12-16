@@ -1091,8 +1091,11 @@ names. Touch users can change zoom without selecting a cell.
 Selecting a cell shows its full
 text or its stored formula. The grid displays and copies the saved value,
 including an empty string. A formula without a saved result displays and copies
-as written. Previews never evaluate formulas. Delimited fields retain their
-literal text. Workbook previews can switch worksheets. The
+as written. Previews never evaluate formulas. A worksheet with visible
+formulas warns that results may be missing or out of date as soon as it
+opens. The grid refers to the same notice for assistive technology.
+Changing sheets updates the notice. Delimited fields retain their
+literal text, including a leading equals sign. Workbook previews can switch worksheets. The
 [viewer](renderers.md) loads additional parsers only when their formats open.
 Keyboard and pointer selection within the viewport preserve the visible cells.
 The grid exposes the active cell address and selected range to assistive technology.
@@ -1100,7 +1103,9 @@ Workbook-hidden rows and columns stay out of the grid, navigation and clipboard.
 Visible cells keep their worksheet addresses. If a worksheet has no visible cells,
 the preview explains this and still allows switching worksheets.
 XLSX worksheets, number formats and shared strings are located through their
-package relationships. The grid shows cell data and keeps external references
+package relationships. Equivalent namespace prefixes and whitespace before
+a closing tag's final `>` leave values and cell boundaries unchanged.
+The grid shows cell data and keeps external references
 offline. A workbook may span up to 250,000 cells.
 
 On desktop, drag the divider at the left edge of the inspector to adjust its

@@ -99,6 +99,8 @@ async function exercise(engine, name, locale) {
     const panel = page.locator('.rsi-file-preview'), frame = panel.frameLocator('iframe');
     const close = panel.getByRole('button', {name:locale === 'en' ? 'Close file preview' : '关闭文件预览'});
     const grid = frame.getByRole('grid');
+    const warning = frame.getByRole('note');
+    const message = locale === 'en' ? 'Formula results may be missing or out of date.' : '公式结果可能缺失或已过期。';
     async function open(file) {
       await panel.getByRole('button', {name:file, exact:true}).click();
       await frame.locator('body').waitFor();
@@ -107,6 +109,10 @@ async function exercise(engine, name, locale) {
     for (const format of ['xlsx', 'xls']) {
       await open('stock.' + format);
       assert.equal(await grid.getAttribute('aria-label'), 'Inventory');
+      assert.equal(await warning.count(), 1);
+      assert.equal(await warning.innerText(), message);
+      assert.ok(await grid.getAttribute('aria-describedby'));
+      assert.equal(await grid.getAttribute('aria-describedby'), await warning.getAttribute('id'));
       assert.deepEqual(parserRequests, format === 'xlsx' ? [] : ['xls']);
       const selector = frame.getByRole('combobox');
       assert.deepEqual(await selector.locator('option').allTextContents(), ['Inventory', 'Summary', 'Empty']);
@@ -117,6 +123,8 @@ async function exercise(engine, name, locale) {
       if (format === 'xlsx') await page.screenshot({path:join(directory,'formula.png')});
       await selector.selectOption({ label:'Summary' });
       await frame.getByRole('gridcell', {name:'十二月'}).waitFor();
+      assert.equal(await warning.count(), 0);
+      assert.equal(await grid.getAttribute('aria-describedby'), null);
       assert.equal(await grid.getByRole('columnheader', {name:'B',exact:true}).count(), 0);
       await grid.press('ArrowDown');
       await grid.press('Shift+ArrowRight');
@@ -227,11 +235,14 @@ async function exercise(engine, name, locale) {
     await grid.getByRole('gridcell', {name:'57', exact:true}).click();
     assert.equal(await frame.locator('output').innerText(), '=1+2');
     assert.ok(await frame.locator('.sheet-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.equal(await warning.innerText(), message);
+    assert(await warning.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
     await page.screenshot({path:join(directory,'formula-mobile.png')});
     await close.click();
     await open('sample.tsv');
     await grid.getByRole('gridcell', {name:'=3+4'}).click();
     assert.equal(await copySelection(grid), '=3+4');
+    assert.equal(await warning.count(), 0);
     await close.click();
     await open('broken.xlsx');
     await frame.getByRole('status').filter({hasText:locale === 'en' ? 'could not be read' : '无法将此文件'}).waitFor();
