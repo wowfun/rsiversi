@@ -210,7 +210,7 @@ async fn unavailable_io_preserves_tokens_until_description_confirms_loss() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_late_token_loss_cannot_evict_a_republished_owner() {
     let fixture = Fixture::new("identity");
     let view = fixture.view();
@@ -223,12 +223,12 @@ async fn a_late_token_loss_cannot_evict_a_republished_owner() {
         )
         .await
         .unwrap();
-    let old = {
-        let mut entries = fixture.owners.entries.lock().unwrap();
-        let entry = entries.get_mut(&first.token).unwrap();
-        Arc::get_mut(entry).unwrap().expires = Instant::now();
-        entry.clone()
-    };
+    let old = view.entry(&first.token).unwrap();
+    tokio::time::advance(FILE_TOKEN_LIFETIME).await;
+    assert_eq!(
+        view.describe(&fixture.binding, &first.token),
+        Err(FilesError::Unavailable)
+    );
     fixture.backend.entries.lock().unwrap().0 = 0;
     let fresh = view
         .open(
@@ -366,7 +366,7 @@ impl Files for Backend {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[expect(
     clippy::too_many_lines,
     reason = "One resource lifecycle covers lost releases, expiry and capacity recovery."
@@ -409,14 +409,8 @@ async fn expired_owners_recover_capacity_after_lost_release() {
             .unwrap();
         }
         assert_eq!(owners.capacity.available_permits(), 0);
-        let held = {
-            let mut entries = owners.entries.lock().unwrap();
-            for entry in entries.values_mut() {
-                Arc::get_mut(entry).unwrap().expires = Instant::now();
-            }
-            let (_, entry) = entries.first_key_value().unwrap();
-            entry.clone()
-        };
+        let held = owners.entries().first_key_value().unwrap().1.clone();
+        tokio::time::advance(FILE_TOKEN_LIFETIME).await;
         let expired = backend
             .entries
             .lock()

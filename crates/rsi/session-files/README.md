@@ -60,12 +60,17 @@ and exact Session. A fresh
 view authorizes continuation without borrowing the opening caller's old grant.
 Reconnection cannot transfer a token to another provider. The outer resource lease
 starts before backend dispatch and expires within the Files protocol's fixed
-token lifetime. Admission, continuation and release reclaim expired owners;
-an unavailable backend description also removes the matching owner. Unavailable
+token lifetime. A timer reclaims each idle token. Continuation and release
+check just the addressed token, even before that timer runs. Only an open
+without a free slot scans for expired entries. A late timeout or unavailable
+backend description removes only the original owner. Unavailable
 read/list replies require a description check before eviction; transport failure
-alone does not release token ownership. One execution task retains the Session read lease and resource slot for each
+alone does not release token ownership.
+
+One execution task retains the Session read lease and resource slot for each
 accepted open or continuation through provider settlement, including after
-waiter cancellation. Only accepted opens with a consumed reply enter the map. Idle tokens retain only a Session retirement
+waiter cancellation. Only accepted opens with a consumed reply enter the map.
+Idle tokens retain only a Session retirement
 fence; Session retirement removes them and waits for in-flight readers to drain.
 An open racing retirement cannot publish a usable token: subsequent admission is
 refused and the retained token is removed when cancellation is observed. Release and endpoint

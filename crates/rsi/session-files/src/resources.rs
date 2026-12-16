@@ -9,9 +9,9 @@ use rsi_session_protocol::SessionId;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
-    time::Instant,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -29,56 +29,64 @@ impl Default for FileOwners {
 }
 impl FileOwners {
     fn publish(self: &Arc<Self>, mut opened: OpenedFile, entry: Arc<Entry>) -> Result<OpenedFile> {
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.capacity.is_closed() || entry.expires <= Instant::now() || entry.read.is_retiring()
-        {
-            return Err(FilesError::Cancelled);
-        }
         for _ in 0..8 {
             let mut bytes = [0; 16];
             getrandom::fill(&mut bytes).map_err(|_| FilesError::Io)?;
             let token = FileToken::from(u128::from_be_bytes(bytes));
-            if !entries.contains_key(&token) {
-                opened.token = token;
-                let marker = Arc::downgrade(&entry.marker);
-                let released = entry.released.clone();
-                let owners = Arc::downgrade(self);
-                let fence = entry.read.clone();
-                let expiry = tokio::time::Instant::from_std(entry.expires);
-                entries.insert(token, entry);
-                tokio::spawn(async move {
-                    tokio::select! { () = released.cancelled() => return, () = fence.retired() => {}, () = tokio::time::sleep_until(expiry) => {} }
-                    if let (Some(owner), Some(marker)) = (owners.upgrade(), marker.upgrade()) {
-                        let removed = {
-                            let mut entries = owner
-                                .entries
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if entries
-                                .get(&token)
-                                .is_some_and(|entry| Arc::ptr_eq(&entry.marker, &marker))
-                            {
-                                entries.remove(&token)
-                            } else {
-                                None
-                            }
-                        };
-                        drop(removed);
-                    }
-                });
-                return Ok(opened);
+            let mut entries = self.entries();
+            if self.capacity.is_closed()
+                || entry.expires <= Instant::now()
+                || entry.read.is_retiring()
+            {
+                return Err(FilesError::Cancelled);
             }
+            let std::collections::btree_map::Entry::Vacant(slot) = entries.entry(token) else {
+                continue;
+            };
+            let weak_entry = Arc::downgrade(&entry);
+            let released = entry.released.clone();
+            let owners = Arc::downgrade(self);
+            let fence = entry.read.clone();
+            let expiry = entry.expires;
+            slot.insert(entry);
+            drop(entries);
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = released.cancelled() => return,
+                    () = fence.retired() => {},
+                    () = tokio::time::sleep_until(expiry) => {},
+                }
+                if let (Some(owners), Some(entry)) = (owners.upgrade(), weak_entry.upgrade()) {
+                    owners.unavailable(&token, &entry);
+                }
+            });
+            opened.token = token;
+            return Ok(opened);
         }
         Err(FilesError::Capacity)
     }
-    fn prune(&self, now: Instant) {
-        let expired: Vec<_> = self
-            .entries
+    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<FileToken, Arc<Entry>>> {
+        self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn acquire(&self) -> Result<OwnedSemaphorePermit> {
+        let acquire = || self.capacity.clone().try_acquire_owned();
+        match acquire() {
+            Err(TryAcquireError::NoPermits) => {
+                self.prune(Instant::now());
+                acquire()
+            }
+            result => result,
+        }
+        .map_err(|error| match error {
+            TryAcquireError::Closed => FilesError::Cancelled,
+            TryAcquireError::NoPermits => FilesError::Capacity,
+        })
+    }
+    fn prune(&self, now: Instant) {
+        let expired: Vec<_> = self
+            .entries()
             .extract_if(.., |_, entry| entry.expires <= now)
             .map(|(_, entry)| entry)
             .collect();
@@ -86,10 +94,7 @@ impl FileOwners {
     }
     fn unavailable(&self, token: &FileToken, entry: &Arc<Entry>) {
         let removed = {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut entries = self.entries();
             if entries
                 .get(token)
                 .is_some_and(|current| Arc::ptr_eq(current, entry))
@@ -107,12 +112,9 @@ impl FileOwners {
         target: &SessionId,
         token: &FileToken,
     ) -> Result<()> {
-        self.prune(Instant::now());
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self.entries();
         if let Some(entry) = entries.get(token)
+            && entry.expires > Instant::now()
             && (entry.target != *target || entry.principal != principal(origin))
         {
             return Err(FilesError::Binding);
@@ -124,12 +126,7 @@ impl FileOwners {
     }
     pub fn clear(&self) {
         self.capacity.close();
-        let removed = std::mem::take(
-            &mut *self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let removed = std::mem::take(&mut *self.entries());
         drop(removed);
     }
 }
@@ -141,7 +138,6 @@ fn principal(origin: &CallOrigin) -> Option<DeviceId> {
 }
 #[derive(Debug)]
 struct Entry {
-    marker: Arc<()>,
     released: CancellationToken,
     read: rsi_session_protocol::SessionReadFence,
     resource: ExecutionFiles,
@@ -190,24 +186,23 @@ impl FilesView {
         }
     }
     fn entry(&self, token: &FileToken) -> Result<Arc<Entry>> {
-        self.owners.prune(Instant::now());
-        let entries = self
-            .owners
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self.owners.entries();
         let entry = entries.get(token).ok_or(FilesError::Unavailable)?;
-        self.check(entry)?;
-        Ok(entry.clone())
-    }
-    fn check(&self, entry: &Entry) -> Result<()> {
+        if entry.expires <= Instant::now() {
+            let expired = entries.remove(token);
+            drop(entries);
+            drop(expired);
+            return Err(FilesError::Unavailable);
+        }
+        let entry = entry.clone();
+        drop(entries);
         if self.read.is_retiring() || entry.read.is_retiring() {
             return Err(FilesError::Cancelled);
         }
         if entry.target != self.target || entry.principal != self.principal {
             return Err(FilesError::Binding);
         }
-        Ok(())
+        Ok(entry)
     }
     fn view(&self, entry: &Arc<Entry>) -> Result<impl Files + use<>> {
         entry
@@ -247,28 +242,17 @@ impl FilesView {
         kind: FileKind,
         cancellation: CancellationToken,
     ) -> Result<OpenedFile> {
-        self.owners.prune(Instant::now());
-        let capacity =
-            self.owners
-                .capacity
-                .clone()
-                .try_acquire_owned()
-                .map_err(|error| match error {
-                    TryAcquireError::Closed => FilesError::Cancelled,
-                    TryAcquireError::NoPermits => FilesError::Capacity,
-                })?;
+        let capacity = Arc::new(self.owners.acquire()?);
         let resource = self
             .lease
             .retain_files()
             .map_err(|error| execution_error(&error))?;
-        let capacity = Arc::new(capacity);
         let files = resource
             .guarded_view(&self.lease, (self.read.clone(), capacity.clone()))
             .map_err(|error| execution_error(&error))?;
         let expires = Instant::now() + FILE_TOKEN_LIFETIME;
         let opened = files.open(binding, path, kind, cancellation).await?;
         let entry = Arc::new(Entry {
-            marker: Arc::new(()),
             released: CancellationToken::new(),
             read: self.read.fence().clone(),
             provider_token: opened.token,
