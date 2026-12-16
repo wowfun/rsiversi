@@ -6,8 +6,7 @@ use super::{
     owner_process_is_current, prepare_standard_composition, probe_service_host,
     profile_management_error, report_error, standard_paths,
 };
-#[cfg(any(target_os = "linux", windows))]
-use rsi_service_host::{LifecycleIdentity, LifecycleOwner};
+use rsi_service_host::{HostOwnerMetadata, LifecycleIdentity, LifecycleOwner};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 #[cfg(target_os = "linux")]
@@ -17,10 +16,15 @@ use std::sync::Arc;
 pub(super) struct ProductHostLauncher;
 #[async_trait::async_trait]
 impl rsi::LocalHostLauncher for ProductHostLauncher {
-    async fn ensure_started(&self, paths: &rsi_host::HostPaths) -> rsi::Result<()> {
+    async fn ensure_started(&self, paths: &rsi_host::HostPaths) -> rsi::Result<HostOwnerMetadata> {
         let selected = standard_paths()?;
         validate_launcher_homes(&selected, paths)?;
-        start_host_daemon_inner(&HostProfileId::new("standard").expect("constant"), true).await
+        start_host_daemon_inner(
+            &HostProfileId::new("standard").expect("constant"),
+            &selected,
+            true,
+        )
+        .await
     }
 }
 
@@ -74,7 +78,6 @@ pub(super) async fn wait_for_reload_task(
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn stop_reload_task(task: &mut Option<JoinHandle<()>>) {
     let Some(task) = task.take() else {
         return;
@@ -115,7 +118,6 @@ where
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn acquire_daemon_owner(
     paths: &rsi_host::HostPaths,
     detached_child: bool,
@@ -298,7 +300,6 @@ pub(super) async fn serve_host_daemon(
     .await
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn finish_daemon_shutdown(
     daemon_result: std::result::Result<rsi::Result<()>, tokio::task::JoinError>,
     reload_task: &mut Option<JoinHandle<()>>,
@@ -332,7 +333,6 @@ async fn reload_host_profile(running: Arc<rsi::RunningRsi>) {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn log_service_host_diagnostics(
     mut generations: tokio::sync::watch::Receiver<ServiceHostDiagnostics>,
     stop: CancellationToken,
@@ -373,7 +373,6 @@ pub(super) async fn log_service_host_diagnostics(
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) fn write_service_host_anomalies(
     mut output: impl Write,
     delta: ServiceHostDiagnosticsSnapshot,
@@ -408,7 +407,6 @@ pub(super) fn write_service_host_anomalies(
     let _ = output.write_all(line.as_bytes());
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn open_daemon_log(host_paths: &ServiceHostPaths) -> rsi::Result<std::fs::File> {
     #[cfg(windows)]
     use std::io::Seek as _;
@@ -459,23 +457,27 @@ fn open_daemon_log(host_paths: &ServiceHostPaths) -> rsi::Result<std::fs::File> 
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn start_host_daemon(profile_id: &HostProfileId) -> rsi::Result<()> {
     launch::maintain()?;
-    start_host_daemon_inner(profile_id, false).await
+    let owner = start_host_daemon_inner(profile_id, &standard_paths()?, false).await?;
+    println!("started\t{}", owner.pid);
+    Ok(())
 }
 
-async fn start_host_daemon_inner(profile_id: &HostProfileId, attach: bool) -> rsi::Result<()> {
+async fn start_host_daemon_inner(
+    profile_id: &HostProfileId,
+    paths: &rsi_host::HostPaths,
+    attach: bool,
+) -> rsi::Result<HostOwnerMetadata> {
     super::core_cli::ensure_no_pending(false)?;
-    let paths = standard_paths()?;
-    let host_paths = ServiceHostPaths::from_host_paths(&paths)
+    let host_paths = &ServiceHostPaths::from_host_paths(paths)
         .map_err(|error| RsiError::Boot(error.to_string()))?;
-    let coordination_deadline = tokio::time::Instant::now() + DAEMON_READINESS_TIMEOUT;
-    let startup = loop {
-        match rsi_service_host::HostStartupLease::try_acquire(&host_paths) {
+    let deadline = tokio::time::Instant::now() + DAEMON_READINESS_TIMEOUT;
+    let _startup = loop {
+        match rsi_service_host::HostStartupLease::try_acquire(host_paths) {
             Ok(lease) => break lease,
             Err(rsi_service_host::ServiceHostError::OwnerActive)
-                if attach && tokio::time::Instant::now() < coordination_deadline =>
+                if attach && tokio::time::Instant::now() < deadline =>
             {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -484,45 +486,8 @@ async fn start_host_daemon_inner(profile_id: &HostProfileId, attach: bool) -> rs
     };
     // A caller may have waited while an upgrade was interrupted.
     super::core_cli::ensure_no_pending(false)?;
-    rsi::reject_pending_import(&paths)?;
-    start_host_coordinated(
-        profile_id,
-        attach,
-        &paths,
-        &startup,
-        None,
-        coordination_deadline,
-    )
-    .await
-}
-
-/// The caller retains the startup coordinator through native readiness.
-/// An explicitly supplied executable is an already verified upgrade artifact;
-/// its readiness uses frozen Lifecycle v1 so product schema changes are allowed.
-#[allow(clippy::too_many_lines)] // The startup coordinator spans identity checks, native spawn, readiness and failure reaping.
-pub(super) async fn start_host_coordinated(
-    profile_id: &HostProfileId,
-    attach: bool,
-    paths: &rsi_host::HostPaths,
-    _startup: &rsi_service_host::HostStartupLease,
-    source: Option<&std::path::Path>,
-    deadline: tokio::time::Instant,
-) -> rsi::Result<()> {
-    let host_paths = ServiceHostPaths::from_host_paths(paths)
-        .map_err(|error| RsiError::Boot(error.to_string()))?;
-    if source.is_some() {
-        if let Some(owner) = host_paths
-            .read_lifecycle_identity()
-            .map_err(|error| RsiError::Boot(error.to_string()))?
-            && owner
-                .is_current()
-                .map_err(|error| RsiError::Boot(error.to_string()))?
-        {
-            return Err(RsiError::Boot(
-                "a Host became active during core replacement".into(),
-            ));
-        }
-    } else if let Some(metadata) = host_paths
+    rsi::reject_pending_import(paths)?;
+    if let Some(metadata) = host_paths
         .read_metadata()
         .map_err(|error| RsiError::Boot(error.to_string()))?
         && owner_process_is_current(&metadata).map_err(|error| RsiError::Boot(error.to_string()))?
@@ -530,7 +495,7 @@ pub(super) async fn start_host_coordinated(
         if attach && metadata.mode == HostOwnerMode::Daemon {
             let environment_matches = tokio::time::timeout_at(deadline, async {
                 probe_service_host(&metadata).await?;
-                rsi::service_environment_matches(paths).await
+                rsi::service_environment_matches(&metadata).await
             })
             .await
             .map_err(|_| daemon_readiness_timeout_error())??;
@@ -539,13 +504,117 @@ pub(super) async fn start_host_coordinated(
                     "warning: this Service Host retains different tool environment or credential fallbacks; restart the Host explicitly to adopt this caller's environment"
                 );
             }
-            return Ok(());
+            return Ok(metadata);
         }
         return Err(RsiError::Boot(format!(
             "Service Host owner is already active in {:?} mode",
             metadata.mode
         )));
     }
+    spawn_and_wait(
+        profile_id,
+        paths,
+        host_paths,
+        None,
+        deadline,
+        |pid| async move {
+            let Some(metadata) = host_paths
+                .read_metadata()
+                .map_err(|error| RsiError::Boot(error.to_string()))?
+            else {
+                return Ok(None);
+            };
+            if metadata.pid != pid
+                || metadata.mode != HostOwnerMode::Daemon
+                || metadata.socket_path.as_deref() != Some(host_paths.socket())
+                || !owner_process_is_current(&metadata)
+                    .map_err(|error| RsiError::Boot(error.to_string()))?
+            {
+                return Ok(None);
+            }
+            tokio::time::timeout_at(deadline, probe_service_host(&metadata))
+                .await
+                .map_err(|_| daemon_readiness_timeout_error())?
+                .map_err(|error| RsiError::Boot(format!("daemon readiness probe: {error}")))?;
+            Ok(Some(metadata))
+        },
+    )
+    .await
+}
+
+/// Replacement can cross product schemas. Only the frozen Lifecycle interface
+/// is shared with the executable that initiated the upgrade.
+pub(super) async fn start_replacement_host(
+    executable: &std::path::Path,
+    paths: &rsi_host::HostPaths,
+    _startup: &rsi_service_host::HostStartupLease,
+) -> rsi::Result<()> {
+    let deadline = tokio::time::Instant::now() + rsi::PRODUCT_TRANSITION_TIMEOUT;
+    let host_paths = &ServiceHostPaths::from_host_paths(paths)
+        .map_err(|error| RsiError::Boot(error.to_string()))?;
+    if let Some(owner) = host_paths
+        .read_lifecycle_identity()
+        .map_err(|error| RsiError::Boot(error.to_string()))?
+        && owner
+            .is_current()
+            .map_err(|error| RsiError::Boot(error.to_string()))?
+    {
+        return Err(RsiError::Boot(
+            "a Host became active during core replacement".into(),
+        ));
+    }
+    spawn_and_wait(
+        &HostProfileId::new("standard").expect("constant"),
+        paths,
+        host_paths,
+        Some(executable),
+        deadline,
+        |pid| async move {
+            let Some(owner) = host_paths
+                .read_lifecycle_identity()
+                .map_err(|error| RsiError::Boot(error.to_string()))?
+            else {
+                return Ok(None);
+            };
+            if owner.pid != pid
+                || owner.mode != HostOwnerMode::Daemon
+                || owner.socket_path.as_deref() != Some(host_paths.socket())
+                || !owner
+                    .is_current()
+                    .map_err(|error| RsiError::Boot(error.to_string()))?
+            {
+                return Ok(None);
+            }
+            let status = tokio::time::timeout_at(
+                deadline,
+                rsi_service_host::request_lifecycle_identity(
+                    &owner,
+                    rsi_service_host::LifecycleOperation::Status,
+                ),
+            )
+            .await
+            .map_err(|_| daemon_readiness_timeout_error())?
+            .map_err(|error| RsiError::Boot(error.to_string()))?;
+            if status.stopping {
+                return Err(RsiError::Boot("new core stopped during readiness".into()));
+            }
+            Ok(Some(()))
+        },
+    )
+    .await
+}
+
+async fn spawn_and_wait<T, F>(
+    profile_id: &HostProfileId,
+    paths: &rsi_host::HostPaths,
+    host_paths: &ServiceHostPaths,
+    source: Option<&std::path::Path>,
+    deadline: tokio::time::Instant,
+    ready: impl Fn(u32) -> F,
+) -> rsi::Result<T>
+where
+    F: Future<Output = rsi::Result<Option<T>>> + Send,
+{
     // Only the child opens providers. Validate source references after checking
     // for an existing owner; later clients use its published Service selection.
     selected_host_profile(paths, profile_id)?;
@@ -555,7 +624,7 @@ pub(super) async fn start_host_coordinated(
         rsi_service_host::HostOwnerLease::try_acquire(host_paths.clone())
             .map_err(|error| RsiError::Boot(error.to_string()))?,
     );
-    let log = open_daemon_log(&host_paths)?;
+    let log = open_daemon_log(host_paths)?;
     let stderr = log
         .try_clone()
         .map_err(|error| RsiError::Boot(format!("clone Service Host log: {error}")))?;
@@ -605,51 +674,9 @@ pub(super) async fn start_host_coordinated(
                 host_paths.owner_log().display()
             )));
         }
-        if source.is_some() {
-            if let Some(owner) = host_paths
-                .read_lifecycle_identity()
-                .map_err(|error| RsiError::Boot(error.to_string()))?
-                && owner.pid == child.id()
-                && owner.mode == HostOwnerMode::Daemon
-                && owner.socket_path.as_deref() == Some(host_paths.socket())
-                && owner
-                    .is_current()
-                    .map_err(|error| RsiError::Boot(error.to_string()))?
-            {
-                let status = tokio::time::timeout_at(
-                    deadline,
-                    rsi_service_host::request_lifecycle_identity(
-                        &owner,
-                        rsi_service_host::LifecycleOperation::Status,
-                    ),
-                )
-                .await
-                .map_err(|_| daemon_readiness_timeout_error())?
-                .map_err(|error| RsiError::Boot(error.to_string()))?;
-                if status.stopping {
-                    return Err(RsiError::Boot("new core stopped during readiness".into()));
-                }
-                child.disarm();
-                return Ok(());
-            }
-        } else if let Some(metadata) = host_paths
-            .read_metadata()
-            .map_err(|error| RsiError::Boot(error.to_string()))?
-            && metadata.pid == child.id()
-            && metadata.mode == HostOwnerMode::Daemon
-            && metadata.socket_path.as_deref() == Some(host_paths.socket())
-            && owner_process_is_current(&metadata)
-                .map_err(|error| RsiError::Boot(error.to_string()))?
-        {
-            tokio::time::timeout_at(deadline, probe_service_host(&metadata))
-                .await
-                .map_err(|_| daemon_readiness_timeout_error())?
-                .map_err(|error| RsiError::Boot(format!("daemon readiness probe: {error}")))?;
-            if !attach && source.is_none() {
-                println!("started\t{}", child.id());
-            }
+        if let Some(result) = ready(child.id()).await? {
             child.disarm();
-            return Ok(());
+            return Ok(result);
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(RsiError::Boot(format!(
@@ -662,10 +689,8 @@ pub(super) async fn start_host_coordinated(
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) struct DaemonChildGuard(Option<std::process::Child>);
 
-#[cfg(any(target_os = "linux", windows))]
 impl DaemonChildGuard {
     fn new(child: std::process::Child) -> Self {
         Self(Some(child))
@@ -684,7 +709,6 @@ impl DaemonChildGuard {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 impl Drop for DaemonChildGuard {
     fn drop(&mut self) {
         if let Some(child) = &mut self.0 {
@@ -694,7 +718,6 @@ impl Drop for DaemonChildGuard {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
 async fn stop_host_daemon(force: bool) -> rsi::Result<()> {
     let paths = standard_paths()?;
     let host_paths = ServiceHostPaths::from_host_paths(&paths)
@@ -706,7 +729,6 @@ async fn stop_host_daemon(force: bool) -> rsi::Result<()> {
     stop_observed(&metadata, force, false).await
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn stop_observed(
     metadata: &LifecycleIdentity,
     force: bool,
@@ -735,7 +757,6 @@ pub(super) async fn stop_observed(
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", windows))]
 async fn force_stop(metadata: &LifecycleIdentity) -> rsi::Result<bool> {
     if !metadata
         .is_current()
@@ -762,7 +783,6 @@ async fn force_stop(metadata: &LifecycleIdentity) -> rsi::Result<bool> {
     Ok(true)
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn restart_host_daemon(
     profile_id: &HostProfileId,
     force: bool,
@@ -798,7 +818,6 @@ pub(super) async fn restart_host_daemon(
     start_host_daemon(profile_id).await
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn status_host_daemon() -> rsi::Result<()> {
     let paths = standard_paths()?;
     let host_paths = ServiceHostPaths::from_host_paths(&paths)
@@ -843,7 +862,6 @@ pub(super) async fn status_host_daemon() -> rsi::Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(super) async fn reload_host_daemon() -> rsi::Result<()> {
     let reply = rsi::reload_service_host(&standard_paths()?).await?;
     println!(

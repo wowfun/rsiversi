@@ -30,14 +30,10 @@ impl PluginFactory for ServiceFactory {
                 .map_err(|error| self.0.diagnosed(error));
         }
         if let Some(launcher) = &composition.host_launcher {
-            launcher
+            let owner = launcher
                 .ensure_started(composition.paths())
                 .await
                 .map_err(|e| self.0.diagnosed(e))?;
-            let owner = rsi_service_host::ServiceHostPaths::from_host_paths(composition.paths())
-                .and_then(|paths| paths.read_metadata())
-                .map_err(|e| self.0.diagnosed(e))?
-                .ok_or_else(|| self.0.diagnosed("resident Service is unavailable"))?;
             let supply = plan
                 .context()
                 .provide_local::<crate::application_services::RemoteServiceContract>(Arc::new(

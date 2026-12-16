@@ -18,8 +18,9 @@ const OWNER_DISCOVERY_INTERVAL: Duration = Duration::from_millis(50);
 /// Application-owned process launcher; the library never discovers an executable.
 #[async_trait::async_trait]
 pub trait LocalHostLauncher: std::fmt::Debug + Send + Sync {
-    /// Ensures one resident owner has published a responsive endpoint for these homes.
-    async fn ensure_started(&self, paths: &rsi_host::HostPaths) -> crate::Result<()>;
+    /// Returns the owner whose endpoint completed readiness for these homes.
+    async fn ensure_started(&self, paths: &rsi_host::HostPaths)
+    -> crate::Result<HostOwnerMetadata>;
 }
 
 /// Selected standard Service Host ownership mode.
@@ -239,11 +240,7 @@ pub(crate) async fn connect_resident_service_host(
             .host_launcher
             .as_ref()
             .ok_or_else(|| RsiError::Boot("resident connection needs a launcher".into()))?;
-        launcher.ensure_started(composition.paths()).await?;
-        let paths = ServiceHostPaths::from_host_paths(composition.paths()).map_err(host_error)?;
-        let metadata = paths.read_metadata().map_err(host_error)?.ok_or_else(|| {
-            RsiError::Boot("resident Service Host did not publish metadata".into())
-        })?;
+        let metadata = launcher.ensure_started(composition.paths()).await?;
         if !owner_process_is_current(&metadata).map_err(host_error)? {
             return Err(RsiError::Boot(
                 "resident Service Host exited before attachment".into(),

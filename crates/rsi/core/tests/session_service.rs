@@ -847,6 +847,39 @@ async fn application_selection_uses_a_compatible_daemon_and_embeds_only_without_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resident_attachment_uses_the_daemon_that_completed_readiness() {
+    #[derive(Debug)]
+    struct Launcher;
+    #[async_trait::async_trait]
+    impl rsi::LocalHostLauncher for Launcher {
+        async fn ensure_started(&self, paths: &HostPaths) -> rsi::Result<HostOwnerMetadata> {
+            let paths = ServiceHostPaths::from_host_paths(paths).unwrap();
+            let ready = paths.read_metadata().unwrap().unwrap();
+            rsi::probe_service_host(&ready).await?;
+            let mut next = ready.clone();
+            next.host_epoch = HostEpoch::generate().unwrap();
+            std::fs::write(paths.owner_metadata(), serde_json::to_vec(&next).unwrap()).unwrap();
+            Ok(ready)
+        }
+    }
+
+    let fixture = fixture("http://127.0.0.1:1");
+    let daemon = DaemonFixture::new(&fixture).await;
+    let client = rsi_meta::Runtime::default();
+    let remote = connect_or_embed_service_host(
+        &client.root(),
+        composition(fixture.paths.clone()).with_host_launcher(Arc::new(Launcher)),
+        &host_profile(&fixture),
+    )
+    .await
+    .unwrap();
+    assert_eq!(remote.mode(), ServiceHostConnectionMode::Remote);
+    remote.shutdown().await.unwrap();
+    assert!(client.shutdown().await.is_clean());
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn application_selection_retries_a_live_daemon_until_its_endpoint_recovers() {
     let (endpoint, provider) = provider().await;
     let fixture = fixture(&endpoint);

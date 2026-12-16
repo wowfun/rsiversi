@@ -91,19 +91,13 @@ pub(crate) async fn attach(
     plan: ActivationPlan,
     composition: &crate::StandardComposition,
 ) -> rsi_meta::Result<()> {
-    composition
+    let owner = composition
         .host_launcher
         .as_ref()
         .ok_or_else(|| failure("ACP needs a Host launcher"))?
         .ensure_started(composition.paths())
         .await
         .map_err(failure)?;
-    let paths = rsi_service_host::ServiceHostPaths::from_host_paths(composition.paths())
-        .map_err(failure)?;
-    let owner = paths
-        .read_metadata()
-        .map_err(failure)?
-        .ok_or_else(|| failure("ACP Host has no active identity"))?;
     let transport = tokio::time::timeout(Duration::from_secs(3), async {
         let mut stream = rsi_service_host::connect_local_service(&owner, "acp")
             .await

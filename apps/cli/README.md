@@ -121,6 +121,10 @@ Application help is resolved before home initialization or maintenance.
 Host Profile preview includes the product's resident listener factories. Its
 launch key includes the exact coding-helper executable path; previewing the
 running executable reproduces the daemon's key.
+The product launcher returns the owner it negotiated under startup coordination
+to the [attaching client](../../crates/rsi/core/README.md). Core replacement
+uses the frozen Lifecycle interface for readiness, so the old executable need
+not interpret a new product's metadata.
 
 `rsi agent-store verify` audits an existing, cleanly closed Store without creating it.
 `rsi agent-store compact` obtains the exclusive Store writer lease, refuses pending

@@ -1,8 +1,8 @@
 //! Explicit core replacement; all executable bytes pass ordinary package admission.
-use super::{HostProfileId, OsString, RsiError};
+use super::{OsString, RsiError, host_cli::start_replacement_host};
 use rsi_installation::upgrade::Upgrade as CoreUpgrade;
 use rsi_service_host::{HostOwnerMode, HostStartupLease, LifecycleIdentity, ServiceHostPaths};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::cli::CORE_HELP as HELP;
 
@@ -98,7 +98,7 @@ async fn execute(command: Command) -> rsi::Result<()> {
     }
     let result = async {
         transaction.promote().map_err(error)?;
-        start(&transaction.executable(), &paths, &startup).await
+        start_replacement_host(&transaction.executable(), &paths, &startup).await
     }
     .await;
     if let Err(failure) = result {
@@ -132,21 +132,6 @@ fn active(host: &ServiceHostPaths) -> rsi::Result<Option<LifecycleIdentity>> {
         _ => Ok(None),
     }
 }
-async fn start(
-    executable: &Path,
-    paths: &rsi_host::HostPaths,
-    startup: &HostStartupLease,
-) -> rsi::Result<()> {
-    super::host_cli::start_host_coordinated(
-        &HostProfileId::new("standard").expect("constant"),
-        false,
-        paths,
-        startup,
-        Some(executable),
-        tokio::time::Instant::now() + rsi::PRODUCT_TRANSITION_TIMEOUT,
-    )
-    .await
-}
 async fn restore(
     transaction: CoreUpgrade,
     paths: &rsi_host::HostPaths,
@@ -158,7 +143,7 @@ async fn restore(
     }
     transaction.rollback().map_err(error)?;
     if transaction.was_running() {
-        start(&transaction.executable(), paths, startup).await?;
+        start_replacement_host(&transaction.executable(), paths, startup).await?;
     }
     let receipt = transaction.finish(false).map_err(error)?;
     println!(

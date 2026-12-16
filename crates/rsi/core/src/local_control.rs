@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use rsi_host_control::{Command, ReloadResult, Reply, Request, decode_frame, encode_frame};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_meta_profile::{ProfileControlContract, ReloadOutcome, SourceWatchPolicy};
-use rsi_service_host::{LocalServiceListener, LocalStream, ServiceOwnerContract};
+use rsi_service_host::{
+    HostOwnerMetadata, LocalServiceListener, LocalStream, ServiceOwnerContract,
+};
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 use tokio_util::sync::CancellationToken;
@@ -222,7 +224,7 @@ pub async fn acquire_source_build(
     paths: &rsi_host::HostPaths,
     recipe: rsi_host_control::BuildRecipe,
 ) -> std::result::Result<SourceBuildLease, SourceBuildError> {
-    let (stream, reply) = request(paths, Command::Build { recipe }).await?;
+    let (stream, reply) = request(&active_owner(paths)?, Command::Build { recipe }).await?;
     match reply {
         Reply::Build { update } => Ok(SourceBuildLease {
             stream,
@@ -239,18 +241,21 @@ fn error(value: impl std::fmt::Display) -> crate::RsiError {
     crate::RsiError::Boot(value.to_string())
 }
 
-async fn request(
-    paths: &rsi_host::HostPaths,
-    command: Command,
-) -> crate::Result<(Box<dyn LocalStream>, Reply)> {
-    let owner = rsi_service_host::ServiceHostPaths::from_host_paths(paths)
+fn active_owner(paths: &rsi_host::HostPaths) -> crate::Result<HostOwnerMetadata> {
+    rsi_service_host::ServiceHostPaths::from_host_paths(paths)
         .map_err(error)?
         .read_metadata()
         .map_err(error)?
-        .ok_or_else(|| error("no Service Host owner exists"))?;
+        .ok_or_else(|| error("no Service Host owner exists"))
+}
+
+async fn request(
+    owner: &HostOwnerMetadata,
+    command: Command,
+) -> crate::Result<(Box<dyn LocalStream>, Reply)> {
     let mut stream = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            match rsi_service_host::connect_local_service(&owner, "manage").await {
+            match rsi_service_host::connect_local_service(owner, "manage").await {
                 Ok(stream) => return stream,
                 Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
             }
@@ -264,7 +269,7 @@ async fn request(
         encode_frame(
             &mut stream,
             &Request {
-                epoch: owner.host_epoch,
+                epoch: owner.host_epoch.clone(),
                 protocol: rsi_host_control::protocol_descriptor(),
                 command,
             },
@@ -294,7 +299,7 @@ impl ConfigurationWatch {
 pub async fn acquire_configuration_watch(
     paths: &rsi_host::HostPaths,
 ) -> crate::Result<ConfigurationWatch> {
-    let (stream, reply) = request(paths, Command::Watch {}).await?;
+    let (stream, reply) = request(&active_owner(paths)?, Command::Watch {}).await?;
     if !matches!(reply, Reply::Watching {}) {
         return Err(error("unexpected Host watch reply"));
     }
@@ -302,7 +307,7 @@ pub async fn acquire_configuration_watch(
 }
 /// Reloads the active Service through the same interface on Windows and Linux.
 pub async fn reload_service_host(paths: &rsi_host::HostPaths) -> crate::Result<Reply> {
-    let (_, reply) = request(paths, Command::Reload {}).await?;
+    let (_, reply) = request(&active_owner(paths)?, Command::Reload {}).await?;
     if !matches!(reply, Reply::Reloaded { .. }) {
         return Err(error("unexpected Host reload reply"));
     }
@@ -310,15 +315,10 @@ pub async fn reload_service_host(paths: &rsi_host::HostPaths) -> crate::Result<R
 }
 
 /// Compares caller inputs without exposing secrets or modifying the active Host.
-pub async fn service_environment_matches(paths: &rsi_host::HostPaths) -> crate::Result<bool> {
-    let owner = rsi_service_host::ServiceHostPaths::from_host_paths(paths)
-        .map_err(error)?
-        .read_metadata()
-        .map_err(error)?
-        .ok_or_else(|| error("no Service Host owner exists"))?;
+pub async fn service_environment_matches(owner: &HostOwnerMetadata) -> crate::Result<bool> {
     let fingerprint = EnvironmentFingerprint::capture(&crate::capture_standard_environment()?)
         .for_epoch(&owner.host_epoch);
-    let (_, reply) = request(paths, Command::Environment { fingerprint }).await?;
+    let (_, reply) = request(owner, Command::Environment { fingerprint }).await?;
     match reply {
         Reply::Environment { matches } => Ok(matches),
         _ => Err(error("unexpected Host environment reply")),
