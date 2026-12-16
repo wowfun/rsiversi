@@ -8,6 +8,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+const READ_BYTES: usize = 16 * 1024 * 1024;
+const READ_PAGES: usize = 8;
+
 #[derive(Debug, Default)]
 struct Scan {
     reducer: MetricsReducer,
@@ -85,51 +88,24 @@ impl MetricsCache {
         let session = header.session_id();
         let entry = self.entry(session)?;
         let mut scan = entry.lock().await;
-        let _permit = self
-            .workers
-            .try_acquire()
-            .map_err(|_| SessionError::Capacity)?;
         let through = scan.reducer.summary().through_seq;
-        if through == scan.watermark && watermark > through {
-            scan.watermark = watermark;
-            if through == 0 {
-                scan.reducer = MetricsReducer::new(header.settings().output_budgets().clone());
+        if through < scan.watermark || watermark > through {
+            let _permit = self
+                .workers
+                .try_acquire()
+                .map_err(|_| SessionError::Capacity)?;
+            if through == scan.watermark {
+                scan.watermark = watermark;
+                if through == 0 {
+                    scan.reducer = MetricsReducer::new(header.settings().output_budgets().clone());
+                }
             }
-        }
-        if through != scan.watermark {
-            let mut bytes = 0;
-            'pages: for _ in 0..8 {
-                let after = scan.reducer.summary().through_seq;
-                let remaining = scan.watermark - after;
-                if remaining == 0 {
+            let end = scan.watermark;
+            let mut remaining = READ_BYTES;
+            for _ in 0..READ_PAGES {
+                reduce_page(store, session, &mut scan.reducer, Some(end), &mut remaining).await?;
+                if remaining == 0 || scan.reducer.summary().through_seq == end {
                     break;
-                }
-                let page = store
-                    .read_facts(
-                        session,
-                        after,
-                        usize::try_from(remaining.min(128)).expect("bounded page size"),
-                        rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-                    )
-                    .await
-                    .map_err(map_store_error)?;
-                if page.facts.is_empty() {
-                    return Err(SessionError::Backend(
-                        "metrics fixed cut contains a missing Fact".into(),
-                    ));
-                }
-                for fact in &page.facts {
-                    let next = bytes + fact.encoded_len();
-                    if bytes > 0 && next > 16 * 1024 * 1024 {
-                        break 'pages;
-                    }
-                    scan.reducer
-                        .observe(fact)
-                        .map_err(|error| SessionError::Backend(error.into()))?;
-                    bytes = next;
-                    if bytes >= 16 * 1024 * 1024 {
-                        break 'pages;
-                    }
                 }
             }
             check_charge(&mut scan)?;
@@ -141,7 +117,6 @@ impl MetricsCache {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // One bounded scan owns admission, member cuts and partial publication.
     pub(super) async fn tree(
         &self,
         store: &dyn SessionStore,
@@ -154,15 +129,14 @@ impl MetricsCache {
             tree: true,
         })?;
         let mut scan = entry.lock().await;
+        if !refresh && let Some(tree) = scan.tree.as_ref().filter(|tree| tree.complete) {
+            return Ok(tree.clone());
+        }
         let _permit = self
             .workers
             .try_acquire()
             .map_err(|_| SessionError::Capacity)?;
-        if scan
-            .tree
-            .as_ref()
-            .is_none_or(|tree| refresh && tree.complete)
-        {
+        if scan.tree.as_ref().is_none_or(|tree| tree.complete) {
             let inspection = store
                 .inspect_session(session)
                 .await
@@ -187,90 +161,101 @@ impl MetricsCache {
                 session_id: session.clone(),
                 membership_control_seq: inspection.durable_control_seq,
                 membership_complete: inspection.tree.descendants.len() < 256,
-                complete: members.iter().all(|member| member.complete),
+                complete: false,
                 members,
                 totals: rsi_conversation::UsageTotals::default(),
             });
-            scan.reducer = MetricsReducer::default();
+            scan.reducer = MetricsReducer::for_totals();
         }
-        let mut bytes = 0usize;
-        for _ in 0..8 {
-            let tree = scan.tree.as_ref().expect("initialized tree scan");
-            let Some(index) = tree.members.iter().position(|member| !member.complete) else {
+        let Scan { reducer, tree, .. } = &mut *scan;
+        let tree = tree.as_mut().expect("initialized tree scan");
+        let mut index = tree.members.partition_point(|member| member.complete);
+        let mut remaining = READ_BYTES;
+        for _ in 0..READ_PAGES {
+            let Some(member) = tree.members.get_mut(index) else {
                 break;
             };
-            let member = &tree.members[index];
-            let id = member.session_id.clone();
-            let member_through_seq = member.through_seq;
-            let Some(watermark) = member.watermark else {
-                let watermark = store
-                    .inspect_session(&id)
-                    .await
-                    .map_err(map_store_error)?
-                    .durable_fact_seq;
-                let member = &mut scan.tree.as_mut().expect("tree scan").members[index];
-                member.watermark = Some(watermark);
-                member.complete = watermark == 0;
-                continue;
-            };
-            if member_through_seq == 0 {
-                let header = store.header(&id).await.map_err(map_store_error)?;
-                scan.reducer = MetricsReducer::new(header.settings().output_budgets().clone());
-            }
-            let page = store
-                .read_facts(
-                    &id,
-                    member_through_seq,
-                    128,
-                    rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+            // A previous call may have reached the cut but failed the checked merge.
+            if member.watermark != Some(member.through_seq) {
+                let cut = reduce_page(
+                    store,
+                    &member.session_id,
+                    reducer,
+                    member.watermark,
+                    &mut remaining,
                 )
-                .await
-                .map_err(map_store_error)?;
-            if page.facts.is_empty() {
-                return Err(SessionError::Backend(
-                    "tree metrics cut contains a missing Fact".into(),
-                ));
+                .await?;
+                member.watermark = Some(cut);
+                member.through_seq = reducer.summary().through_seq;
             }
-            let mut exhausted = false;
-            for fact in &page.facts {
-                if fact.seq() > watermark {
-                    break;
-                }
-                if bytes > 0 && bytes.saturating_add(fact.encoded_len()) > 16 * 1024 * 1024 {
-                    exhausted = true;
-                    break;
-                }
-                scan.reducer
-                    .observe(fact)
-                    .map_err(|error| SessionError::Backend(error.into()))?;
-                bytes = bytes.saturating_add(fact.encoded_len());
-            }
-            let through = scan.reducer.summary().through_seq;
-            let summary = scan.reducer.summary().clone();
-            let tree = scan.tree.as_mut().expect("tree scan");
-            tree.members[index].through_seq = through;
-            if through == watermark {
+            if member.watermark == Some(member.through_seq) {
                 tree.totals
-                    .add_session(&summary)
-                    .map_err(|error| SessionError::Backend(error.into()))?;
-                tree.members[index].complete = true;
-                scan.reducer = MetricsReducer::default();
+                    .add_session(reducer.summary())
+                    .map_err(|e| SessionError::Backend(e.into()))?;
+                member.complete = true;
+                index += 1;
+                *reducer = MetricsReducer::for_totals();
             }
-            if exhausted || bytes >= 16 * 1024 * 1024 {
+            if remaining == 0 {
                 break;
             }
         }
-        let tree = scan.tree.as_mut().expect("tree scan");
-        tree.complete = tree.members.iter().all(|member| member.complete);
-        let mut response = tree.clone();
-        response
-            .totals
-            .add_session(scan.reducer.summary())
-            .map_err(|error| SessionError::Backend(error.into()))?;
+        tree.complete = index == tree.members.len();
         check_charge(&mut scan)?;
-        response.validate()?;
+        let mut response = scan.tree.as_ref().expect("retained tree").clone();
+        if scan.reducer.summary().attempts != 0 {
+            response
+                .totals
+                .add_session(scan.reducer.summary())
+                .map_err(|e| SessionError::Backend(e.into()))?;
+        }
         Ok(response)
     }
+}
+
+// A first descendant page carries its own durable cut. Subsequent reads and
+// the root page request only the Facts still needed at the selected cut.
+async fn reduce_page(
+    store: &dyn SessionStore,
+    session: &SessionId,
+    reducer: &mut MetricsReducer,
+    cut: Option<u64>,
+    remaining: &mut usize,
+) -> Result<u64> {
+    let after = reducer.summary().through_seq;
+    let limit = cut.map_or(128, |end| {
+        usize::try_from((end - after).min(128)).expect("bounded page size")
+    });
+    let page = store
+        .read_facts(
+            session,
+            after,
+            limit,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .map_err(map_store_error)?;
+    let cut = cut.unwrap_or(page.durable_seq);
+    if page.facts.is_empty() && after < cut {
+        return Err(SessionError::Backend(
+            "metrics fixed cut contains a missing Fact".into(),
+        ));
+    }
+    for fact in &page.facts {
+        let size = fact.encoded_len();
+        if size > *remaining && *remaining < READ_BYTES {
+            *remaining = 0;
+            break;
+        }
+        reducer
+            .observe(fact)
+            .map_err(|e| SessionError::Backend(e.into()))?;
+        *remaining = remaining.saturating_sub(size);
+        if *remaining == 0 {
+            break;
+        }
+    }
+    Ok(cut)
 }
 
 fn check_charge(scan: &mut Scan) -> Result<()> {
@@ -449,7 +434,9 @@ mod tests {
         assert!(third.complete);
         assert_eq!(third.watermark, 1028);
         assert_eq!(store.take_fact_read_cursors(), vec![1026]);
+        let permits = cache.workers.acquire_many(4).await.unwrap();
         let same = cache.read(&store, &header, 1026).await.unwrap();
+        drop(permits);
         assert_eq!(
             same.watermark, third.watermark,
             "an older caller cannot rewind the cached cut"
@@ -561,6 +548,7 @@ mod tests {
             child_headers.push(child);
         }
         let cache = MetricsCache::default();
+        let headers = store.activity_read_counts().2;
         let first = cache.tree(&store, root.session_id(), false).await.unwrap();
         assert_eq!(first.members.len(), 256);
         assert!(first.membership_complete);
@@ -574,11 +562,13 @@ mod tests {
         let mut done = cache.tree(&store, root.session_id(), true).await.unwrap();
         assert!(!done.complete);
         assert_eq!(done.members[0].watermark, Some(1026));
+        let mut responses = 2;
         for _ in 0..100 {
             if done.complete {
                 break;
             }
             done = cache.tree(&store, root.session_id(), false).await.unwrap();
+            responses += 1;
             done.validate().unwrap();
         }
         assert!(done.complete);
@@ -586,12 +576,20 @@ mod tests {
         assert_eq!(done.members[0].watermark, Some(1026));
         assert_eq!(done.members[1].watermark, Some(6));
         assert_eq!(done.totals.attempts, 256);
+        let pages = store.take_fact_read_cursors().len();
+        let headers = store.activity_read_counts().2 - headers;
+        assert_eq!(
+            (pages, headers, responses),
+            (264, 0, 33),
+            "tree pages, Header reads and responses"
+        );
         assert_eq!(done.totals.configured_cost.missing_price, 256);
         assert_eq!(cache.entries.lock().unwrap().len(), 1);
         let own = cache.read(&store, &root, 1028).await.unwrap();
         assert_eq!(own.summary.attempts, 1);
         assert_eq!(cache.entries.lock().unwrap().len(), 2);
         store.take_fact_read_cursors();
+        let permits = cache.workers.acquire_many(4).await.unwrap();
         assert!(
             cache
                 .tree(&store, root.session_id(), false)
@@ -603,9 +601,63 @@ mod tests {
             store.take_fact_read_cursors().is_empty(),
             "completed detail must be a cache read until explicit refresh"
         );
+        drop(permits);
         let fresh = cache.tree(&store, root.session_id(), true).await.unwrap();
         assert_eq!(fresh.members[0].watermark, Some(1028));
         assert!(!fresh.complete);
+    }
+
+    #[tokio::test]
+    async fn aggregate_overflow_retries_the_same_completed_member_without_another_page() {
+        use rsi_session_protocol::{TreeMetricsMember, TreeMetricsRead};
+        let store = rsi_agent_testkit::MemoryStore::new();
+        let header = header();
+        append(&store, &header, 0, 4).await;
+        let cache = MetricsCache::default();
+        let root = SessionId::new("root").unwrap();
+        let entry = cache
+            .key_entry(Key {
+                session: root.clone(),
+                tree: true,
+            })
+            .unwrap();
+        let mut tree = TreeMetricsRead {
+            session_id: root.clone(),
+            membership_control_seq: 1,
+            membership_complete: true,
+            complete: false,
+            members: vec![
+                TreeMetricsMember {
+                    session_id: root.clone(),
+                    watermark: Some(u64::MAX),
+                    through_seq: u64::MAX,
+                    complete: true,
+                },
+                TreeMetricsMember {
+                    session_id: header.session_id().clone(),
+                    watermark: None,
+                    through_seq: 0,
+                    complete: false,
+                },
+            ],
+            totals: rsi_conversation::UsageTotals::default(),
+        };
+        tree.totals.attempts = u64::MAX;
+        tree.totals.configured_cost.missing_price = u64::MAX;
+        tree.validate().unwrap();
+        *entry.lock().await = Scan {
+            tree: Some(tree),
+            reducer: MetricsReducer::for_totals(),
+            ..Scan::default()
+        };
+        for _ in 0..2 {
+            let error = cache.tree(&store, &root, false).await.unwrap_err();
+            assert!(
+                matches!(&error,SessionError::Backend(message) if message=="Session usage overflow"),
+                "{error:?}"
+            );
+        }
+        assert_eq!(store.take_fact_read_cursors(), [0]);
     }
 
     #[tokio::test]

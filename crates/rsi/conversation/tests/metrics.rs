@@ -405,6 +405,54 @@ fn rejected_start_and_ninth_currency_preserve_pending_attempt() {
 }
 
 #[test]
+fn tree_member_folds_the_same_usage_without_retaining_request_metadata() {
+    use rsi_conversation::UsageTotals;
+    let mut full = MetricsReducer::default();
+    let mut member = MetricsReducer::for_totals();
+    let usage = TokenUsage::new(10, 2, Some(5), None, None).unwrap();
+    for record in [
+        priced_intent(1, "a", "CNY"),
+        settled(2, "a", Some(usage), false, 10),
+        priced_intent(3, "b", "USD"),
+        settled(4, "b", Some(usage), true, 15),
+        intent(5, "pending"),
+    ] {
+        full.observe(&record).unwrap();
+        member.observe(&record).unwrap();
+        let mut expected = UsageTotals::default();
+        let mut actual = UsageTotals::default();
+        expected.add_session(full.summary()).unwrap();
+        actual.add_session(member.summary()).unwrap();
+        assert_eq!(actual, expected);
+        assert!(member.summary().last_context.is_none());
+        assert!(member.summary().last_attempt.is_none());
+    }
+    assert!(full.summary().last_attempt.is_some());
+    assert!(
+        member
+            .observe(&settled(6, "wrong", Some(usage), true, 20))
+            .is_err()
+    );
+    assert_eq!(member.summary().through_seq, 5);
+    let terminal = fact(
+        6,
+        SessionFactBody::TurnTerminal {
+            turn_id: turn(),
+            outcome: rsi_agent_session_protocol::TurnOutcome::Cancelled,
+            result: None,
+        },
+    );
+    let mut next = intent(7, "next").into_body();
+    let SessionFactBody::ModelIntent { turn_id, .. } = &mut next else {
+        unreachable!()
+    };
+    *turn_id = TurnId::new("next-turn").unwrap();
+    member.observe(&terminal).unwrap();
+    member.observe(&fact(7, next)).unwrap();
+    assert_eq!(member.summary().attempts, 4);
+}
+
+#[test]
 fn configured_prices_include_failed_usage_and_preserve_partial_currency_totals() {
     let mut reducer = MetricsReducer::default();
     for (index, currency, cache) in [(0, "USD", Some(5)), (1, "CNY", Some(0)), (2, "USD", None)] {

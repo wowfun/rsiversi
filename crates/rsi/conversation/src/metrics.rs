@@ -147,13 +147,18 @@ impl SessionMetrics {
 }
 
 #[derive(Clone, Debug, Serialize)]
-struct OpenAttempt {
+struct RequestDetails {
     description: Option<rsi_ai_protocol::LanguageModelDescription>,
-    turn: Option<TurnId>,
-    effect: EffectId,
     model: ModelRef,
     config_generation: u64,
     reasoning_effort: Option<ReasoningEffortId>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct OpenAttempt {
+    turn: Option<TurnId>,
+    effect: EffectId,
+    details: Option<RequestDetails>,
     started_ms: Option<u64>,
     purpose: ModelEventPurpose,
     price_quote: Option<rsi_agent_session_protocol::PriceQuote>,
@@ -166,6 +171,7 @@ pub struct MetricsReducer {
     open: Option<OpenAttempt>,
     output_budgets: OutputBudgetTable,
     turn_starts: BTreeMap<TurnId, u64>,
+    totals_only: bool,
 }
 
 impl MetricsReducer {
@@ -173,6 +179,13 @@ impl MetricsReducer {
     pub fn new(output_budgets: OutputBudgetTable) -> Self {
         Self {
             output_budgets,
+            ..Self::default()
+        }
+    }
+    /// Reduces one tree member without retaining model details or Turn timings.
+    pub fn for_totals() -> Self {
+        Self {
+            totals_only: true,
             ..Self::default()
         }
     }
@@ -211,7 +224,9 @@ impl MetricsReducer {
         match fact.body() {
             SessionFactBody::TurnAccepted { turn_id, .. }
             | SessionFactBody::MessageTurnAccepted { turn_id, .. }
-            | SessionFactBody::ImageRequested { turn_id, .. } => {
+            | SessionFactBody::ImageRequested { turn_id, .. }
+                if !self.totals_only =>
+            {
                 if !self.turn_starts.contains_key(turn_id) {
                     if self.turn_starts.len() == rsi_agent_session_protocol::MAXIMUM_LIVE_TURNS {
                         return Err("too many nonterminal Turns in Session timing");
@@ -259,22 +274,30 @@ impl MetricsReducer {
                     return Err("interleaved Session model attempts");
                 }
                 let attempts = add(self.summary.attempts, 1)?;
-                let model = ModelRef::new(&snapshot.deployment_id, &snapshot.model)
-                    .map_err(|_| "invalid prepared model")?;
+                let details = if self.totals_only {
+                    None
+                } else {
+                    Some(RequestDetails {
+                        description: rsi_ai_protocol::LanguageModelDescription::from_snapshot(
+                            snapshot,
+                        )
+                        .ok(),
+                        model: ModelRef::new(&snapshot.deployment_id, &snapshot.model)
+                            .map_err(|_| "invalid prepared model")?,
+                        config_generation: snapshot.config_generation,
+                        reasoning_effort: snapshot
+                            .language_settings
+                            .as_ref()
+                            .and_then(|settings| settings.effective_reasoning_effort.clone()),
+                    })
+                };
                 self.summary.configured_cost.intent(price_quote)?;
                 self.summary.attempts = attempts;
                 self.open = Some(OpenAttempt {
-                    description: rsi_ai_protocol::LanguageModelDescription::from_snapshot(snapshot)
-                        .ok(),
                     price_quote: price_quote.cloned(),
                     turn: turn.cloned(),
                     effect: effect.clone(),
-                    model,
-                    config_generation: snapshot.config_generation,
-                    reasoning_effort: snapshot
-                        .language_settings
-                        .as_ref()
-                        .and_then(|settings| settings.effective_reasoning_effort.clone()),
+                    details,
                     started_ms: None,
                     purpose,
                 });
@@ -315,6 +338,7 @@ impl MetricsReducer {
         // Preserve the representable interval when the recorded wall clock saturates.
         let elapsed_ms = open
             .started_ms
+            .filter(|_| open.details.is_some())
             .map(|start| attempt.elapsed_ms().min(u64::MAX - start));
         let mut timing = summary.timing.clone();
         if let Some(elapsed) = elapsed_ms {
@@ -331,9 +355,12 @@ impl MetricsReducer {
             };
             if !failed
                 && open.purpose == ModelEventPurpose::Conversation
-                && let Some(description) = &open.description
+                && let Some(description) = open
+                    .details
+                    .as_ref()
+                    .and_then(|detail| detail.description.as_ref())
             {
-                let cap = self.output_budgets.cap(&open.model);
+                let cap = self.output_budgets.cap(description.model());
                 context = Some((
                     usage.input_tokens(),
                     cap,
@@ -350,8 +377,11 @@ impl MetricsReducer {
         let open = self.open.take().expect("matched attempt");
         summary.timing = timing;
         summary.failed_attempts = failed_attempts;
+        let Some(details) = open.details else {
+            return Ok(());
+        };
         if !failed {
-            summary.last_context = context.zip(open.description).map(
+            summary.last_context = context.zip(details.description).map(
                 |((input_tokens, max_output_tokens, input_capacity_tokens), description)| {
                     ContextUsage {
                         description,
@@ -366,9 +396,9 @@ impl MetricsReducer {
         summary.last_attempt = Some(AttemptMetrics {
             turn: open.turn,
             effect: open.effect,
-            model: open.model,
-            config_generation: open.config_generation,
-            reasoning_effort: open.reasoning_effort,
+            model: details.model,
+            config_generation: details.config_generation,
+            reasoning_effort: details.reasoning_effort,
             usage,
             elapsed_ms,
             failed,

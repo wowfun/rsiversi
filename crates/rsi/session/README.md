@@ -339,9 +339,11 @@ an older cut cannot rewind the shared result. Pages stop at that cut even
 when later Facts already exist.
 
 Metrics cache admission reserves at most 64 own-Session or tree slots, conservatively charged
-as 256 KiB each (16 MiB total), and four concurrent readers. A Session has one
-serialized forward scan; concurrent callers wait on its cursor before acquiring
-one of four workers. Cache-slot, worker and retained-byte admission failures all
+as 256 KiB each (16 MiB total), and four concurrent scans. A Session has one
+serialized forward scan. Concurrent callers wait on its cursor. Only work
+that needs Store reads acquires a worker. Completed tree cycles and unchanged
+Session summaries remain readable when all four workers are busy. Cache-slot,
+worker and retained-byte admission failures all
 report the domain `SessionError::Capacity`. Inactive entries
 evict in least-recent-use order. Each read yields a progress response after at
 most eight 128-Fact pages or 16 MiB of processed Facts. One larger Fact is processed
@@ -352,10 +354,12 @@ caller cancellation drop the read work and its permits.
 
 An explicit tree metrics cycle freezes root plus at most 255 lexical descendants
 from one Store inspection. It reports the membership control cursor and whether
-the roster was truncated. Each member captures its own Fact watermark when its
-scan begins; these cuts are explicit and are not a simultaneous tree snapshot.
-One reducer advances members in order, retaining only their cursors and a checked
-aggregate. Per-member completion and whole-cycle completion are distinct from
+the roster was truncated. The root uses that inspection's Fact watermark.
+Each descendant freezes its own cut with its first Fact page. The cuts can
+therefore differ in time. The eight-page allowance counts data pages, including
+the first page of a member. One [usage reducer](../conversation/README.md)
+advances members in order, retaining their cursors and a checked aggregate.
+No member requires a separate Header read or subtree inspection. Per-member completion and whole-cycle completion are distinct from
 membership completeness. A completed cycle remains readable until an explicit
 refresh starts another; reads never attach or resume descendants. This avoids
 thrashing the own-Session cache when a tree contains more than 64 Sessions.

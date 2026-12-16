@@ -189,6 +189,11 @@ Usage is counted when reported, including attempts that later fail. Missing
 breakdowns remain unknown. A retry is another model effect. Sequence gaps fail;
 replayed Facts at or below the reducer cursor cannot double count. Acquisition,
 fixed watermarks, cache admission and tree membership belong to Session.
+A tree read folds only request counts, reported token usage and configured
+cost. It shares the model lifecycle and overflow rules with the individual
+Session reducer. It omits per-Turn timing, current context capacity and last
+request details. Adding a member's usage either succeeds in full or leaves
+the aggregate intact.
 
 Metrics content events validate their open request identity and advance only the
 Fact cursor; they do not clone completed request metadata or cost totals.

@@ -33,9 +33,9 @@ pub struct ConfiguredCost {
 }
 impl ConfiguredCost {
     pub(crate) fn merge(&mut self, other: &Self) -> Result<(), &'static str> {
-        let mut next = self.clone();
+        // The caller merges into an unpublished candidate and drops it on error.
         for total in &other.totals {
-            if let Some(own) = next
+            if let Some(own) = self
                 .totals
                 .iter_mut()
                 .find(|own| own.currency == total.currency)
@@ -45,23 +45,22 @@ impl ConfiguredCost {
                     .checked_add(total.nanos)
                     .ok_or("tree configured cost overflow")?;
             } else {
-                if next.totals.len() == 8 {
+                if self.totals.len() == 8 {
                     return Err("tree configured cost exceeds eight currencies");
                 }
-                next.totals.push(total.clone());
+                self.totals.push(total.clone());
             }
         }
-        next.totals.sort_by(|a, b| a.currency.cmp(&b.currency));
+        self.totals.sort_by(|a, b| a.currency.cmp(&b.currency));
         for (own, value) in [
-            (&mut next.priced_attempts, other.priced_attempts),
-            (&mut next.missing_price, other.missing_price),
-            (&mut next.missing_usage, other.missing_usage),
-            (&mut next.missing_breakdown, other.missing_breakdown),
-            (&mut next.overflow, other.overflow),
+            (&mut self.priced_attempts, other.priced_attempts),
+            (&mut self.missing_price, other.missing_price),
+            (&mut self.missing_usage, other.missing_usage),
+            (&mut self.missing_breakdown, other.missing_breakdown),
+            (&mut self.overflow, other.overflow),
         ] {
             *own = own.checked_add(value).ok_or("tree cost counter overflow")?;
         }
-        *self = next;
         Ok(())
     }
     pub fn is_complete(&self) -> bool {
