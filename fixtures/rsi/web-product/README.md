@@ -1,5 +1,11 @@
 # Web Product Verification
 
+The synthetic workbench and sandbox browser tests serve compiled document
+assets from memory. Locales share the same immutable build in a test
+process. Each case owns its origin, browser, storage and protocol fixtures.
+The sandbox test applies its own response policy. Packaged product checks
+use the paired release on disk.
+
 This fixture suite exercises the shipped zero-WASM static launcher (`/`),
 the repository-owned Web workbench (`/document/` over `WebModuleGraph`),
 and authenticated public RSI protocols (`/api/v2/*` and `/api/v2/mux`) against

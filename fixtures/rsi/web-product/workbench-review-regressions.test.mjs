@@ -1,37 +1,18 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
+import { localPreviewDocument } from '../../../apps/web/scripts/build-workbench.mjs';
+import { serveWorkbenchAsset } from './workbench-assets.mjs';
 import { emulateTheme, chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
 import { checkServiceExtensions } from './service-extensions-browser.mjs';
 import { checkTurnOutline } from './turn-outline-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
 
-const fixtureDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(fixtureDir, '../../..');
-const webRoot = join(repoRoot, 'apps/web');
-
-function mimeFor(pathname) {
-  switch (extname(pathname)) {
-    case '.html':
-      return 'text/html; charset=utf-8';
-    case '.js':
-    case '.mjs':
-      return 'text/javascript; charset=utf-8';
-    case '.css':
-      return 'text/css; charset=utf-8';
-    case '.svg':
-      return 'image/svg+xml';
-    default:
-      return 'application/octet-stream';
-  }
-}
+const previewHtmlBytes = await localPreviewDocument();
 
 for (const locale of ['en', 'zh-CN']) {
   test(`Chromium workbench interactions (${locale})`, () => checkWorkbench(locale));
@@ -211,13 +192,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
 }
 
 async function checkWorkbench(locale) {
-  const buildDir = await mkdtemp(join(tmpdir(), 'rsi-wb-review-e2e-'));
   let serverOrigin = '';
-  const sandboxHtmlBytes = await readFile(join(webRoot, 'plugin-sandbox.html'));
-  const previewHtmlBytes = await localPreviewDocument();
-  const logoSvgBytes = await readFile(join(webRoot, 'public/logo.svg'));
-  await writeOwnedWorkbenchToDirectory(buildDir);
-
   const harnessJs = Buffer.from(
     `import { MuxCallError } from "/document/assets/kernel/mux-client.js";
 import { SlotRegistry } from "/document/assets/kernel/slots.js";
@@ -1008,7 +983,7 @@ window.__E2E__ = {
     'utf8',
   );
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', serverOrigin);
     if (url.pathname === '/workbench') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -1020,34 +995,12 @@ window.__E2E__ = {
       res.end(harnessJs);
       return;
     }
-    if (url.pathname === '/plugin-sandbox.html') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(sandboxHtmlBytes);
-      return;
-    }
     if (url.pathname === '/preview-local.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(previewHtmlBytes);
       return;
     }
-    if (url.pathname === '/logo.svg') {
-      res.writeHead(200, { 'content-type': 'image/svg+xml' });
-      res.end(logoSvgBytes);
-      return;
-    }
-    if (url.pathname.startsWith('/document/')) {
-      const rel = url.pathname.slice('/document/'.length) || 'index.html';
-      try {
-        const bytes = await readFile(join(buildDir, 'document', rel));
-        res.writeHead(200, { 'content-type': mimeFor(rel) });
-        res.end(bytes);
-        return;
-      } catch {
-        res.writeHead(404).end();
-        return;
-      }
-    }
-    res.writeHead(404).end();
+    serveWorkbenchAsset(url.pathname, res);
   });
 
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
@@ -4153,7 +4106,6 @@ window.__E2E__ = {
   } finally {
     await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
-    await rm(buildDir, { recursive: true, force: true });
   }
 }
 

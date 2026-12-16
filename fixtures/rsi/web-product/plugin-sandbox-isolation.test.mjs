@@ -1,33 +1,9 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
+import { serveWorkbenchAsset } from './workbench-assets.mjs';
 import { launchBrowserOptions } from './workbench-browser.mjs';
-
-const fixtureDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(fixtureDir, '../../..');
-const webRoot = join(repoRoot, 'apps/web');
-
-function mimeFor(pathname) {
-  switch (extname(pathname)) {
-    case '.html':
-      return 'text/html; charset=utf-8';
-    case '.js':
-    case '.mjs':
-      return 'text/javascript; charset=utf-8';
-    case '.css':
-      return 'text/css; charset=utf-8';
-    case '.svg':
-      return 'image/svg+xml';
-    default:
-      return 'application/octet-stream';
-  }
-}
 
 function appCsp(origin) {
   const wsAuthority = origin.replace(/^http:\/\//, 'ws://');
@@ -66,13 +42,8 @@ function sandboxLocalCsp(origin) {
 }
 
 test('Real Browser opaque-origin /plugin-sandbox.html positive + negative isolation, navigation watchdog, async timeout, and cold-history non-resurrection', async () => {
-  const buildDir = await mkdtemp(join(tmpdir(), 'rsi-sandbox-e2e-'));
   const probeHits = [];
   let serverOrigin = '';
-
-  const sandboxHtmlBytes = await readFile(join(webRoot, 'plugin-sandbox.html'));
-  const logoSvgBytes = await readFile(join(webRoot, 'public/logo.svg'));
-  await writeOwnedWorkbenchToDirectory(buildDir);
 
   const testHarnessJs = Buffer.from(
     `import { SandboxFramePool, mountSandboxEsmSurface } from "/document/assets/kernel/plugin-sandbox-host.js";
@@ -102,7 +73,7 @@ window.__RSI_E2E__ = {
     'utf8',
   );
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', serverOrigin);
     if (url.pathname.startsWith('/probe/')) {
       probeHits.push(url.pathname);
@@ -129,37 +100,19 @@ window.__RSI_E2E__ = {
       return;
     }
     if (url.pathname === '/plugin-sandbox.html') {
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
+      serveWorkbenchAsset(url.pathname, res, {
         'content-security-policy': sandboxLocalCsp(serverOrigin),
         'referrer-policy': 'no-referrer',
         'x-content-type-options': 'nosniff',
       });
-      res.end(sandboxHtmlBytes);
-      return;
+    } else if (url.pathname.startsWith('/document/')) {
+      serveWorkbenchAsset(url.pathname, res, {
+        'content-security-policy': appCsp(serverOrigin),
+        'referrer-policy': 'same-origin',
+      });
+    } else {
+      serveWorkbenchAsset(url.pathname, res);
     }
-    if (url.pathname === '/logo.svg') {
-      res.writeHead(200, { 'content-type': 'image/svg+xml' });
-      res.end(logoSvgBytes);
-      return;
-    }
-    if (url.pathname.startsWith('/document/')) {
-      const rel = url.pathname.slice('/document/'.length) || 'index.html';
-      try {
-        const bytes = await readFile(join(buildDir, 'document', rel));
-        res.writeHead(200, {
-          'content-type': mimeFor(rel),
-          'content-security-policy': appCsp(serverOrigin),
-          'referrer-policy': 'same-origin',
-        });
-        res.end(bytes);
-        return;
-      } catch {
-        res.writeHead(404).end();
-        return;
-      }
-    }
-    res.writeHead(404).end();
   });
 
   server.on('upgrade', (_req, socket) => {
@@ -453,6 +406,5 @@ export async function render(root, api, props) {
   } finally {
     await browser.close();
     await new Promise(r => server.close(r));
-    await rm(buildDir, { recursive: true, force: true });
   }
 });
