@@ -192,8 +192,15 @@ plugin controls retain their DOM state across that switch. The built-in local
 `RSIversi/default-workspace` directory displays its localized label
 (`"Default workspace"` / `"默认工作区"`) in workspace selectors and sidebar
 headings while keeping its underlying filesystem path in tooltips and
-descriptions. An empty list remains usable when the browser lacks the grant
-to initialize a default workspace. Each registered workspace has one disclosure. Its actions are available
+descriptions. Startup reads workspaces and recent sessions in parallel. Only
+a first-use view with both lists empty requests the default workspace.
+Refreshing a list or starting a session never creates a directory. Missing
+configuration permission leaves the empty picker usable. Other initialization
+failures direct the user to **Choose workspace** in the active language.
+A later workspace choice or session selection takes precedence over a pending
+default. Error banners wrap long messages while keeping the dismiss action
+on one line with a 44 pixel touch target. Each registered workspace has one
+disclosure. Its actions are available
 on hover, keyboard focus and touch. On coarse pointers the disclosure stays
 visible beside the name and grouped row controls have separate hit areas of
 at least 44 × 44 CSS pixels. The expanded sidebar footer pairs the Settings

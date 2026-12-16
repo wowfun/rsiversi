@@ -1381,20 +1381,18 @@ export class WorkbenchController {
     } catch {
       // HTTP fallback remains operational while WebSocket reconnects.
     }
-    await Promise.all([
-      this.refreshWorkspaces(),
-      this.refreshRecentSessions(),
-      this.setup.refreshModelChoices(),
-    ]);
+    const recent = this.refreshRecentSessions();
+    await Promise.all([recent, this.refreshWorkspaces(recent), this.setup.refreshModelChoices()]);
   }
 
-  refreshWorkspaces(): Promise<void> {
-    return this.#workspaceRead ??= this.#readWorkspaces().finally(() => {
+  refreshWorkspaces(initialSessions?: Promise<void>): Promise<void> {
+    return this.#workspaceRead ??= this.#readWorkspaces(initialSessions).finally(() => {
       this.#workspaceRead = undefined;
     });
   }
 
-  async #readWorkspaces(): Promise<void> {
+  async #readWorkspaces(initialSessions?: Promise<void>): Promise<void> {
+    const selection = this.#selectionSeq;
     const initial = this.store.getSnapshot().workspaces;
     try {
       let workspaces: WorkspaceItem[] = [];
@@ -1406,15 +1404,24 @@ export class WorkbenchController {
         for (const record of page.records) workspaces.push(workspaceItem(record));
         after = page.next;
       } while (after);
-      if (!workspaces.length && initial === this.store.getSnapshot().workspaces) {
-        const defaultWorkspace = await this.mux.call<WorkspaceRecord | null>(
+      if (initialSessions && !initial.length && !workspaces.length) {
+        // Only first use depends on the session directory. A later selection owns the view.
+        await initialSessions;
+        const current = this.store.getSnapshot();
+        if (current.sessions.length || current.activeSessionId || current.recentError ||
+            current.workspaces !== initial || selection !== this.#selectionSeq) return;
+        const prepared = await this.mux.call<WorkspaceRecord | null>(
           `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/3/mutation`, {},
         ).catch(error => {
           if (error instanceof MuxCallError && error.kind === "api" &&
               (error.detail as {code?: string})?.code === "unauthorized") return null;
-          throw error;
+          if (selection === this.#selectionSeq && this.store.getSnapshot().workspaces === initial) {
+            this.store.setState(s => ({...s, lastError:t("workspace.defaultFailed", {action:t("workspace.choose")})}));
+          }
+          return null;
         });
-        if (defaultWorkspace) workspaces.push(workspaceItem(defaultWorkspace));
+        if (!prepared || selection !== this.#selectionSeq) return;
+        workspaces.push(workspaceItem(prepared));
       }
       const state = this.store.getSnapshot();
       if (initial !== state.workspaces) {
@@ -1746,7 +1753,7 @@ export class WorkbenchController {
       wsId = this.store.getSnapshot().activeWorkspaceId;
     }
     if (!wsId) {
-      this.store.setState(s => ({ ...s, lastError: "No registered workspace available" }));
+      this.store.setState(s => ({ ...s, lastError: t("composer.chooseWorkspace") }));
       return null;
     }
     const sessionId = `sess_${randomHex(16)}`;
@@ -4032,6 +4039,7 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    ++this.#selectionSeq;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#leaveDocument);
     this.#recentRead?.abort();
     this.#ownerRead?.abort();

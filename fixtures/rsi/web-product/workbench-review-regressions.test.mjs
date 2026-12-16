@@ -1305,6 +1305,19 @@ window.__E2E__ = {
         return saved;
       });
       assert((await touchPage.locator('[data-action="choose-workspace"]').boundingBox()).height >= 44);
+      await touchPage.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+        ...s, lastError: 'workspace/'.repeat(8),
+      })));
+      const banner = touchPage.locator('.rsi-error-banner[role="alert"]');
+      const dismiss = banner.getByRole('button');
+      assert(await banner.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert(await dismiss.evaluate(el => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        return text.getClientRects().length === 1 && el.offsetHeight >= 44 && el.offsetWidth >= 44;
+      }));
+      await dismiss.tap();
+      await banner.waitFor({state:'hidden'});
       await touchPage.evaluate(saved => {
         const { controller, wsA } = window.__E2E__;
         controller.store.setState(s => ({...s, workspaces: saved.map(ws => ws.id === wsA

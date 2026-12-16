@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { setLocale } from "../src/kernel/i18n.ts";
+import { setLocale, t } from "../src/kernel/i18n.ts";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import {
   SESSION_SURFACES_API,
@@ -8,24 +8,77 @@ import {
   WorkbenchController,
 } from "../src/models/session-store.ts";
 
-test("a browser without a configuration grant can start with an empty workspace list", async () => {
-  let code = "unauthorized";
+function firstUse(initialize, sessions = async () => []) {
   const controller = new WorkbenchController({
-    onStatusChange() {}, subscribe() { return () => {}; }, close() {},
-    async call(path) {
+    async connect() {}, onStatusChange() {}, subscribe() { return () => {}; }, close() {},
+    async call(path, request) {
       if (path.includes("/workspace/list/")) return {records:[], next:null};
-      assert(path.includes("/workspace-default/initialize/"));
-      throw new MuxCallError("api", code, {code});
+      if (path.includes("/navigation/pinned/")) return {entries:[]};
+      if (path.includes("/navigation/query/")) return {entries:await sessions(), next:null};
+      if (path.includes("/workspace/register/")) return {id:"manual", coordinates:request};
+      assert(path.includes("/workspace-default/initialize/"), path);
+      return initialize();
     },
   });
+  controller.setup.refreshModelChoices = async () => {};
+  return controller;
+}
+
+test("a missing grant keeps the picker usable and other first-use failures explain how to recover", async () => {
+  for (const [locale, code, action] of [["en","unauthorized",null], ["en","unavailable","Choose workspace"], ["zh-CN","unavailable","选择工作区"]]) {
+    setLocale(locale);
+    let attempts = 0;
+    const controller = firstUse(() => {
+      attempts++;
+      throw new MuxCallError("api", "internal failure", {code});
+    });
+    try {
+      await controller.initialize();
+      const {workspaces, lastError} = controller.store.getSnapshot();
+      assert.deepEqual(workspaces, []);
+      if (action) {
+        assert.ok(lastError.includes(action));
+        assert.ok(!lastError.includes("internal failure"));
+      } else assert.ok(!lastError);
+      await controller.refreshWorkspaces();
+      assert.equal(await controller.createSession(), null);
+      assert.equal(attempts, 1);
+      assert.equal(controller.store.getSnapshot().lastError, t("composer.chooseWorkspace"));
+    } finally { controller.dispose(); setLocale("en"); }
+  }
+});
+
+test("a slow recent list with a saved session prevents a default workspace mutation", async () => {
+  const sessions = Promise.withResolvers();
+  let attempts = 0;
+  const controller = firstUse(() => { attempts++; return null; }, () => sessions.promise);
   try {
-    await controller.refreshWorkspaces();
-    assert.equal(controller.store.getSnapshot().workspaces.length, 0);
-    assert(!controller.store.getSnapshot().lastError);
-    code = "unavailable";
-    await controller.refreshWorkspaces();
-    assert.equal(controller.store.getSnapshot().lastError, "unavailable");
+    const opening = controller.initialize();
+    await new Promise(resolve => setImmediate(resolve));
+    sessions.resolve([{session:"existing", metadata:{title:"First"}, path:"/repo", location:{kind:"local"}}]);
+    await opening;
+    assert.equal(controller.store.getSnapshot().sessions[0].sessionId, "existing");
+    assert.equal(attempts, 0);
   } finally { controller.dispose(); }
+});
+
+test("a manual workspace choice supersedes pending first-use success or failure", async () => {
+  for (const fail of [false, true]) {
+    const requested = Promise.withResolvers();
+    const result = Promise.withResolvers();
+    const controller = firstUse(() => { requested.resolve(); return result.promise; });
+    try {
+      const opening = controller.initialize();
+      await requested.promise;
+      controller.selectWorkspace(await controller.registerWorkspace({kind:"local"}, "/repo"));
+      if (fail) result.reject(Error("late"));
+      else result.resolve({id:"late", coordinates:{location:{kind:"local"},path:"/late"}});
+      await opening;
+      const state = controller.store.getSnapshot();
+      assert.equal(state.activeWorkspaceId, "manual");
+      assert.ok(!state.lastError);
+    } finally { controller.dispose(); }
+  }
 });
 
 test("losing the last workspace releases plugins and keeps each draft with its owner", async () => {

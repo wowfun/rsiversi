@@ -1378,6 +1378,11 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border-bottom: 1px solid var(--rsi-danger);
   color: var(--rsi-text);
 }
+.rsi-error-banner > span { overflow-wrap: anywhere; text-wrap: balance; }
+.rsi-error-banner > button { flex: none; }
+@media (pointer: coarse) {
+  .rsi-error-banner > button { min-width: 44px; min-height: 44px; }
+}
 
 .rsi-transcript {
   flex: 1 1 auto;
