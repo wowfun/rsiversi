@@ -115,6 +115,9 @@ same Session read lease and fresh `ExecutionLease` check:
   propagating root enumeration errors, marking skipped descendants as `incomplete`,
   withholding a file's candidate matches until its full non-NUL UTF-8 classification
   succeeds, and returning at most `200` exact line/column match snippets.
+  The first match on each line uses a one-based Unicode scalar column in the
+  original text. Case-insensitive matching applies the same per-character
+  Unicode lowercase mapping to query and text, including expansions.
 - `files/complete-reference` returns at most `20` fuzzy `@file` and `@dir`
   completions with hidden paths down-ranked, propagating root enumeration errors and
   reporting `incomplete` when descendant directories exceed enumeration limits. Its bounded directory index cache

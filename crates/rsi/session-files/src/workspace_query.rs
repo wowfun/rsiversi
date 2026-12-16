@@ -549,13 +549,7 @@ pub(crate) async fn execute_search(
     options: SearchOptions,
     cancellation: CancellationToken,
 ) -> Result<SearchPage> {
-    let needle_folded = if options.case_sensitive {
-        options.query
-    } else {
-        options.query.to_lowercase()
-    };
-    let needle_is_ascii = needle_folded.is_ascii();
-
+    let mut pattern = SearchPattern::new(options.query, options.case_sensitive);
     let prefix = options.path_prefix.as_bytes();
     let parent = prefix
         .rsplitn(2, |&byte| byte == b'/')
@@ -662,9 +656,7 @@ pub(crate) async fn execute_search(
                 &binding,
                 &child.path,
                 &rel_str,
-                &needle_folded,
-                needle_is_ascii,
-                options.case_sensitive,
+                &mut pattern,
                 &mut scanned_bytes,
                 &mut matches,
                 &cancellation,
@@ -699,9 +691,7 @@ async fn scan_single_file(
     binding: &FilesBinding,
     path: &RelativePath,
     display_path: &str,
-    needle: &str,
-    needle_is_ascii: bool,
-    case_sensitive: bool,
+    pattern: &mut SearchPattern,
     scanned_bytes: &mut u64,
     matches: &mut Vec<SearchMatch>,
     cancellation: &CancellationToken,
@@ -814,9 +804,7 @@ async fn scan_single_file(
                         path,
                         display_path,
                         line_no,
-                        needle,
-                        needle_is_ascii,
-                        case_sensitive,
+                        pattern,
                         match_budget,
                         &mut file_matches,
                     ) {
@@ -850,9 +838,7 @@ async fn scan_single_file(
             path,
             display_path,
             line_no,
-            needle,
-            needle_is_ascii,
-            case_sensitive,
+            pattern,
             match_budget,
             &mut file_matches,
         )
@@ -881,22 +867,17 @@ fn append_bounded_line(line_buf: &mut String, overflow: &mut bool, segment: &str
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn record_file_match(
     raw_line: &str,
     path: &RelativePath,
     display_path: &str,
     line_no: u64,
-    needle: &str,
-    needle_is_ascii: bool,
-    case_sensitive: bool,
+    pattern: &mut SearchPattern,
     match_budget: usize,
     file_matches: &mut Vec<SearchMatch>,
 ) -> bool {
     let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-    let Some((byte_idx, char_col)) =
-        find_match_position(line, needle, needle_is_ascii, case_sensitive)
-    else {
+    let Some((byte_idx, char_col)) = pattern.find(line) else {
         return false;
     };
     if file_matches.len() >= match_budget {
@@ -912,55 +893,88 @@ fn record_file_match(
     false
 }
 
-fn find_match_position(
-    line: &str,
-    needle: &str,
-    needle_is_ascii: bool,
+struct SearchPattern {
+    needle: String,
     case_sensitive: bool,
-) -> Option<(usize, u64)> {
-    if case_sensitive {
-        let byte_idx = line.find(needle)?;
-        let col = line[..byte_idx].chars().count() as u64 + 1;
-        return Some((byte_idx, col));
-    }
-    if needle_is_ascii && line.is_ascii() {
-        let n_bytes = needle.as_bytes();
-        let byte_idx = line.as_bytes().windows(n_bytes.len()).position(|w| {
-            w.iter()
-                .zip(n_bytes)
-                .all(|(a, b)| a.to_ascii_lowercase() == *b)
-        })?;
-        return Some((byte_idx, byte_idx as u64 + 1));
-    }
-    let mut folded = String::with_capacity(line.len());
-    let mut folded_to_orig = Vec::with_capacity(line.len() + 1);
-    for (orig_byte, ch) in line.char_indices() {
-        for lower_ch in ch.to_lowercase() {
-            folded.push(lower_ch);
-            while folded_to_orig.len() < folded.len() {
-                folded_to_orig.push(orig_byte);
-            }
+    scratch: String,
+}
+
+impl SearchPattern {
+    fn new(query: String, case_sensitive: bool) -> Self {
+        let needle = if case_sensitive {
+            query
+        } else {
+            query.chars().flat_map(char::to_lowercase).collect()
+        };
+        Self {
+            needle,
+            case_sensitive,
+            scratch: String::new(),
         }
     }
-    let folded_idx = folded.find(needle)?;
-    let orig_byte = folded_to_orig.get(folded_idx).copied().unwrap_or(0);
-    let col = line[..orig_byte].chars().count() as u64 + 1;
-    Some((orig_byte, col))
+
+    fn find(&mut self, line: &str) -> Option<(usize, u64)> {
+        if self.case_sensitive {
+            let start = line.find(&self.needle)?;
+            return Some((start, line[..start].chars().count() as u64 + 1));
+        }
+        if line
+            .as_bytes()
+            .get(..self.needle.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(self.needle.as_bytes()))
+        {
+            return Some((0, 1));
+        }
+        self.scratch.clear();
+        if line.is_ascii() {
+            // Short ASCII lines need no copy. For longer lines, substring search
+            // avoids retrying long common prefixes at every byte.
+            if line.len() <= 64 {
+                let needle = self.needle.as_bytes();
+                let start = line.as_bytes().windows(needle.len()).position(|part| {
+                    part.iter()
+                        .zip(needle)
+                        .all(|(ch, n)| ch.to_ascii_lowercase() == *n)
+                })?;
+                return Some((start, start as u64 + 1));
+            }
+            self.scratch.push_str(line);
+            self.scratch.make_ascii_lowercase();
+            let start = self.scratch.find(&self.needle)?;
+            return Some((start, start as u64 + 1));
+        }
+        self.scratch.reserve(line.len());
+        for ch in line.chars() {
+            self.scratch.extend(ch.to_lowercase());
+        }
+        let hit = self.scratch.find(&self.needle)?;
+        // Reconstruct just the matching source position, starting at the nearer
+        // end. Several lowercase scalars can share a single original column.
+        let width = |ch: char| ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        let byte = if hit < self.scratch.len() / 2 {
+            let mut end = 0;
+            line.char_indices().find_map(|(byte, ch)| {
+                end += width(ch);
+                (end > hit).then_some(byte)
+            })
+        } else {
+            let mut start = self.scratch.len();
+            line.char_indices().rev().find_map(|(byte, ch)| {
+                start -= width(ch);
+                (start <= hit).then_some(byte)
+            })
+        }?;
+        Some((byte, line[..byte].chars().count() as u64 + 1))
+    }
 }
 
 fn build_preview(line: &str, match_byte_idx: usize) -> String {
     if line.len() <= MAXIMUM_SEARCH_PREVIEW_BYTES {
         return line.to_owned();
     }
-    let half = MAXIMUM_SEARCH_PREVIEW_BYTES / 2;
-    let mut start = match_byte_idx.saturating_sub(half / 2);
-    while start < line.len() && !line.is_char_boundary(start) {
-        start += 1;
-    }
-    let mut end = (start + MAXIMUM_SEARCH_PREVIEW_BYTES).min(line.len());
-    while end > start && !line.is_char_boundary(end) {
-        end -= 1;
-    }
+    let start =
+        line.ceil_char_boundary(match_byte_idx.saturating_sub(MAXIMUM_SEARCH_PREVIEW_BYTES / 4));
+    let end = line.floor_char_boundary(start + MAXIMUM_SEARCH_PREVIEW_BYTES);
     line[start..end].to_owned()
 }
 
@@ -1258,6 +1272,66 @@ mod tests {
     use rsi_files::LocalFiles;
     use rsi_files_protocol::{FilesCaller, MAXIMUM_DIRECTORY_ENTRIES};
     use rsi_workspace_path::canonical_native_path;
+
+    #[tokio::test]
+    async fn search_preserves_columns_and_the_source_after_unicode_expansion() {
+        let workspace = tempfile::tempdir().unwrap();
+        let files = LocalFiles::new().unwrap();
+        let binding = FilesBinding::new(
+            FilesCaller::default(),
+            "unicode",
+            "",
+            canonical_native_path(workspace.path().canonicalize().unwrap()),
+        )
+        .unwrap();
+        std::fs::write(workspace.path().join("source"), "🪶ΟΣ\nİ甲X\r\nİ\nMixed").unwrap();
+        for (query, expected) in [
+            ("ΟΣ", vec![(1, 2, "🪶ΟΣ")]),
+            ("x", vec![(2, 3, "İ甲X"), (4, 3, "Mixed")]),
+            ("\u{307}", vec![(2, 1, "İ甲X"), (3, 1, "İ")]),
+        ] {
+            let result = execute_search(
+                &files,
+                binding.clone(),
+                SearchOptions {
+                    query: query.into(),
+                    path_prefix: RelativePath::default(),
+                    case_sensitive: false,
+                    include_hidden: false,
+                    respect_gitignore: false,
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                result
+                    .matches
+                    .iter()
+                    .map(|m| (m.line, m.column, m.preview.as_str()))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn folded_offsets_match_the_original_column_from_either_side() {
+        let mut pattern = SearchPattern::new("X".into(), false);
+        for (line, expected) in [
+            ("İ\u{212a}Xlong", (5, 3)),
+            ("longİ\u{212a}X", (9, 7)),
+            ("中x", (3, 2)),
+        ] {
+            assert_eq!(pattern.find(line), Some(expected));
+        }
+        assert_eq!(SearchPattern::new("X".into(), true).find("中x"), None);
+        let repeated = "n".repeat(512);
+        assert_eq!(
+            SearchPattern::new("n".repeat(240) + "a", false).find(&(repeated + "A")),
+            Some((272, 273))
+        );
+    }
 
     #[tokio::test]
     async fn nested_search_keeps_breadth_first_order_and_local_ignore_precedence() {
