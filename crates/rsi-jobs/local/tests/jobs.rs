@@ -192,74 +192,14 @@ impl JobControl for RacingReadControl {
 }
 
 #[derive(Debug)]
-struct EvictionRaceControl {
+struct GatedReadControl {
     stdout_reads: AtomicUsize,
     read_state: Mutex<(bool, bool)>,
     read_changed: Condvar,
     settlement: CancellationToken,
 }
 
-#[derive(Debug)]
-struct FinalizationReportRaceControl {
-    stdout_reads: AtomicUsize,
-    read_state: Mutex<([bool; 2], [bool; 2])>,
-    read_changed: Condvar,
-}
-
-impl FinalizationReportRaceControl {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            stdout_reads: AtomicUsize::new(0),
-            read_state: Mutex::new(([false; 2], [false; 2])),
-            read_changed: Condvar::new(),
-        })
-    }
-
-    fn wait_until_blocked(&self, index: usize) {
-        let mut state = self.read_state.lock().unwrap();
-        while !state.0[index] {
-            state = self.read_changed.wait(state).unwrap();
-        }
-    }
-
-    fn release(&self, index: usize) {
-        self.read_state.lock().unwrap().1[index] = true;
-        self.read_changed.notify_all();
-    }
-}
-
-#[async_trait]
-impl JobControl for FinalizationReportRaceControl {
-    fn read(&self, stream: JobStream, _offset: u64) -> Result<JobOutputRead> {
-        if stream == JobStream::Stdout {
-            let call = self.stdout_reads.fetch_add(1, Ordering::AcqRel);
-            if (1..=2).contains(&call) {
-                let index = call - 1;
-                let mut state = self.read_state.lock().unwrap();
-                state.0[index] = true;
-                self.read_changed.notify_all();
-                while !state.1[index] {
-                    state = self.read_changed.wait(state).unwrap();
-                }
-            }
-        }
-        Ok(JobOutputRead {
-            full_output: None,
-            bytes: b"stable".to_vec(),
-            oldest_offset: 0,
-            next_offset: 6,
-            lossy: false,
-        })
-    }
-
-    fn cancel(&self) {}
-
-    async fn wait(&self) -> Result<JobTerminal> {
-        Ok(TestControl::terminal(JobStatus::Completed))
-    }
-}
-
-impl EvictionRaceControl {
+impl GatedReadControl {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             stdout_reads: AtomicUsize::new(0),
@@ -283,7 +223,10 @@ impl EvictionRaceControl {
 }
 
 #[async_trait]
-impl JobControl for EvictionRaceControl {
+impl JobControl for GatedReadControl {
+    fn stream_end(&self, stream: JobStream) -> Result<u64> {
+        Ok(if stream == JobStream::Stdout { 6 } else { 0 })
+    }
     fn read(&self, stream: JobStream, offset: u64) -> Result<JobOutputRead> {
         let bytes = if stream == JobStream::Stdout
             && self.stdout_reads.fetch_add(1, Ordering::AcqRel) == 0
@@ -585,6 +528,24 @@ async fn closing_roster_does_not_cancel_and_human_stop_keeps_output_and_notice()
 }
 
 #[tokio::test]
+async fn empty_scope_finalizes_on_its_first_poll() {
+    use futures_util::FutureExt as _;
+    let (_runtime, fiber, jobs) = activated(json!({})).await;
+    let authority = jobs.acquire_scope(scope("idle")).unwrap();
+    let summary = jobs
+        .finalize_scope(&authority)
+        .now_or_never()
+        .expect("idle scope scheduled a reaper")
+        .unwrap();
+    assert!(summary.unreported.is_empty());
+    assert!(!authority.is_active());
+    let replacement = jobs.acquire_scope(scope("idle")).unwrap();
+    assert!(!replacement.same_generation(&authority));
+    drop(jobs);
+    assert!(fiber.dispose().await.is_clean());
+}
+
+#[tokio::test]
 async fn terminal_peek_preserves_unreported_finalization_and_original_scope_generation() {
     let (_runtime, fiber, jobs) = activated(json!({})).await;
     let _lease = jobs
@@ -614,6 +575,10 @@ async fn terminal_peek_preserves_unreported_finalization_and_original_scope_gene
         assert!(!page.job.reported);
     }
     assert_eq!(control.wait_count.load(Ordering::Acquire), waits);
+    let before_finalize = control
+        .read_count
+        .each_ref()
+        .map(|n| n.load(Ordering::Relaxed));
     assert_eq!(control.cancel_count.load(Ordering::Acquire), 0);
     assert_eq!(
         jobs.finalize_scope(&authority)
@@ -622,6 +587,14 @@ async fn terminal_peek_preserves_unreported_finalization_and_original_scope_gene
             .unreported
             .len(),
         1
+    );
+    assert_eq!(
+        control
+            .read_count
+            .each_ref()
+            .map(|n| n.load(Ordering::Relaxed)),
+        before_finalize,
+        "finalization re-read terminal streams"
     );
     let replacement = jobs.acquire_scope(scope("peek")).unwrap();
     assert!(!replacement.same_generation(&authority));
@@ -922,7 +895,7 @@ async fn admitted_read_survives_concurrent_terminal_tombstone_compaction() {
         .register_producer(registration("test", Arc::new(TestProducer::default())))
         .unwrap();
     let authority = jobs.acquire_scope(scope("read-eviction-race")).unwrap();
-    let control = EvictionRaceControl::new();
+    let control = GatedReadControl::new();
     let control_for_request: Arc<dyn JobControl> = control.clone();
     let id = jobs
         .submit(
@@ -977,7 +950,8 @@ async fn concurrent_terminal_read_wins_over_the_scope_finalization_snapshot() {
     let authority = jobs
         .acquire_scope(scope("finalization-report-race"))
         .unwrap();
-    let control = FinalizationReportRaceControl::new();
+    let control = GatedReadControl::new();
+    control.settlement.cancel();
     let control_for_request: Arc<dyn JobControl> = control.clone();
     let id = jobs
         .submit(
@@ -1000,17 +974,19 @@ async fn concurrent_terminal_read_wins_over_the_scope_finalization_snapshot() {
         let id = id.clone();
         move || jobs.read(&authority, &id, 0, 0)
     });
-    control.wait_until_blocked(0);
+    control.wait_until_reading();
+    let revoked = authority.roster_changed();
     let finalization = tokio::spawn({
         let jobs = Arc::clone(&jobs);
         let authority = authority.clone();
         async move { jobs.finalize_scope(&authority).await }
     });
-    control.wait_until_blocked(1);
-
-    control.release(0);
+    revoked.await;
+    assert!(!authority.is_active());
+    let premature = finalization.is_finished();
+    control.release_read();
+    assert!(!premature);
     assert!(reader.join().unwrap().unwrap().job.reported);
-    control.release(1);
     assert!(finalization.await.unwrap().unwrap().unreported.is_empty());
 
     drop(jobs);

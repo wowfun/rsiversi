@@ -280,8 +280,10 @@ impl Drop for JobReadLease<'_> {
             .expect("every admitted read has one release");
         if record.readers == 0 && record.status.is_terminal() {
             record.settled.notify_waiters();
+            if record.reported || record.announced {
+                registry.refresh_eligibility(self.id);
+            }
         }
-        registry.refresh_eligibility(self.id);
     }
 }
 
@@ -662,54 +664,79 @@ impl Jobs for Service {
         stderr_offset: u64,
     ) -> Result<JobRead> {
         validate_job_identifier("job identity", id)?;
-        let (control, terminal, stream_ends) = {
+        let (control, terminal, background) = {
             let mut registry = lock(&self.registry);
             self.validate_scope(&registry, scope)?;
             let record = visible_record_mut(&mut registry, scope, id)?;
+            let Some(control) = &record.control else {
+                return Ok(JobRead {
+                    job: record.summary(id),
+                    stdout: compacted_read(record.stream_ends[0], stdout_offset),
+                    stderr: compacted_read(record.stream_ends[1], stderr_offset),
+                });
+            };
             record.readers = record.readers.checked_add(1).ok_or(JobsError::Capacity)?;
             let snapshot = (
-                record.control.clone(),
+                control.clone(),
                 record.status.is_terminal(),
-                record.stream_ends,
+                matches!(record.retention, Retention::Background(_)),
             );
-            registry.refresh_eligibility(id);
+            if record.announced && record.readers == 1 {
+                registry.refresh_eligibility(id);
+            }
             snapshot
         };
         let _read_lease = JobReadLease { service: self, id };
-        let (mut stdout, mut stderr) = if let Some(control) = &control {
-            (
-                contained_read(control, JobStream::Stdout, stdout_offset)
-                    .map_err(|error| self.read_failure(scope, id, error))?,
-                contained_read(control, JobStream::Stderr, stderr_offset)
-                    .map_err(|error| self.read_failure(scope, id, error))?,
-            )
+        let stream = |stream, offset| {
+            contained_read(&control, stream, offset)
+                .map_err(|error| self.read_failure(scope, id, error))
+        };
+        let read = || -> Result<_> {
+            Ok((
+                stream(JobStream::Stdout, stdout_offset)?,
+                stream(JobStream::Stderr, stderr_offset)?,
+            ))
+        };
+        let (mut stdout, mut stderr) = read()?;
+        if !terminal {
+            {
+                let registry = lock(&self.registry);
+                let record = &registry.jobs[id];
+                if !record.status.is_terminal() {
+                    return Ok(JobRead {
+                        job: record.summary(id),
+                        stdout,
+                        stderr,
+                    });
+                }
+            }
+            // The first sample raced settlement and may precede the last write.
+            (stdout, stderr) = read()?;
+        }
+        let ends = [stdout.next_offset, stderr.next_offset];
+        let tail = if background && ends != [0; 2] {
+            panel_tail(&control, ends, [&stdout, &stderr])
         } else {
-            (
-                compacted_read(stream_ends[0], stdout_offset),
-                compacted_read(stream_ends[1], stderr_offset),
-            )
+            None
         };
-        let active_summary = {
-            let registry = lock(&self.registry);
-            let record = visible_record(&registry, scope, id)?;
-            (!terminal && !record.status.is_terminal()).then(|| record.summary(id))
+        let job = {
+            let mut registry = lock(&self.registry);
+            let record = registry
+                .jobs
+                .get_mut(id)
+                .expect("an admitted read retains its record");
+            if !record.reported {
+                if let Retention::Background(saved) = &mut record.retention {
+                    *saved = tail;
+                }
+                record.stream_ends = ends;
+                record.reported = true;
+                // The local control snapshot outlives this guard.
+                record.control = None;
+                record.scope.notify_roster();
+            }
+            record.summary(id)
         };
-        if let Some(job) = active_summary {
-            return Ok(JobRead {
-                job,
-                stdout,
-                stderr,
-            });
-        }
-        if !terminal && let Some(control) = &control {
-            stdout = contained_read(control, JobStream::Stdout, stdout_offset)
-                .map_err(|error| self.read_failure(scope, id, error))?;
-            stderr = contained_read(control, JobStream::Stderr, stderr_offset)
-                .map_err(|error| self.read_failure(scope, id, error))?;
-        }
-        let job = self
-            .report_job_inner(id, false, Some([&stdout, &stderr]))?
-            .ok_or_else(|| JobsError::UnknownJob(id.to_owned()))?;
         Ok(JobRead {
             job,
             stdout,
@@ -737,30 +764,35 @@ impl Jobs for Service {
             let mut registry = lock(&self.registry);
             self.validate_scope(&registry, scope)?;
             scope.revoke();
-            if registry
-                .scopes
-                .get(scope.id())
-                .and_then(Weak::upgrade)
-                .is_some_and(|state| scope.owns_provider_state(&state))
+            // validate_scope established this exact generation under the same lock.
+            registry.scopes.remove(scope.id());
+            let generation = scope.generation();
+            if !registry.active_by_scope.contains_key(&generation)
+                && !registry.retention_by_scope.contains_key(&generation)
             {
-                registry.scopes.remove(scope.id());
+                return Ok(JobFinalization {
+                    unreported: Vec::new(),
+                    outcome_unknown: scope.has_unknown_outcome(),
+                });
             }
-            let ids = registry
-                .scope_records(scope.generation())
-                .filter(|(_, record)| !record.status.is_terminal())
-                .map(|(id, _)| id.clone())
-                .collect::<Vec<_>>();
-            ids.into_iter()
-                .filter_map(|id| {
-                    let record = registry
-                        .jobs
-                        .get_mut(&id)
-                        .expect("scope member is retained");
-                    record.status = JobStatus::Stopping;
-                    record.scope.notify_roster();
-                    record.control.clone()
-                })
-                .collect::<Vec<_>>()
+            let Registry {
+                retention_by_scope,
+                jobs,
+                ..
+            } = &mut *registry;
+            let mut controls = Vec::new();
+            if let Some(retained) = retention_by_scope.get(&generation) {
+                for id in retained.members.values() {
+                    let record = jobs.get_mut(id).expect("scope member is retained");
+                    if !record.status.is_terminal() {
+                        record.status = JobStatus::Stopping;
+                        if let Some(control) = &record.control {
+                            controls.push(control.clone());
+                        }
+                    }
+                }
+            }
+            controls
         };
         for control in controls {
             let _ = contained_cancel(&control);
@@ -959,79 +991,6 @@ impl Service {
         }
     }
 
-    fn report_job_if_unreported(&self, id: &str) -> Result<Option<JobSummary>> {
-        self.report_job_inner(id, true, None)
-    }
-
-    fn report_job_inner(
-        &self,
-        id: &str,
-        only_if_unreported: bool,
-        sampled: Option<[&JobOutputRead; 2]>,
-    ) -> Result<Option<JobSummary>> {
-        let (control, keep_tail) = {
-            let registry = lock(&self.registry);
-            let Some(record) = registry.jobs.get(id) else {
-                return if only_if_unreported {
-                    Ok(None)
-                } else {
-                    Err(JobsError::UnknownJob(id.to_owned()))
-                };
-            };
-            if only_if_unreported && record.reported {
-                return Ok(None);
-            }
-            if !record.status.is_terminal() {
-                return if only_if_unreported {
-                    Err(JobsError::Execution(
-                        "scope finalization observed nonterminal inactive work".into(),
-                    ))
-                } else {
-                    Ok(Some(record.summary(id)))
-                };
-            }
-            (
-                record.control.clone(),
-                matches!(record.retention, Retention::Background(_)),
-            )
-        };
-        let stream_ends = sampled
-            .map(|reads| reads.map(|read| read.next_offset))
-            .unwrap_or_else(|| control.as_ref().map_or([0, 0], capture_stream_ends));
-        let tail = if keep_tail && stream_ends != [0; 2] {
-            control
-                .as_ref()
-                .and_then(|control| panel_tail(control, stream_ends, sampled))
-        } else {
-            None
-        };
-        let mut registry = lock(&self.registry);
-        let Some(record) = registry.jobs.get_mut(id) else {
-            return if only_if_unreported {
-                Ok(None)
-            } else {
-                Err(JobsError::UnknownJob(id.to_owned()))
-            };
-        };
-        if only_if_unreported && record.reported {
-            return Ok(None);
-        }
-        if record.status.is_terminal() {
-            record.reported = true;
-            if record.control.is_some() {
-                if let Retention::Background(saved) = &mut record.retention {
-                    *saved = tail;
-                }
-                record.stream_ends = stream_ends;
-                record.control = None;
-                record.scope.notify_roster();
-            }
-        }
-        let summary = record.summary(id);
-        registry.refresh_eligibility(id);
-        Ok(Some(summary))
-    }
-
     fn withdraw_producer(&self, name: &str, generation: u64) {
         let (retired, controls) = {
             let mut registry = lock(&self.registry);
@@ -1090,29 +1049,51 @@ impl Service {
         let generation = scope.generation();
         loop {
             let notified = self.changed.notified();
-            if lock(&self.registry)
+            if !lock(&self.registry)
                 .active_by_scope
-                .get(&generation)
-                .copied()
-                .unwrap_or(0)
-                == 0
+                .contains_key(&generation)
             {
                 break;
             }
             notified.await;
         }
-        let pending = lock(&self.registry)
-            .scope_records(generation)
-            .filter(|(_, record)| {
-                matches!(record.retention, Retention::Required) && !record.reported
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        let mut unreported = Vec::with_capacity(pending.len());
-        for id in pending {
-            if let Some(job) = self.report_job_if_unreported(&id)? {
-                unreported.push(job);
-            }
+        let mut unreported = Vec::new();
+        loop {
+            let mut retired = Vec::new();
+            let released = {
+                let mut registry = lock(&self.registry);
+                let start = unreported.len();
+                let mut released = None;
+                let Registry {
+                    jobs,
+                    retention_by_scope,
+                    ..
+                } = &mut *registry;
+                if let Some(retained) = retention_by_scope.get(&generation) {
+                    for id in retained.members.values() {
+                        let record = jobs.get_mut(id).expect("scope member is retained");
+                        if !matches!(record.retention, Retention::Required) || record.reported {
+                            continue;
+                        }
+                        if record.readers != 0 {
+                            released = Some(record.settled.clone().notified_owned());
+                            break;
+                        }
+                        record.reported = true;
+                        retired.push(record.control.take());
+                        unreported.push(record.summary(id));
+                    }
+                }
+                for job in &unreported[start..] {
+                    registry.refresh_eligibility(&job.id);
+                }
+                released
+            };
+            drop(retired);
+            let Some(released) = released else {
+                break;
+            };
+            released.await;
         }
         Ok(JobFinalization {
             unreported,
@@ -1355,16 +1336,15 @@ fn decrement_map(map: &mut HashMap<u64, usize>, key: u64) {
 fn panel_tail(
     control: &Arc<dyn JobControl>,
     ends: [u64; 2],
-    sampled: Option<[&JobOutputRead; 2]>,
+    sampled: [&JobOutputRead; 2],
 ) -> Option<Box<[Vec<u8>; 2]>> {
     let bytes = std::array::from_fn(|i| {
         let count = ends[i].min(8192) as usize;
         if count == 0 {
             return Vec::new();
         }
-        if let Some(read) = sampled.map(|reads| reads[i])
-            && read.bytes.len() >= count
-        {
+        let read = sampled[i];
+        if read.bytes.len() >= count {
             return read.bytes[read.bytes.len() - count..].to_vec();
         }
         let stream = [JobStream::Stdout, JobStream::Stderr][i];

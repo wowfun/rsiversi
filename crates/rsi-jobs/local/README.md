@@ -28,6 +28,8 @@ report quiescence. A caller timeout cannot orphan either published or
 unpublished work. Provider retirement applies the same rule to every remaining
 generation.
 
+An empty scope with no active reservations or published members finalizes in
+the revocation call. The provider owns any work that still needs settlement.
 Each published record owns its settlement notification. Waiting for one job
 does not subscribe to provider-global change traffic; aggregate scope,
 producer, and provider finalizers retain their separate bounded lifecycle
@@ -44,8 +46,12 @@ stable record identity even when concurrent settlement and admission would
 otherwise make the tombstone evictable. Its active summary is linearized with
 the active-status observation under one registry lock; observing terminal
 instead causes both stream tails to be read again before the same record is
-reported. Per-scope
-retention cannot exceed the 256-record list contract; global retention may span
+reported. A terminal report uses the final read or the stream positions
+captured at settlement. A later read of a compacted result snapshots the
+two cursors and summary under one registry lock. Scope finalization lets
+already admitted readers finish before reporting any remaining required
+results and releasing their controls outside the registry lock. It never
+reads producer output again. Per-scope retention cannot exceed the 256-record list contract; global retention may span
 many scopes.
 Admission uses maintained per-scope retained counts and sequence-ordered
 eviction indexes. Only terminal records with a report or accepted notice and no admitted readers
