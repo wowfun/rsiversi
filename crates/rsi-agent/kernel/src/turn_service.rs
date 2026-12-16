@@ -61,6 +61,13 @@ impl AgentKernel {
         if !composition.domains().contains(SessionPermission::DOMAIN) {
             return Ok(None);
         }
+        self.selected_permission(header).await
+    }
+
+    pub(super) async fn selected_permission(
+        &self,
+        header: &SessionHeader,
+    ) -> TurnResult<Option<SessionPermission>> {
         let Some((_, state)) = self
             .domain_state(header.session_id(), SessionPermission::DOMAIN)
             .await?

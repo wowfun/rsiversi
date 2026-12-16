@@ -93,10 +93,11 @@ between two unescaped ASCII identifiers. Other edits measure the completed
 Header again before it can be used.
 
 An ordinary Session freezes its creation-time file policy in the Header.
-The `sandbox` field carries either the configured sandbox mode or the selected
-permission preset with its resolved sandbox and approval policy. This keeps a
-blank Session's choice available after a Host restart. Later selections belong
-to the [Session permission domain](../permission/README.md).
+The `sandbox` field carries either a sandbox mode with the default `ask`
+prompt policy or a preset with both values. A blank Session keeps that
+choice across Host restarts. A claim without the permission domain uses
+these frozen settings directly. The [Session permission domain](../permission/README.md)
+owns later selections and the initial policy for delegated children.
 
 ## Message feedback
 

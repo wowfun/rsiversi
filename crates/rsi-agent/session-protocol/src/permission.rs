@@ -90,10 +90,7 @@ impl SessionPermission {
         ) {
             ApprovalPromptPolicy::Never
         } else {
-            header
-                .settings()
-                .permission()
-                .map_or(ApprovalPromptPolicy::Ask, |value| value.approval)
+            header.settings().approval_prompt_policy()
         }
     }
 

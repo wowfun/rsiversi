@@ -1263,6 +1263,29 @@ async fn checkpoint_maintenance_reads_the_exact_prefix_including_queued_turns() 
 }
 
 #[tokio::test]
+async fn frozen_prompt_policy_requires_a_live_claim() {
+    let kernel = kernel(Arc::new(MemoryStore::new())).await;
+    let worker = kernel.start_workers();
+    submit(&kernel, "session-prompt-policy", "hello").await;
+    let lease = kernel.register("executor".into()).unwrap();
+    let claim = kernel
+        .claim("executor", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kernel.approval_prompt_policy(&claim).await.unwrap(),
+        rsi_agent_session_protocol::ApprovalPromptPolicy::Ask,
+    );
+    drop(lease);
+    assert!(matches!(
+        kernel.approval_prompt_policy(&claim).await,
+        Err(TurnError::StaleClaim)
+    ));
+    kernel.shutdown(worker).await.unwrap();
+}
+
+#[tokio::test]
 async fn checkpoint_maintenance_rejects_a_foreign_terminal_claim() {
     let store = Arc::new(MemoryStore::new());
     let kernel = kernel(store).await;

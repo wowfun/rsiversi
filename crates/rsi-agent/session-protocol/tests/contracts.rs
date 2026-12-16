@@ -634,6 +634,21 @@ fn settings() -> FrozenAgentSettings {
     .unwrap()
 }
 
+#[test]
+fn frozen_prompt_policy_distinguishes_explicit_never_from_plain_sandbox() {
+    let ordinary = settings();
+    assert_eq!(ordinary.approval_prompt_policy(), ApprovalPromptPolicy::Ask);
+    let mut wire = serde_json::to_value(ordinary).unwrap();
+    wire["sandbox"] = json!({
+        "preset": "danger-full-access",
+        "sandbox": "danger-full-access",
+        "approval": "never",
+    });
+    let preset: FrozenAgentSettings = serde_json::from_value(wire).unwrap();
+    assert_eq!(preset.approval_prompt_policy(), ApprovalPromptPolicy::Never);
+    assert!(preset.require_approval());
+}
+
 fn snapshot(capability: AiCapability) -> PreparedCallSnapshot {
     PreparedCallSnapshot {
         language_settings: None,

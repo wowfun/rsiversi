@@ -1768,11 +1768,7 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         {
             return Err(TurnError::ExecutionUnavailable);
         }
-        Ok(claim
-            .header()
-            .settings()
-            .permission()
-            .map_or(Default::default(), |value| value.approval))
+        Ok(claim.header().settings().approval_prompt_policy())
     }
     /// Checks or changes the workspace on behalf of the exact active extension Tool.
     async fn tool_working_directory(

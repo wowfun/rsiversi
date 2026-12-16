@@ -1,4 +1,5 @@
 use super::*;
+use rsi_agent_session_protocol::{ApprovalPromptPolicy, SessionPermission};
 
 pub(super) struct ClaimFactRead {
     after_seq: u64,
@@ -167,32 +168,22 @@ impl AgentKernel {
 
 #[async_trait]
 impl TurnExecution for AgentKernel {
-    async fn approval_prompt_policy(
-        &self,
-        claim: &TurnClaim,
-    ) -> TurnResult<rsi_agent_session_protocol::ApprovalPromptPolicy> {
-        let composition = self.composition(claim)?;
-        let permission = self
-            .current_permission(claim.header(), &composition)
-            .await?;
+    async fn approval_prompt_policy(&self, claim: &TurnClaim) -> TurnResult<ApprovalPromptPolicy> {
+        if !self
+            .composition(claim)?
+            .domains()
+            .contains(SessionPermission::DOMAIN)
+        {
+            return Ok(claim.header().settings().approval_prompt_policy());
+        }
+        let selected = self.selected_permission(claim.header()).await?;
         self.validate_claim(&lock_state(&self.inner), claim)?;
-        Ok(permission.map_or_else(
-            || {
-                if composition
-                    .domains()
-                    .contains(rsi_agent_session_protocol::SessionPermission::DOMAIN)
-                {
-                    rsi_agent_session_protocol::SessionPermission::initial_approval(claim.header())
-                } else {
-                    claim.header().settings().permission().map_or(
-                        rsi_agent_session_protocol::ApprovalPromptPolicy::default(),
-                        |value| value.approval,
-                    )
-                }
-            },
+        Ok(selected.map_or_else(
+            || SessionPermission::initial_approval(claim.header()),
             |value| value.approval,
         ))
     }
+
     async fn tool_working_directory(
         &self,
         caller: &AgentCallerAuthority,
@@ -544,18 +535,11 @@ impl TurnExecution for AgentKernel {
     fn composition(&self, claim: &TurnClaim) -> TurnResult<AgentCompositionPin> {
         let (composition, output) = {
             let state = lock_state(&self.inner);
-            self.validate_claim(&state, claim)?;
-            let session = state
-                .sessions
-                .get(claim.session_id())
-                .ok_or(TurnError::StaleClaim)?;
-            let turn = session
-                .turns
-                .get(claim.turn_id())
-                .ok_or(TurnError::StaleClaim)?;
+            let turn = self.validate_claim(&state, claim)?;
             if let Some(composition) = &turn.claim_composition {
                 return Ok(composition.clone());
             }
+            let session = &state.sessions[claim.session_id()];
             (
                 session.composition.clone(),
                 structured::contract(claim.header(), turn).cloned(),

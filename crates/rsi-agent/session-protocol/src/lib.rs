@@ -1650,6 +1650,12 @@ impl FrozenAgentSettings {
         }
     }
 
+    /// Frozen resolution of an approval requirement before any Session override.
+    pub fn approval_prompt_policy(&self) -> ApprovalPromptPolicy {
+        self.permission()
+            .map_or(ApprovalPromptPolicy::default(), |value| value.approval)
+    }
+
     /// Returns whether live approval was required at creation.
     pub const fn require_approval(&self) -> bool {
         self.require_approval
