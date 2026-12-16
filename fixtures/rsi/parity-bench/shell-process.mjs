@@ -314,6 +314,7 @@ function isolate(env, home, product) {
   }
   if (product === 'native') {
     env.RSI_PERSONAL_HOME = home;
+    env.XDG_CONFIG_HOME = join(home, 'config');
   } else {
     env.DSH_HOME = home;
     env.DSH_TELEMETRY_DISABLED = '1';
@@ -322,7 +323,7 @@ function isolate(env, home, product) {
 
 export function launchShell({ product, home, reference, binary, assets, environment = {} }) {
   const native = product === 'native';
-  const homes = ['config', 'data', 'cache', 'state', 'tmp'].flatMap(name => [`--${name}-home`, join(home, name)]);
+  const homes = ['data', 'cache', 'state', 'tmp'].flatMap(name => [`--${name}-home`, join(home, name)]);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG)$/i.test(key)));
   if (!native && process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
@@ -333,8 +334,7 @@ export function launchShell({ product, home, reference, binary, assets, environm
     : [join(reference, 'apps/cli/lib/bin.js'), '--profile', 'web', '--no-open', '--port', '0'];
   const started = performance.now();
   const commandOptions = { env, cwd: home, windowsHide: true };
-  if (native) execFileSync(binary, [...homes, 'config', 'init'], { ...commandOptions, stdio: ['ignore', 'ignore', 'pipe'] });
-  const child = spawn(command, args, { env, cwd: home, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(command, args, { ...commandOptions, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise(resolve => child.once('close', resolve));
   let announced = false;
   let lastDiagnostic = '';

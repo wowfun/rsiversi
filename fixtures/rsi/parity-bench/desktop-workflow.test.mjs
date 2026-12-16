@@ -1,11 +1,37 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { desktopPage } from './desktop-workbench.mjs';
 import { waitForDefaultWorkspace } from './idle-workbench.mjs';
 import { closeReferenceDesktop, launchShell, referenceDesktopLaunch } from './shell-process.mjs';
+
+test('the native shell starts directly with an isolated default configuration', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'paired-defaults-'));
+  t.after(() => rm(home, {recursive:true, force:true}));
+  const calls = [];
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (_, args, options) => {
+    calls.push(args);
+    return spawn(process.execPath, ['-e', 'console.log("rsi web: http://localhost/")'], options);
+  });
+  t.mock.method(childProcess, 'execFileSync', (_, args) => calls.push(args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const shell = launchShell({ product:'native', home, binary:'rsi', assets:home });
+  try {
+    await shell.ticket;
+    assert.deepEqual(calls, [[...shell.homes, 'web', '--port', '0', '--no-open', '--assets', home]]);
+    assert.equal(shell.homes.includes('--config-home'), false);
+    assert.equal(shell.env.XDG_CONFIG_HOME, join(home, 'config'));
+    assert.equal(shell.env.RSI_PERSONAL_HOME, home);
+  } finally {
+    await shell.close();
+  }
+});
 
 test('reference Web and Desktop opt out of telemetry at launch', async t => {
   const home = await mkdtemp(join(tmpdir(), 'paired-launch-'));

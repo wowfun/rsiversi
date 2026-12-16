@@ -11,6 +11,10 @@ plan target returns a failing exit status.
 Use `--reference PATH` for a native-filesystem build. When the repository's
 reference checkout is present, the alternate build must use the same commit.
 Native shell launches select the fixture's [personal home](../../../crates/rsi/core/docs/launch.md).
+Start the idle shell directly with an empty XDG configuration directory
+inside that home. The launcher and its resident Host use the same built-in
+defaults on first use. The fixture must not initialize a launch document or
+exclude configuration written by the product from the allocation total.
 Both products resolve the default workspace beneath the scratch Documents
 directory. Neither may use an existing workspace in the operator's account.
 Web and Electron opt out of reference product analytics and feedback uploads
