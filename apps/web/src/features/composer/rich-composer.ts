@@ -173,8 +173,13 @@ export interface RichComposerOptions {
 }
 
 export function createRichComposer(options: RichComposerOptions): RichComposerController {
-  const { doc, input, list } = options;
-
+  const { doc, input, list: menu } = options;
+  const results = doc.createElement("div");
+  results.className = "rsi-trigger-results";
+  const list = doc.createElement("div");
+  list.className = "rsi-trigger-options";
+  results.append(list);
+  menu.append(results);
   list.id = "rsi-file-suggestions";
   list.setAttribute("role", "listbox");
   input.setAttribute("aria-autocomplete", "list");
@@ -206,9 +211,11 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     activeTrigger = null;
     activeOptions.length = 0;
     optionButtons.length = 0;
-    if (!list.hidden) {
-      list.hidden = true;
+    if (!menu.hidden) {
+      menu.hidden = true;
       list.replaceChildren();
+      results.replaceChildren(list);
+      menu.replaceChildren(results);
     }
     input.removeAttribute("aria-activedescendant");
   }
@@ -313,17 +320,15 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     dismissedHit = null;
 
     if (option.kind === "file" || option.kind === "dir") {
-      const drilling = mode === "drill";
-      const text = drilling && option.mention.endsWith('"') ? option.mention.slice(0, -1) : option.mention;
-      const trailing = !drilling && trigger.end === input.value.length ? " " : "";
-      replaceRange(text + trailing, trigger);
+      if (mode === "drill") {
+        enterFolder(option.mention.endsWith('"') ? option.mention.slice(0, -1) : option.mention, trigger);
+        return;
+      }
+      replaceRange(option.mention + (trigger.end === input.value.length ? " " : ""), trigger);
       options.onEdited();
       input.focus();
-      if (drilling) void refresh();
-      else {
-        close();
-        syncTokens();
-      }
+      close();
+      syncTokens();
       return;
     }
 
@@ -388,28 +393,50 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     );
   }
 
-  function renderBreadcrumb(query: string): void {
-    const slashIdx = query.lastIndexOf("/");
-    if (slashIdx < 0) return;
-    const prefix = query.slice(0, slashIdx);
-    const segments = prefix.split("/").filter(Boolean);
-    if (!segments.length) return;
+  function enterFolder(mention: string, trigger: DetectedTrigger) {
+    replaceRange(mention, trigger);
+    options.onEdited();
+    input.focus();
+    void refresh(true);
+  }
+
+  function menuButton() {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.tabIndex = -1;
+    button.addEventListener("mousedown", event => event.preventDefault());
+    return button;
+  }
+
+  function renderBreadcrumb(trigger: DetectedTrigger) {
     const nav = doc.createElement("nav");
     nav.className = "rsi-trigger-breadcrumb";
     nav.setAttribute("aria-label", t("composer.folderNav"));
-    const rootSpan = doc.createElement("span");
-    rootSpan.textContent = t("composer.folderRoot");
-    nav.append(rootSpan);
-    for (const seg of segments) {
-      const sep = doc.createElement("span");
-      sep.className = "rsi-trigger-breadcrumb-sep";
-      sep.setAttribute("aria-hidden", "true");
-      sep.textContent = "/";
-      const item = doc.createElement("span");
-      item.textContent = seg;
-      nav.append(sep, item);
+    const segments = trigger.query.split("/");
+    const prefix = trigger.quoted ? '@"' : '@';
+    let path = "";
+    for (let i = 0; i < segments.length; i++) {
+      if (i > 0) {
+        const separator = doc.createElement("span");
+        separator.setAttribute("aria-hidden", "true");
+        separator.textContent = "/";
+        nav.append(separator);
+        path += segments[i - 1] + "/";
+      }
+      const crumb = menuButton();
+      crumb.textContent = i === 0 ? t("composer.folderRoot") : segments[i - 1]!;
+      if (i === segments.length - 1) {
+        crumb.setAttribute("aria-current", "location");
+        crumb.disabled = true;
+      } else {
+        const mention = prefix + path;
+        crumb.addEventListener("click", () => {
+          if (trigger === activeTrigger && !caretMoved()) enterFolder(mention, trigger);
+        });
+      }
+      nav.append(crumb);
     }
-    list.append(nav);
+    menu.prepend(nav);
   }
 
   function appendSectionHeader(label: string): void {
@@ -420,10 +447,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     list.append(heading);
   }
 
-  function appendOptionButton(option: TriggerOption, index: number): void {
-    const btn = doc.createElement("button");
-    btn.type = "button";
-    btn.tabIndex = -1;
+  function appendOptionButton(option: TriggerOption, index: number, prefix: string): void {
+    const btn = menuButton();
     btn.id = `${list.id}-${index}`;
     btn.className = "rsi-autocomplete-item";
     btn.setAttribute("role", "option");
@@ -436,10 +461,11 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     meta.className = "rsi-trigger-item-meta";
 
     if (option.kind === "file" || option.kind === "dir") {
-      main.textContent = "@" + option.displayPath;
-      if (option.kind === "dir") {
-        btn.title = t("composer.drillHint");
-      }
+      const path = option.displayPath;
+      main.textContent = "@" + (prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path);
+      btn.title = "@" + path;
+      if (prefix) btn.setAttribute("aria-label", btn.title);
+      if (option.kind === "dir") btn.setAttribute("aria-keyshortcuts", "Tab");
     } else if (option.kind === "session") {
       main.textContent = `@${option.title}`;
       meta.textContent = option.cwd;
@@ -453,15 +479,30 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
     btn.append(main);
     if (meta.textContent) btn.append(meta);
-    btn.addEventListener("mousedown", event => event.preventDefault());
     btn.addEventListener("click", () => {
       if (optionButtons[index] === btn) pickOption(option, "pick");
     });
     list.append(btn);
     optionButtons.push(btn);
+    if (option.kind === "dir") {
+      const drill = menuButton();
+      drill.className = "rsi-trigger-drill";
+      drill.style.gridRow = String(list.childElementCount);
+      drill.title = t("composer.drillHint", {path: option.displayPath});
+      drill.setAttribute("aria-label", drill.title);
+      const key = doc.createElement("kbd");
+      key.textContent = "Tab";
+      key.setAttribute("aria-hidden", "true");
+      btn.append(key);
+      drill.append(icon(doc, "chevron-down"));
+      drill.addEventListener("click", () => {
+        if (optionButtons[index] === btn) pickOption(option, "drill");
+      });
+      results.append(drill);
+    }
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(drilled = false): Promise<void> {
     close();
     syncTokens();
     if (input.selectionStart !== input.selectionEnd) return;
@@ -562,8 +603,19 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
 
     pending = undefined;
+    const prefix = drilled ? detected.query : "";
+    if (prefix) renderBreadcrumb(detected);
     if (!activeOptions.length) {
-      close();
+      if (!prefix) {
+        close();
+        return;
+      }
+      const empty = doc.createElement("div");
+      empty.setAttribute("role", "status");
+      empty.textContent = t("files.noMatches");
+      results.append(empty);
+      list.hidden = true;
+      menu.hidden = false;
       return;
     }
 
@@ -571,17 +623,18 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     const sessions = detected.trigger === "@" && activeOptions.length > fileCount;
     list.setAttribute("aria-label", t(detected.trigger === "@" && !sessions ? "composer.fileSuggestions" : "composer.triggerSuggestions"));
     if (detected.trigger === "@") {
-      renderBreadcrumb(detected.query);
       if (fileCount && sessions) appendSectionHeader(t("composer.section.files"));
     } else {
       appendSectionHeader(t(detected.trigger === "/" ? "composer.section.commands" : "composer.section.skills"));
     }
     activeOptions.forEach((item, index) => {
       if (sessions && index === fileCount) appendSectionHeader(t("composer.section.sessions"));
-      appendOptionButton(item, index);
+      appendOptionButton(item, index, prefix);
     });
 
+    list.style.gridRow = "1 / span " + list.childElementCount;
     list.hidden = false;
+    menu.hidden = false;
     highlight(0);
   }
 
@@ -606,14 +659,14 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       return true;
     }
 
-    if (event.key === "Escape" && (pending || !list.hidden)) {
+    if (event.key === "Escape" && (pending || !menu.hidden)) {
       dismissedHit = activeTrigger;
       close();
       event.preventDefault();
       return true;
     }
 
-    if (list.hidden || event.shiftKey || !optionButtons.length) return false;
+    if (menu.hidden || event.shiftKey || !optionButtons.length) return false;
 
     switch (event.key) {
       case "Tab":

@@ -1210,9 +1210,32 @@ window.__E2E__ = {
       await opener.tap();
       await touchPage.locator('[data-action=close-inspector]').tap();
       assert(await opener.evaluate(el => el === document.activeElement));
-      await toggle.tap();
       const prompt = touchPage.locator('.rsi-composer-input');
       assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /chat.*\/.*@/i : /消息.*\/.*@/);
+      await prompt.fill("Review @my");
+      const drill = touchPage.getByRole("button", {name:locale === "en" ? "Open folder my docs/" : "打开文件夹 my docs/"});
+      await drill.waitFor();
+      const dir = touchPage.getByRole("option", {name:"@my docs/"});
+      for (const control of [dir, drill]) {
+        const rect = await control.boundingBox();
+        assert(rect.width >= 44 && rect.height >= 44);
+      }
+      await drill.tap();
+      assert.equal(await prompt.inputValue(), 'Review @"my docs/');
+      const trail = touchPage.getByRole("navigation", {name:locale === "en" ? "Folder navigation" : "目录导航"});
+      const root = trail.getByRole("button", {name:locale === "en" ? "Workspace" : "工作区"});
+      await root.waitFor();
+      assert.equal(await trail.locator('[aria-current="location"]').innerText(), "my docs");
+      assert((await root.boundingBox()).height >= 44);
+      assert.equal(await trail.evaluate(node => !!node.closest('[role="listbox"]')), false);
+      await root.tap();
+      assert.equal(await prompt.inputValue(), 'Review @"');
+      assert(await prompt.evaluate(el => document.activeElement === el));
+      await prompt.fill("Review @my");
+      await dir.tap();
+      assert.equal(await prompt.inputValue(), 'Review @"my docs/" ');
+      await prompt.fill("");
+      await toggle.tap();
       await prompt.focus();
       const escapes = await prompt.evaluate(input => {
         const press = init => input.dispatchEvent(new KeyboardEvent('keydown',
@@ -1775,7 +1798,12 @@ window.__E2E__ = {
     assert.deepEqual(writes,{writes:4,local:null,pixels:['14px','20px','15px','15px','15px','19px'],theme:'dark'});
 
     const prompt = page.locator('.rsi-composer-input');
-    await prompt.fill('Review @my');
+    await prompt.evaluate(el => {
+      el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+      el.value = 'Review @my';
+      el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+      el.dispatchEvent(new InputEvent('input',{bubbles:true, inputType:'insertCompositionText'}));
+    });
     await page.getByRole('option', {name:'@my docs/',selected:true}).waitFor();
     await prompt.press('Tab');
     await page.getByRole('option', {name:'@my docs/a.md',selected:true}).waitFor();

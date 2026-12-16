@@ -782,15 +782,22 @@ An unconfirmed message keeps its ID for an explicit retry.
 After `@`, workspace paths appear before the first six matching saved
 conversations in the loaded directory. The active, archived, blank and draft
 conversations are excluded. An opening quote restricts completion to paths.
-Arrow keys select a suggestion while the editor keeps focus. Tab enters a
-directory, leaving an open quote for the next segment when needed. Enter
-or a click inserts the displayed path and closes the quote. A file also
-accepts Tab. A path replaces the trigger through the caret and an
+Arrow keys select a suggestion while the editor keeps focus. Tab or the
+separate Open folder button enters a directory, leaving an open quote for
+the next segment when needed. The resulting folder trail sits outside the
+listbox. Its ancestor buttons return to a parent or the workspace, including
+from an empty listing. Folder rows show their local names beneath the
+trail and retain their full path as the accessible name. A typed query
+needs no trail. Touch targets for rows and folder navigation are at least
+44 px high. Enter or clicking the path inserts the full workspace-relative
+path and closes the quote. A file also accepts Tab. A path replaces the trigger through the caret and an
 immediately adjacent closing quote. Punctuation, closing brackets and the
 rest of the draft stay intact, including after entering a quoted directory.
 Escape dismisses even a pending lookup. Composition start closes pending
-and visible suggestions. Only a current menu choice at the same caret can
-edit the draft.
+and visible suggestions. A late closing key still belongs to the IME.
+When the editor receives committed input after composition ends, the next
+key operates the editor or its menu even if no key release was delivered.
+Only a current menu choice at the same caret can edit the draft.
 A selected session appears immediately with a loading label. The user can
 keep editing the draft or remove the pending choice. Sending waits for
 capture to finish. Already selected sources and sources beyond the

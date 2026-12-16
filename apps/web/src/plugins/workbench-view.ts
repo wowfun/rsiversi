@@ -903,7 +903,11 @@ export function mountWorkbenchApp(
       suggestions.close();
       suggestions.syncTokens();
     } else if ((event as InputEvent).isComposing) suggestions.close();
-    else void suggestions.refresh();
+    else {
+      // A keyless composition can commit after compositionend without any keyup.
+      compositionEnded = false;
+      void suggestions.refresh();
+    }
   });
   function recallPrompt(older: boolean): boolean {
     const {activeSessionId, draft, entries} = controller.store.getSnapshot();
@@ -1790,7 +1794,6 @@ export function mountWorkbenchApp(
       : state.activeWorkspaceId ? "composer.blank" : "composer.chooseWorkspace");
   };
   const renderComposerLabels = () => {
-    autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
     renderPromptHint(controller.store.getSnapshot());
     promptInput.setAttribute("aria-label", t("composer.input"));
     stopBtn.textContent = t("composer.cancel");

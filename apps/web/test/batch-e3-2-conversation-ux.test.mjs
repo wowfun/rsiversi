@@ -1658,6 +1658,51 @@ test("only current choices at the opening caret can edit the composer", async ()
   assert.equal(input.getAttribute("aria-controls"), null);
 });
 
+test("folder controls can leave an empty listing and cannot act on a later menu", async () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const queries = [];
+  const composer = createRichComposer({
+    doc, input, list,
+    lookupFiles: async query => {
+      queries.push(query);
+      return query === "my docs/sub/" ? [] : [{kind:"directory",display_path:query ? "my docs/sub" : "my docs"}];
+    },
+    getSessionDirectory: () => ({sessions: []}),
+    getStagedReferences: () => [],
+    onEdited() {},
+  });
+  input.value = "@";
+  input.selectionStart = input.selectionEnd = 1;
+  await composer.refresh();
+  const first = list.querySelector(".rsi-trigger-drill");
+  first.click();
+  await Promise.resolve();
+  assert.equal(input.value, '@"my docs/');
+  const back = list.querySelector(".rsi-trigger-breadcrumb").firstChild;
+  const next = list.querySelector(".rsi-trigger-drill");
+  assert(!list.querySelector('[role="listbox"]').contains(next));
+  next.click();
+  await Promise.resolve();
+  assert.equal(input.value, '@"my docs/sub/');
+  assert.equal(list.querySelector('[role="status"]').textContent, "No matching files or folders.");
+  back.click();
+  first.click();
+  assert.equal(input.value, '@"my docs/sub/');
+  const trail = list.querySelector(".rsi-trigger-breadcrumb");
+  assert.equal(trail.lastChild.getAttribute("aria-current"), "location");
+  trail.querySelectorAll("button")[1].click();
+  await Promise.resolve();
+  assert.equal(input.value, '@"my docs/');
+  list.querySelector(".rsi-trigger-breadcrumb").firstChild.click();
+  await Promise.resolve();
+  assert.equal(input.value, '@"');
+  assert.equal(doc.activeElement, input);
+  assert.deepEqual(queries, ["", "my docs/", "my docs/sub/", "my docs/", ""]);
+  composer.dispose();
+});
+
 test("Escape aborts a pending path lookup and dismisses that hit until the user edits it", async () => {
   const { doc } = createFakeDoc();
   const input = doc.createElement("textarea");
@@ -1877,7 +1922,7 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
   input.selectionStart = input.selectionEnd = 3;
   await composer.refresh();
   assert.equal(list.hidden, false);
-  assert.equal(list.getAttribute("aria-label"), "Workspace paths");
+  assert.equal(list.querySelector('[role="listbox"]').getAttribute("aria-label"), "Workspace paths");
   assert.equal(composer.keyDown({ key: "Tab", target: input, isComposing: true, preventDefault() {} }), false, "IME composition must guard Tab");
   assert.equal(composer.keyDown({ key: "Tab", target: input, preventDefault() {} }), true);
   assert.equal(input.value, "@src/");

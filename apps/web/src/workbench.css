@@ -2467,29 +2467,101 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-autocomplete {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 180px;
-  overflow-y: auto;
+  max-height: min(276px, 34dvh);
   padding: 4px;
-  border-radius: 8px;
+  border-radius: 12px;
   border: 1px solid var(--rsi-border);
   background: var(--rsi-surface);
 }
-
-.rsi-autocomplete-item {
+.rsi-trigger-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.rsi-trigger-options {
+  display: grid;
+  grid-column: 1;
+  grid-template-rows: subgrid;
+  min-width: 0;
+}
+.rsi-autocomplete button {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 32px;
   text-align: left;
-  padding: 6px 8px;
+  padding: 4px 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
-  color: var(--rsi-text);
+  color: inherit;
   font: inherit;
   cursor: pointer;
 }
-
+.rsi-autocomplete-item {
+  justify-content: space-between;
+  gap: 8px;
+}
 .rsi-autocomplete-item[aria-selected="true"],
-.rsi-autocomplete-item:hover {
+.rsi-autocomplete button:enabled:hover {
   background: var(--rsi-surface-muted);
+}
+.rsi-trigger-item-main, .rsi-trigger-item-meta, .rsi-trigger-breadcrumb button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rsi-trigger-item-main { flex: 1 0 50%; }
+.rsi-trigger-item-meta {
+  font-size: 0.78rem;
+  color: var(--rsi-text-muted);
+}
+.rsi-trigger-breadcrumb {
+  display: flex;
+  align-items: center;
+  flex: none;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--rsi-border);
+  font-size: 0.85rem;
+  color: var(--rsi-text-muted);
+}
+.rsi-trigger-breadcrumb button {
+  display: block;
+  flex: none;
+  max-width: min(180px, 50%);
+}
+.rsi-trigger-breadcrumb button:disabled {
+  color: var(--rsi-text);
+  cursor: default;
+}
+.rsi-trigger-results [role="status"] {
+  padding: 8px;
+  color: var(--rsi-text-muted);
+}
+.rsi-trigger-drill {
+  grid-column: 2;
+  justify-content: center;
+}
+.rsi-trigger-drill svg { transform: rotate(-90deg); }
+.rsi-autocomplete-item kbd { display: none; }
+@media (pointer: fine) {
+  .rsi-autocomplete-item[aria-selected="true"] kbd {
+    display: inline;
+    color: var(--rsi-text-muted);
+    font-size: 0.75rem;
+  }
+}
+.rsi-autocomplete-item:is([data-trigger-kind="file"], [data-trigger-kind="dir"]) .rsi-trigger-item-main {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .rsi-autocomplete button { min-height: 44px; min-width: 44px; }
 }
 
 .rsi-btn,
@@ -5635,30 +5707,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text-muted);
   text-transform: uppercase;
 }
-.rsi-trigger-breadcrumb {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--rsi-border);
-  font-size: 0.78rem;
-  color: var(--rsi-text-muted);
-}
-.rsi-autocomplete-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.rsi-trigger-item-meta {
-  font-size: 0.78rem;
-  color: var(--rsi-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .rsi-model-picker-enhanced {
   display: flex;
   flex-direction: column;
