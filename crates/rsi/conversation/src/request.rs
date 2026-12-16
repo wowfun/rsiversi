@@ -1,6 +1,6 @@
 //! Partial request metadata for history windows, independent of lifetime totals.
 use rsi_agent_session_protocol::{LanguageAttemptStage, ScheduledModelRetry, SessionFact, TurnId};
-use rsi_ai_protocol::{LanguageEvent, ModelRef, TokenUsage};
+use rsi_ai_protocol::LanguageEvent;
 use std::fmt::Write as _;
 
 /// A failed request's durable reservation, with its owning Turn and failure kind.
@@ -45,16 +45,22 @@ impl RetryState {
 #[derive(Clone, Debug, Default)]
 pub struct RequestPresentation {
     intent_seq: Option<u64>,
-    model: Option<ModelRef>,
-    effort: Option<String>,
-    started: Option<u64>,
-    terminal: Option<(u64, bool)>,
-    elapsed_ms: Option<u64>,
-    usage: Option<TokenUsage>,
+    model: Option<Box<str>>,
+    effort: Option<Box<str>>,
+    started: bool,
+    terminal: Option<RequestEnd>,
     compaction: bool,
     retry_limit: Option<u8>,
     scheduled_retry: Option<Box<RecordedRetry>>,
 }
+
+#[derive(Clone, Debug)]
+struct RequestEnd {
+    elapsed_ms: u64,
+    failed: bool,
+    usage: Option<(u64, u64)>,
+}
+
 impl RequestPresentation {
     /// Applies lifecycle facts; older backfill fills missing fields without reset.
     pub fn observe(&mut self, fact: &SessionFact) {
@@ -65,19 +71,16 @@ impl RequestPresentation {
             LanguageAttemptStage::Prepared(snapshot, purpose, _) => {
                 self.intent_seq = Some(fact.seq());
                 self.retry_limit = Some(snapshot.retry_policy.max_retries());
-                self.model = Some(
-                    ModelRef::new(&snapshot.deployment_id, &snapshot.model)
-                        .expect("validated request intent"),
-                );
+                self.model = Some(snapshot.model.as_str().into());
                 self.effort = snapshot
                     .language_settings
                     .as_ref()
                     .and_then(|settings| settings.effective_reasoning_effort.as_ref())
-                    .map(ToString::to_string);
+                    .map(|effort| effort.as_str().into());
                 self.compaction =
                     purpose == rsi_agent_session_protocol::ModelEventPurpose::ContextCompaction;
             }
-            LanguageAttemptStage::Started => self.started = Some(fact.timestamp_ms()),
+            LanguageAttemptStage::Started => self.started = true,
             LanguageAttemptStage::Settled(attempt, purpose) => {
                 self.compaction =
                     purpose == rsi_agent_session_protocol::ModelEventPurpose::ContextCompaction;
@@ -92,12 +95,13 @@ impl RequestPresentation {
                         explanation: error.safe_summary().into(),
                     }));
                 }
-                self.usage = attempt.usage();
-                self.elapsed_ms = Some(attempt.elapsed_ms());
-                self.terminal = Some((
-                    fact.timestamp_ms(),
-                    matches!(attempt.terminal(), LanguageEvent::Failed { .. }),
-                ));
+                self.terminal = Some(RequestEnd {
+                    elapsed_ms: attempt.elapsed_ms(),
+                    failed: matches!(attempt.terminal(), LanguageEvent::Failed { .. }),
+                    usage: attempt
+                        .usage()
+                        .map(|usage| (usage.input_tokens(), usage.output_tokens())),
+                });
             }
         }
     }
@@ -109,33 +113,24 @@ impl RequestPresentation {
     pub fn title_with_retry(&self, state: RetryState) -> String {
         let mut title = self
             .model
-            .as_ref()
-            .map(|route| route.model().to_owned())
-            .unwrap_or_else(|| "Request · model not loaded".into());
+            .as_deref()
+            .unwrap_or("Request · model not loaded")
+            .to_owned();
         if self.compaction {
             title.push_str(" · compaction");
         }
         if let Some(effort) = &self.effort {
             let _ = write!(title, " · {effort}");
         }
-        if let Some(usage) = self.usage {
-            let _ = write!(
-                title,
-                " · {} in / {} out",
-                usage.input_tokens(),
-                usage.output_tokens()
-            );
-        } else if self.terminal.is_some() {
-            title.push_str(" · usage unknown");
-        }
-        if let Some((end, failed)) = self.terminal {
-            if let Some(ms) = self
-                .elapsed_ms
-                .or_else(|| self.started.and_then(|start| end.checked_sub(start)))
-            {
-                let _ = write!(title, " · {}.{:01}s", ms / 1000, (ms % 1000) / 100);
+        if let Some(end) = &self.terminal {
+            if let Some((input, output)) = end.usage {
+                let _ = write!(title, " · {input} in / {output} out");
+            } else {
+                title.push_str(" · usage unknown");
             }
-            if failed {
+            let ms = end.elapsed_ms;
+            let _ = write!(title, " · {}.{:01}s", ms / 1000, (ms % 1000) / 100);
+            if end.failed {
                 title.push_str(" · failed");
             }
         }
@@ -162,10 +157,8 @@ impl RequestPresentation {
     }
     /// Retained heap bytes, in addition to the inline structure.
     pub fn owned_bytes(&self) -> usize {
-        self.model
-            .as_ref()
-            .map_or(0, |route| route.deployment().len() + route.model().len())
-            + self.effort.as_ref().map_or(0, String::capacity)
+        self.model.as_deref().map_or(0, str::len)
+            + self.effort.as_deref().map_or(0, str::len)
             + self.scheduled_retry.as_deref().map_or(0, |value| {
                 std::mem::size_of_val(value)
                     + value.decision.effect_id.as_str().len()
@@ -179,21 +172,9 @@ impl RequestPresentation {
     }
     /// Whether the history window has observed a start for this exact effect.
     pub fn has_started(&self) -> bool {
-        self.started.is_some()
+        self.started
     }
-    /// Whether this request prepared a context summary.
-    pub fn is_compaction(&self) -> bool {
-        self.compaction
-    }
-    /// Inclusive counts from the settled provider stream.
-    pub fn reported_usage(&self) -> Option<TokenUsage> {
-        self.usage
-    }
-    /// Frozen provider deployment and model for this exact request.
-    pub fn model_route(&self) -> Option<&ModelRef> {
-        self.model.as_ref()
-    }
-    /// Exact intent source when that earlier history has been loaded.
+    /// Sequence of the full prepared request, if loaded.
     pub fn intent_seq(&self) -> Option<u64> {
         self.intent_seq
     }

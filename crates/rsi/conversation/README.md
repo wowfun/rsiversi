@@ -72,10 +72,11 @@ the reserved effect, ordinal, delay and failure kind. The prepared request
 supplies its retry limit when loaded. Attempt elapsed time excludes backoff.
 
 `RequestPresentation` folds one effect's partial lifecycle for bounded history
-windows. It preserves the prepared model/effort, reported usage, elapsed time and
-failure independently of event arrival order. The Turn presentation can sum
-these per-request readings. Whole-Session accounting belongs to the ordered
-metrics reducer.
+windows. The title uses the model name and effective effort, reported
+input and output counts, settled attempt duration and failure independently
+of arrival order. A start marks the request as seen even if the window
+has no settlement. The intent sequence addresses the full request, including
+its deployment. The ordered metrics reducer owns Session accounting.
 A successful `schedule_create` result paired with its exact intent supplies the
 created reminder's ID, single-line title and recurrence. For a calendar
 reminder the recurrence carries the five-field expression and IANA zone. The transcript can
