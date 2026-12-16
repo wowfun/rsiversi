@@ -70,20 +70,18 @@ export function detectComposerTrigger(
 ): DetectedTrigger | null {
   if (caret < 0 || caret > text.length) return null;
   const before = text.slice(0, caret);
-  const after = text.slice(caret);
 
   // Quoted `@"path with spaces`
   const quotedAt = /(?:^|[\s([{])@"([^"\r\n]*)$/.exec(before);
   if (quotedAt) {
     const query = quotedAt[1] ?? "";
     const start = caret - query.length - 2;
-    const afterQuote = /^[^"\r\n]*"?/.exec(after)?.[0] ?? "";
     return {
       trigger: "@",
       query,
       quoted: true,
       start,
-      end: caret + afterQuote.length,
+      end: text[caret] === '"' ? caret + 1 : caret,
       leading: text.search(/\S/) === start,
     };
   }
@@ -95,9 +93,10 @@ export function detectComposerTrigger(
   const query = match[2] ?? "";
   const start = caret - query.length - 1;
 
+  if (trigger === "@" && query.includes('"')) return null;
   if (trigger === "/" && (options.hasCommandClaim || query.startsWith("/"))) return null;
 
-  const tail = /^\S*/.exec(after)?.[0] ?? "";
+  const tail = trigger === "@" ? "" : /^\S*/.exec(text.slice(caret))?.[0] ?? "";
   return {
     trigger,
     query,
@@ -307,7 +306,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
   function pickOption(option: TriggerOption, mode: "pick" | "drill"): void {
     const trigger = activeTrigger;
-    if (!trigger) return;
+    if (!trigger || caretMoved()) {
+      close();
+      return;
+    }
     dismissedHit = null;
 
     if (option.kind === "file" || option.kind === "dir") {
@@ -452,7 +454,9 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     btn.append(main);
     if (meta.textContent) btn.append(meta);
     btn.addEventListener("mousedown", event => event.preventDefault());
-    btn.addEventListener("click", () => pickOption(option, "pick"));
+    btn.addEventListener("click", () => {
+      if (optionButtons[index] === btn) pickOption(option, "pick");
+    });
     list.append(btn);
     optionButtons.push(btn);
   }
@@ -581,11 +585,13 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     highlight(0);
   }
 
+  function caretMoved() {
+    return input.selectionStart !== caretAtOpen || input.selectionEnd !== caretAtOpen;
+  }
   const onSelectionChange = () => {
-    if (caretAtOpen >= 0 && (input.selectionStart !== caretAtOpen || input.selectionEnd !== caretAtOpen)) {
-      close();
-    }
+    if (caretAtOpen >= 0 && caretMoved()) close();
   };
+  input.addEventListener("compositionstart", close);
   input.addEventListener("selectionchange", onSelectionChange);
   input.addEventListener("blur", close);
 
@@ -642,6 +648,9 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       close();
       input.removeEventListener("selectionchange", onSelectionChange);
       input.removeEventListener("blur", close);
+      input.removeEventListener("compositionstart", close);
+      input.removeAttribute("aria-controls");
+      input.removeAttribute("aria-autocomplete");
       tokenBar.remove();
     },
   };

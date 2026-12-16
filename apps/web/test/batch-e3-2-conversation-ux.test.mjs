@@ -1595,6 +1595,69 @@ test("composer completes quoted directories, preserving the open quote only whil
   composer.dispose();
 });
 
+test("a quoted drill in the middle of the draft preserves later prose, punctuation and references", async () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const composer = createRichComposer({
+    doc, input, list,
+    lookupFiles: async query => query === "my docs/"
+      ? [{kind:"file", display_path:"my docs/note.md"}]
+      : [{kind:"directory", display_path:"my docs"}],
+    getSessionDirectory: () => ({sessions: []}),
+    getStagedReferences: () => [],
+    onEdited() {},
+  });
+  const key = key => composer.keyDown({key, target: input, preventDefault() {}});
+  for (const suffix of [" later", '), then @"a new file"', "，再读下一段。"]) {
+    input.value = "Read (@my" + suffix;
+    input.selectionStart = input.selectionEnd = 9;
+    await composer.refresh();
+    key("Tab");
+    await Promise.resolve();
+    key("Enter");
+    assert.equal(input.value, 'Read (@"my docs/note.md"' + suffix);
+    assert.equal(input.selectionStart, 'Read (@"my docs/note.md"'.length);
+  }
+  assert.equal(detectComposerTrigger('@"doc"', 5).end, 6);
+  assert.equal(detectComposerTrigger('@"doc"', 6), null);
+  composer.dispose();
+});
+
+test("only current choices at the opening caret can edit the composer", async () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const composer = createRichComposer({
+    doc, input, list,
+    lookupFiles: async query => [{kind: "file", display_path: query + ".txt"}],
+    getSessionDirectory: () => ({sessions: []}),
+    getStagedReferences: () => [],
+    onEdited() {},
+  });
+  input.value = "@a";
+  input.selectionStart = input.selectionEnd = 2;
+  await composer.refresh();
+  const old = list.querySelector('[role="option"]');
+  input.value = "@b";
+  await composer.refresh();
+  old.click();
+  assert.equal(input.value, "@b");
+  const current = list.querySelector('[role="option"]');
+  input.selectionStart = 0;
+  current.click();
+  assert.equal(input.value, "@b");
+  assert(list.hidden);
+  input.selectionStart = input.selectionEnd = 2;
+  const request = composer.refresh();
+  input.dispatchEvent({type:"compositionstart"});
+  await request;
+  assert(list.hidden);
+  assert.equal(input.getAttribute("aria-activedescendant"), null);
+  composer.dispose();
+  assert.equal(input.getAttribute("aria-controls"), null);
+});
+
 test("Escape aborts a pending path lookup and dismisses that hit until the user edits it", async () => {
   const { doc } = createFakeDoc();
   const input = doc.createElement("textarea");

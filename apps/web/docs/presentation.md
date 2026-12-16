@@ -785,8 +785,12 @@ conversations are excluded. An opening quote restricts completion to paths.
 Arrow keys select a suggestion while the editor keeps focus. Tab enters a
 directory, leaving an open quote for the next segment when needed. Enter
 or a click inserts the displayed path and closes the quote. A file also
-accepts Tab. The rest of the draft stays intact. Escape dismisses even a
-pending lookup. IME composition keeps its own editing keys.
+accepts Tab. A path replaces the trigger through the caret and an
+immediately adjacent closing quote. Punctuation, closing brackets and the
+rest of the draft stay intact, including after entering a quoted directory.
+Escape dismisses even a pending lookup. Composition start closes pending
+and visible suggestions. Only a current menu choice at the same caret can
+edit the draft.
 A selected session appears immediately with a loading label. The user can
 keep editing the draft or remove the pending choice. Sending waits for
 capture to finish. Already selected sources and sources beyond the
