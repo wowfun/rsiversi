@@ -362,7 +362,7 @@ async fn boot_embedded(
     let epoch = HostEpoch::generate().map_err(|error| RsiError::Boot(error.to_string()))?;
     let composition = composition.with_service_owner(owner_lease.clone(), epoch.clone())?;
     let booted = boot_service_host(parent, composition, host_profile).await?;
-    let metadata = match HostOwnerMetadata::current(
+    let mut metadata = match HostOwnerMetadata::current(
         HostOwnerMode::Embedded,
         launch_key,
         epoch,
@@ -375,7 +375,7 @@ async fn boot_embedded(
             return Err(host_error(error));
         }
     };
-    if let Err(error) = owner_lease.publish(&metadata) {
+    if let Err(error) = owner_lease.publish(&mut metadata) {
         booted.shutdown().await;
         return Err(host_error(error));
     }
@@ -464,6 +464,7 @@ pub struct StandardServiceDaemon {
     listener: Arc<LocalApiListener>,
     diagnostics: tokio::sync::watch::Sender<ServiceHostDiagnostics>,
     owner_lease: Arc<HostOwnerLease>,
+    metadata: HostOwnerMetadata,
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -550,7 +551,7 @@ impl StandardServiceDaemon {
                 .source_digest()
                 .into(),
         );
-        if let Err(error) = owner_lease.publish(&metadata) {
+        if let Err(error) = owner_lease.publish(&mut metadata) {
             booted.shutdown().await;
             return Err(host_error(error));
         }
@@ -559,6 +560,7 @@ impl StandardServiceDaemon {
             diagnostics: tokio::sync::watch::channel(listener.diagnostics()).0,
             listener,
             owner_lease,
+            metadata,
         })
     }
 
@@ -630,15 +632,12 @@ impl StandardServiceDaemon {
                             "local API listener stopped without a Profile replacement".into(),
                         ));
                     }
-                    if let Some(mut metadata) = self
-                        .owner_lease
-                        .paths()
-                        .read_metadata()
-                        .map_err(host_error)?
-                        && metadata.service_revision.as_deref() != Some(status.source_digest())
-                    {
-                        metadata.service_revision = Some(status.source_digest().into());
-                        self.owner_lease.publish(&metadata).map_err(host_error)?;
+                    if self.metadata.service_revision.as_deref() != Some(status.source_digest()) {
+                        self.metadata.service_revision = Some(status.source_digest().into());
+                        drop(status);
+                        self.owner_lease
+                            .publish(&mut self.metadata)
+                            .map_err(host_error)?;
                     }
                 }
             }

@@ -877,7 +877,7 @@ async fn application_selection_retries_a_live_daemon_until_its_endpoint_recovers
     .unwrap();
     lease
         .publish(
-            &HostOwnerMetadata::current(
+            &mut HostOwnerMetadata::current(
                 HostOwnerMode::Daemon,
                 launch_key.clone(),
                 epoch.clone(),

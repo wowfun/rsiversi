@@ -488,14 +488,13 @@ fn lifecycle_discovery_keeps_identity_and_compatibility_on_one_generation() {
         None,
     )
     .unwrap();
-    lease.publish(&owner).unwrap();
+    lease.publish(&mut owner).unwrap();
     let first = paths.read_lifecycle_owner().unwrap().unwrap();
     assert!(matches!(first, LifecycleOwner::Compatible(_)));
     let original = paths.read_lifecycle_identity().unwrap().unwrap();
 
     owner.host_epoch = HostEpoch::generate().unwrap();
     owner.protocol_epoch += 1;
-    owner.home_authority = Some(paths.home_authority().unwrap());
     let mut wire = serde_json::to_value(&owner).unwrap();
     let write = |value: &Value| {
         std::fs::write(paths.owner_metadata(), serde_json::to_vec(value).unwrap()).unwrap();

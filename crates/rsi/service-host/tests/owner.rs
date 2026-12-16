@@ -43,7 +43,7 @@ fn owner_publication_omits_the_diagnostic_build_and_negotiates_by_epoch() {
     let paths = paths(&root);
     let mut metadata = daemon_metadata(&paths);
     let lease = HostOwnerLease::try_acquire(paths.clone()).unwrap();
-    lease.publish(&metadata).unwrap();
+    lease.publish(&mut metadata).unwrap();
     let wire: serde_json::Value =
         serde_json::from_slice(&std::fs::read(paths.owner_metadata()).unwrap()).unwrap();
     assert_eq!(wire["format"], 4);
@@ -125,8 +125,7 @@ fn metadata_is_strict_private_and_removed_only_by_its_generation() {
     let paths = paths(&root);
     let lease = HostOwnerLease::try_acquire(paths.clone()).unwrap();
     let mut metadata = daemon_metadata(&paths);
-    lease.publish(&metadata).unwrap();
-    metadata.home_authority = Some(paths.home_authority().unwrap());
+    lease.publish(&mut metadata).unwrap();
     assert_eq!(paths.read_metadata().unwrap(), Some(metadata));
     assert_eq!(
         std::fs::metadata(paths.owner_directory())
@@ -221,15 +220,13 @@ fn metadata_discovery_does_not_require_a_bindable_client_runtime_path() {
         ServiceHostPaths::from_host_paths_with_runtime(&host, Some(&root.path().join("r")))
             .unwrap();
     let lease = HostOwnerLease::try_acquire(owner_paths.clone()).unwrap();
-    let metadata = daemon_metadata(&owner_paths);
-    lease.publish(&metadata).unwrap();
+    let mut metadata = daemon_metadata(&owner_paths);
+    lease.publish(&mut metadata).unwrap();
 
     let unbindable_runtime = root.path().join("x".repeat(160));
     let client_paths =
         ServiceHostPaths::from_host_paths_with_runtime(&host, Some(&unbindable_runtime)).unwrap();
-    let mut published = metadata;
-    published.home_authority = Some(owner_paths.home_authority().unwrap());
-    assert_eq!(client_paths.read_metadata().unwrap(), Some(published));
+    assert_eq!(client_paths.read_metadata().unwrap(), Some(metadata));
 }
 
 #[test]
@@ -425,7 +422,7 @@ fn owner_snapshots_reject_symbolic_links_and_non_files() {
 
     let target = root.path().join("published");
     let lease = HostOwnerLease::try_acquire(paths.clone()).unwrap();
-    lease.publish(&daemon_metadata(&paths)).unwrap();
+    lease.publish(&mut daemon_metadata(&paths)).unwrap();
     std::fs::rename(paths.owner_metadata(), &target).unwrap();
     symlink(target, paths.owner_metadata()).unwrap();
     assert!(paths.read_metadata().is_err());
@@ -437,10 +434,10 @@ fn metadata_readers_observe_complete_generations_during_atomic_replacement() {
     let paths = paths(&root);
     let lease = HostOwnerLease::try_acquire(paths.clone()).unwrap();
     let mut metadata = daemon_metadata(&paths);
-    lease.publish(&metadata).unwrap();
+    lease.publish(&mut metadata).unwrap();
     let previous = paths.read_metadata().unwrap().unwrap();
     metadata.service_revision = Some("b".repeat(64));
-    lease.publish(&metadata).unwrap();
+    lease.publish(&mut metadata).unwrap();
     let current = paths.read_metadata().unwrap().unwrap();
     assert_ne!(previous, current);
 

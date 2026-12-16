@@ -57,6 +57,14 @@ async fn daemon_executor_reload_preserves_listener_diagnostics_owner_and_retaine
     let identity = daemon.running.connection_description().unwrap();
     let source = std::fs::read_to_string(&fixture.profile).unwrap();
     let client = daemon.connection.language_models();
+    let paths = super::ServiceHostPaths::from_host_paths(&fixture.paths).unwrap();
+    let mut expected = paths.read_metadata().unwrap().unwrap();
+    let mut stale = expected.clone();
+    stale.launch_key = "b".repeat(64);
+    assert_ne!(stale.launch_key, expected.launch_key);
+    let replacement = tempfile::NamedTempFile::new_in(paths.owner_directory()).unwrap();
+    serde_json::to_writer(&replacement, &stale).unwrap();
+    replacement.persist(paths.owner_metadata()).unwrap();
     for maximum_active_turns in [3, 2] {
         let previous = daemon.diagnostics.borrow_and_update().clone();
         std::fs::write(&fixture.profile, format!("{source}\n[[steps]]\nkind = 'patch'\ntarget = 'rsi-agent-executor'\nconfig = {{ executor_id = 'rsi-agent-executor', maximum_active_turns = {maximum_active_turns} }}\n")).unwrap();
@@ -67,6 +75,19 @@ async fn daemon_executor_reload_preserves_listener_diagnostics_owner_and_retaine
         ));
         assert!(!daemon.task.is_finished());
         assert_eq!(daemon.running.connection_description().unwrap(), identity);
+        expected.service_revision = Some(outcome.status().source_digest().into());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let published = paths.read_metadata().unwrap().unwrap();
+                if published.service_revision == expected.service_revision {
+                    assert_eq!(published, expected, "reload adopted a stale owner identity");
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("accepted Profile revision was never published");
         let before = previous.snapshot();
         assert_eq!(client.list_models(None, 16).await.unwrap().models.len(), 1);
         assert!(

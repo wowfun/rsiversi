@@ -245,7 +245,7 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     let epoch = HostEpoch::from_bytes([5; 16]);
     let endpoint_id = EndpointId::from_bytes([8; 16]);
     let owner_lease = Arc::new(HostOwnerLease::try_acquire(sh_paths.clone()).unwrap());
-    let owner_meta = HostOwnerMetadata::current(
+    let mut owner_meta = HostOwnerMetadata::current(
         HostOwnerMode::Daemon,
         "a".repeat(64),
         epoch.clone(),
@@ -253,7 +253,7 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         Some(sh_paths.socket().to_path_buf()),
     )
     .unwrap();
-    owner_lease.publish(&owner_meta).unwrap();
+    owner_lease.publish(&mut owner_meta).unwrap();
 
     let mut builder = HostBuilder::new(paths.clone());
     builder
@@ -767,7 +767,7 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
     let epoch = HostEpoch::from_bytes([9; 16]);
     let endpoint_id = EndpointId::from_bytes([4; 16]);
     let owner_lease = Arc::new(HostOwnerLease::try_acquire(sh_paths.clone()).unwrap());
-    let owner_meta = HostOwnerMetadata::current(
+    let mut owner_meta = HostOwnerMetadata::current(
         HostOwnerMode::Daemon,
         "b".repeat(64),
         epoch.clone(),
@@ -775,7 +775,7 @@ async fn real_plugin_host_activation_api_only_http_forwarding_and_live_refresh()
         Some(sh_paths.socket().to_path_buf()),
     )
     .unwrap();
-    owner_lease.publish(&owner_meta).unwrap();
+    owner_lease.publish(&mut owner_meta).unwrap();
 
     #[cfg(windows)]
     let node_env: Vec<(String, String)> = std::env::var("SystemRoot")

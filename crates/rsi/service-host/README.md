@@ -31,9 +31,14 @@ child paused between fork and exec cannot extend the parent's ownership through
 an inherited close-on-exec descriptor.
 The local-stream API compiles on Unix and Windows; resident product daemon
 admission remains restricted to Linux and Windows.
-The daemon supervisor mirrors accepted Profile revisions into owner metadata
-asynchronously. A reload reply reports convergence; it does not acknowledge that
-diagnostic metadata write.
+The daemon keeps the identity it published under its owner lease. The lease
+binds the canonical home authority to that record on publication. On an accepted
+Profile revision change, the supervisor updates only the revision in the live
+record and releases the Profile read guard before publishing. The file is a
+discovery record for other processes. Its contents do not select the running
+daemon's identity. A reload reply reports convergence independently of this
+asynchronous publication. Retirement checks the current file's Host epoch before
+removal.
 
 Windows ownership creates a TokenUser-owned protected private directory
 through Native Files, opens its owner lock without following reparse points, and

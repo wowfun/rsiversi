@@ -399,7 +399,7 @@ async fn lifecycle_is_independent_from_product_compatibility_and_fences_the_epoc
         .root()
         .lookup_local::<rsi_service_host::ServiceOwnerContract>()
         .unwrap();
-    owner_lease.publish(&owner).unwrap();
+    owner_lease.publish(&mut owner).unwrap();
     let identity = paths.read_lifecycle_identity().unwrap().unwrap();
     let mut replacement = owner.clone();
     replacement.process_start_token = "1".into();
@@ -415,7 +415,7 @@ async fn lifecycle_is_independent_from_product_compatibility_and_fences_the_epoc
             .owner,
         identity
     );
-    owner_lease.publish(&owner).unwrap();
+    owner_lease.publish(&mut owner).unwrap();
     let mut future: Value =
         serde_json::from_slice(&std::fs::read(paths.owner_metadata()).unwrap()).unwrap();
     future["format"] = json!(9876);

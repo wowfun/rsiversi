@@ -26,12 +26,11 @@ fn embedded_metadata_publishes_replaces_and_releases_its_native_owner() {
             None,
         )
         .unwrap();
-        lease.publish(&metadata).unwrap();
+        lease.publish(&mut metadata).unwrap();
         let wire: serde_json::Value =
             serde_json::from_slice(&std::fs::read(paths.owner_metadata()).unwrap()).unwrap();
         assert_eq!(wire["format"], 4);
         assert!(wire.get("product_build").is_none());
-        metadata.home_authority = Some(paths.home_authority().unwrap());
         assert_eq!(paths.read_metadata().unwrap(), Some(metadata));
     }
     let mut fallback = HostOwnerMetadata::current(
@@ -43,7 +42,7 @@ fn embedded_metadata_publishes_replaces_and_releases_its_native_owner() {
     )
     .unwrap();
     fallback.process_start_token = format!("process-{}", fallback.pid);
-    lease.publish(&fallback).unwrap();
+    lease.publish(&mut fallback).unwrap();
     assert_eq!(
         paths
             .read_lifecycle_identity()

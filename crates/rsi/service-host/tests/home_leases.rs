@@ -87,7 +87,7 @@ fn readers_cannot_attach_to_the_same_state_with_a_different_config_home() {
     let root = tempfile::tempdir().unwrap();
     let selected = paths(root.path(), "config", "state");
     let lease = HostOwnerLease::try_acquire(selected.clone()).unwrap();
-    let metadata = HostOwnerMetadata::current(
+    let mut metadata = HostOwnerMetadata::current(
         HostOwnerMode::Embedded,
         "a".repeat(64),
         HostEpoch::generate().unwrap(),
@@ -95,9 +95,9 @@ fn readers_cannot_attach_to_the_same_state_with_a_different_config_home() {
         None,
     )
     .unwrap();
-    lease.publish(&metadata).unwrap();
+    lease.publish(&mut metadata).unwrap();
     assert_eq!(
-        selected.read_metadata().unwrap().unwrap().home_authority,
+        metadata.home_authority,
         Some(selected.home_authority().unwrap())
     );
     let other = paths(root.path(), "other-config", "state");
@@ -106,4 +106,11 @@ fn readers_cannot_attach_to_the_same_state_with_a_different_config_home() {
         other.read_metadata(),
         Err(ServiceHostError::Invalid(_))
     ));
+    let published = metadata.clone();
+    metadata.home_authority = Some(other.home_authority().unwrap());
+    assert!(matches!(
+        lease.publish(&mut metadata),
+        Err(ServiceHostError::Invalid(_))
+    ));
+    assert_eq!(selected.read_metadata().unwrap(), Some(published));
 }

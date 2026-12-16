@@ -661,8 +661,8 @@ impl HostOwnerLease {
         &self.paths
     }
 
-    /// Atomically publishes recoverable metadata for this owner generation.
-    pub fn publish(&self, metadata: &HostOwnerMetadata) -> Result<(), ServiceHostError> {
+    /// Binds the lease's home authority and atomically publishes this generation.
+    pub fn publish(&self, metadata: &mut HostOwnerMetadata) -> Result<(), ServiceHostError> {
         if metadata.format != 4 || !metadata.is_compatible_with_current()? {
             return Err(ServiceHostError::Invalid(
                 "cannot publish owner metadata for an incompatible protocol or format".into(),
@@ -678,14 +678,13 @@ impl HostOwnerLease {
                 "owner publication belongs to different homes".into(),
             ));
         }
-        let mut metadata = metadata.clone();
         metadata.home_authority = Some(authority);
         let mut published = self
             .published_epoch
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         create_private_directories(self.paths.owner_directory())?;
-        let bytes = serde_json::to_vec(&metadata)
+        let bytes = serde_json::to_vec(metadata)
             .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
         atomic_private_write(self.paths.owner_metadata(), &bytes)?;
         *published = Some(metadata.host_epoch.clone());
