@@ -128,6 +128,10 @@ same Session read lease and fresh `ExecutionLease` check:
   retains at most `16` roots for `2s`, keyed strictly by
   `(ExecutionLocation, provider_generation, canonical_cwd)`, and checks live
   Session and SSH `Use` permissions before consulting any cached entry.
+  Rank case-insensitive basename equality, prefix, substring, full-path
+  substring and ordered character subsequence matches in that order. Shorter
+  gaps improve subsequence scores. Prefer directories on ties, then shorter
+  paths for a nonempty query and finally exact path bytes.
 
 Tree, search and reference indexing use the same visibility rules. Search and
 indexing visit pending directories breadth first. Starting in a subdirectory

@@ -1015,12 +1015,12 @@ fn rank_candidates(
     let trimmed = query.trim_start_matches("./");
     let explicit_hidden = trimmed.starts_with('.') || trimmed.contains("/.");
     let needle_lower = trimmed.to_lowercase();
-    let needle_is_ascii = needle_lower.is_ascii();
+    let mut ascii = String::new();
     let non_empty_query = !needle_lower.is_empty();
 
-    let mut heap: BinaryHeap<RankedRef<'_>> = BinaryHeap::with_capacity(limit + 1);
+    let mut heap: BinaryHeap<RankedRef<'_>> = BinaryHeap::with_capacity(limit);
     for candidate in indexed {
-        let Some(mut score) = score_candidate(candidate, &needle_lower, needle_is_ascii) else {
+        let Some(mut score) = score_candidate(candidate, &needle_lower, &mut ascii) else {
             continue;
         };
         if candidate.has_hidden_segment && !explicit_hidden {
@@ -1033,9 +1033,10 @@ fn rank_candidates(
         };
         if heap.len() < limit {
             heap.push(entry);
-        } else if heap.peek().is_some_and(|worst| entry < *worst) {
-            heap.pop();
-            heap.push(entry);
+        } else if let Some(mut worst) = heap.peek_mut()
+            && entry < *worst
+        {
+            *worst = entry;
         }
     }
 
@@ -1049,93 +1050,53 @@ fn rank_candidates(
         .collect()
 }
 
-fn score_candidate(
-    candidate: &IndexedCandidate,
-    needle_lower: &str,
-    needle_is_ascii: bool,
-) -> Option<i32> {
-    let dir_bonus = if candidate.kind == FileKind::Directory {
+fn score_candidate(candidate: &IndexedCandidate, needle: &str, ascii: &mut String) -> Option<i32> {
+    let bonus = if candidate.kind == FileKind::Directory {
         25
     } else {
         0
     };
-    if needle_lower.is_empty() {
-        return Some(dir_bonus);
+    if needle.is_empty() {
+        return Some(bonus);
     }
-    let path = candidate.display_path.as_str();
-    if needle_is_ascii && path.is_ascii() {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        if name.eq_ignore_ascii_case(needle_lower) {
-            return Some(1000 + dir_bonus);
+    let raw = &candidate.display_path;
+    let unicode;
+    let path = if raw.is_ascii() {
+        if !needle.is_ascii() {
+            return None;
         }
-        if starts_with_ascii_nocase(name.as_bytes(), needle_lower.as_bytes()) {
-            return Some(900 + dir_bonus);
+        ascii.clear();
+        ascii.push_str(raw);
+        ascii.make_ascii_lowercase();
+        ascii.as_str()
+    } else {
+        unicode = raw.to_lowercase();
+        unicode.as_str()
+    };
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let score = match name.find(needle) {
+        Some(0) if name.len() == needle.len() => 1000,
+        Some(0) => 900,
+        Some(_) => 700,
+        None if !parent.is_empty()
+            && (if needle.contains('/') { path } else { parent }).contains(needle) =>
+        {
+            500
         }
-        if contains_ascii_nocase(name.as_bytes(), needle_lower.as_bytes()) {
-            return Some(700 + dir_bonus);
-        }
-        if contains_ascii_nocase(path.as_bytes(), needle_lower.as_bytes()) {
-            return Some(500 + dir_bonus);
-        }
-        return subsequence_score_ascii_nocase(path.as_bytes(), needle_lower.as_bytes())
-            .map(|sub| 300 + sub + dir_bonus);
-    }
-
-    let path_lower = path.to_lowercase();
-    let name_lower = path_lower.rsplit('/').next().unwrap_or(path_lower.as_str());
-    if name_lower == needle_lower {
-        return Some(1000 + dir_bonus);
-    }
-    if name_lower.starts_with(needle_lower) {
-        return Some(900 + dir_bonus);
-    }
-    if name_lower.contains(needle_lower) {
-        return Some(700 + dir_bonus);
-    }
-    if path_lower.contains(needle_lower) {
-        return Some(500 + dir_bonus);
-    }
-    subsequence_score_utf8(&path_lower, needle_lower).map(|sub| 300 + sub + dir_bonus)
+        None if needle.len() == 1 => return None,
+        None => 300 + subsequence_score(path, needle)?,
+    };
+    Some(score + bonus)
 }
 
-fn starts_with_ascii_nocase(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    haystack.len() >= needle_lower.len()
-        && haystack[..needle_lower.len()]
-            .iter()
-            .zip(needle_lower)
-            .all(|(h, n)| h.to_ascii_lowercase() == *n)
-}
-
-fn contains_ascii_nocase(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    haystack.windows(needle_lower.len()).any(|w| {
-        w.iter()
-            .zip(needle_lower)
-            .all(|(h, n)| h.to_ascii_lowercase() == *n)
-    })
-}
-
-fn subsequence_score_ascii_nocase(target: &[u8], needle_lower: &[u8]) -> Option<i32> {
-    let mut pos = 0usize;
-    let mut gap = 0i32;
-    for &nb in needle_lower {
-        let rel = target[pos..]
-            .iter()
-            .position(|b| b.to_ascii_lowercase() == nb)?;
-        gap += rel as i32;
-        pos += rel + 1;
+fn subsequence_score(mut target: &str, needle: &str) -> Option<i32> {
+    let mut score = 100_usize;
+    for ch in needle.chars() {
+        let index = target.find(ch)?;
+        score = score.saturating_sub(target[..index].chars().count());
+        target = &target[index + ch.len_utf8()..];
     }
-    Some((100 - gap).max(0))
-}
-
-fn subsequence_score_utf8(target_lower: &str, needle_lower: &str) -> Option<i32> {
-    let mut remainder = target_lower;
-    let mut gap = 0i32;
-    for ch in needle_lower.chars() {
-        let byte_idx = remainder.find(ch)?;
-        gap += remainder[..byte_idx].chars().count() as i32;
-        remainder = &remainder[byte_idx + ch.len_utf8()..];
-    }
-    Some((100 - gap).max(0))
+    Some(i32::try_from(score).expect("score starts at 100 and only decreases"))
 }
 
 #[cfg(test)]
@@ -1144,6 +1105,36 @@ mod tests {
     use rsi_files::LocalFiles;
     use rsi_files_protocol::{FilesCaller, MAXIMUM_DIRECTORY_ENTRIES};
     use rsi_workspace_path::canonical_native_path;
+
+    #[test]
+    fn reference_ranking_retains_the_best_paths_and_counts_scalar_gaps() {
+        assert_eq!(subsequence_score("a文🪶b", "ab"), Some(98));
+        assert_eq!(
+            subsequence_score(&format!("a{}b", "文".repeat(120)), "ab"),
+            Some(0)
+        );
+        assert_eq!(subsequence_score("ab", "ba"), None);
+        let entries = ["x/a_b", "aB/foo", "abc", "p/aB", ".x/aB", "zab", "ab", "aB"].map(|name| {
+            IndexedCandidate {
+                path: RelativePath::new(name.as_bytes()).unwrap(),
+                display_path: name.into(),
+                has_hidden_segment: name.starts_with('.'),
+                kind: if name == "aB" {
+                    FileKind::Directory
+                } else {
+                    FileKind::File
+                },
+            }
+        });
+        let paths = rank_candidates(&entries, "AB", 5);
+        assert_eq!(
+            paths
+                .iter()
+                .map(|entry| entry.display_path.as_str())
+                .collect::<Vec<_>>(),
+            ["aB", "ab", "p/aB", "abc", "zab"]
+        );
+    }
 
     #[tokio::test]
     async fn search_preserves_columns_and_the_source_after_unicode_expansion() {
