@@ -3,7 +3,6 @@ use rsi_agent_session_protocol::{
     ProgramBlob, ProgramChildReceipt, ProgramOutcome, ProgramRunId, SessionId,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 /// Canonical decimal control positions for Workflow snapshots and their continuations.
 pub mod workflow_sequence {
@@ -56,11 +55,6 @@ pub mod workflow_sequence {
     }
 }
 
-/// Encoded ceiling admitted before cloning one canonical overview.
-pub const MAXIMUM_PROGRAM_OVERVIEW_BYTES: usize = 128 * 1024;
-/// Encoded ceiling admitted before cloning one Local detail snapshot.
-pub const MAXIMUM_PROGRAM_DETAILS_BYTES: usize = 2 * 1024 * 1024;
-
 /// Canonical lifecycle summary; live ownership is reported separately as orphaned.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,8 +81,6 @@ pub struct ProgramOverview {
     pub outcome: Option<ProgramOutcome>,
     pub script_ref: ProgramBlob,
     pub result_ref: Option<ProgramBlob>,
-    #[serde(skip)]
-    pub retention: Option<Arc<rsi_api_protocol::ByteReservation>>,
 }
 impl ProgramOverview {
     /// Validates external snapshot correlation and finite field bounds.
@@ -151,21 +143,18 @@ pub struct ProgramRead {
     pub script: bool,
 }
 /// One admitted child page and optional bodies bound to its canonical revision.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug)]
 #[allow(missing_docs)]
 pub struct ProgramDetails {
     pub overview: ProgramOverview,
     pub children: Vec<ProgramChildView>,
     pub children_offset: usize,
     pub next_children_offset: Option<usize>,
-    #[serde(skip)]
     pub result: Option<rsi_api_protocol::RetainedBytes>,
-    #[serde(skip)]
     pub script: Option<rsi_api_protocol::RetainedBytes>,
 }
 /// Run discovery is acceptance-ordered at a fixed Session watermark.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 #[allow(missing_docs)]
 pub struct ProgramHistoryPage {
     pub runs: Vec<ProgramOverview>,

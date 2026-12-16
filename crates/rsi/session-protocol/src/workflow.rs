@@ -356,7 +356,6 @@ mod tests {
                 sha256: "b".repeat(64),
                 bytes: 3,
             }),
-            retention: None,
         }
     }
     #[test]

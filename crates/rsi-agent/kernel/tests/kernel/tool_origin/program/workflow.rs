@@ -514,10 +514,8 @@ async fn workflow_detaches_and_routes_128_initial_completions_without_parent_mai
                 .collect::<Vec<_>>(),
             (first..=last).collect::<Vec<_>>()
         );
-        assert_eq!(
-            details.overview.retention.as_ref().unwrap().bytes(),
-            serde_json::to_vec(&details).unwrap().len()
-        );
+        assert_eq!(details.overview.settled_children, 128);
+        assert!(details.children.iter().all(|child| child.receipt.is_some()));
     }
     for offset in [1, 144] {
         assert!(
@@ -2033,8 +2031,8 @@ async fn workbench_reads_canonical_history_and_cancellation_receipts_without_mod
         .unwrap();
     assert_eq!(history.runs.len(), 1);
     assert_eq!(
-        history.runs[0].retention.as_ref().unwrap().bytes(),
-        serde_json::to_vec(&history.runs[0]).unwrap().len()
+        history.runs[0].progress.as_ref().unwrap().len(),
+        rsi_agent_session_protocol::MAXIMUM_PROGRAM_PROGRESS_BYTES
     );
     assert!(history.runs[0].detached && !history.runs[0].orphaned);
     assert!(
@@ -2073,10 +2071,9 @@ async fn workbench_reads_canonical_history_and_cancellation_receipts_without_mod
         .read_session_program(f.root.session_id(), &id, ProgramRead::default())
         .await
         .unwrap();
-    assert_eq!(
-        details.overview.retention.as_ref().unwrap().bytes(),
-        serde_json::to_vec(&details).unwrap().len()
-    );
+    assert_eq!(details.overview.progress, history.runs[0].progress);
+    assert_eq!(details.overview.phase, history.runs[0].phase);
+    assert!(details.overview.control_seq > history.runs[0].control_seq);
     assert!(
         details.overview.cancelling && details.overview.outcome.is_none(),
         "acceptance does not assert cleanup"

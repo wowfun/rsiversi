@@ -672,11 +672,11 @@ and completion blockers. Executor proposes an interrupted Turn; the Kernel's
 [terminal policy](../docs/subsystems/turns-and-agent-trees.md) still classifies
 a durably cancelled Turn as `Cancelled`. This category carries no provider diagnostic.
 
-Workflow overview and Local detail snapshots reserve their 128 KiB and 2 MiB
-encoded ceilings before cloning canonical state. Publication measures the whole
-snapshot without a payload buffer and shrinks retention to that encoded weight.
-The final clone retains the admission; these snapshot bounds are separate from
-the canonical run-record and CAS body limits.
+Trusted callers own their typed workflow pages. History returns at most 16
+overviews. The validated run fields and page sizes bound each projection.
+Only the external adapter encodes a response and enforces its wire limit.
+Holding a typed page consumes no CAS capacity. Script and result buffers
+keep their byte admission through the last owner.
 
 Local workbench detail reads capture one canonical run revision, then clone only
 the requested child page (at most 16 entries). Child pages start at multiples

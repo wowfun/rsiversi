@@ -818,6 +818,137 @@ mod setup_tests {
 }
 
 #[cfg(test)]
+mod workflow_admission_tests {
+    use super::*;
+    use rsi_agent_session_protocol::{
+        MAXIMUM_AGENT_DIAGNOSTIC_BYTES, MAXIMUM_PROGRAM_PHASE_BYTES,
+        MAXIMUM_PROGRAM_PROGRESS_BYTES, ProgramBlob, ProgramChildReceipt, ProgramOutcome,
+        ProgramRunId,
+    };
+    use rsi_agent_turn_protocol::{ProgramChildView, ProgramOverview};
+    use rsi_session_protocol::{
+        MAXIMUM_WORKFLOW_FRAGMENT_BYTES, MAXIMUM_WORKFLOW_HISTORY_ROWS, WORKFLOW_CHILD_PAGE_SIZE,
+        WorkflowDetail, WorkflowList, WorkflowPage, WorkflowRead, WorkflowResultFragment,
+    };
+
+    fn run(id: u64) -> ProgramOverview {
+        let session = SessionId::new("parent").unwrap();
+        let blob = ProgramBlob {
+            sha256: "a".repeat(64),
+            bytes: MAXIMUM_WORKFLOW_FRAGMENT_BYTES as u64,
+        };
+        let failure = ProgramOutcome::Failed {
+            code: "failed".into(),
+            message: "\u{1}".repeat(MAXIMUM_AGENT_DIAGNOSTIC_BYTES),
+        };
+        ProgramOverview {
+            session_id: session,
+            run_id: ProgramRunId::new(format!("run-{id}")).unwrap(),
+            accepted_control_seq: id,
+            control_seq: u64::MAX,
+            started: true,
+            detached: true,
+            cancelling: false,
+            orphaned: false,
+            children: WORKFLOW_CHILD_PAGE_SIZE,
+            settled_children: WORKFLOW_CHILD_PAGE_SIZE,
+            phase: Some("\u{1}".repeat(MAXIMUM_PROGRAM_PHASE_BYTES)),
+            progress: Some("\u{1}".repeat(MAXIMUM_PROGRAM_PROGRESS_BYTES)),
+            outcome: Some(failure),
+            script_ref: blob,
+            result_ref: None,
+        }
+    }
+    #[test]
+    fn escaped_history_fits_a_full_page() {
+        let limit = MAXIMUM_WORKFLOW_HISTORY_ROWS;
+        let page = WorkflowPage {
+            seed_control_seq: u64::MAX,
+            runs: (1..=limit as u64).rev().map(run).collect(),
+            next: None,
+        };
+        let session = &page.runs[0].session_id;
+        page.validate(
+            session,
+            &WorkflowList {
+                cursor: None,
+                limit,
+            },
+        )
+        .unwrap();
+        let history = domain(Ok(HandleReply {
+            target: session,
+            body: &page,
+        }))
+        .unwrap();
+        assert!(
+            serde_json::to_vec(&history).unwrap().len()
+                <= Operation::ListWorkflows.spec().maximum_response_bytes
+        );
+    }
+    #[test]
+    fn escaped_detail_fits_children_and_both_fragments() {
+        let mut completed = run(1);
+        let failed = completed
+            .outcome
+            .replace(ProgramOutcome::Completed)
+            .unwrap();
+        let fragment = WorkflowResultFragment {
+            sha256: completed.script_ref.sha256.clone(),
+            offset: 0,
+            next_offset: None,
+            fragment: "\u{1}".repeat(MAXIMUM_WORKFLOW_FRAGMENT_BYTES),
+        };
+        completed.result_ref = Some(completed.script_ref.clone());
+        let detail = WorkflowDetail {
+            run: completed,
+            children: (1..=WORKFLOW_CHILD_PAGE_SIZE)
+                .map(|n| {
+                    let ordinal = u32::try_from(n).unwrap();
+                    let session_id = SessionId::new(format!("child-{n}")).unwrap();
+                    ProgramChildView {
+                        ordinal,
+                        session_id: session_id.clone(),
+                        receipt: Some(ProgramChildReceipt {
+                            ordinal,
+                            child_session_id: session_id,
+                            activation_id: None,
+                            outcome: failed.clone(),
+                            result: None,
+                        }),
+                    }
+                })
+                .collect(),
+            children_offset: 0,
+            next_children_offset: None,
+            script: Some(fragment.clone()),
+            result: Some(fragment),
+        };
+        detail
+            .validate(
+                &detail.run.session_id,
+                &WorkflowRead {
+                    run_id: detail.run.run_id.clone(),
+                    expected_control_seq: Some(u64::MAX),
+                    children_offset: 0,
+                    script_offset: Some(0),
+                    result_offset: Some(0),
+                },
+            )
+            .unwrap();
+        let reply = domain(Ok(HandleReply {
+            target: &detail.run.session_id,
+            body: &detail,
+        }))
+        .unwrap();
+        assert!(
+            serde_json::to_vec(&reply).unwrap().len()
+                <= Operation::ReadWorkflow.spec().maximum_response_bytes
+        );
+    }
+}
+
+#[cfg(test)]
 mod terminal_admission_tests {
     use super::*;
     #[test]

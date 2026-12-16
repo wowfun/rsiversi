@@ -3,20 +3,11 @@ use rsi_agent_turn_protocol::{
     ProgramCancelReceipt, ProgramChildView, ProgramDetails, ProgramHistoryPage, ProgramOverview,
 };
 impl AgentKernel {
-    fn program_owner(&self, session: &SessionId, run: &ProgramRunId) -> Option<Arc<LiveRun>> {
-        self.inner
-            .programs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(session)
-            .and_then(Weak::upgrade)
-            .filter(|owner| owner.run_id() == run)
-    }
-    fn overview(&self, state: &RunState, accepted: u64) -> ProgramOverview {
+    fn overview(&self, state: &RunState) -> ProgramOverview {
         ProgramOverview {
             session_id: state.descriptor.session_id.clone(),
             run_id: state.descriptor.run_id.clone(),
-            accepted_control_seq: accepted,
+            accepted_control_seq: state.accepted_control_seq,
             control_seq: state.control_seq,
             started: state.started,
             detached: state.detached,
@@ -36,7 +27,6 @@ impl AgentKernel {
             outcome: state.outcome.clone(),
             script_ref: state.descriptor.script.clone(),
             result_ref: state.result.clone(),
-            retention: None,
         }
     }
     pub(crate) async fn session_programs(
@@ -59,29 +49,13 @@ impl AgentKernel {
             .map_err(turn_store_error)?;
         let mut runs = Vec::with_capacity(page.runs.len());
         for head in page.runs {
-            let mut reservation = self
-                .inner
-                .program_bytes
-                .reserve(rsi_agent_turn_protocol::MAXIMUM_PROGRAM_OVERVIEW_BYTES)
-                .map_err(|_| TurnError::Capacity)?;
             let state = self.read_program_state(session, &head.run_id).await?;
-            let accepted = state.accepted_control_seq;
-            if accepted != head.first_control_seq
-                || accepted > seed
-                || before.is_some_and(|b| accepted >= b)
-            {
+            if state.accepted_control_seq != head.first_control_seq {
                 return Err(invalid(
                     "workflow acceptance index disagrees with canonical state",
                 ));
             }
-            let mut overview = self.overview(&state, accepted);
-            let weight = rsi_api_protocol::measure_json(&overview, reservation.bytes())
-                .map_err(|error| invalid(&error.to_string()))?;
-            reservation
-                .shrink(weight)
-                .map_err(|error| invalid(&error.to_string()))?;
-            overview.retention = Some(Arc::new(reservation));
-            runs.push(overview);
+            runs.push(self.overview(&state));
         }
         Ok(ProgramHistoryPage {
             runs,
@@ -95,11 +69,6 @@ impl AgentKernel {
         request: rsi_agent_turn_protocol::ProgramRead,
     ) -> TurnResult<ProgramDetails> {
         let page_size = rsi_agent_turn_protocol::PROGRAM_CHILD_PAGE_SIZE;
-        let mut reservation = self
-            .inner
-            .program_bytes
-            .reserve(rsi_agent_turn_protocol::MAXIMUM_PROGRAM_DETAILS_BYTES)
-            .map_err(|_| TurnError::Capacity)?;
         let state = self.read_program_state(session, run).await?;
         if request
             .expected_control_seq
@@ -127,19 +96,13 @@ impl AgentKernel {
             })
             .collect();
         let mut details = ProgramDetails {
-            overview: self.overview(&state, state.accepted_control_seq),
+            overview: self.overview(&state),
             children,
             children_offset: request.children_offset,
             next_children_offset: (end < state.children.len()).then_some(end),
             result: None,
             script: None,
         };
-        let weight = rsi_api_protocol::measure_json(&details, reservation.bytes())
-            .map_err(|error| invalid(&error.to_string()))?;
-        reservation
-            .shrink(weight)
-            .map_err(|error| invalid(&error.to_string()))?;
-        details.overview.retention = Some(Arc::new(reservation));
         // The validated immutable state owns both references across CAS I/O.
         if request.result {
             let binding = state

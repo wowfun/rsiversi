@@ -221,20 +221,21 @@ impl AgentKernel {
         }
         Ok(())
     }
-    async fn read_program_state(
-        &self,
-        session: &SessionId,
-        run: &ProgramRunId,
-    ) -> TurnResult<Arc<RunState>> {
-        let live = self
-            .inner
+    fn program_owner(&self, session: &SessionId, run: &ProgramRunId) -> Option<Arc<LiveRun>> {
+        self.inner
             .programs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .and_then(Weak::upgrade)
-            .filter(|live| live.run_id() == run);
-        if let Some(live) = live {
+            .filter(|owner| owner.run_id() == run)
+    }
+    async fn read_program_state(
+        &self,
+        session: &SessionId,
+        run: &ProgramRunId,
+    ) -> TurnResult<Arc<RunState>> {
+        if let Some(live) = self.program_owner(session, run) {
             let mut cached = live.state.lock().await;
             self.refresh_program_state(session, run, &mut cached).await
         } else {
