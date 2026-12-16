@@ -180,8 +180,9 @@ dispatched, the registration drains the worker and keeps the Session and
 execution leases, job slot and scratch through settlement. Only the worker
 can report a pre-publication cancellation. A completed change wakes local
 watchers even when its caller has disconnected or lost access.
-Once the final entry has been created, renamed
-or removed, a failed parent sync or receipt stamp returns `OutcomeUnknown`.
+For regular files, create and write close the staged handle before
+publishing or unlinking its temporary name, including on cancellation and
+write failure. Once the final entry has been created, renamed or removed, a failed parent sync or receipt stamp returns `OutcomeUnknown`.
 The regular-file receipt comes from the retained moved file. A rename
 syncs each affected parent, including the shared parent exactly once for
 a same-directory move. Recursive removal also syncs the containing directory.

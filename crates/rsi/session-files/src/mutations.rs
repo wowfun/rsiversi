@@ -414,6 +414,36 @@ impl Drop for StagedTempGuard<'_> {
     }
 }
 
+fn stage_file<'a>(
+    parent: &'a Directory,
+    content: &[u8],
+    cancel: &CancellationToken,
+) -> Result<StagedTempGuard<'a>, FilesMutationError> {
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| FilesMutationError::Io {
+        message: "entropy unavailable".into(),
+    })?;
+    // Windows cannot unlink this name until the write handle has dropped.
+    let mut guard = StagedTempGuard {
+        parent,
+        tmp_name: format!(".rsi-tmp-{}", hex::encode(nonce)),
+        armed: false,
+    };
+    let mut staged = create_relative_workspace_file_no_follow(parent, Path::new(&guard.tmp_name))
+        .map_err(|error| map_io_error(&error))?;
+    guard.armed = true;
+    for chunk in content.chunks(128 * 1024) {
+        if cancel.is_cancelled() {
+            return Err(FilesMutationError::Cancelled);
+        }
+        staged
+            .write_all(chunk)
+            .map_err(|error| map_io_error(&error))?;
+    }
+    staged.sync_all().map_err(|error| map_io_error(&error))?;
+    Ok(guard)
+}
+
 fn stage_and_publish_file(
     parent: &Directory,
     leaf: &str,
@@ -424,28 +454,7 @@ fn stage_and_publish_file(
     if cancel.is_cancelled() {
         return Err(FilesMutationError::Cancelled);
     }
-    let mut nonce = [0_u8; 16];
-    getrandom::fill(&mut nonce).map_err(|_| FilesMutationError::Io {
-        message: "entropy unavailable".into(),
-    })?;
-    let tmp_name = format!(".rsi-tmp-{}", hex::encode(nonce));
-    let mut staged = create_relative_workspace_file_no_follow(parent, Path::new(&tmp_name))
-        .map_err(|error| map_io_error(&error))?;
-    let mut guard = StagedTempGuard {
-        parent,
-        tmp_name,
-        armed: true,
-    };
-    for chunk in content.chunks(128 * 1024) {
-        if cancel.is_cancelled() {
-            return Err(FilesMutationError::Cancelled);
-        }
-        staged
-            .write_all(chunk)
-            .map_err(|error| map_io_error(&error))?;
-    }
-    staged.sync_all().map_err(|error| map_io_error(&error))?;
-    drop(staged);
+    let mut guard = stage_file(parent, content, cancel)?;
 
     if cancel.is_cancelled() {
         return Err(FilesMutationError::Cancelled);
@@ -654,6 +663,23 @@ pub(crate) fn execute_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_at_the_first_write_removes_the_staged_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = &tmp.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = tmp.path();
+        let parent = open_workspace_root(root).unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            stage_file(&parent, b"partial", &cancel),
+            Err(FilesMutationError::Cancelled)
+        ));
+        assert!(std::fs::read_dir(root).unwrap().next().is_none());
+    }
 
     #[test]
     fn rename_checks_the_destination_before_replacing_it() {
