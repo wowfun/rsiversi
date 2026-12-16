@@ -88,10 +88,27 @@ fn goal_button(label: &str, input: GoalInput) -> UiElement {
         value: serde_json::to_value(input).expect("closed Goal input"),
     }
 }
+fn goal_driving(elements: &mut Vec<UiElement>, live: &rsi_goal::GoalLiveState) -> Option<bool> {
+    if live.available {
+        elements.push(field(
+            "Current driving",
+            if live.armed { "Armed" } else { "Disarmed" },
+        ));
+        if live.stage != rsi_goal::GoalDriverStage::Disarmed {
+            elements.push(field("Driver", format!("{:?}", live.stage)));
+        }
+    } else {
+        elements.push(field("Current driving", "Unavailable"));
+    }
+    if let Some(detail) = &live.detail {
+        elements.push(text(detail));
+    }
+    live.available.then_some(live.armed)
+}
+
 async fn goal_view(controller: &SessionController) -> Result<UiView> {
-    let cache = controller.projection_changes().borrow().clone();
     let mut elements = Vec::new();
-    let pending = match &*controller.goal_control_changes().borrow() {
+    let pending = match &*controller.goal_control_state() {
         rsi_client::GoalControlState::Pending(request) => Some(request.request_id.clone()),
         rsi_client::GoalControlState::Rejected {
             request_id,
@@ -104,18 +121,8 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
         }
         rsi_client::GoalControlState::Idle => None,
     };
-    let armed = match &*controller.goal_changes().borrow() {
-        Some(Ok(live)) => {
-            elements.push(field(
-                "Current driving",
-                if live.armed { "Armed" } else { "Disarmed" },
-            ));
-            elements.push(field("Driver", format!("{:?}", live.stage)));
-            if let Some(detail) = &live.detail {
-                elements.push(text(detail));
-            }
-            live.available.then_some(live.armed)
-        }
+    let armed = match &*controller.goal_state() {
+        Some(Ok(live)) => goal_driving(&mut elements, live),
         Some(Err(error)) => {
             elements.push(text(format!("Live Goal state unavailable: {error}")));
             None
@@ -125,7 +132,7 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
             None
         }
     };
-    let Some(cache) = cache else {
+    let Some(cache) = controller.projection_snapshot() else {
         elements.push(text("Loading durable Goal state…"));
         return Ok(view("Goal", elements));
     };
@@ -324,7 +331,7 @@ impl UiAction for GoalAction {
             if let Err(error) = result
                 && (!control_requested
                     || matches!(
-                        *controller.goal_control_changes().borrow(),
+                        *controller.goal_control_state(),
                         rsi_client::GoalControlState::Idle
                     ))
             {
@@ -433,6 +440,30 @@ mod goal_card_tests {
     use super::*;
     use rsi_agent_goal::{GoalReport, GoalReportKind, RoundOutcome, RoundSettlement};
     use rsi_agent_session_protocol::TurnId;
+
+    #[test]
+    fn unavailable_driving_cannot_offer_resume_or_show_an_inherited_stage() {
+        let mut elements = Vec::new();
+        let mut live = rsi_goal::GoalLiveState::default();
+        assert_eq!(goal_driving(&mut elements, &live), Some(false));
+        assert!(
+            matches!(elements.as_slice(), [UiElement::Field { value, .. }] if value == "Disarmed")
+        );
+
+        elements.clear();
+        live.available = false;
+        live.detail = Some("Driver stopped".into());
+        assert_eq!(goal_driving(&mut elements, &live), None);
+        assert!(matches!(elements.as_slice(),
+            [UiElement::Field { value, .. }, UiElement::Text { text }]
+            if value == "Unavailable" && text == "Driver stopped"));
+
+        elements.clear();
+        live.available = true;
+        live.stage = rsi_goal::GoalDriverStage::Stopping;
+        assert_eq!(goal_driving(&mut elements, &live), Some(false));
+        assert!(matches!(&elements[1], UiElement::Field { value, .. } if value == "Stopping"));
+    }
 
     #[test]
     fn goal_forms_allocate_identities_only_on_submission_and_preserve_the_revision() {

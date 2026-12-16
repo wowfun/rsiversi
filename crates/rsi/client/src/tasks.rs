@@ -30,29 +30,27 @@ fn rejection_diagnostic(error: &SessionError) -> String {
     diagnostic
 }
 
-fn activation(value: &Option<Result<GoalLiveState>>) -> Option<bool> {
-    let live = value.as_ref()?.as_ref().ok()?;
-    live.available.then_some(live.armed)
-}
-
 impl SessionController {
     pub(super) fn publish_goal(&self, value: Option<Result<GoalLiveState>>) {
-        let mut activation_changed = false;
         self.goal.send_if_modified(|previous| {
             if *previous == value {
                 return false;
             }
-            activation_changed = activation(previous) != activation(&value);
             *previous = value;
             true
         });
-        if activation_changed {
-            self.sink.goal_activation_changed();
-        }
     }
-    /// Latest observed authority to schedule Goal rounds, absent until available.
-    pub fn goal_armed(&self) -> Option<bool> {
-        activation(&self.goal.borrow())
+    /// Shares the current retained projection without opening a watch.
+    pub fn projection_snapshot(&self) -> Option<ProjectionSnapshot> {
+        self.projections.borrow().clone()
+    }
+    /// Borrows the latest live driver reading for synchronous display.
+    pub fn goal_state(&self) -> tokio::sync::watch::Ref<'_, Option<Result<GoalLiveState>>> {
+        self.goal.borrow()
+    }
+    /// Borrows the current control acknowledgement for synchronous display.
+    pub fn goal_control_state(&self) -> tokio::sync::watch::Ref<'_, GoalControlState> {
+        self.goal_control.borrow()
     }
     /// Shares the already owned projection stream's latest retained snapshot.
     pub fn projection_changes(&self) -> tokio::sync::watch::Receiver<Option<ProjectionSnapshot>> {

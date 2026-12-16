@@ -19,6 +19,11 @@ fn sink_kind(source: SurfaceSource) -> Option<ObservationKind> {
     }
 }
 
+fn workflow_update(record: &SessionObservation) -> bool {
+    matches!(record, SessionObservation::Control { record, .. }
+        if matches!(record.body(), rsi_agent_session_protocol::AgentControlRecordBody::ProgramRun { .. }))
+}
+
 impl SessionController {
     pub(super) fn follow_surface(
         self: &Arc<Self>,
@@ -28,18 +33,16 @@ impl SessionController {
         Box::pin(async move {
             let mut retry = Retry::default();
             loop {
-                if let Some((kind, error)) = failure.take() {
-                    if let Err(error) = retry
+                if let Some((kind, error)) = failure.take()
+                    && let Err(error) = retry
                         .after(error, kind, self.sink.as_ref(), &self.execution)
                         .await
-                    {
-                        if view.includes(SurfaceSource::Goal) {
-                            self.goal
-                                .send_replace(Some(Err(SessionError::Backend(error.to_string()))));
-                        }
-                        self.sink.stopped(kind, &error).await;
-                        return;
+                {
+                    if view.includes(SurfaceSource::Goal) {
+                        self.publish_goal(Some(Err(SessionError::Backend(error.to_string()))));
                     }
+                    self.sink.stopped(kind, &error).await;
+                    return;
                 }
                 let result = self.receive_surface(&mut view, &mut retry).await;
                 match result {
@@ -118,7 +121,7 @@ impl SessionController {
                 Ok(item) => item,
                 Err(error) => return transport_failure(*view, error),
             };
-            let result = match item {
+            match item {
                 SurfaceUpdate::Stopped(source, error) => {
                     let remaining = view.without(source);
                     if let Some(kind) = sink_kind(source) {
@@ -129,16 +132,15 @@ impl SessionController {
                     } else {
                         self.goal_failure(error);
                     }
-                    if let Some(remaining) = remaining {
-                        *view = remaining;
-                        continue;
-                    }
-                    return Ok(());
+                    let Some(remaining) = remaining else {
+                        return Ok(());
+                    };
+                    *view = remaining;
+                    continue;
                 }
                 SurfaceUpdate::History(record) => {
                     let cursor = delivered_cursor(view.cursor(), &record);
-                    let workflow = matches!(&record, SessionObservation::Control { record, .. }
-                        if matches!(record.body(), rsi_agent_session_protocol::AgentControlRecordBody::ProgramRun { .. }));
+                    let workflow = workflow_update(&record);
                     self.sink
                         .observation(record)
                         .await
@@ -177,8 +179,7 @@ impl SessionController {
                     self.publish_goal(Some(Ok(value)));
                     Ok(())
                 }
-            };
-            result?;
+            }?;
             *retry = Retry::default();
         }
         if let Some(kind) = kind(*view) {

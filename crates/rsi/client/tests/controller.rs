@@ -49,7 +49,7 @@ async fn authored_context_uses_its_recorded_producer_in_history_and_live_deliver
             };
             assert_eq!(text, body);
             assert_eq!(source.seq, 8);
-            rows.push((role, producer.map(|name| name.into_owned())));
+            rows.push((role, producer.map(std::borrow::Cow::into_owned)));
         };
         if live {
             rsi_client::LiveInputClaims::default()

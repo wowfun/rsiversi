@@ -42,8 +42,11 @@ No history card recaptures its source or accepts a caller-supplied CAS digest.
 Goal and current-Turn Jobs are separate contributed surfaces. The target watches
 the controller's existing projection cache and its one live Goal observer, then
 invalidates only this target's presentations. The Goal card decodes and validates
-the cached projection directly. Goal shows durable phase, allocated
-rounds, model report and process-local driving separately. When the stopping
+the cached projection directly. Rendering reads the existing snapshots without
+adding a subscriber. Goal shows durable phase, allocated rounds, model report
+and process-local driving separately. An unavailable driver cannot supply an
+armed state or authorize new actions. A pending receipt remains checkable.
+Show the disarmed state once and preserve distinct stopping and failure details. When the stopping
 reason repeats the model's report, the card shows the text once with the report's
 source Turn. A distinct controller reason and a model claim both remain visible.
 An explicit completion names the Host owner, a Session participant or the
