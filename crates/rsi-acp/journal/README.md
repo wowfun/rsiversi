@@ -19,8 +19,14 @@ use the indexed session and epoch columns without decoding settlement data.
 A position still requires the current visible epoch. Reading an exact saved
 record or byte window retains the requested epoch.
 
-The owner admits two blocking jobs. Each append batch retains at most 64 records / 1 MiB total;
-history pages contain at most 64 records and 256 KiB. A record too large for the
+The owner admits two blocking jobs. Each append batch retains at most 64 records
+and 1 MiB of encoded payload total. Admit the complete batch against the current
+generation and both quotas in one read. Insert in order with a single statement
+and advance the session sequence and charges once in the same transaction.
+Return the inclusive sequence range only after commit. Discarding a staged
+replay refunds its bytes without reusing its sequence numbers.
+
+History pages contain at most 64 records and 256 KiB. A record too large for the
 remaining page is returned through explicit 64 KiB byte windows. The length
 scan selects complete payloads before decoding them. Adjacent selected rows
 are read together in sequence order within the requested epoch. A skipped

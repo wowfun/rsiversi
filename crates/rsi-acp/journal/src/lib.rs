@@ -226,7 +226,7 @@ impl Journal {
     ) -> Result<u64> {
         self.append_batch(id, generation, vec![(kind, value)])
             .await
-            .map(|sequences| sequences[0])
+            .map(|sequences| *sequences.start())
     }
     /// Atomically stores up to 64 observations and 1 MiB encoded payload in order.
     pub async fn append_batch(
@@ -234,7 +234,7 @@ impl Journal {
         id: &ConversationId,
         generation: u64,
         records: Vec<(RecordKind, serde_json::Value)>,
-    ) -> Result<Vec<u64>> {
+    ) -> Result<std::ops::RangeInclusive<u64>> {
         if records.is_empty() || records.len() > 64 {
             return Err(Error::Input);
         }
@@ -247,19 +247,10 @@ impl Journal {
                 Ok((kind, bytes))
             })
             .collect::<Result<Vec<_>>>()?;
+        let payload_bytes = rsi_acp_protocol::MAX_FRAME_BYTES - remaining;
         let id = id.clone();
         self.mutate(move |connection, limits| {
-            let transaction = connection
-                .transaction()
-                .map_err(|error| store::sql(&error))?;
-            let sequences = records
-                .into_iter()
-                .map(|(kind, bytes)| {
-                    store::append(&transaction, limits, &id, generation, kind, &bytes)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            transaction.commit().map_err(|error| store::sql(&error))?;
-            Ok(sequences)
+            store::append_batch(connection, limits, &id, generation, &records, payload_bytes)
         })
         .await
     }

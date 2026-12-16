@@ -640,7 +640,7 @@ async fn batch_is_atomic_at_quota_and_stale_generation_and_preserves_order() {
         )
         .await
         .unwrap();
-    assert_eq!(sequences, (1..=64).collect::<Vec<_>>());
+    assert_eq!(sequences, 1..=64);
     let page = journal.page(&id(), 1, 0).await.unwrap();
     for (i, record) in page.records.iter().enumerate() {
         assert_eq!(record.value, Some(json!({"i":i})));

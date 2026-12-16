@@ -413,71 +413,65 @@ pub(super) fn bind(
     transaction.commit().map_err(|error| sql(&error))?;
     Ok(snapshot)
 }
-pub(super) fn append(
-    transaction: &Connection,
+pub(super) fn append_batch(
+    connection: &mut Connection,
     limits: Limits,
     id: &ConversationId,
     generation: u64,
-    kind: RecordKind,
-    bytes: &[u8],
-) -> Result<u64> {
-    let row: Option<(u64, u64, usize, u64)> = transaction
-        .query_row(
-            "SELECT sequence,write_epoch,bytes,generation FROM sessions WHERE id=?",
-            [id.as_str()],
-            |row| {
-                Ok((
-                    unsigned(row, 0)?,
-                    unsigned(row, 1)?,
-                    size(row, 2)?,
-                    unsigned(row, 3)?,
-                ))
-            },
+    records: &[(RecordKind, Vec<u8>)],
+    payload_bytes: usize,
+) -> Result<std::ops::RangeInclusive<u64>> {
+    let transaction = connection.transaction().map_err(|error| sql(&error))?;
+    let (sequence, epoch, retained, actual, total) = transaction
+        .prepare_cached(
+            "SELECT sequence,write_epoch,s.bytes,generation,accounting.bytes
+             FROM sessions s CROSS JOIN accounting WHERE s.id=?",
         )
+        .map_err(|error| sql(&error))?
+        .query_row([id.as_str()], |row| {
+            Ok((
+                unsigned(row, 0)?,
+                unsigned(row, 1)?,
+                size(row, 2)?,
+                unsigned(row, 3)?,
+                size(row, 4)?,
+            ))
+        })
         .optional()
-        .map_err(|error| sql(&error))?;
-    let (sequence, epoch, retained, actual) = row.ok_or(Error::NotFound)?;
+        .map_err(|error| sql(&error))?
+        .ok_or(Error::NotFound)?;
     if generation == 0 || actual != generation {
         return Err(Error::Stale);
     }
-    let total: usize = transaction
-        .query_row("SELECT bytes FROM accounting", [], |row| size(row, 0))
-        .map_err(|error| sql(&error))?;
-    // Charge identities and index metadata as well as encoded peer payload.
-    let charged = bytes.len().checked_add(128).ok_or(Error::Quota)?;
-    if retained
-        .checked_add(charged)
-        .is_none_or(|value| value > limits.session_bytes)
-        || total
-            .checked_add(charged)
-            .is_none_or(|value| value > limits.owner_bytes)
-    {
+    // Both retained totals are bounded by the 1 GiB owner limit. A batch adds
+    // at most 1 MiB and 64 identity/index charges.
+    let charged = payload_bytes + 128 * records.len();
+    if retained + charged > limits.session_bytes || total + charged > limits.owner_bytes {
         return Err(Error::Quota);
     }
-    let sequence = sequence
-        .checked_add(1)
-        .filter(|seq| i64::try_from(*seq).is_ok())
-        .ok_or(Error::Quota)?;
+    let last = sequence + records.len() as u64;
+    let through = i64::try_from(last).map_err(|_| Error::Quota)?;
+    let sequences = sequence + 1..=last;
+    {
+        let mut insert = transaction
+            .prepare_cached("INSERT INTO observations VALUES(?,?,?,?,?)")
+            .map_err(|error| sql(&error))?;
+        let epoch = integer(epoch)?;
+        for (seq, (kind, bytes)) in (integer(sequence)? + 1..=through).zip(records) {
+            insert
+                .execute(params![id.as_str(), seq, epoch, kind.name(), bytes])
+                .map_err(|error| sql(&error))?;
+        }
+    }
     transaction
-        .execute(
-            "INSERT INTO observations VALUES(?,?,?,?,?)",
-            params![
-                id.as_str(),
-                integer(sequence)?,
-                integer(epoch)?,
-                kind.name(),
-                bytes
-            ],
-        )
+        .prepare_cached("UPDATE sessions SET sequence=?, bytes=bytes+? WHERE id=?")
+        .map_err(|error| sql(&error))?
+        .execute(params![through, integer(charged)?, id.as_str()])
         .map_err(|error| sql(&error))?;
-    transaction
-        .execute(
-            "UPDATE sessions SET sequence=?, bytes=bytes+? WHERE id=?",
-            params![integer(sequence)?, integer(charged)?, id.as_str()],
-        )
-        .map_err(|error| sql(&error))?;
-    Ok(sequence)
+    transaction.commit().map_err(|error| sql(&error))?;
+    Ok(sequences)
 }
+
 pub(super) fn settle(
     connection: &Connection,
     id: &ConversationId,
@@ -817,6 +811,88 @@ mod tests {
         )
         .unwrap();
         selects
+    }
+
+    #[tokio::test]
+    async fn one_admission_and_one_session_update_for_a_full_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = crate::Journal::open(root.path().to_owned(), Limits::default())
+            .await
+            .unwrap();
+        owner
+            .create(id(0), "fixture".into(), "/workspace".into())
+            .await
+            .unwrap();
+        let generation = owner.connect(&id(0)).await.unwrap().generation;
+        let (selects, writes) = owner
+            .run(|storage, _| {
+                let db = storage.connection.as_mut().unwrap();
+                let writes = Arc::new(AtomicUsize::new(0));
+                let counter = writes.clone();
+                db.update_hook(Some(move |_, _: &str, table: &str, _| {
+                    if table == "sessions" {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                }))
+                .unwrap();
+                Ok((count_selects(db), writes))
+            })
+            .await
+            .unwrap();
+        let values = (0..64)
+            .map(|n| (RecordKind::Update, serde_json::json!(n)))
+            .collect();
+        let sequences = owner
+            .append_batch(&id(0), generation, values)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                selects.load(Ordering::Relaxed),
+                writes.load(Ordering::Relaxed)
+            ),
+            (1, 1)
+        );
+        assert_eq!(sequences, 1..=64);
+        owner
+            .run(|storage, _| {
+                storage
+                    .existing()?
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER fail_counter BEFORE UPDATE OF sequence ON sessions
+                 BEGIN SELECT raise(ABORT,'test rollback'); END;",
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let value = serde_json::json!("next");
+        assert_eq!(
+            owner
+                .append(&id(0), generation, RecordKind::Update, value.clone())
+                .await,
+            Err(Error::Io)
+        );
+        assert_eq!(owner.position(&id(0), 1).await.unwrap(), 64);
+        owner
+            .run(|storage, _| {
+                storage
+                    .existing()?
+                    .execute_batch("DROP TRIGGER fail_counter")
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            owner
+                .append(&id(0), generation, RecordKind::Update, value)
+                .await
+                .unwrap(),
+            65
+        );
+        owner.close().await.unwrap();
     }
 
     #[test]
