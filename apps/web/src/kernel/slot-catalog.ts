@@ -45,6 +45,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "conversation.hero.options": slot("list", "session"),
   "conversation.hero.workspace": slot("single", "root"),
   "conversation.hero.workspace.directoryFlow": slot("single", "root"),
+  "conversation.hero.workspace.mark": slot("list", "session", true),
   "conversation.input.activity": slot("single", "session"),
   "conversation.input.attachments": slot("single", "session-maybe"),
   "conversation.input.dock": slot("list", "session"),

@@ -1396,7 +1396,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 
 .rsi-empty-state {
   margin: auto;
-  max-width: 520px;
+  max-width: min(100%, 520px);
   text-align: center;
   padding: 28px 20px;
   border-radius: 12px;
@@ -1623,12 +1623,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   outline-offset: -3px;
 }
 
-.rsi-empty-state p {
-  margin: 0;
-  color: var(--rsi-text-muted);
-}
 .rsi-blank-choices {
   display: flex;
+  justify-content: center;
   align-items: center;
   gap: 4px;
 }
@@ -1643,7 +1640,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font-weight: 500;
   white-space: nowrap;
 }
+.rsi-new-conversation .rsi-blank-choices { justify-content: start; }
 .rsi-workspace-chip { anchor-name: --workspace-chip; }
+[data-slot="conversation.hero.workspace.mark"] { display: contents; pointer-events: none; }
+/* A fractional loss on the title is enough to trigger its ellipsis. */
+[data-slot="conversation.hero.workspace.mark"] > span { flex: 0 1000000 auto; min-width: 0; }
+[data-slot="conversation.hero.workspace.mark"] > span:empty { display: none; }
 .rsi-preset-trigger { anchor-name: --agent-preset; }
 .rsi-blank-choices > button .rsi-icon, .rsi-workspace-menu .rsi-icon { flex: none; width: 16px; height: 16px; }
 .rsi-blank-choices > button .rsi-icon:last-child { width: 12px; color: var(--rsi-text-muted); }

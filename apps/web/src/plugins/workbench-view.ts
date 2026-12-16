@@ -1016,7 +1016,10 @@ export function mountWorkbenchApp(
   const headingText = doc.createElement("span");
   headline.append(headingText);
   let headlineLayers: SlotOutletController | undefined;
-  function showHome(visible: boolean) {
+  function showHome() {
+    const empty = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
+    switcher.sync(empty);
+    const visible = empty && !slots.activeSessionId;
     heroMark.show(visible);
     if (visible) {
       headlineLayers ??= composition.handles["conversation.hero.headline"]?.mountOutlet(headline, {children: headingText});
@@ -1030,15 +1033,14 @@ export function mountWorkbenchApp(
   const previewLabel = doc.createElement("small");
   heroTitle.append(headline, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
-  const emptyWorkspace = doc.createElement("p");
   const archive = createArchiveAction(shell, controller);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden));
-  const switcher = workspaceSwitcher(doc, controller, workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
+  const switcher = workspaceSwitcher(doc, controller, slots, workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
   const preset = agentPresetPicker(doc, controller);
   const blankChoices = doc.createElement("div");
   blankChoices.className = "rsi-blank-choices";
   blankChoices.append(switcher.button, switcher.menu, preset.button, preset.menu);
-  emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, blankChoices);
+  emptyPlaceholderEl.append(emptyHeading, blankChoices);
 
   let composing = false;
   let compositionEnded = false;
@@ -1094,7 +1096,7 @@ export function mountWorkbenchApp(
     opener.removeAttribute("aria-current");
     panelArea.hidden = true;
     mainArea.hidden = false;
-    showHome(mainArea.classList.contains("rsi-new-conversation"));
+    showHome();
     workspaceBrowser.updateSelection();
     renderRightDock();
     if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
@@ -1111,7 +1113,7 @@ export function mountWorkbenchApp(
     activePanel?.dispose();
     activePanel?.opener.removeAttribute("aria-current");
     mainArea.hidden = true;
-    showHome(false);
+    showHome();
     panelArea.className = "rsi-pane-main rsi-" + kind;
     panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
     panelArea.hidden = false;
@@ -2769,12 +2771,6 @@ export function mountWorkbenchApp(
       headingText.textContent = t("empty.heading");
       previewLabel.textContent = t("empty.preview");
       previewLabel.hidden = Boolean(state.activeSessionId);
-      emptyWorkspace.hidden = !state.activeSessionId;
-      if (state.activeSessionId) {
-        const activeWs = state.activeWorkspaceId ? workspaceBrowser.labels(state.workspaces).get(state.activeWorkspaceId) : undefined;
-        emptyWorkspace.textContent = activeWs?.name ?? state.activeWorkspace?.path ?? "";
-        emptyWorkspace.title = activeWs?.path ?? state.activeWorkspace?.path ?? "";
-      }
       if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
     } else {
       emptyPlaceholderEl.remove();
@@ -2785,7 +2781,7 @@ export function mountWorkbenchApp(
         transcript.scrollTop = transcript.scrollHeight;
       }
     }
-    showHome(empty && !state.activeSessionId && !mainArea.hidden);
+    showHome();
     const turns = durableRows.getTurns();
     if (lastDurableTurns !== turns) {
       lastDurableTurns = turns;
@@ -3366,7 +3362,6 @@ export function mountWorkbenchApp(
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
         next.activeWorkspaceId !== prevModel.activeWorkspaceId)) updatePermission();
-    if (sessionChanged || next.workspaces !== prevModel.workspaces || next.activeWorkspaceId !== prevModel.activeWorkspaceId) switcher.sync();
     if (sessionChanged) {
       extensions?.close();
       actionCards.reset();
@@ -3602,7 +3597,6 @@ export function mountWorkbenchApp(
     syncPresetSettings();
     preset.sync();
     panels.localize();
-    switcher.sync();
     renderLeftSidebar();
     renderTopbar();
     renderComposerLabels();
@@ -3936,7 +3930,6 @@ export function mountWorkbenchApp(
   })();
 
   renderLeftSidebar();
-  switcher.sync();
   setDraft(controller.store.getSnapshot().draft.text);
   renderTopbar();
   renderComposerLabels();
@@ -4010,6 +4003,7 @@ export function mountWorkbenchApp(
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);
+      switcher.sync(false);
       showOverlay(undefined);
       panels.unmountActions();
       unmountRightPlugin();

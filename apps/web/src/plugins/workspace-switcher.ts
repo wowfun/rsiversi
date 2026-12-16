@@ -1,28 +1,36 @@
 import { t } from "../kernel/i18n.ts";
 import { matchesTitle, type WorkspaceLabel } from "../models/navigation.ts";
 import type { WorkbenchController, WorkspaceItem } from "../models/session-store.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
 import { icon } from "../primitives/icon.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
+import { slotList } from "./slot-list.ts";
 
-export function workspaceSwitcher(doc: Document, controller: WorkbenchController,
+export function workspaceSwitcher(doc: Document, controller: WorkbenchController, slots: SlotRegistry,
   labels: (workspaces: WorkspaceItem[]) => ReadonlyMap<string, WorkspaceLabel>, addWorkspace: () => void) {
   const button = doc.createElement("button");
   button.type = "button";
   button.className = "rsi-btn-ghost rsi-workspace-chip";
   const title = doc.createElement("span");
   const chevron = icon(doc, "chevron-down");
-  button.append(icon(doc, "folder-open"), title, chevron);
+  const marks = doc.createElement("span");
+  const showMarks = slotList<string>(marks, slots, "conversation.hero.workspace.mark",
+    (item, host) => slots.mountContribution(item, host, `workspace-mark:${item.pluginId}:${item.id}`));
+  marks.id = "rsi-workspace-marks";
+  button.id = "rsi-workspace-choice";
+  button.append(marks, icon(doc, "folder-open"), title, chevron);
   const menu = doc.createElement("div");
   menu.className = "rsi-workspace-menu";
   menu.popover = "auto";
   menu.setAttribute("role", "group");
 
-  function sync() {
+  function sync(visible: boolean) {
+    if (!visible) return showMarks(undefined);
     if (menu.matches(":popover-open")) menu.hidePopover();
-    const {workspaces, activeSessionId, activeWorkspaceId} = controller.store.getSnapshot();
-    button.hidden = !!activeSessionId;
-    if (button.hidden) return;
-    const active = activeWorkspaceId && labels(workspaces).get(activeWorkspaceId);
+    const {workspaces, activeSessionId, activeWorkspaceId, activeWorkspace} = controller.store.getSnapshot();
+    const active = activeWorkspaceId ? labels(workspaces).get(activeWorkspaceId) : undefined;
+    const path = active?.path ?? activeWorkspace?.path;
+    const name = active?.name ?? path;
     const label = t("workspace.choose");
     const empty = !workspaces.length;
     button.dataset.action = empty ? "choose-workspace" : "select-blank-workspace";
@@ -30,9 +38,13 @@ export function workspaceSwitcher(doc: Document, controller: WorkbenchController
     button.onclick = empty ? addWorkspace : null;
     chevron.style.display = empty ? "none" : "";
     button.value = activeWorkspaceId ?? "";
-    button.title = active ? active.path : label;
-    title.textContent = active ? active.name : label;
-    button.setAttribute("aria-label", active ? label + " · " + title.textContent : label);
+    button.title = path ?? label;
+    title.textContent = name ?? label;
+    button.setAttribute("aria-label", name ? label + " · " + name : label);
+    const session = name ? activeSessionId : null;
+    if (session) button.setAttribute("aria-labelledby", marks.id + " " + button.id);
+    else button.removeAttribute("aria-labelledby");
+    showMarks(session ?? undefined);
     menu.setAttribute("aria-label", label);
   }
 

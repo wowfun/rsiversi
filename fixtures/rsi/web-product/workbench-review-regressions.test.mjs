@@ -1096,6 +1096,7 @@ window.__E2E__ = {
     await checkReadingColumn(page);
     await checkTurnOutline(page, locale);
     await checkAnswerActions(page, locale);
+    await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
@@ -4337,6 +4338,82 @@ async function checkSidebarPanels(context, origin, locale) {
     await page.keyboard.press('Enter');
     assert(await focused(page.locator('#rsi-schedules-title')));
     await page.evaluate(() => window.__panelAction.removePeer());
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkWorkspaceMarks(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const button = page.locator('.rsi-workspace-chip');
+    const prompt = page.locator('textarea[name="prompt"]');
+    const label = locale === 'en' ? 'Build host' : '构建主机';
+    const choose = locale === 'en' ? 'Choose workspace' : '选择工作区';
+    assert(await button.isVisible(), 'An empty Session must offer a workspace choice');
+    const plainName = choose + ' · Repo A';
+    assert.equal(await page.getByRole('button',{name:plainName, exact:true}).count(), 1);
+    await prompt.fill('keep with session');
+    await button.focus();
+    await page.evaluate(label => {
+      const {slots} = window.__E2E__;
+      window.__marks = [];
+      window.__registerMark = generation => slots.forGeneration(generation, 'machine').register({
+        slot:'conversation.hero.workspace.mark', id:'host', order:0,
+        render(host,ctx) {
+          host.textContent = label;
+          window.__marks.push(ctx);
+        },
+      });
+      window.__registerMark('machine@1');
+    }, label);
+    assert.equal(await page.getByRole('button',{name:label+' '+plainName, exact:true}).count(), 1);
+    assert.equal(await button.evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(await page.evaluate(() => window.__marks.map(ctx => ctx.sessionId)), ['sess_a']);
+    if (process.env.RSI_WEB_REPORT) await button.screenshot({path:join(process.env.RSI_WEB_REPORT,'marked-workspace-'+locale+'.png')});
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('machine@1'));
+    assert.equal(await page.getByRole('button',{name:plainName, exact:true}).count(), 1);
+    assert.equal(await page.evaluate(() => window.__marks[0].isActionValid()), false);
+    await page.evaluate(() => window.__registerMark('machine@2'));
+    await button.press('Enter');
+    await page.keyboard.press('Escape');
+    assert.equal(await button.evaluate(el => el === document.activeElement), true);
+    await selectBlankWorkspace(page, '2'.repeat(64));
+    assert.equal(await prompt.inputValue(), '');
+    assert.equal(await button.getByText(label).count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.__marks.map(ctx => ctx.isActionValid())), [false,false]);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
+    assert.equal(await prompt.inputValue(), 'keep with session');
+    assert.deepEqual(await page.evaluate(() => window.__marks.map(ctx => [ctx.sessionId,ctx.isActionValid()])),
+      [['sess_a', false], ['sess_a', false], ['sess_a', true]]);
+    const mark = button.locator('[data-slot="conversation.hero.workspace.mark"] > span');
+    await mark.evaluate(el => {el.textContent = el.textContent.repeat(40);});
+    if (process.env.RSI_WEB_REPORT) await page.locator('.rsi-empty-state').screenshot({path:join(process.env.RSI_WEB_REPORT,'marked-workspace-narrow-'+locale+'.png')});
+    const title = button.getByText('Repo A',{exact:true});
+    assert(await title.evaluate(el => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return text.getBoundingClientRect().width <= el.getBoundingClientRect().width;
+    }));
+    assert(await mark.evaluate(el => el.clientWidth < el.scrollWidth));
+    assert(await button.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const transcript = el.closest('.rsi-transcript');
+      return box.left >= 0 && box.right <= innerWidth && transcript.scrollWidth <= transcript.clientWidth;
+    }));
+    await page.setViewportSize({width:1440,height:900});
+    const plugins = page.locator('[data-action="open-plugins"]');
+    if (!await plugins.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await plugins.click();
+    assert.equal(await page.evaluate(() => window.__marks.at(-1).isActionValid()), false);
+    await page.locator('[data-action="close-plugins"]').click();
+    assert.equal(await page.evaluate(() => window.__marks.at(-1).isActionValid()), true);
+    await page.evaluate(() => {
+      window.__E2E__.controller.store.setState(s => ({...s,entries:[{id:'done',role:'user',text:'Done',turnId:'done'}]}));
+    });
+    assert.equal(await page.evaluate(() => window.__marks.at(-1).isActionValid()), false);
   } finally {
     await page.close();
   }

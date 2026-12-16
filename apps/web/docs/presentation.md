@@ -747,6 +747,12 @@ selection. Opening it lists registered workspaces and keeps Add workspace outsid
 scrolling results. The workspace button, its choices, sidebar headings and
 empty session identify SSH targets and show distinguishing path suffixes
 for workspaces with the same display name on the same host.
+An empty Session uses the same workspace button. Its
+[Session marks](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
+precede the folder icon and the accessible name of the button. They
+truncate before the workspace title and introduce no extra focus stop.
+Choosing a different workspace opens its own unsent conversation and
+keeps the current Session's draft with that Session.
 With multiple workspaces, search matches
 ordered title characters or a path substring, including the SSH target.
 Filtering keeps the original disambiguation. Arrow keys move between results.

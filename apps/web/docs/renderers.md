@@ -56,6 +56,11 @@ and enforce the complete client composition contract:
   `dismissOverlay` for closing a floating panel after navigation. Details
   and content receive the item identity during expansion. All four share
   the active Session's contribution lifetime.
+- `conversation.hero.workspace.mark` is an inline Session list inside the
+  workspace button of an empty Session. A mark supplies noninteractive text
+  about this Session. The list mounts only while the button names that
+  Session's workspace and the conversation is visible. Switching Sessions,
+  hiding the conversation or showing a private draft retires those mounts.
 - **Five slot kinds**:
   - `single` tries contributions in priority order (`order`, `pluginId`, `id`,
     `pluginGenerationId`). A renderer receives its host inside the outlet.
