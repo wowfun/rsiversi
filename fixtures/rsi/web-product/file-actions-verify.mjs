@@ -61,6 +61,32 @@ try {
   await page.reload();
   await waitForWorkbench(page);
   await openWorkspaceSession(page, workspace, sessionId);
+  const prompt = page.locator('textarea[name=prompt]');
+  const listing = page.getByRole('listbox', {name:'Workspace paths'});
+  const child = listing.getByRole('option', {name:'@' + original, exact:true});
+  const open = page.getByRole('button', {name:'Open folder ' + folder + '/', exact:true});
+  await prompt.fill('@');
+  await open.waitFor();
+  assert.equal(await child.count(), 0, 'root listing exposed a descendant');
+  await open.tap();
+  await child.waitFor();
+  assert.equal(await prompt.inputValue(), '@Documents/');
+  const trail = page.getByRole('navigation', {name:'Folder navigation'});
+  await trail.getByRole('button', {name:'Workspace',exact:true}).tap();
+  await open.waitFor();
+  assert.equal(await prompt.inputValue(), '@');
+  await prompt.fill('Read  later');
+  await prompt.evaluate(el => el.setSelectionRange(5, 5));
+  await page.keyboard.insertText('@"Doc');
+  await listing.getByRole('option', {name:'@Documents/', selected:true, exact:true}).waitFor();
+  await prompt.press('Tab');
+  await child.waitFor();
+  await page.locator('.rsi-composer').screenshot({path:join(report,'path-completion.png')});
+  await prompt.press('Enter');
+  assert.equal(await prompt.inputValue(), 'Read @"' + original + '" later');
+  assert(await prompt.evaluate(el => document.activeElement === el && el.selectionEnd === el.value.length - 6));
+  assert(await listing.isHidden());
+  await prompt.fill('');
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   const nav = page.locator('#rsi-file-navigator');
   const dormantFrames = await page.locator('.rsi-file-viewer iframe').count();
@@ -171,7 +197,7 @@ try {
   assert.equal(await previous.evaluate(el => el.isConnected),false);
   assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
-    ok:true, engine, browser:browser.version(), emptyWorkbench, toolbar, original, renamed, created, watchedPreview:true,
+    ok:true, engine, browser:browser.version(), emptyWorkbench, toolbar, original, renamed, created, watchedPreview:true, pathCompletion:true,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
     staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   }, null, 2));
