@@ -387,22 +387,27 @@ impl crate::application_services::LocalBrowserAdministration for Service {
             }
             let device = self.launch_device.clone();
             self.execution.spawn(self.launches.track_future(async move {
-                launch_once(&device, async move {
-                    let _running = running;
-                    let snapshot = configuration.snapshot()?;
-                    authorize_browser(administration.as_ref(), move |id| async move {
-                        configuration
-                            .set_grant(&CallOrigin::Local, id, &snapshot.revision, true)?
-                            .await
-                            .map(|_| ())
-                    })
-                    .await
-                })
-                .await
+                let _running = running;
+                launch_browser(&device, administration.as_ref(), &configuration).await
             }))
         };
         task.await.map_err(|_| ApiError::OutcomeUnknown)?
     }
+}
+
+async fn launch_browser(
+    cell: &tokio::sync::OnceCell<RegisteredDevice>,
+    administration: &dyn DeviceAdministration,
+    configuration: &Arc<rsi_configuration_access::ConfigurationAccess>,
+) -> rsi_api_protocol::Result<RegisteredDevice> {
+    launch_once(cell, async {
+        let revision = configuration.grant_revision()?;
+        authorize_browser(administration, |id| {
+            configuration.ensure_local_grant(id, revision)
+        })
+        .await
+    })
+    .await
 }
 
 async fn launch_once(
@@ -473,16 +478,11 @@ struct BrowserAuthority {
 #[async_trait]
 impl crate::application_services::LocalBrowserAdministration for BrowserAuthority {
     async fn launch(&self) -> rsi_api_protocol::Result<RegisteredDevice> {
-        launch_once(&self.device, async {
-            let snapshot = self.configuration.snapshot()?;
-            authorize_browser(self.administration.as_ref(), |id| async move {
-                self.configuration
-                    .set_grant(&CallOrigin::Local, id, &snapshot.revision, true)?
-                    .await
-                    .map(|_| ())
-            })
-            .await
-        })
+        launch_browser(
+            &self.device,
+            self.administration.as_ref(),
+            &self.configuration,
+        )
         .await
     }
 }

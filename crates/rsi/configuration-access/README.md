@@ -22,6 +22,12 @@ holding a configuration slot open while the user decides. Closing admission
 signals those observers immediately. A new grant never reopens an old observer.
 Only a fresh admission can publish the resulting credential.
 
+Local browser startup observes the typed revision before selecting a principal.
+Under the same single writer, a registered device with a live grant at that
+revision needs no mutation. A missing grant or one closed by a failed
+revocation needs a successful publication. Explicit [grant API](../configuration-api/README.md)
+mutations always advance the revision.
+
 A failed revocation stays closed in this generation and reports the failure;
 restart reads the durable state. Admitted writes are retained by the plugin
 when their response waiter is dropped. Unknown outcomes must be reconciled with

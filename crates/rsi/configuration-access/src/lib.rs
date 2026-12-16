@@ -41,6 +41,15 @@ struct Document {
     #[serde(deserialize_with = "deserialize_grants")]
     devices: BTreeSet<DeviceId>,
 }
+impl Document {
+    fn snapshot(&self) -> GrantSnapshot {
+        GrantSnapshot {
+            revision: self.revision.to_string(),
+            devices: self.devices.iter().cloned().collect(),
+        }
+    }
+}
+
 const STORAGE_VERSION: u32 = 2;
 fn deserialize_grants<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -225,11 +234,7 @@ impl ConfigurationAccess {
 
     /// Reads the durable grant state; callers reconcile this after an uncertain write.
     pub fn snapshot(&self) -> Result<GrantSnapshot> {
-        let doc = self.document()?;
-        Ok(GrantSnapshot {
-            revision: doc.revision.to_string(),
-            devices: doc.devices.iter().cloned().collect(),
-        })
+        Ok(self.document()?.snapshot())
     }
     fn document(&self) -> Result<Arc<Document>> {
         Ok(self
@@ -239,6 +244,35 @@ impl ConfigurationAccess {
             .get()
             .map_err(storage_error)?
             .unwrap_or_default())
+    }
+
+    /// Observed revision for a Local launch that has yet to select its device.
+    pub fn grant_revision(&self) -> Result<u64> {
+        Ok(self.document()?.revision)
+    }
+
+    /// Ensures the selected Local principal has effective configuration access.
+    ///
+    /// # Panics
+    /// Panics if an earlier panic poisoned this owner's state lock.
+    pub async fn ensure_local_grant(
+        self: &Arc<Self>,
+        device: DeviceId,
+        expected: u64,
+    ) -> Result<()> {
+        let change = {
+            let (admission, permit) = self.grant_writer()?;
+            if admission
+                .devices
+                .get(&device)
+                .is_some_and(|gate| !gate.operations.is_closed())
+            {
+                drop(admission);
+                return self.check_change(&device, expected, true).map(|_| ());
+            }
+            self.start_change(permit, device, expected, true)
+        };
+        change.await.map(|_| ())
     }
 
     /// Starts one Local-only expected-revision grant change before returning its waiter.
@@ -261,6 +295,12 @@ impl ConfigurationAccess {
             .ok()
             .filter(|revision| revision.to_string() == expected)
             .ok_or_else(|| ApiError::Invalid("invalid configuration revision".into()))?;
+        let (_admission, permit) = self.grant_writer()?;
+        let change = self.start_change(permit, device, revision, granted);
+        Ok(Box::pin(async move { Ok(change.await?.snapshot()) }))
+    }
+
+    fn grant_writer(&self) -> Result<(std::sync::MutexGuard<'_, Admission>, OwnedSemaphorePermit)> {
         let admission = self
             .admission
             .lock()
@@ -274,36 +314,54 @@ impl ConfigurationAccess {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ApiError::Capacity)?;
-        let owner = self.clone();
-        let task = self.execution.spawn(self.tasks.track_future(async move {
-            let _permit = permit;
-            owner.change_grant(device, revision, granted).await
-        }));
-        drop(admission);
-        Ok(Box::pin(async move {
-            task.await.map_err(|_| ApiError::OutcomeUnknown)?
-        }))
+        Ok((admission, permit))
     }
-    async fn change_grant(
-        &self,
+
+    fn start_change(
+        self: &Arc<Self>,
+        permit: OwnedSemaphorePermit,
         device: DeviceId,
         expected: u64,
         granted: bool,
-    ) -> Result<GrantSnapshot> {
+    ) -> impl Future<Output = Result<Arc<Document>>> + use<> {
+        let owner = self.clone();
+        let task = self.execution.spawn(self.tasks.track_future(async move {
+            let _permit = permit;
+            owner.change_grant(device, expected, granted).await
+        }));
+        async move { task.await.map_err(|_| ApiError::OutcomeUnknown)? }
+    }
+
+    fn check_change(
+        &self,
+        device: &DeviceId,
+        expected: u64,
+        granted: bool,
+    ) -> Result<Arc<Document>> {
         let current = self.document()?;
         if current.revision != expected {
             return Err(ApiError::Invalid(
                 "configuration revision conflict; refresh grants".into(),
             ));
         }
-        if granted && !self.administration.contains(&device)? {
+        if granted && !self.administration.contains(device)? {
             return Err(ApiError::Invalid(
                 "configuration grants require a registered device".into(),
             ));
         }
-        if granted && current.devices.len() == 64 && !current.devices.contains(&device) {
+        if granted && current.devices.len() == 64 && !current.devices.contains(device) {
             return Err(ApiError::Capacity);
         }
+        Ok(current)
+    }
+
+    async fn change_grant(
+        &self,
+        device: DeviceId,
+        expected: u64,
+        granted: bool,
+    ) -> Result<Arc<Document>> {
+        let current = self.check_change(&device, expected, granted)?;
         let mut document = current.as_ref().clone();
         if granted {
             document.devices.insert(device.clone());
@@ -350,11 +408,7 @@ impl ConfigurationAccess {
         } else {
             admission.devices.remove(&device);
         }
-        drop(admission);
-        Ok(GrantSnapshot {
-            revision: document.revision.to_string(),
-            devices: document.devices.iter().cloned().collect(),
-        })
+        Ok(document)
     }
     async fn close(&self) {
         let gates = {

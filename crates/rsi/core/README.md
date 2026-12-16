@@ -1055,8 +1055,8 @@ these product contracts do not add transport dependencies to rsi-application.
 The HTTP browser-owner contract is isolated with these contracts in each Service
 and application catalog, so independent owners can share a Runtime.
 
-Local browser launch grants configuration access before rotating an existing
-managed principal. A rejected grant leaves its old credential and live leases
+Local browser launch [ensures configuration access](../configuration-access/README.md)
+before rotating an existing managed principal. A rejected grant leaves its old credential and live leases
 usable. Conditional rotation verifies the previously observed slot identity under
 the registry's commit lock, so deletion/recreation cannot issue an ungranted
 principal. First creation has no old credential to preserve: grant failure retires

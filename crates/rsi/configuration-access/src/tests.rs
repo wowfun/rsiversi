@@ -204,6 +204,59 @@ async fn revocation_fences_admission_drains_existing_leases_and_survives_restart
 }
 
 #[tokio::test]
+async fn local_launch_reuses_only_a_live_registered_grant_at_the_observed_revision() {
+    let runtime = settings().await;
+    let devices = devices(&runtime).await;
+    let registered = devices.register("browser").await.unwrap();
+    let id = registered.record.id;
+    let origin = CallOrigin::Device(devices.authenticate(&registered.token).unwrap());
+    let domain = TestDomain::new("rsi.configuration.grants");
+    let owner = owner(domain.clone(), devices.clone(), &runtime).await;
+    let observed = owner.grant_revision().unwrap();
+    owner
+        .ensure_local_grant(id.clone(), observed)
+        .await
+        .unwrap();
+    let revision = owner.grant_revision().unwrap();
+    assert_eq!(revision, observed + 1);
+    let grant = owner.until_revoked(&origin).unwrap();
+    domain
+        .backend
+        .state
+        .reject_write
+        .store(true, Ordering::SeqCst);
+    owner
+        .ensure_local_grant(id.clone(), revision)
+        .await
+        .unwrap();
+    assert_eq!(owner.grant_revision().unwrap(), revision);
+    assert!(!grant.is_cancelled());
+    assert!(matches!(
+        owner.ensure_local_grant(id.clone(), observed).await,
+        Err(ApiError::Invalid(_))
+    ));
+    domain
+        .backend
+        .state
+        .reject_write
+        .store(false, Ordering::SeqCst);
+    let receipt = owner
+        .set_grant(&CallOrigin::Local, id.clone(), &revision.to_string(), true)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(receipt.revision, (revision + 1).to_string());
+    devices.revoke(&id).await.unwrap();
+    assert!(matches!(
+        owner.ensure_local_grant(id, revision + 1).await,
+        Err(ApiError::Invalid(_))
+    ));
+    owner.close().await;
+    devices.close().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn uncertain_grant_write_keeps_its_writer_and_failed_revoke_stays_closed() {
     let runtime = settings().await;
     let devices = devices(&runtime).await;
@@ -222,6 +275,12 @@ async fn uncertain_grant_write_keeps_its_writer_and_failed_revoke_stays_closed()
     domain.backend.state.entered.notified().await;
     drop(waiter);
     assert!(!owner.allowed(&origin).unwrap());
+    assert!(matches!(
+        owner
+            .ensure_local_grant(registered.record.id.clone(), 0)
+            .await,
+        Err(ApiError::Capacity)
+    ));
     assert!(matches!(
         owner.set_grant(&CallOrigin::Local, registered.record.id.clone(), "0", true),
         Err(ApiError::Capacity)
@@ -262,10 +321,10 @@ async fn uncertain_grant_write_keeps_its_writer_and_failed_revoke_stays_closed()
         .reject_write
         .store(false, Ordering::SeqCst);
     owner
-        .set_grant(&CallOrigin::Local, registered.record.id.clone(), "1", true)
-        .unwrap()
+        .ensure_local_grant(registered.record.id.clone(), 1)
         .await
         .unwrap();
+    assert_eq!(owner.grant_revision().unwrap(), 2);
     assert!(owner.allowed(&origin).unwrap());
     let leases = (0..8)
         .map(|_| owner.admit(&origin).unwrap())
@@ -620,7 +679,7 @@ async fn credential_write_survives_reply_loss_and_holds_the_revoke_fence() {
 struct BlockingPlugins {
     reads: std::sync::atomic::AtomicUsize,
     entered: Semaphore,
-    release: (std::sync::Mutex<bool>, std::sync::Condvar),
+    release: Semaphore,
 }
 #[async_trait::async_trait]
 impl rsi_configuration_api::PluginStatusSource for BlockingPlugins {
@@ -636,10 +695,7 @@ impl rsi_configuration_api::PluginStatusSource for BlockingPlugins {
         );
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.entered.add_permits(1);
-        let (lock, changed) = &self.release;
-        let _guard = changed
-            .wait_while(lock.lock().unwrap(), |released| !*released)
-            .unwrap();
+        drop(self.release.acquire().await.unwrap());
         Ok(PluginStatusPage {
             last_attempt: None,
             context: rsi_configuration_api::PluginStatusContext::default(),
@@ -654,7 +710,7 @@ impl rsi_configuration_api::PluginStatusSource for BlockingPlugins {
         })
     }
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_finishes() {
     use rsi_configuration_api::ConfigurationOperation;
     let runtime = settings().await;
@@ -670,7 +726,7 @@ async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_fi
     let source = Arc::new(BlockingPlugins {
         reads: std::sync::atomic::AtomicUsize::new(0),
         entered: Semaphore::new(0),
-        release: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+        release: Semaphore::new(0),
     });
     let registration = register_plugin_status(
         runtime
@@ -695,39 +751,33 @@ async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_fi
             )
             .unwrap()
     };
+    let call = |body| {
+        dispatch
+            .admit(&spec.call(), origin.clone())
+            .unwrap()
+            .invoke(body)
+    };
     let input = || page_input(json!({"kind":"host"}), 32);
-    let call = dispatch.admit(&spec.call(), origin.clone()).unwrap();
-    assert!(matches!(
-        call.invoke(input()).await,
-        Err(ApiError::Unauthorized)
-    ));
+    assert!(matches!(call(input()).await, Err(ApiError::Unauthorized)));
     assert_eq!(source.reads.load(Ordering::SeqCst), 0);
     owner
         .set_grant(&CallOrigin::Local, registered.record.id.clone(), "0", true)
         .unwrap()
         .await
         .unwrap();
-    let call = dispatch.admit(&spec.call(), origin.clone()).unwrap();
-    let bytes = input();
-    let waiter = tokio::spawn(async move { call.invoke(bytes).await });
+    let closing = owner.until_revoked(&origin).unwrap();
+    let waiter = tokio::spawn(call(input()));
     source.entered.acquire().await.unwrap().forget();
     let revoke = owner
         .set_grant(&CallOrigin::Local, registered.record.id.clone(), "1", false)
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while owner.allowed(&origin).unwrap() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), closing.cancelled())
+        .await
+        .unwrap();
+    assert!(!owner.allowed(&origin).unwrap());
     assert_eq!(owner.snapshot().unwrap().revision, "1");
     assert!(matches!(owner.admit(&origin), Err(ApiError::Unauthorized)));
-    {
-        let (lock, changed) = &source.release;
-        *lock.lock().unwrap() = true;
-        changed.notify_all();
-    }
+    source.release.add_permits(1);
     let output = waiter.await.unwrap().unwrap();
     let ApiOutput::Reply(message) = output else {
         panic!("finite read")
@@ -736,28 +786,21 @@ async fn plugin_read_checks_real_grant_and_holds_revocation_until_observation_fi
         serde_json::from_slice(message.json.as_ref()).unwrap();
     assert_eq!(page.observed_revision, "7");
     assert_eq!(revoke.await.unwrap().revision, "2");
-    let call = dispatch.admit(&spec.call(), origin.clone()).unwrap();
-    assert!(matches!(
-        call.invoke(input()).await,
-        Err(ApiError::Unauthorized)
-    ));
+    assert!(matches!(call(input()).await, Err(ApiError::Unauthorized)));
     assert_eq!(source.reads.load(Ordering::SeqCst), 1);
     owner
         .set_grant(&CallOrigin::Local, registered.record.id, "2", true)
         .unwrap()
         .await
         .unwrap();
-    let call = dispatch.admit(&spec.call(), origin.clone()).unwrap();
     assert!(matches!(
-        call.invoke(page_input(json!({"kind":"host"}), 65)).await,
+        call(page_input(json!({"kind":"host"}), 65)).await,
         Err(ApiError::Invalid(_))
     ));
     assert_eq!(source.reads.load(Ordering::SeqCst), 1);
-    let call = dispatch.admit(&spec.call(), origin).unwrap();
     // This observer always returns a Host page, including for a valid preset request.
     assert!(matches!(
-        call.invoke(page_input(json!({"kind":"preset","id":"workflow"}), 32))
-            .await,
+        call(page_input(json!({"kind":"preset","id":"workflow"}), 32)).await,
         Err(ApiError::Unavailable)
     ));
     assert_eq!(source.reads.load(Ordering::SeqCst), 2);
