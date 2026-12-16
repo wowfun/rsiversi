@@ -21,7 +21,10 @@ record or byte window retains the requested epoch.
 
 The owner admits two blocking jobs. Each append batch retains at most 64 records / 1 MiB total;
 history pages contain at most 64 records and 256 KiB. A record too large for the
-remaining page is returned through explicit 64 KiB byte windows. Records retain
+remaining page is returned through explicit 64 KiB byte windows. The length
+scan selects complete payloads before decoding them. Adjacent selected rows
+are read together in sequence order within the requested epoch. A skipped
+payload does not prevent a later smaller record from fitting. Records retain
 exact local sequence and replay epoch; a replay is staged in a new epoch and
 becomes the visible projection only after the remote load response succeeds.
 Binding while Loading atomically publishes that epoch with the confirmed remote

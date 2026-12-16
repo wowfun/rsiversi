@@ -618,6 +618,7 @@ pub(super) fn page(
         .map_err(|error| sql(&error))?;
     let mut records = Vec::new();
     let mut remaining = PAGE_BYTES;
+    let mut inline_start = 0;
     let mut has_more = false;
     while let Some(row) = rows.next().map_err(|error| sql(&error))? {
         if records.len() == 64 {
@@ -625,40 +626,84 @@ pub(super) fn page(
             break;
         }
         let sequence = unsigned(row, 0).map_err(|error| sql(&error))?;
-        let kind = RecordKind::parse(&row.get::<_, String>(1).map_err(|error| sql(&error))?)?;
+        let kind = RecordKind::parse(
+            row.get_ref(1)
+                .map_err(|error| sql(&error))?
+                .as_str()
+                .map_err(|_| Error::Corrupt)?,
+        )?;
         let bytes = size(row, 2).map_err(|error| sql(&error))?;
         if bytes > rsi_acp_protocol::MAX_FRAME_BYTES {
             return Err(Error::Corrupt);
         }
-        let value = if bytes <= remaining {
-            let payload: Vec<u8> = connection
-                .query_row(
-                    "SELECT substr(payload,1,1048576) FROM observations WHERE session=? AND seq=?",
-                    params![id.as_str(), integer(sequence)?],
-                    |row| row.get(0),
-                )
-                .map_err(|error| sql(&error))?;
+        if bytes <= remaining {
             remaining -= bytes;
-            Some(serde_json::from_slice(&payload).map_err(|_| Error::Corrupt)?)
         } else {
-            None
-        };
+            read_inline(connection, id, &mut records[inline_start..])?;
+            inline_start = records.len() + 1;
+        }
         records.push(Record {
             sequence,
             epoch,
             kind,
             bytes,
-            value,
+            value: None,
         });
     }
+    read_inline(connection, id, &mut records[inline_start..])?;
     Ok(Page { records, has_more })
 }
+
+// The same exclusive connection read the lengths. Gaps from other epochs
+// and discarded replays do not change the order within this interval.
+fn read_inline(connection: &Connection, id: &ConversationId, records: &mut [Record]) -> Result<()> {
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        return Ok(());
+    };
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT payload FROM observations
+         WHERE session=? AND epoch=? AND seq BETWEEN ? AND ? ORDER BY seq",
+        )
+        .map_err(|error| sql(&error))?;
+    let mut rows = statement
+        .query(params![
+            id.as_str(),
+            integer(first.epoch)?,
+            integer(first.sequence)?,
+            integer(last.sequence)?
+        ])
+        .map_err(|error| sql(&error))?;
+    for record in records {
+        let row = rows
+            .next()
+            .map_err(|error| sql(&error))?
+            .ok_or(Error::Corrupt)?;
+        let payload = row
+            .get_ref(0)
+            .map_err(|error| sql(&error))?
+            .as_blob()
+            .map_err(|_| Error::Corrupt)?;
+        record.value = Some(serde_json::from_slice(payload).map_err(|_| Error::Corrupt)?);
+    }
+    Ok(())
+}
+
 pub(super) fn position(connection: &Connection, id: &ConversationId, epoch: u64) -> Result<u64> {
-    let (visible, sequence) = connection.prepare_cached(
-        "SELECT visible_epoch,coalesce((SELECT max(seq) FROM observations WHERE session=s.id AND epoch=s.visible_epoch),0) FROM sessions s WHERE id=?"
-    ).map_err(|error|sql(&error))?
-        .query_row([id.as_str()], |row| Ok((unsigned(row, 0)?,unsigned(row, 1)?)))
-        .optional().map_err(|error|sql(&error))?.ok_or(Error::NotFound)?;
+    let mut query = connection
+        .prepare_cached(
+            "SELECT visible_epoch,coalesce((SELECT max(seq) FROM observations
+          WHERE session=s.id AND epoch=s.visible_epoch),0)
+         FROM sessions s WHERE id=?",
+        )
+        .map_err(|error| sql(&error))?;
+    let (visible, sequence) = query
+        .query_row([id.as_str()], |row| {
+            Ok((unsigned(row, 0)?, unsigned(row, 1)?))
+        })
+        .optional()
+        .map_err(|error| sql(&error))?
+        .ok_or(Error::NotFound)?;
     if visible != epoch {
         return Err(Error::Stale);
     }
@@ -679,7 +724,25 @@ pub(super) fn window(
     {
         return Err(Error::Input);
     }
-    let (length, bytes): (usize, Vec<u8>) = connection.prepare_cached("SELECT length(payload),substr(payload,?,65536) FROM observations WHERE session=? AND epoch=? AND seq=?").map_err(|error|sql(&error))?.query_row(params![integer(start + 1)?, id.as_str(), integer(epoch)?, integer(sequence)?], |row| Ok((size(row, 0)?, row.get(1)?))).optional().map_err(|error| sql(&error))?.ok_or(Error::NotFound)?;
+    let mut query = connection
+        .prepare_cached(
+            "SELECT length(payload),substr(payload,?,65536) FROM observations
+         WHERE session=? AND epoch=? AND seq=?",
+        )
+        .map_err(|error| sql(&error))?;
+    let (length, bytes) = query
+        .query_row(
+            params![
+                integer(start + 1)?,
+                id.as_str(),
+                integer(epoch)?,
+                integer(sequence)?
+            ],
+            |row| Ok((size(row, 0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?
+        .ok_or(Error::NotFound)?;
     if length > rsi_acp_protocol::MAX_FRAME_BYTES || start > length {
         return Err(Error::Corrupt);
     }
@@ -713,6 +776,7 @@ fn size(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<usize> {
 mod tests {
     use super::*;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -738,18 +802,58 @@ mod tests {
         ConversationId::new(format!("saved-{i:03}")).unwrap()
     }
 
+    fn count_selects(db: &mut Connection) -> Arc<AtomicUsize> {
+        let selects = Arc::new(AtomicUsize::new(0));
+        let count = selects.clone();
+        db.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(_, sql) = event
+                    && sql.starts_with("SELECT")
+                {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        )
+        .unwrap();
+        selects
+    }
+
+    #[test]
+    fn page_reads_contiguous_payloads_and_skips_oversized_and_foreign_rows() {
+        let mut db = journal(1);
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<65)
+             INSERT INTO observations SELECT 'saved-000',i*2,1,'update',cast(i as blob) FROM n;
+             INSERT INTO observations VALUES('saved-000',5,2,'update',x'ff');",
+        )
+        .unwrap();
+        let selects = count_selects(&mut db);
+        let first = page(&db, &id(0), 1, 0).unwrap();
+        assert!(first.has_more);
+        assert_eq!(first.records.len(), 64);
+        assert_eq!(selects.load(Ordering::Relaxed), 3);
+        assert_eq!(first.records[63].value, Some(serde_json::json!(64)));
+        let last = page(&db, &id(0), 1, 128).unwrap();
+        assert!(!last.has_more);
+        assert_eq!(last.records[0].value, Some(serde_json::json!(65)));
+        db.execute(
+            "UPDATE observations SET payload=zeroblob(262144) WHERE seq IN (4,6,128)",
+            [],
+        )
+        .unwrap();
+        let mixed = page(&db, &id(0), 1, 0).unwrap();
+        for (index, record) in mixed.records.iter().enumerate() {
+            let expected =
+                (!matches!(record.sequence, 4 | 6 | 128)).then(|| serde_json::json!(index + 1));
+            assert_eq!(record.value, expected);
+        }
+    }
+
     #[test]
     fn list_reads_one_ordered_page_and_rejects_a_crossed_snapshot() {
         let mut db = journal(65);
-        let selects = Arc::new(AtomicUsize::new(0));
-        let count = selects.clone();
-        db.authorizer(Some(move |ctx: AuthContext<'_>| {
-            if matches!(ctx.action, AuthAction::Select) {
-                count.fetch_add(1, Ordering::Relaxed);
-            }
-            Authorization::Allow
-        }))
-        .unwrap();
+        let selects = count_selects(&mut db);
         let first = list(&db, None).unwrap();
         assert_eq!(first.len(), 64);
         assert_eq!(selects.load(Ordering::Relaxed), 1);
