@@ -12,7 +12,7 @@ use rsi_acp_journal::{ConversationId, Journal, Snapshot, Status};
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -99,7 +99,7 @@ struct State {
     completions: LivePromptCompletions,
     id: ConversationId,
     generation: u64,
-    target: Mutex<Option<String>>,
+    target: OnceLock<String>,
     port: PeerHandle,
     stop: CancellationToken,
     closing: AtomicBool,
@@ -133,22 +133,13 @@ impl State {
             Ok(())
         }
     }
-    fn target(&self) -> Result<String> {
-        self.target
-            .lock()
-            .expect("ACP target")
-            .clone()
-            .ok_or(Error::Input)
+    fn target(&self) -> Result<&str> {
+        self.target.get().map(String::as_str).ok_or(Error::Input)
     }
     fn bind_target(&self, target: &str) -> Result<()> {
-        if target.is_empty() || target.len() > 256 {
+        if self.target.get_or_init(|| target.to_owned()) != target {
             return Err(Error::Input);
         }
-        let mut current = self.target.lock().expect("ACP target");
-        if current.as_ref().is_some_and(|current| current != target) {
-            return Err(Error::Input);
-        }
-        *current = Some(target.into());
         Ok(())
     }
     async fn barrier(&self, through: u64) -> Result<()> {
@@ -195,7 +186,10 @@ impl Client {
         let state = Arc::new(State {
             id: snapshot.id.clone(),
             generation: snapshot.generation,
-            target: Mutex::new(snapshot.remote.clone()),
+            target: snapshot
+                .remote
+                .clone()
+                .map_or_else(OnceLock::new, OnceLock::from),
             snapshot: Mutex::new(snapshot),
             completions,
             journal,

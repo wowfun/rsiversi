@@ -39,8 +39,9 @@ the constants in [`configuration`](src/configuration.rs). Select values allow
 2048 bytes so opaque compact `ModelRef` JSON can encode two 256-byte identifiers,
 including JSON escaping (1052 bytes at the maximum). Startup and live selection
 share this bound; the eight-assignment and independent frame limits still apply.
-Session IDs retain
-their independent wire identity bound.
+A Session ID must contain 1 to 256 UTF-8 bytes,
+including IDs returned by session/new and those sent on update and permission
+messages.
 Prompts accept bounded text and resource links. Links are references, not automatic
 filesystem or network reads. Permission choices retain the peer's exact IDs and
 all four standard kinds; selecting allow-always never creates local authority.

@@ -75,7 +75,10 @@ check!(config_result, schema::SetSessionConfigOptionResponse);
 /// Rejects an unsupported method or malformed known result fields.
 pub fn validate_session_result(method: &str, value: &Value) -> Result<(), Error> {
     match method {
-        "session/new" => new_result(value),
+        "session/new" => {
+            crate::validate_session_id(value)?;
+            new_result(value)
+        }
         "session/load" => load_result(value),
         "session/resume" => resume_result(value),
         "session/close" => close_result(value),

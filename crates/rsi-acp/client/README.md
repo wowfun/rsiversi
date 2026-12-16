@@ -18,7 +18,10 @@ the admitted MCP array directly. Initialization admits only stable version one
 and explicit advertised capabilities. Reconnection is an explicit resume/load decision, never an automatic
 prompt resend. Unknown send, peer loss or uncertain cancellation remains Unknown.
 
-The incoming route exists before any new/load/resume request. Every accepted
+The incoming route exists before any new/load/resume request. The saved
+remote identity, the first admitted update or permission, or the setup reply
+binds one remote identity for the lifetime of the peer. Later messages must
+match it. They reuse its storage. Every accepted
 update is journaled under its local connection generation and replay epoch.
 Build [journal batches](../journal/README.md) from borrowed update values.
 Keep incoming message byte leases until the corresponding commit settles.

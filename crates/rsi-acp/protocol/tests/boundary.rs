@@ -5,6 +5,21 @@ use rsi_acp_protocol::{
 use serde_json::json;
 
 #[test]
+fn new_session_results_use_the_same_identity_bound_as_incoming_messages() {
+    for id in [String::new(), "界".repeat(86)] {
+        assert!(
+            rsi_acp_protocol::validate_session_result("session/new", &json!({"sessionId":id}))
+                .is_err()
+        );
+    }
+    rsi_acp_protocol::validate_session_result(
+        "session/new",
+        &json!({"sessionId":"界".repeat(85)+"a"}),
+    )
+    .unwrap();
+}
+
+#[test]
 fn malformed_capabilities_and_unsupported_authority_are_not_defaulted() {
     use rsi_acp_protocol::{validate_initialize, validate_list, validate_session_id};
     validate_initialize(&json!({"protocolVersion":1})).unwrap();

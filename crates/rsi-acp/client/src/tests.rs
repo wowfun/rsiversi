@@ -53,6 +53,22 @@ impl AsyncWrite for Writer {
 }
 
 #[tokio::test]
+async fn one_remote_identity_survives_repeated_messages_and_rejects_other_targets() {
+    let (_root, client, peer, _) = fixture().await;
+    let state = &client.state;
+    assert_eq!(state.target().unwrap_err(), Error::Input);
+    state.bind_target("first").unwrap();
+    let first = state.target().unwrap();
+    state.bind_target("first").unwrap();
+    assert_eq!(state.bind_target("other"), Err(Error::Input));
+    let next = state.target().unwrap();
+    assert_eq!(next, "first");
+    assert!(std::ptr::eq(first, next));
+    client.close().await.unwrap();
+    peer.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn only_settled_prompts_advance_live_activity() {
     let (_root, client, peer, _) = fixture().await;
     let state = &client.state;
