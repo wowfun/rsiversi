@@ -15,7 +15,7 @@ use std::{
 mod query;
 
 const MAXIMUM_PAGES: i64 = 1024 * 1024 * 1024 / 4096;
-type CatalogEntry = (String, Scope, Option<Coverage>);
+pub(super) type CatalogEntry = (String, Scope, Option<Coverage>);
 struct Database {
     connection: Connection,
     meta: CacheMeta,

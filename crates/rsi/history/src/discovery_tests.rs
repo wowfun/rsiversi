@@ -423,6 +423,7 @@ async fn catalog_case(case: CatalogCase) {
     .await
     .unwrap();
     let stop = CancellationToken::new();
+    let mut scopes = Vec::new();
     for n in 0..300 {
         let header = SessionHeader::new(
             SessionId::new(format!("source-{n}")).unwrap(),
@@ -465,20 +466,20 @@ async fn catalog_case(case: CatalogCase) {
         )
         .await
         .unwrap();
-        owner
-            .cache
-            .remember_batch(
-                vec![Scope {
-                    workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(
-                        &fixture.workspace.coordinates,
-                    ),
-                    conversation: ConversationIdentity::Native(header.session_id().clone()),
-                }],
-                stop.clone(),
-            )
-            .await
-            .unwrap();
+        scopes.push(Scope {
+            workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(
+                &fixture.workspace.coordinates,
+            ),
+            conversation: ConversationIdentity::Native(header.session_id().clone()),
+        });
     }
+    let (entries, limited) = owner
+        .cache
+        .catalog(QueryScope::AccessibleHost, scopes, stop.clone())
+        .await
+        .unwrap();
+    assert!(!limited);
+    assert_eq!(entries.len(), 300);
     let range = if accessible_host {
         QueryScope::AccessibleHost
     } else {
@@ -493,7 +494,7 @@ async fn catalog_case(case: CatalogCase) {
     if complete_prefix {
         let mut access = source::Admissions::new(&authority);
         let Visibility { sources, .. } = owner
-            .visible(&mut access, &range, &[], &stop)
+            .visible(&mut access, &range, &[], None, &stop)
             .await
             .unwrap();
         if repaired {

@@ -151,9 +151,11 @@ reuse the same validated positions, including a registered scope with no
 progress. Keys absent from the catalog still require a position lookup because
 a position alone does not register a scope. Decode borrowed row values before
 advancing the reader.
-A transaction sees its own inserts, so repeated scopes in the same page
-consume one catalog slot. Direct advance registers the scope and reads its
-position in one worker call, sharing one key with publication. Reading or
+Discovery registers the page and reads the selected catalog in one worker
+call. Repeated scopes consume one slot. If registration reaches capacity,
+the entire page rolls back and discovery still reads previously committed
+scopes and reports the limit. Direct advance registers the scope and reads
+its position in one worker call, sharing one key with publication. Reading or
 freezing an original uses source authority directly without a catalog key.
 Transcript validation is reserved for actual indexing and original reads.
 Each [discovery step](../history-api/README.md) batches native Fact windows

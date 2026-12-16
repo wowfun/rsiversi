@@ -108,10 +108,22 @@ impl ProductHistorySearch {
         access: &mut source::Admissions<'_>,
         range: &QueryScope,
         unavailable: &[String],
+        warm_epoch: Option<u64>,
         stop: &CancellationToken,
     ) -> Result<Visibility> {
-        self.visible_with_prefetch(access, range, unavailable, BTreeMap::new(), None, stop)
-            .await
+        let known = self
+            .cache
+            .known_and_coverages(range.clone(), stop.clone())
+            .await?;
+        self.admit_catalog(
+            access,
+            known,
+            unavailable,
+            BTreeMap::new(),
+            warm_epoch,
+            stop,
+        )
+        .await
     }
 
     async fn discovered_scope(
@@ -151,7 +163,7 @@ impl ProductHistorySearch {
 
     async fn load_metadata(
         &self,
-        known: &[(String, Scope, Option<rsi_history_api::Coverage>)],
+        known: &[cache::CatalogEntry],
         native: &mut source::NativeMetadata,
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
@@ -226,19 +238,15 @@ impl ProductHistorySearch {
         })
     }
 
-    async fn visible_with_prefetch(
+    async fn admit_catalog(
         &self,
         access: &mut source::Admissions<'_>,
-        range: &QueryScope,
+        known: Vec<cache::CatalogEntry>,
         unavailable: &[String],
         mut native: source::NativeMetadata,
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
     ) -> Result<Visibility> {
-        let known = self
-            .cache
-            .known_and_coverages(range.clone(), stop.clone())
-            .await?;
         let metadata = self
             .load_metadata(&known, &mut native, warm_native_epoch, stop)
             .await?;
@@ -375,15 +383,8 @@ impl ProductHistorySearch {
                     .map(|p| (p.cursor.unavailable.clone(), p.reusable_epoch(epoch)))
                     .unwrap_or_default()
             };
-            self.visible_with_prefetch(
-                &mut access,
-                range,
-                &unavailable,
-                BTreeMap::new(),
-                warm_epoch,
-                stop,
-            )
-            .await?
+            self.visible(&mut access, range, &unavailable, warm_epoch, stop)
+                .await?
         };
         if let Request::Reset { after, .. } = &request {
             let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
@@ -526,7 +527,9 @@ impl ProductHistorySearch {
             )
         };
         if cursor.capacity_limited {
-            return self.visible(access, range, &cursor.unavailable, stop).await;
+            return self
+                .visible(access, range, &cursor.unavailable, None, stop)
+                .await;
         }
         let end = if full_slice {
             PASS_SOURCES
@@ -647,21 +650,15 @@ impl ProductHistorySearch {
         if cursor.sources == PASS_SOURCES && !(cursor.native_done && cursor.external_done) {
             cursor.capacity_limited = true;
         }
-        if !discovered_scopes.is_empty() {
-            match self
-                .cache
-                .remember_batch(discovered_scopes, stop.clone())
-                .await
-            {
-                Ok(()) => {}
-                Err(ApiError::Capacity) => cursor.capacity_limited = true,
-                Err(error) => return Err(error),
-            }
-        }
+        let (known, limited) = self
+            .cache
+            .catalog(range.clone(), discovered_scopes, stop.clone())
+            .await?;
+        cursor.capacity_limited |= limited;
         let mut result = self
-            .visible_with_prefetch(
+            .admit_catalog(
                 access,
-                range,
+                known,
                 &cursor.unavailable,
                 prefetched_native,
                 warm_native_epoch,

@@ -228,30 +228,35 @@ impl Cache {
         .await
     }
 
-    pub(crate) async fn remember_batch(
-        &self,
-        scopes: Vec<Scope>,
-        stop: CancellationToken,
-    ) -> Result<()> {
-        self.run(stop, move |db| {
-            register(db, scopes.into_iter().map(|scope| (key(&scope), scope)))
-        })
-        .await
-    }
-
     pub(crate) async fn known_and_coverages(
         &self,
         range: QueryScope,
         stop: CancellationToken,
     ) -> Result<Vec<CatalogEntry>> {
+        let (entries, _) = self.catalog(range, Vec::new(), stop).await?;
+        Ok(entries)
+    }
+
+    pub(crate) async fn catalog(
+        &self,
+        range: QueryScope,
+        discovered: Vec<Scope>,
+        stop: CancellationToken,
+    ) -> Result<(Vec<CatalogEntry>, bool)> {
         self.run(stop, move |db| {
+            let limited =
+                match register(db, discovered.into_iter().map(|scope| (key(&scope), scope))) {
+                    Ok(()) => false,
+                    Err(ApiError::Capacity) => true,
+                    Err(error) => return Err(error),
+                };
             if let QueryScope::Conversation { source } = range {
                 let source_key = key(&source);
                 let cov = db
                     .meta
                     .position(&db.connection, &source_key)?
                     .map(Cow::into_owned);
-                return Ok(vec![(source_key, source, cov)]);
+                return Ok((vec![(source_key, source, cov)], limited));
             }
             let snapshot = match &mut db.meta.catalog {
                 Some(entries) => entries,
@@ -289,11 +294,12 @@ impl Cache {
                     slot.insert(entries)
                 }
             };
-            Ok(snapshot
+            let selected = snapshot
                 .iter()
                 .filter(|(_, scope, _)| range.contains(scope))
                 .cloned()
-                .collect())
+                .collect();
+            Ok((selected, limited))
         })
         .await
     }
@@ -400,19 +406,28 @@ mod tests {
             }))
             .unwrap()
         };
-        let actual = || cache.known_and_coverages(QueryScope::AccessibleHost, stop.clone());
-        cache
-            .remember_batch(vec![scope("one")], stop.clone())
+        let page = |scopes| cache.catalog(QueryScope::AccessibleHost, scopes, stop.clone());
+        let (initial, limited) = page(vec![scope("one")]).await.unwrap();
+        assert!(!limited);
+        assert_eq!(initial.len(), 1);
+        let (current, limited) = page(vec![scope("one"), scope("two"), scope("two")])
             .await
             .unwrap();
-        assert_eq!(actual().await.unwrap().len(), 1);
-        cache
-            .remember_batch(vec![scope("one"), scope("two"), scope("two")], stop.clone())
-            .await
-            .unwrap();
-        let current = actual().await.unwrap();
+        assert!(!limited);
         assert_eq!(current.len(), 2);
         assert!(current.iter().any(|(_, s, _)| s == &scope("two")));
+
+        let (full, limited) = page((3..=4095).map(|n| scope(&n.to_string())).collect())
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert_eq!(full.len(), 4095);
+        let (unchanged, limited) = page(vec![scope("last"), scope("excess")]).await.unwrap();
+        assert!(limited);
+        assert_eq!(unchanged, full);
+        let (complete, limited) = page(vec![scope("last")]).await.unwrap();
+        assert!(!limited);
+        assert_eq!(complete.len(), 4096);
         cache.close().await;
     }
 
@@ -428,10 +443,7 @@ mod tests {
             .unwrap()
         });
         scopes.sort_by_cached_key(key);
-        cache
-            .remember_batch(scopes[1..].to_vec(), stop.clone())
-            .await
-            .unwrap();
+        let registered = scopes[1..].to_vec();
         let position = |epoch| {
             initial(ReferenceSource::Observed {
                 owner: "acp".into(),
@@ -442,6 +454,7 @@ mod tests {
         let keys = scopes.each_ref().map(key);
         cache
             .run(stop.clone(), move |db| {
+                register(db, registered.into_iter().map(|scope| (key(&scope), scope)))?;
                 for i in [0, 1, 3] {
                     db.connection
                         .execute(
@@ -540,14 +553,15 @@ mod tests {
             })
             .await
             .unwrap();
-        cache
-            .remember_batch(vec![scope.clone()], stop.clone())
+        let (second, limited) = cache
+            .catalog(
+                QueryScope::AccessibleHost,
+                vec![scope.clone()],
+                stop.clone(),
+            )
             .await
             .unwrap();
-        let second = cache
-            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
-            .await
-            .unwrap();
+        assert!(!limited);
         assert_eq!(second[0].1, scope);
         let direct = cache
             .known_and_coverages(
@@ -666,10 +680,7 @@ mod tests {
         let mut sources = Vec::new();
         for (index, id) in ["first", "second", "denied"].into_iter().enumerate() {
             let scope:Scope=serde_json::from_value(json!({"workspace":format!("{:064x}",index+1),"conversation":{"kind":"external","id":id}})).unwrap();
-            cache
-                .remember_batch(vec![scope.clone()], CancellationToken::new())
-                .await
-                .unwrap();
+            let registered = scope.clone();
             let source = ReferenceSource::Observed {
                 owner: "acp".into(),
                 id: id.into(),
@@ -685,6 +696,7 @@ mod tests {
             let source_key = key(&scope);
             cache
                 .run(CancellationToken::new(), move |db| {
+                    register(db, std::iter::once((&source_key, registered)))?;
                     for sequence in 1..=70 {
                         insert_text(db, &source_key, &source, sequence, "needle")?;
                     }
