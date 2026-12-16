@@ -269,6 +269,10 @@ test("closing or unmounting a focused surface restores keyboard focus and invali
         else this.children.push(child);
         return child;
       },
+      replaceWith(next) {
+        this.parentElement.insertBefore(next, this);
+        this.remove();
+      },
       get childNodes() { return this.children; },
       append(...nodes) { for (const n of nodes) this.appendChild(n); },
       remove() {
@@ -291,7 +295,11 @@ test("closing or unmounting a focused surface restores keyboard focus and invali
         return false;
       },
       focus() { activeElement = this; },
-      click() { if (!this.disabled) this.dispatch("click"); },
+      click() {
+        if (this.disabled) return;
+        this.onclick?.();
+        this.dispatch("click");
+      },
     };
     return el;
   };
@@ -364,17 +372,44 @@ test("closing or unmounting a focused surface restores keyboard focus and invali
     };
     const runBtn = findBtn(cardsHost, n => n.dataset?.surfaceAction === "go");
     assert.ok(runBtn);
-    runBtn.focus();
-    assert.equal(doc.activeElement, runBtn);
+    const oldClose = findBtn(cardsHost, n => n.dataset?.action === "close-surface");
+    controller.store.setState(s => ({
+      ...s, liveSurfaces: [{...s.liveSurfaces[0], revision: 2}],
+    }));
+    coordinator.sync();
+    const current = findBtn(cardsHost, n => n.dataset?.surfaceAction === "go");
+    assert.notEqual(current, runBtn);
+    runBtn.click();
+    assert.deepEqual(prefilled, [], "the old revision cannot act in the same Session");
+    oldClose.click();
+    assert.equal(findBtn(cardsHost, n => n.dataset?.surfaceAction === "go"), current);
+    current.click();
+    assert.deepEqual(prefilled.splice(0), ["ran"]);
+    current.focus();
+    assert.equal(doc.activeElement, current);
 
-    // Switch session -> unmounts the focused card, restores focus to composer, and neutralizes old button clicks!
+    const workspacePlugin = {
+      plugin_id: "workspace_card", content_sha256: "a".repeat(64), workspace_id: "workspace",
+      slot: "transcript_card", payload: controller.store.getSnapshot().liveSurfaces[0].payload,
+    };
+    controller.store.setState(s => ({ ...s, activeWorkspaceId: "workspace", mountedWorkspacePlugins: [workspacePlugin] }));
+    coordinator.sync();
+    const workspaceCard = findBtn(cardsHost, n => n.dataset?.surfaceSource === "workspace");
+    const workspaceRun = findBtn(workspaceCard, n => n.dataset?.surfaceAction === "go");
+    workspaceRun.click();
+    assert.deepEqual(prefilled.splice(0), ["ran"]);
+    controller.store.setState(s => ({ ...s, mountedWorkspacePlugins: [] }));
+    coordinator.sync();
+    workspaceRun.click();
+    assert.deepEqual(prefilled, [], "the removed plugin cannot act in the same workspace");
+
     slots.setActiveSession("sess_other");
     controller.store.setState(s => ({ ...s, activeSessionId: "sess_other", liveSurfaces: [] }));
     coordinator.sync();
     await Promise.resolve();
     assert.equal(composerFocused, 1, "unmounting a focused surface must return focus to composer/tab");
     assert.equal(doc.activeElement, composerEl);
-    runBtn.click();
+    current.click();
     assert.deepEqual(prefilled, [], "stale button callback after session switch/unmount must be a no-op");
   } finally {
     coordinator?.dispose();

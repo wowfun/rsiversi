@@ -6453,6 +6453,21 @@ async function checkWorkspaceDockStyle(page, locale) {
     }]}));
   },color);
   try {
+    await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      store.setState(s => ({...s,liveSurfaces:[{surface_id:'read-file',slot:'transcript_card',revision:1,
+        payload:{kind:'sandbox_esm',title:'Inspect workspace',capabilities:['workspace_read_text'],
+          props:{path:'workspace/'+'a'.repeat(160)+'.md'},
+          module_js:'export function render(root,api,props) { api.readWorkspaceText(props.path).catch(() => { root.textContent = "Declined"; }); }'},
+      }]}));
+    });
+    const host = page.getByRole('group', {name:'Inspect workspace',exact:true});
+    const banner = host.locator('.rsi-sandbox-confirm');
+    await banner.waitFor();
+    assert(await banner.evaluate(el => el.scrollWidth === el.clientWidth), 'the requested path must wrap');
+    await banner.getByRole('button', {name:locale === 'en' ? 'Deny' : '拒绝'}).press('Enter');
+    await host.frameLocator('iframe').getByText('Declined', {exact:true}).waitFor();
+    assert(await host.evaluate(el => el === document.activeElement), 'removing the read prompt lost keyboard focus');
     await setStyle('green');
     const card = page.locator('[data-surface-id="style-preview"]');
     const note = card.frameLocator('iframe').getByText('Published notes', {exact:true});

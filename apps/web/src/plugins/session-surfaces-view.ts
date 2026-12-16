@@ -149,7 +149,9 @@ export function renderDeclarativeViewBody(
       input.disabled = readOnly;
       if (!readOnly) {
         fields.set(el.name, input.value);
-        input.oninput = () => fields.set(el.name, input.value);
+        input.oninput = () => {
+          if (input.isConnected) fields.set(el.name, input.value);
+        };
       }
       wrapper.append(label, input);
       body.appendChild(wrapper);
@@ -301,6 +303,8 @@ export function createSessionSurfacesCoordinator(deps: {
     canGraduate: boolean;
     isScopeStillActive: () => boolean;
   }): BuiltSurfaceCard => {
+    let mounted = true;
+    const isCurrent = () => mounted && opts.isScopeStillActive();
     const card = doc.createElement("section");
     card.className = "rsi-surface-card";
     card.dataset.surfaceSource = opts.source;
@@ -338,7 +342,7 @@ export function createSessionSurfacesCoordinator(deps: {
 
     const dismissKey = `${opts.source}:${opts.scopeKey}:${opts.surfaceId}`;
     const dismissThisSurface = () => {
-      restoreFocusIfContained(card);
+      if (!isCurrent()) return;
       const token =
         opts.source === "session"
           ? (latestSessionSurfaces.get(`${opts.scopeKey}:${opts.surfaceId}`)?.revision ??
@@ -365,14 +369,14 @@ export function createSessionSurfacesCoordinator(deps: {
         gradBtn.dataset.action = "graduate-surface";
         gradBtn.textContent = t("surface.graduate");
         gradBtn.addEventListener("click", () => {
-          if (gradBtn.disabled || !opts.isScopeStillActive()) return;
+          if (gradBtn.disabled || !isCurrent()) return;
           const revToSave = displayedRevision;
           gradBtn.disabled = true;
           gradBtn.textContent = t("surface.graduating");
           void controller
             .graduateSurfaceToWorkspace(opts.surfaceId, revToSave, { overwrite: false })
             .then(outcome => {
-              if (!opts.isScopeStillActive()) return;
+              if (!isCurrent()) return;
               if (outcome.status === "conflict_exists") {
                 gradGroup.replaceChildren();
                 const confirmBtn = doc.createElement("button");
@@ -387,12 +391,11 @@ export function createSessionSurfacesCoordinator(deps: {
                 cancelBtn.dataset.action = "cancel-replace-surface";
                 cancelBtn.textContent = t("common.cancel");
                 cancelBtn.addEventListener("click", () => {
-                  if (!opts.isScopeStillActive()) return;
-                  renderDefaultGradBtn();
+                  if (cancelBtn.parentElement === gradGroup && isCurrent()) renderDefaultGradBtn();
                 });
 
                 confirmBtn.addEventListener("click", () => {
-                  if (confirmBtn.disabled || !opts.isScopeStillActive()) return;
+                  if (confirmBtn.disabled || confirmBtn.parentElement !== gradGroup || !isCurrent()) return;
                   confirmBtn.disabled = true;
                   cancelBtn.disabled = true;
                   confirmBtn.textContent = t("surface.graduating");
@@ -402,7 +405,7 @@ export function createSessionSurfacesCoordinator(deps: {
                       overwrite: true,
                     })
                     .finally(() => {
-                      if (opts.isScopeStillActive()) {
+                      if (isCurrent()) {
                         renderDefaultGradBtn();
                       }
                     });
@@ -449,7 +452,7 @@ export function createSessionSurfacesCoordinator(deps: {
           const spec = actions?.[button.action];
           if (!spec) return;
           return currentFields => {
-            if (!opts.isScopeStillActive()) return;
+            if (!isCurrent()) return;
             void executeSurfaceAction(spec, currentFields, { controller, dock, bridge });
           };
         },
@@ -479,33 +482,21 @@ export function createSessionSurfacesCoordinator(deps: {
           theme: displayedTheme,
         },
         callbacks: {
-          isActionValid: opts.isScopeStillActive,
-          prefillPrompt: text => {
-            if (!opts.isScopeStillActive()) return;
-            controller.prefillPrompt(text);
-          },
+          isActionValid: isCurrent,
+          prefillPrompt: text => controller.prefillPrompt(text),
           openDiff: async path => {
-            if (!opts.isScopeStillActive()) {
-              throw new Error("stale_surface_scope");
-            }
             const snap = controller.store.getSnapshot();
             if (!snap.activeSessionId) {
               const err = new Error(t("surface.noActiveSession")) as Error & { code?: string };
               err.code = "no_active_session";
               throw err;
             }
-            if (opts.source === "workspace" && snap.activeWorkspaceId !== opts.scopeKey) {
-              throw new Error("workspace_mismatch");
-            }
             dock.selectRightTab({ kind: "builtin", tab: "review" });
             await controller.loadDiffReview({kind: "open", path});
           },
-          copyText: async text => {
-            if (!opts.isScopeStillActive()) return;
-            await bridge.copyText(text);
-          },
+          copyText: text => bridge.copyText(text),
           readWorkspaceText: async path => {
-            if (!opts.isScopeStillActive()) {
+            if (!isCurrent()) {
               throw new Error("stale_surface_scope");
             }
             const expectedWsId =
@@ -543,6 +534,7 @@ export function createSessionSurfacesCoordinator(deps: {
         return true;
       },
       dispose() {
+        mounted = false;
         restoreFocusIfContained(card);
         if (sandboxHost) {
           sandboxHost.dispose();

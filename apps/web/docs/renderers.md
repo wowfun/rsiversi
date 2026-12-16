@@ -376,6 +376,9 @@ changed. The workbench compares the digest without scanning the module source.
 For a live Session surface, an unchanged published revision keeps its frame.
 A new revision with the same module, title and capabilities can update the
 existing frame's properties and style. A theme change also updates the frame.
+Only the current card can invoke an action, confirm an overwrite or dismiss
+the surface. Removing or replacing a card retires its controls even if its
+Session or workspace remains selected.
 
 Ephemeral `sandbox_esm` [`SessionSurfaces`](../../../crates/rsi/session-surfaces/README.md)
 mount `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="/plugin-sandbox.html#instance=<id>&nonce=<128bit_hex>">`
@@ -398,6 +401,14 @@ a child-first single-use `(instanceId, nonce)` handshake:
    incoming/outgoing `MessagePort` byte bounds with a zero-allocation UTF-8 byte
    counter (zero `TextEncoder.encode` ceremony in parent or child frame), restores
    keyboard focus to the active dock tab or prompt composer when an active surface
-   closes or unmounts, requires one-time per-mount operator confirmation before
-   `workspace_read_text`, and never resurrects frames from historical Session
-   facts on reload.
+   closes or unmounts and never resurrects frames from historical Session facts
+   on reload.
+4. On a Session frame, the first `workspace_read_text` requests permission for
+   workspace text reads for that mount. Concurrent reads share one choice.
+   Denial leaves the next request unapproved. Removing or retrying the frame
+   cancels the prompt and ends the permission. Controls from a previous prompt
+   or diagnostic have no effect on its replacement. Workspace plugins use
+   their existing approval for this capability.
+   Long paths wrap in the prompt. Its buttons have a minimum touch target
+   of 44 px on coarse pointers. When the focused choice disappears, focus
+   stays on the named surface in the parent document.

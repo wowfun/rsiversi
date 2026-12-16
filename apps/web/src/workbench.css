@@ -3723,6 +3723,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 
 .rsi-sandbox-confirm {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3761,6 +3762,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 
 @media (pointer: coarse) {
+  .rsi-surface-card :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
   .rsi-composer-input, .rsi-input, .rsi-select { font-size: max(16px, 1em); }
 }
 

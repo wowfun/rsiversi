@@ -116,8 +116,6 @@ export function mountSandboxEsmSurface(options: {
   let currentStyleCss = spec.styleCss;
   let currentTheme = spec.theme;
 
-  let disposed = false;
-  let terminated = false;
   let releaseSlot: (() => void) | null = null;
   let activeIframe: HTMLIFrameElement | null = null;
   let activePort: MessagePort | null = null;
@@ -125,7 +123,8 @@ export function mountSandboxEsmSurface(options: {
   let initTimer: ReturnType<typeof setTimeout> | null = null;
   let isReady = false;
   let readConfirmed = !requireReadConfirmation;
-  let pendingReadConfirmWaiters: Array<(allowed: boolean) => void> = [];
+  let pendingRead: Promise<boolean> | undefined;
+  let answerRead: ((allowed: boolean) => void) | undefined;
 
   const confirmBanner = doc.createElement("div");
   confirmBanner.className = "rsi-sandbox-confirm";
@@ -133,6 +132,9 @@ export function mountSandboxEsmSurface(options: {
 
   const stageArea = doc.createElement("div");
   stageArea.className = "rsi-sandbox-stage";
+  container.tabIndex = -1;
+  container.setAttribute("role", "group");
+  container.setAttribute("aria-label", spec.title);
   container.replaceChildren(confirmBanner, stageArea);
 
   const cleanupRuntime = () => {
@@ -146,11 +148,7 @@ export function mountSandboxEsmSurface(options: {
     }
     if (activePort) {
       activePort.onmessage = null;
-      try {
-        activePort.close();
-      } catch {
-        // Ignore already-closed MessagePort.
-      }
+      activePort.close();
       activePort = null;
     }
     if (activeIframe) {
@@ -161,18 +159,12 @@ export function mountSandboxEsmSurface(options: {
       releaseSlot();
       releaseSlot = null;
     }
-    if (pendingReadConfirmWaiters.length > 0) {
-      const waiters = pendingReadConfirmWaiters;
-      pendingReadConfirmWaiters = [];
-      for (const resolve of waiters) resolve(false);
-    }
-    confirmBanner.hidden = true;
-    confirmBanner.replaceChildren();
+    answerRead?.(false);
+    readConfirmed = !requireReadConfirmation;
     isReady = false;
   };
 
   const renderDiagnostic = (stateCode: string, message: string, allowRetry: boolean) => {
-    stageArea.replaceChildren();
     const box = doc.createElement("div");
     box.className = "rsi-sandbox-diagnostic";
     box.dataset.sandboxState = stateCode;
@@ -192,7 +184,8 @@ export function mountSandboxEsmSurface(options: {
       retryBtn.dataset.action = "retry-sandbox";
       retryBtn.textContent = labels.retryMount;
       retryBtn.addEventListener("click", () => {
-        if (disposed) return;
+        if (box.parentElement !== stageArea) return;
+        if (doc.activeElement === retryBtn) container.focus({ preventScroll: true });
         startMountAttempt();
       });
       actions.appendChild(retryBtn);
@@ -204,68 +197,61 @@ export function mountSandboxEsmSurface(options: {
     closeBtn.dataset.action = "close-sandbox-diagnostic";
     closeBtn.textContent = labels.closeSurface;
     closeBtn.addEventListener("click", () => {
-      callbacks.onCloseRequest();
+      if (box.parentElement === stageArea) callbacks.onCloseRequest();
     });
     actions.appendChild(closeBtn);
     box.appendChild(actions);
-    stageArea.appendChild(box);
+    stageArea.replaceChildren(box);
   };
 
   const terminate = (stateCode: string, message: string, allowRetry: boolean) => {
-    if (disposed) return;
-    terminated = true;
     cleanupRuntime();
     renderDiagnostic(stateCode, message, allowRetry);
   };
 
   const requestReadConfirmation = (requestedPath: string): Promise<boolean> => {
-    if (readConfirmed) return Promise.resolve(true);
-    return new Promise<boolean>(resolve => {
-      pendingReadConfirmWaiters.push(resolve);
-      if (pendingReadConfirmWaiters.length > 1) return;
-
-      confirmBanner.replaceChildren();
-      confirmBanner.hidden = false;
+    return pendingRead ??= new Promise<boolean>(resolve => {
+      const answer = (allowed: boolean) => {
+        if (answerRead !== answer) return;
+        answerRead = undefined;
+        pendingRead = undefined;
+        readConfirmed = allowed;
+        if (activePort && (doc.activeElement === allowBtn || doc.activeElement === denyBtn)) {
+          container.focus({ preventScroll: true });
+        }
+        confirmBanner.hidden = true;
+        confirmBanner.replaceChildren();
+        resolve(allowed);
+      };
+      answerRead = answer;
       const textEl = doc.createElement("span");
+      textEl.setAttribute("role", "status");
       textEl.textContent = labels.confirmReadPrompt(requestedPath);
 
       const bar = doc.createElement("div");
       bar.className = "rsi-composer-group";
-
       const allowBtn = doc.createElement("button");
       allowBtn.type = "button";
       allowBtn.className = "rsi-btn rsi-btn-primary";
       allowBtn.dataset.action = "confirm-sandbox-read";
       allowBtn.textContent = labels.allowRead;
-      allowBtn.addEventListener("click", () => {
-        readConfirmed = true;
-        confirmBanner.hidden = true;
-        confirmBanner.replaceChildren();
-        const waiters = pendingReadConfirmWaiters;
-        pendingReadConfirmWaiters = [];
-        for (const w of waiters) w(true);
-      });
+      allowBtn.addEventListener("click", () => answer(true));
 
       const denyBtn = doc.createElement("button");
       denyBtn.type = "button";
       denyBtn.className = "rsi-btn rsi-btn-danger";
       denyBtn.dataset.action = "deny-sandbox-read";
       denyBtn.textContent = labels.denyRead;
-      denyBtn.addEventListener("click", () => {
-        confirmBanner.hidden = true;
-        confirmBanner.replaceChildren();
-        const waiters = pendingReadConfirmWaiters;
-        pendingReadConfirmWaiters = [];
-        for (const w of waiters) w(false);
-      });
+      denyBtn.addEventListener("click", () => answer(false));
 
       bar.append(allowBtn, denyBtn);
       confirmBanner.append(textEl, bar);
+      confirmBanner.hidden = false;
     });
   };
 
   const sendReply = (port: MessagePort, id: number, ok: boolean, payload: unknown) => {
-    if (activePort !== port || disposed || terminated) return;
+    if (activePort !== port) return;
     const msg = ok
       ? { type: "rpc_result", id, ok: true, result: payload }
       : { type: "rpc_result", id, ok: false, error: payload };
@@ -323,14 +309,14 @@ export function mountSandboxEsmSurface(options: {
           });
           return;
         }
-        const allowed = await requestReadConfirmation(path);
-        if (!allowed) {
+        if (!readConfirmed && !(await requestReadConfirmation(path))) {
           sendReply(port, id, false, {
             code: "permission_denied",
             message: "Operator declined workspace_read_text",
           });
           return;
         }
+        if (port !== activePort) return;
         const reply = await callbacks.readWorkspaceText(path);
         sendReply(port, id, true, reply);
       }
@@ -347,18 +333,13 @@ export function mountSandboxEsmSurface(options: {
   };
 
   const startMountAttempt = () => {
-    cleanupRuntime();
-    terminated = false;
-
     if (!win) {
-      terminated = true;
       renderDiagnostic("unavailable", labels.initTimeout, false);
       return;
     }
 
     const acquired = pool.tryAcquire();
     if (!acquired) {
-      terminated = true;
       renderDiagnostic("capacity_exceeded", labels.capacityReached, true);
       return;
     }
@@ -377,17 +358,16 @@ export function mountSandboxEsmSurface(options: {
     let loadCount = 0;
     iframe.addEventListener("load", () => {
       loadCount += 1;
-      if (loadCount > 1) {
+      if (loadCount > 1 && activeIframe === iframe) {
         terminate("navigation_blocked", labels.navigationBlocked, true);
       }
     });
 
-    let helloConsumed = false;
     const msgTimestamps: number[] = [];
     const dropTimestamps: number[] = [];
 
     const onWindowMessage = (ev: MessageEvent) => {
-      if (disposed || terminated || helloConsumed) return;
+      if (activeIframe !== iframe || activePort) return;
       if (ev.source !== iframe.contentWindow || ev.origin !== "null") return;
       const data = ev.data as Record<string, unknown> | null;
       if (
@@ -400,7 +380,6 @@ export function mountSandboxEsmSurface(options: {
       ) {
         return;
       }
-      helloConsumed = true;
       if (removeWindowHello) {
         removeWindowHello();
         removeWindowHello = null;
@@ -411,7 +390,7 @@ export function mountSandboxEsmSurface(options: {
       activePort = port1;
 
       port1.onmessage = (portEv: MessageEvent) => {
-        if (disposed || terminated || activePort !== port1) return;
+        if (activePort !== port1) return;
         if (typeof portEv.data !== "string") {
           terminate(
             "invalid_frame",
@@ -518,7 +497,7 @@ export function mountSandboxEsmSurface(options: {
     };
 
     initTimer = setTimeout(() => {
-      if (!isReady) {
+      if (activeIframe === iframe && !isReady) {
         terminate("init_timeout", labels.initTimeout, true);
       }
     }, initTimeoutMs);
@@ -531,7 +510,7 @@ export function mountSandboxEsmSurface(options: {
 
   return {
     update(next) {
-      if (disposed || terminated || !activePort || !isReady) {
+      if (!activePort || !isReady) {
         return false;
       }
       currentRevision = next.revision;
@@ -550,10 +529,10 @@ export function mountSandboxEsmSurface(options: {
       return true;
     },
     dispose() {
-      if (disposed) return;
-      disposed = true;
       cleanupRuntime();
-      container.replaceChildren();
+      stageArea.replaceChildren();
+      confirmBanner.remove();
+      stageArea.remove();
     },
   };
 }

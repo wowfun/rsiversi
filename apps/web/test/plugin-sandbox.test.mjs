@@ -304,6 +304,7 @@ test("SandboxFrameHost enforces zero-TextEncoder UTF-8 bounds, <=4 active frame 
   await t.waitFor(() => assert.ok(findAll(c1, n => n.dataset?.action === "deny-sandbox-read").length));
   assert.equal(readCalls.length, 0, "must not read workspace file before operator confirmation");
   const denyBtn = findAll(c1, n => n.dataset?.action === "deny-sandbox-read")[0];
+  const oldAllow = findAll(c1, n => n.dataset?.action === "confirm-sandbox-read")[0];
   assert.ok(denyBtn);
   denyBtn.click();
   await t.waitFor(() => assert.ok(portReplies.some(m => m.id === 1)));
@@ -322,7 +323,10 @@ test("SandboxFrameHost enforces zero-TextEncoder UTF-8 bounds, <=4 active frame 
   );
   await t.waitFor(() => assert.ok(findAll(c1, n => n.dataset?.action === "confirm-sandbox-read").length));
   const allowBtn = findAll(c1, n => n.dataset?.action === "confirm-sandbox-read")[0];
-  assert.ok(allowBtn);
+  oldAllow.click();
+  denyBtn.click();
+  assert.equal(findAll(c1, n => n.dataset?.action === "confirm-sandbox-read")[0], allowBtn,
+    "neither button of the rejected prompt can settle its replacement");
   allowBtn.click();
   await t.waitFor(() => assert.ok(portReplies.some(m => m.id === 2)));
   const okReply2 = portReplies.find(m => m.type === "rpc_result" && m.id === 2);
@@ -341,6 +345,27 @@ test("SandboxFrameHost enforces zero-TextEncoder UTF-8 bounds, <=4 active frame 
   const okReply3 = portReplies.find(m => m.type === "rpc_result" && m.id === 3);
   assert.equal(okReply3.ok, true);
   assert.deepEqual(readCalls, ["README.md", "Cargo.toml"]);
+
+  iframe1.dispatch("load");
+  const diagnostic = findAll(c1, n => n.dataset?.action === "retry-sandbox")[0];
+  diagnostic.click();
+  const retried = findAll(c1, n => n.tagName === "IFRAME")[0];
+  const renewed = completeHandshake(win, retried).port2;
+  iframe1.dispatch("load");
+  assert.equal(findAll(c1, n => n.tagName === "IFRAME")[0], retried);
+  const replies = [];
+  renewed.onmessage = event => replies.push(JSON.parse(event.data));
+  for (const id of [4, 5]) {
+    renewed.postMessage(JSON.stringify({ type: "rpc", id, method: "workspace_read_text", params: {path: "src/" + id} }));
+  }
+  renewed.postMessage(JSON.stringify({type: "ready"}));
+  await t.waitFor(() => assert.equal(retried.dataset.sandboxReady, "true"));
+  const deny = findAll(c1, n => n.dataset?.action === "deny-sandbox-read");
+  assert.equal(deny.length, 1, "a fresh mount needs one new decision for concurrent reads");
+  deny[0].click();
+  await t.waitFor(() => assert.equal(replies.filter(m => m.error?.code === "permission_denied").length, 2));
+  assert.deepEqual(readCalls, ["README.md", "Cargo.toml"]);
+  renewed.close();
 
   // 3. Per-tab <= 4 active frame cap + Retry Mount once slot frees (`P1-3`)
   const extraMounts = [];
@@ -387,7 +412,12 @@ test("SandboxFrameHost enforces zero-TextEncoder UTF-8 bounds, <=4 active frame 
   assert.equal(findAll(c5, n => n.dataset?.sandboxState === "capacity_exceeded").length, 1);
   extraMounts.pop().dispose();
   assert.equal(pool.activeCount, 3);
-  findAll(c5, n => n.dataset?.action === "retry-sandbox")[0].click();
+  const retry = findAll(c5, n => n.dataset?.action === "retry-sandbox")[0];
+  retry.click();
+  const replacement = findAll(c5, n => n.tagName === "IFRAME")[0];
+  retry.click();
+  assert.equal(findAll(c5, n => n.tagName === "IFRAME")[0], replacement,
+    "retry belongs to a single diagnostic");
   assert.equal(findAll(c5, n => n.tagName === "IFRAME").length, 1);
   assert.equal(pool.activeCount, 4);
   m5.dispose();
