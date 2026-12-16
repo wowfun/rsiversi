@@ -227,6 +227,17 @@ pub struct ObservationHead {
     pub through: u64,
 }
 
+/// A complete journal record read locally at an exact saved sequence.
+#[derive(Debug)]
+pub struct Original {
+    /// Durable record class.
+    pub kind: RecordKind,
+    /// Encoded size of this one payload.
+    pub bytes: usize,
+    /// Decoded payload, bounded by the frame limit.
+    pub value: serde_json::Value,
+}
+
 /// One exact source descriptor, optionally including its bounded inline payload.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {

@@ -611,15 +611,8 @@ pub(super) fn page(
     id: &ConversationId,
     epoch: u64,
     after: u64,
-) -> Result<Page> {
-    connection
-        .prepare_cached("SELECT 1 FROM sessions WHERE id=?")
-        .map_err(|error| sql(&error))?
-        .query_row([id.as_str()], |_| Ok(()))
-        .optional()
-        .map_err(|error| sql(&error))?
-        .ok_or(Error::NotFound)?;
-    if epoch == 0 || epoch > i64::MAX as u64 || after > i64::MAX as u64 {
+) -> Result<(Page, usize)> {
+    if epoch == 0 {
         return Err(Error::Input);
     }
     let mut statement = connection.prepare_cached("SELECT seq,kind,length(payload) FROM observations WHERE session=? AND epoch=? AND seq>? ORDER BY seq LIMIT 65").map_err(|error| sql(&error))?;
@@ -636,12 +629,7 @@ pub(super) fn page(
             break;
         }
         let sequence = unsigned(row, 0).map_err(|error| sql(&error))?;
-        let kind = RecordKind::parse(
-            row.get_ref(1)
-                .map_err(|error| sql(&error))?
-                .as_str()
-                .map_err(|_| Error::Corrupt)?,
-        )?;
+        let kind = record_kind(row, 1)?;
         let bytes = size(row, 2).map_err(|error| sql(&error))?;
         if bytes > rsi_acp_protocol::MAX_FRAME_BYTES {
             return Err(Error::Corrupt);
@@ -660,8 +648,18 @@ pub(super) fn page(
             value: None,
         });
     }
-    read_inline(connection, id, &mut records[inline_start..])?;
-    Ok(Page { records, has_more })
+    if records.is_empty() {
+        connection
+            .prepare_cached("SELECT 1 FROM sessions WHERE id=?")
+            .map_err(|error| sql(&error))?
+            .query_row([id.as_str()], |_| Ok(()))
+            .optional()
+            .map_err(|error| sql(&error))?
+            .ok_or(Error::NotFound)?;
+    } else {
+        read_inline(connection, id, &mut records[inline_start..])?;
+    }
+    Ok((Page { records, has_more }, PAGE_BYTES - remaining))
 }
 
 // The same exclusive connection read the lengths. Gaps from other epochs
@@ -689,12 +687,7 @@ fn read_inline(connection: &Connection, id: &ConversationId, records: &mut [Reco
             .next()
             .map_err(|error| sql(&error))?
             .ok_or(Error::Corrupt)?;
-        let payload = row
-            .get_ref(0)
-            .map_err(|error| sql(&error))?
-            .as_blob()
-            .map_err(|_| Error::Corrupt)?;
-        record.value = Some(serde_json::from_slice(payload).map_err(|_| Error::Corrupt)?);
+        record.value = Some(decode_payload(row, 0)?.1);
     }
     Ok(())
 }
@@ -752,6 +745,63 @@ pub(super) fn position(connection: &Connection, id: &ConversationId, epoch: u64)
     }
     Ok(sequence)
 }
+pub(super) fn original(
+    connection: &Connection,
+    id: &ConversationId,
+    epoch: u64,
+    sequence: u64,
+    through: u64,
+) -> Result<crate::Original> {
+    if epoch == 0 || sequence == 0 || through < sequence {
+        return Err(Error::Input);
+    }
+    let mut query = connection
+        .prepare_cached(
+            "SELECT kind, CASE WHEN length(payload) BETWEEN 1 AND ?5 THEN payload END
+             FROM observations WHERE session=?1 AND epoch=?2 AND seq=?3
+             AND (?3=?4 OR EXISTS(
+                 SELECT 1 FROM observations WHERE session=?1 AND epoch=?2 AND seq=?4))",
+        )
+        .map_err(|error| sql(&error))?;
+    let mut rows = query
+        .query(params![
+            id.as_str(),
+            integer(epoch)?,
+            integer(sequence)?,
+            integer(through)?,
+            integer(rsi_acp_protocol::MAX_FRAME_BYTES)?
+        ])
+        .map_err(|error| sql(&error))?;
+    let row = rows
+        .next()
+        .map_err(|error| sql(&error))?
+        .ok_or(Error::NotFound)?;
+    let kind = record_kind(row, 0)?;
+    let (bytes, value) = decode_payload(row, 1)?;
+    Ok(crate::Original { kind, bytes, value })
+}
+
+fn record_kind(row: &rusqlite::Row<'_>, index: usize) -> Result<RecordKind> {
+    RecordKind::parse(
+        row.get_ref(index)
+            .map_err(|error| sql(&error))?
+            .as_str()
+            .map_err(|_| Error::Corrupt)?,
+    )
+}
+
+fn decode_payload(row: &rusqlite::Row<'_>, index: usize) -> Result<(usize, serde_json::Value)> {
+    let payload = row
+        .get_ref(index)
+        .map_err(|error| sql(&error))?
+        .as_blob()
+        .map_err(|_| Error::Corrupt)?;
+    Ok((
+        payload.len(),
+        serde_json::from_slice(payload).map_err(|_| Error::Corrupt)?,
+    ))
+}
+
 pub(super) fn window(
     connection: &Connection,
     id: &ConversationId,
@@ -759,12 +809,7 @@ pub(super) fn window(
     sequence: u64,
     start: usize,
 ) -> Result<Vec<u8>> {
-    if epoch == 0
-        || sequence == 0
-        || epoch > i64::MAX as u64
-        || sequence > i64::MAX as u64
-        || start > rsi_acp_protocol::MAX_FRAME_BYTES
-    {
+    if epoch == 0 || sequence == 0 || start > rsi_acp_protocol::MAX_FRAME_BYTES {
         return Err(Error::Input);
     }
     let mut query = connection
@@ -978,12 +1023,14 @@ mod tests {
         )
         .unwrap();
         let selects = count_selects(&mut db);
-        let first = page(&db, &id(0), 1, 0).unwrap();
+        let (first, inline) = page(&db, &id(0), 1, 0).unwrap();
+        assert_eq!(inline, 119);
         assert!(first.has_more);
         assert_eq!(first.records.len(), 64);
-        assert_eq!(selects.load(Ordering::Relaxed), 3);
+        assert_eq!(selects.load(Ordering::Relaxed), 2);
         assert_eq!(first.records[63].value, Some(serde_json::json!(64)));
-        let last = page(&db, &id(0), 1, 128).unwrap();
+        let (last, inline) = page(&db, &id(0), 1, 128).unwrap();
+        assert_eq!(inline, 2);
         assert!(!last.has_more);
         assert_eq!(last.records[0].value, Some(serde_json::json!(65)));
         db.execute(
@@ -991,7 +1038,8 @@ mod tests {
             [],
         )
         .unwrap();
-        let mixed = page(&db, &id(0), 1, 0).unwrap();
+        let (mixed, inline) = page(&db, &id(0), 1, 0).unwrap();
+        assert_eq!(inline, 115);
         for (index, record) in mixed.records.iter().enumerate() {
             let expected =
                 (!matches!(record.sequence, 4 | 6 | 128)).then(|| serde_json::json!(index + 1));
@@ -1073,6 +1121,35 @@ mod tests {
     }
 
     #[test]
+    fn original_reads_only_the_selected_body_and_checks_the_exact_cutoff() {
+        let mut db = journal(1);
+        let text = "A".repeat(300 * 1024);
+        let bytes = serde_json::to_vec(&text).unwrap();
+        db.execute(
+            "INSERT INTO observations VALUES ('saved-000',1,1,'update',?1),
+             ('saved-000',2,1,'user',?2),('saved-000',3,2,'update',?2),
+             ('saved-000',5,1,'update',?2)",
+            params![bytes, b"{"],
+        )
+        .unwrap();
+        let selects = count_selects(&mut db);
+        let record = original(&db, &id(0), 1, 1, 5).unwrap();
+        assert_eq!(record.kind, RecordKind::Update);
+        assert_eq!(record.bytes, bytes.len());
+        assert_eq!(record.value.as_str(), Some(text.as_str()));
+        assert_eq!(selects.load(Ordering::Relaxed), 1);
+        assert!(original(&db, &id(0), 1, 1, 1).is_ok());
+        assert_eq!(original(&db, &id(0), 1, 2, 5).unwrap_err(), Error::Corrupt);
+        for (sequence, through) in [(1, 3), (1, 4), (4, 5)] {
+            assert_eq!(
+                original(&db, &id(0), 1, sequence, through).unwrap_err(),
+                Error::NotFound
+            );
+        }
+        assert_eq!(original(&db, &id(0), 1, 2, 1).unwrap_err(), Error::Input);
+    }
+
+    #[test]
     fn history_heads_skip_missing_ids_and_ignore_hidden_epochs_without_reading_bodies() {
         let mut db = journal(2);
         db.execute(
@@ -1120,10 +1197,14 @@ mod tests {
         assert_eq!(position(&db, &id(0), 1).unwrap(), 3);
         assert_eq!(position(&db, &id(0), 2), Err(Error::Stale));
         assert_eq!(position(&db, &id(1), 1), Err(Error::NotFound));
-        assert_eq!(page(&db, &id(0), 1, 0).unwrap().records[0].sequence, 3);
-        assert!(page(&db, &id(0), 2, 0).unwrap().records.is_empty());
+        assert_eq!(page(&db, &id(0), 1, 0).unwrap().0.records[0].sequence, 3);
+        assert!(page(&db, &id(0), 2, 0).unwrap().0.records.is_empty());
         assert_eq!(page(&db, &id(1), 1, 0).unwrap_err(), Error::NotFound);
         assert_eq!(window(&db, &id(0), 1, 3, 1).unwrap(), b"rue");
         assert_eq!(window(&db, &id(0), 2, 3, 0), Err(Error::NotFound));
+        assert_eq!(page(&db, &id(0), 1, u64::MAX).unwrap_err(), Error::Input);
+        assert_eq!(page(&db, &id(0), u64::MAX, 0).unwrap_err(), Error::Input);
+        assert_eq!(window(&db, &id(0), 1, u64::MAX, 0), Err(Error::Input));
+        assert_eq!(window(&db, &id(0), u64::MAX, 3, 0), Err(Error::Input));
     }
 }

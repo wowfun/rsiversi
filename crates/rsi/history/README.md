@@ -29,8 +29,12 @@ fields or 64 MiB of encoded metadata plus text. The batch takes ownership of
 exported text and keeps all fields of one original together. If they do not
 fit, their tentative entries are discarded and the next batch retries the
 whole original.
-External pages preserve their own 64-record/256-KiB bound and read at most 16 MiB
-through bounded windows. Explicit oversized-record and text omissions advance
+External pages preserve their own 64-record/256-KiB bound. Indexing reads at
+most 16 MiB, including the actual inline bytes once. Fetch each non-inline
+record that fits in one bounded journal read.
+For a selected field, read only its record and require the exact cutoff in
+the same epoch. No surrounding page or live peer state is needed.
+Explicit oversized-record and text omissions advance
 coverage without pretending the original was indexed. Only direct human text,
 visible assistant text and explicit Tool text are exported; reasoning, provider
 requests, permissions and raw Tool JSON are excluded.

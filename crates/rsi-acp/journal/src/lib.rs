@@ -308,9 +308,34 @@ impl Journal {
     }
     /// Reads bounded source descriptors and inline payloads for one exact epoch.
     pub async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<Page> {
+        self.page_with_inline_bytes(id, epoch, after)
+            .await
+            .map(|(page, _)| page)
+    }
+    /// Includes the bytes already read inline for a bounded indexing step.
+    pub async fn page_with_inline_bytes(
+        &self,
+        id: &ConversationId,
+        epoch: u64,
+        after: u64,
+    ) -> Result<(Page, usize)> {
         let id = id.clone();
         self.run(move |storage, _| store::page(storage.existing()?, &id, epoch, after))
             .await
+    }
+    /// Reads one complete record and verifies its selection cutoff, without a page.
+    pub async fn original(
+        &self,
+        id: &ConversationId,
+        epoch: u64,
+        sequence: u64,
+        through: u64,
+    ) -> Result<Original> {
+        let id = id.clone();
+        self.run(move |storage, _| {
+            store::original(storage.existing()?, &id, epoch, sequence, through)
+        })
+        .await
     }
     /// Reads at most 64 KiB of exact encoded record bytes at a fixed source identity.
     pub async fn window(

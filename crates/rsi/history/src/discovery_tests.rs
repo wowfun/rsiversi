@@ -71,7 +71,9 @@ mod sessions {
 mod external {
     use super::Fixture;
     use rsi_acp_protocol::{
-        observation::{ConversationId, ObservationHead, Page, Snapshot},
+        observation::{
+            ConversationId, ObservationHead, Original, Page, Record, RecordKind, Snapshot,
+        },
         service::*,
     };
 
@@ -129,18 +131,59 @@ mod external {
                 })
                 .collect())
         }
-        async fn page(&self, _id: &ConversationId, _epoch: u64, _after: u64) -> Result<Page> {
-            panic!("a current source with no new records needs no observation bodies")
+        async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<(Page, usize)> {
+            // Current catalog entries must not call this path.
+            assert_eq!((id.as_str(), epoch, after), ("selected", 2, 0));
+            let records = (1..=18)
+                .map(|sequence| Record {
+                    sequence,
+                    epoch,
+                    kind: RecordKind::User,
+                    bytes: size(sequence),
+                    value: (sequence == 1).then(|| payload(sequence)),
+                })
+                .collect();
+            Ok((
+                Page {
+                    records,
+                    has_more: false,
+                },
+                size(1),
+            ))
         }
-        async fn window(
+        async fn original(
             &self,
             id: &ConversationId,
             epoch: u64,
             sequence: u64,
-            start: usize,
-        ) -> Result<Vec<u8>> {
-            panic!("unused history fixture facet")
+            through: u64,
+        ) -> Result<Original> {
+            assert_eq!((id.as_str(), epoch), ("selected", 2));
+            if through == sequence {
+                assert!((2..=17).contains(&sequence));
+            } else {
+                assert_eq!((sequence, through), (17, 18));
+            }
+            Ok(Original {
+                kind: RecordKind::User,
+                bytes: size(sequence),
+                value: payload(sequence),
+            })
         }
+    }
+    fn size(sequence: u64) -> usize {
+        match sequence {
+            1 => 128 * 1024,
+            17 => 896 * 1024,
+            _ => 1024 * 1024,
+        }
+    }
+
+    fn payload(sequence: u64) -> serde_json::Value {
+        let mut value = serde_json::json!([{"type":"text","text":format!("record {sequence}")},{"type":"image","data":""}]);
+        let padding = size(sequence) - value.to_string().len();
+        value[1]["data"] = serde_json::Value::String("a".repeat(padding));
+        value
     }
 }
 mod workspaces {
@@ -243,6 +286,43 @@ impl rsi_execution::ExecutionResolver for Fixture {
         panic!("offline history opened a connection")
     }
 }
+async fn index_and_select_observed(
+    owner: &ProductHistorySearch,
+    workspace: &rsi_workspace_protocol::WorkspaceRecord,
+    stop: &CancellationToken,
+) {
+    use rsi_acp_protocol::observation::{ConversationId, ObservationHead};
+    let source = source::Source::observed(
+        workspace,
+        &ConversationId::new("selected").unwrap(),
+        &ObservationHead {
+            cwd: "/workspace".into(),
+            epoch: 2,
+            through: 18,
+        },
+    )
+    .unwrap();
+    let batch = owner.batch(&source, 0, stop).await.unwrap();
+    assert_eq!(
+        (batch.through, batch.horizon, batch.has_more),
+        (17, 18, true)
+    );
+    assert_eq!(
+        batch.documents.len(),
+        17,
+        "128 KiB inline plus 15 full frames and 896 KiB fit exactly"
+    );
+    let (_, selected): (ReferenceSource, ReferenceSelection) =
+        serde_json::from_str(&batch.documents[16].metadata_json).unwrap();
+    assert_eq!(
+        owner
+            .observed_original(&source.identity, &selected, stop)
+            .await
+            .unwrap(),
+        "record 17"
+    );
+}
+
 #[tokio::test]
 async fn large_catalog_reads_horizons_once_and_indexes_one_batch_with_final_reauthorization() {
     catalog_case(CatalogCase::Pending).await;
@@ -495,6 +575,7 @@ async fn catalog_case(case: CatalogCase) {
         (300, indexed, indexed)
     );
     if accessible_host {
+        index_and_select_observed(&owner, &fixture.workspace, &stop).await;
         // The second read cannot admit a journal worker. Other sources remain visible.
         for count in [300, 303] {
             let reply = owner

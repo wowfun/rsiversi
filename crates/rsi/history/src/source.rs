@@ -1,5 +1,5 @@
 use super::{CancellationToken, Hit, ProductHistorySearch, Reply, Result, Scope, check, invalid};
-use rsi_acp_protocol::observation::{ConversationId, ObservationHead, Record, RecordKind};
+use rsi_acp_protocol::observation::{ConversationId, ObservationHead, RecordKind};
 use rsi_agent_session_protocol::{
     MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceBinding,
     ReferenceContentKind, ReferenceRecord, ReferenceSelection, ReferenceSource,
@@ -410,36 +410,6 @@ impl ProductHistorySearch {
         check(stop)?;
         Ok(source)
     }
-    async fn external_value(
-        &self,
-        id: &ConversationId,
-        epoch: u64,
-        record: Record,
-        stop: &CancellationToken,
-    ) -> Result<Value> {
-        if record.bytes == 0 || record.bytes > MAXIMUM_REFERENCE_SCAN_BYTES || record.epoch != epoch
-        {
-            return Err(invalid("observed original exceeds source limits"));
-        }
-        if let Some(value) = record.value {
-            return Ok(value);
-        }
-        let mut bytes = Vec::with_capacity(record.bytes);
-        while bytes.len() < record.bytes {
-            check(stop)?;
-            let part = self
-                .external
-                .window(id, epoch, record.sequence, bytes.len())
-                .await
-                .map_err(invalid)?;
-            check(stop)?;
-            if part.is_empty() || part.len() > 65536 || part.len() > record.bytes - bytes.len() {
-                return Err(invalid("invalid observed original window"));
-            }
-            bytes.extend(part);
-        }
-        serde_json::from_slice(&bytes).map_err(invalid)
-    }
     pub(super) async fn batch(
         &self,
         source: &Source,
@@ -474,7 +444,7 @@ impl ProductHistorySearch {
             }
             ReferenceSource::Observed { .. } => {
                 let (id, epoch) = observed(&source.identity)?;
-                let page = self
+                let (page, inline) = self
                     .external
                     .page(&id, epoch, after)
                     .await
@@ -482,22 +452,28 @@ impl ProductHistorySearch {
                 check(stop)?;
                 batch.horizon = page.records.last().map_or(after, |r| r.sequence);
                 batch.has_more = page.has_more;
-                let mut bytes = 256 * 1024;
+                // The page may include later small records past a non-inline one.
+                let mut remaining = MAXIMUM_REFERENCE_SCAN_BYTES - inline;
                 for record in page.records {
-                    if record.bytes > MAXIMUM_REFERENCE_SCAN_BYTES {
-                        batch.omissions += 1;
-                        batch.through = record.sequence;
-                        continue;
-                    }
-                    if bytes + record.bytes > MAXIMUM_REFERENCE_SCAN_BYTES {
-                        batch.has_more = true;
-                        break;
-                    }
-                    bytes += record.bytes;
                     let sequence = record.sequence;
                     let kind = record.kind;
                     let encoded = record.bytes;
-                    let value = self.external_value(&id, epoch, record, stop).await?;
+                    let value = if let Some(value) = record.value {
+                        value
+                    } else {
+                        if encoded > remaining {
+                            batch.has_more = true;
+                            break;
+                        }
+                        remaining -= encoded;
+                        let original = self
+                            .external
+                            .original(&id, epoch, sequence, sequence)
+                            .await
+                            .map_err(invalid)?;
+                        check(stop)?;
+                        original.value
+                    };
                     let fields =
                         external_texts(kind, &value)
                             .into_iter()
@@ -574,40 +550,13 @@ impl ProductHistorySearch {
         stop: &CancellationToken,
     ) -> Result<String> {
         let (id, epoch) = observed(source)?;
-        let page = self
+        let original = self
             .external
-            .page(&id, epoch, selected.record.sequence - 1)
+            .original(&id, epoch, selected.record.sequence, selected.through_seq)
             .await
             .map_err(invalid)?;
         check(stop)?;
-        let record = page
-            .records
-            .into_iter()
-            .next()
-            .filter(|r| r.sequence == selected.record.sequence)
-            .ok_or_else(|| invalid("observed original is unavailable"))?;
-        if record.bytes > MAXIMUM_REFERENCE_SCAN_BYTES - 512 * 1024 {
-            return Err(invalid("original exceeds retained read budget"));
-        }
-        if selected.through_seq != selected.record.sequence {
-            let horizon = self
-                .external
-                .page(&id, epoch, selected.through_seq - 1)
-                .await
-                .map_err(invalid)?;
-            check(stop)?;
-            if horizon
-                .records
-                .first()
-                .is_none_or(|r| r.sequence != selected.through_seq)
-            {
-                return Err(invalid("observed original cutoff is unavailable"));
-            }
-        }
-        let bytes = record.bytes;
-        let kind = record.kind;
-        let value = self.external_value(&id, epoch, record, stop).await?;
-        let text = external_texts(kind, &value)
+        let text = external_texts(original.kind, &original.value)
             .into_iter()
             .find(|(kind, index, _)| {
                 *kind == selected.record.kind && *index == selected.record.content_index
@@ -617,7 +566,7 @@ impl ProductHistorySearch {
         if text.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
             return Err(invalid("original text exceeds limit"));
         }
-        if bytes != selected.scanned_bytes || text.len() != selected.end {
+        if original.bytes != selected.scanned_bytes || text.len() != selected.end {
             return Err(invalid("indexed candidate does not match the original"));
         }
         Ok(text.to_owned())

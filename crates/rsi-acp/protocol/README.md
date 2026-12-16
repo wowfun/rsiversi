@@ -56,7 +56,10 @@ this protocol library.
 The Host-only `ObservationHistory` Local service gives History read access to
 the journal. It exposes saved listings, current directory, visible epoch and
 last visible sequence for at most 64 requested identities per call, and
-bounded observation pages and windows. Missing identities are omitted.
+bounded observation pages with their already measured inline byte totals.
+An exact read returns one decoded record and
+checks the selected cutoff in the same epoch. Missing identities are omitted
+from metadata results.
 This capability carries no peer controls, permission requests or launch data.
 It has no client projection.
 

@@ -1,7 +1,7 @@
 use crate::{Owner, client, journal, lifecycle};
 use async_trait::async_trait;
 use rsi_acp_client::Handle;
-use rsi_acp_journal::{ConversationId, ObservationHead, Page, Snapshot};
+use rsi_acp_journal::{ConversationId, ObservationHead, Original, Page, Snapshot};
 use rsi_acp_protocol::{
     schema::{ContentBlock, TextContent},
     service::{
@@ -24,19 +24,27 @@ impl rsi_acp_protocol::service::ObservationHistory for Owner {
         self.state.journal.history_heads(ids).await.map_err(journal)
     }
     async fn list(&self, after: Option<ConversationId>) -> Result<Vec<Snapshot>> {
-        ExternalConversations::list(self, after).await
+        self.state.journal.list(after).await.map_err(journal)
     }
-    async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<Page> {
-        ExternalConversations::page(self, id, epoch, after).await
+    async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<(Page, usize)> {
+        self.state
+            .journal
+            .page_with_inline_bytes(id, epoch, after)
+            .await
+            .map_err(journal)
     }
-    async fn window(
+    async fn original(
         &self,
         id: &ConversationId,
         epoch: u64,
         sequence: u64,
-        start: usize,
-    ) -> Result<Vec<u8>> {
-        ExternalConversations::window(self, id, epoch, sequence, start).await
+        through: u64,
+    ) -> Result<Original> {
+        self.state
+            .journal
+            .original(id, epoch, sequence, through)
+            .await
+            .map_err(journal)
     }
 }
 

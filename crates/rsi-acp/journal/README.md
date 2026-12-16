@@ -34,9 +34,15 @@ and advance the session sequence and charges once in the same transaction.
 Return the inclusive sequence range only after commit. Discarding a staged
 replay refunds its bytes without reusing its sequence numbers.
 
-History pages contain at most 64 records and 256 KiB. A record too large for the
-remaining page is returned through explicit 64 KiB byte windows. The length
-scan selects complete payloads before decoding them. Adjacent selected rows
+History pages contain at most 64 records and 256 KiB. A client reads a
+record too large for the remaining page through 64 KiB byte windows.
+A Host-only original read admits one record within the 1 MiB frame limit,
+checking its exact sequence and the cutoff in the requested epoch in
+the same query. Decode only the selected payload.
+The length scan selects complete payloads before decoding them and gives
+the Host its inline total without another traversal. A populated page
+already identifies its session through the validated foreign key. Only
+an empty page needs to distinguish a missing session. Adjacent selected rows
 are read together in sequence order within the requested epoch. A skipped
 payload does not prevent a later smaller record from fitting. Records retain
 exact local sequence and replay epoch; a replay is staged in a new epoch and

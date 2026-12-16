@@ -1,6 +1,6 @@
 //! Host-owned external conversation capability without launch configuration.
 #![allow(clippy::missing_errors_doc)]
-use crate::observation::{ConversationId, ObservationHead, Page, Snapshot};
+use crate::observation::{ConversationId, ObservationHead, Original, Page, Snapshot};
 use async_trait::async_trait;
 use rsi_meta_contract::LocalContract;
 use serde::{Deserialize, Serialize};
@@ -134,16 +134,16 @@ pub trait ObservationHistory: std::fmt::Debug + Send + Sync + 'static {
         &self,
         ids: Vec<ConversationId>,
     ) -> Result<Vec<(ConversationId, ObservationHead)>>;
-    /// Reads one bounded page for indexing.
-    async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<Page>;
-    /// Reads part of an exact encoded record.
-    async fn window(
+    /// Reads a bounded indexing page and the encoded bytes already read inline.
+    async fn page(&self, id: &ConversationId, epoch: u64, after: u64) -> Result<(Page, usize)>;
+    /// Reads one exact original after checking the same-epoch cutoff.
+    async fn original(
         &self,
         id: &ConversationId,
         epoch: u64,
         sequence: u64,
-        start: usize,
-    ) -> Result<Vec<u8>>;
+        through: u64,
+    ) -> Result<Original>;
 }
 
 /// Host-only read access for product History.
