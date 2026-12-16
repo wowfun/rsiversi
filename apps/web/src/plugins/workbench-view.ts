@@ -541,7 +541,8 @@ export function mountWorkbenchApp(
   const childChat = createChildChat(controller, slots, dock);
   const sessionPanel = createSessionPanel({
     doc,
-    activitySlots: composition.handles,
+    slots,
+    panelSlots: composition.handles,
     onSelectSubagent: id => { void controller.selectSession(id); },
     onInspectSubagent(agent) {
       const parent = controller.store.getSnapshot().activeSessionId;

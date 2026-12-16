@@ -1115,6 +1115,7 @@ window.__E2E__ = {
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkPanelSections(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
@@ -4537,6 +4538,91 @@ async function checkWorkspaceActions(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkPanelSections(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const panel = page.locator('[data-session-panel]');
+    const toggle = page.locator('[data-action="toggle-session-panel"]');
+    await panel.waitFor();
+    const row = panel.locator('[data-panel-row]');
+    const action = panel.locator('[data-panel-action]');
+    const title = locale === 'en' ? 'Build' : '构建';
+    await page.evaluate(({title,en}) => {
+      const {slots} = window.__E2E__;
+      const add = (generation, slot, id, render, key) => slots.forGeneration(generation, 'setup').register({
+        id, slot:'conversation.session.panel.'+slot, title, key, order:0, render,
+      });
+      window.__sectionMounts = [];
+      window.__row = id => add(id+'@1','environment.row',id,(host,ctx) => {
+        const control = document.createElement('button');
+        control.dataset.panelRow = id;
+        control.className = 'rsi-btn-ghost';
+        control.textContent = id === 'peer' ? (en ? 'Preview changes' : '预览更改') : id;
+        control.onclick = ctx.props.dismissOverlay;
+        host.append(control);
+        window.__sectionMounts.push(ctx);
+      });
+      window.__row('preview');
+      add('empty@1','section','empty',() => {});
+      add('compile@1','section','build',(host,ctx) => {
+        host.dataset.presentation = ctx.props.presentation;
+        host.textContent = en ? '2 checks passed' : '2 项检查通过';
+      });
+      add('log@1','section.actions','details',host => {
+        const button = document.createElement('button');
+        button.dataset.panelAction = 'build';
+        button.className = 'rsi-btn-ghost';
+        button.textContent = en ? 'Open log' : '打开日志';
+        host.append(button);
+      },'build');
+    },{title,en:locale === 'en'});
+    assert.equal(await row.count(),1,'The visible panel mounts Environment rows');
+    await row.click();
+    assert.equal(await panel.getAttribute('data-mode'),'docked');
+    const section = panel.locator('[data-panel-section="build"]');
+    assert.equal(await section.getByRole('heading',{name:title}).count(),1);
+    assert.equal(await section.locator('[data-panel-action]').count(),1);
+    assert.equal(await section.locator('[data-presentation="docked"]').count(),1);
+    assert(await panel.locator('[data-panel-section="empty"]').isHidden());
+    await row.focus();
+    await page.evaluate(() => window.__row('peer'));
+    assert(await panel.locator('[data-panel-row="preview"]').evaluate(el => document.activeElement === el));
+    assert.equal(await page.evaluate(() => window.__sectionMounts.length),2);
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('preview@1'));
+    assert(await toggle.evaluate(el => document.activeElement === el));
+    assert.equal(await row.count(),1);
+    if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'panel-sections-'+locale+'.png')});
+    await page.setViewportSize({width:390,height:844});
+    await panel.waitFor({state:'hidden'});
+    assert.equal(await action.count(),0);
+    await toggle.click();
+    assert.equal(await section.locator('[data-presentation="overlay"]').count(),1);
+    await page.evaluate(() => window.__sectionMounts[0].props.dismissOverlay());
+    assert(await panel.isVisible());
+    await row.click();
+    assert(await panel.isHidden());
+    await toggle.click();
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
+    assert(await panel.isHidden());
+    assert(await page.evaluate(() => window.__sectionMounts.every(ctx => !ctx.isActionValid())));
+    await toggle.click();
+    assert.deepEqual(await page.evaluate(() => {
+      const ctx = window.__sectionMounts.at(-1);
+      return [ctx.sessionId,ctx.props.presentation,ctx.isActionValid()];
+    }),['sess_b','overlay',true]);
+    await action.focus();
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('log@1'));
+    assert.equal(await action.count(),0);
+    assert(await toggle.evaluate(el => document.activeElement === el),'Removed heading action returns focus');
+    assert(await section.isVisible());
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration('compile@1'));
+    assert.equal(await section.count(),0);
+  } finally { await page.close(); }
 }
 
 async function checkRemoteEnvironment(context, origin, locale) {

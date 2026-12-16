@@ -56,6 +56,13 @@ and enforce the complete client composition contract:
   `dismissOverlay` for closing a floating panel after navigation. Details
   and content receive the item identity during expansion. All four share
   the active Session's contribution lifetime.
+- The Session panel owns two Session lists, `conversation.session.panel.environment.row`
+  and `conversation.session.panel.section`. Both receive `presentation`
+  (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay
+  that supplied it. Sections use the registration title and render
+  `conversation.session.panel.section.actions` keyed by section ID. Keep
+  siblings mounted across list edits. Closing the panel, changing its
+  presentation or switching Sessions retires the current mounts.
 - `conversation.hero.workspace.mark` is an inline Session list inside the
   workspace button of an empty Session. A mark supplies noninteractive text
   about this Session. The list mounts only while the button names that
@@ -83,7 +90,9 @@ and enforce the complete client composition contract:
     abdication to lower-priority entries for that key or `fallback`.
     Both `single` and `keyed` preserve the current control and its focus on
     unrelated registration changes, including after a higher priority
-    entry failed. The outlet retries failed entries on replacement,
+    entry failed. An owner can supply `focusOnRemoval` to move focus
+    out of a control when registration changes replace it.
+    The outlet retries failed entries on replacement,
     explicit owner update, reopening or a change of Session scope.
     Showing a visible outlet with the same props preserves the mount.
     Hidden outlets hold no subscriptions or mounted contributions.

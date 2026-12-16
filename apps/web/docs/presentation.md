@@ -1719,7 +1719,11 @@ setting.
 
 Active Chat sessions expose a topbar `SessionPanel` toggle
 (`[data-action="toggle-session-panel"]`). The panel initially shows the working
-folder, any SSH target, current activity and shared tasks. The folder button
+folder, any SSH target, current activity and shared tasks. Extensions can
+add rows beneath the same Environment heading and sections with their own
+heading actions. Empty contributions leave no visible heading or spacing.
+A focused contribution that is removed returns focus to the panel toggle.
+The folder button
 opens session details with the execution target, current permission preset,
 context usage, Tools & MCP and Work details controls. The context meter
 beneath the composer also opens these details. The disclosure closes with the panel or a

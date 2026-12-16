@@ -4,6 +4,8 @@ import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
 import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
+import { slotList } from "../../plugins/slot-list.ts";
 import { TRANSCRIPT_VIEWS, type TranscriptViewMode } from "../../models/client-preferences.ts";
 import type { SandboxMode, WorkspaceLocation, WorkbenchController } from "../../models/session-store.ts";
 
@@ -123,7 +125,8 @@ export interface SessionPanelController {
 export interface SessionPanelOptions {
   doc: Document;
   storage?: SessionPanelStorage | null;
-  activitySlots?: ActivitySlots;
+  slots?: SlotRegistry;
+  panelSlots?: ActivitySlots & {"conversation.session.panel.section.actions"?: SlotAuthorityHandle};
   onSelectSubagent: (id: string) => void;
   onInspectSubagent?: (agent: Subagent) => void;
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
@@ -205,10 +208,44 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   contextMeterPill.hidden = true;
   contextMeterPill.setAttribute("aria-expanded", "false");
 
+  const focusOnRemoval = () => toggleButton.focus({preventScroll:true});
+  function sectionHeading(section: HTMLElement, id: string, visible = true) {
+    section.dataset.panelSection = id;
+    const head = doc.createElement("div");
+    head.className = "rsi-panel-heading";
+    const title = doc.createElement("h2");
+    title.className = "rsi-session-panel-head";
+    head.append(title);
+    section.append(head);
+    const actions = options.panelSlots?.["conversation.session.panel.section.actions"]
+      ?.mountOutlet(doc.createElement("div"), {entryKey:id, visible, focusOnRemoval});
+    if (actions) head.append(actions.element);
+    return {title, actions};
+  }
+
   const environment = doc.createElement("section");
-  environment.dataset.panelSection = "environment";
-  const heading = doc.createElement("h2");
-  heading.className = "rsi-session-panel-head";
+  const heading = sectionHeading(environment, "environment", false);
+  const rows = doc.createElement("div");
+  const sections = doc.createElement("div");
+  type Owner = {presentation: "docked" | "overlay"};
+  const {slots} = options;
+  const list = {tag:"div", focusOnRemoval} as const;
+  function props(host: HTMLElement, {presentation}: Owner) {
+    return {presentation, dismissOverlay: () => {
+      if (panel.contains(host)) dismissOverlay();
+    }};
+  }
+  const showRows = slots && slotList<Owner>(rows, slots, "conversation.session.panel.environment.row",
+    (item, host, owner) => slots.mountContribution(item, host, `environment:${item.pluginId}:${item.id}`, props(host, owner)), list);
+  const showSections = slots && slotList<Owner>(sections, slots, "conversation.session.panel.section", (item, host, owner) => {
+    const {title, actions} = sectionHeading(host, item.id);
+    title.textContent = item.title ?? "";
+    const body = doc.createElement("div");
+    body.className = "rsi-panel-section-body";
+    host.append(body);
+    const unmount = slots.mountContribution(item, body, `section:${item.pluginId}:${item.id}`, props(host, owner));
+    return () => { actions?.dispose(); unmount(); };
+  }, list);
 
   const folder = doc.createElement("button");
   folder.type = "button";
@@ -227,7 +264,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const usage = doc.createElement("section");
   usage.className = "rsi-session-panel-section";
   usage.dataset.panelSection = "usage";
-  environment.append(details);
+  environment.append(details, rows);
 
   const mcpLine = doc.createElement("p");
   mcpLine.className = "rsi-session-panel-note";
@@ -308,6 +345,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if ((previousMode === "docked") !== (layoutMode === "docked")) {
       onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
     }
+    if (layoutMode !== previousMode || changedSession) {
+      const owner = layoutMode === "closed" ? undefined : {presentation:layoutMode};
+      heading.actions?.show(effectiveOpen);
+      showRows?.(owner);
+      showSections?.(owner);
+    }
     const wasOpen = previousMode !== "closed";
     if (effectiveOpen !== wasOpen || (effectiveOpen && changedSession)) {
       onVisibilityChange?.(effectiveOpen);
@@ -379,11 +422,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (panel.childElementCount > 0) panel.replaceChildren();
       return;
     }
-    if (environment.parentNode !== panel) panel.append(environment);
+    if (environment.parentNode !== panel) panel.append(environment, sections);
     const {cwd, location} = lastData;
+    heading.title.textContent = t("sessionPanel.environment");
     if (cwd && location) {
-      if (!folder.parentNode) environment.prepend(heading, folder);
-      heading.textContent = t("sessionPanel.environment");
+      if (!folder.parentNode) environment.insertBefore(folder, details);
       const {leaf, parent} = splitCwd(cwd);
       name.textContent = leaf;
       origin.textContent = location.kind === "ssh"
@@ -392,13 +435,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       folder.setAttribute("aria-label", t("sessionPanel.details", {folder:cwd}) +
         (location.kind === "ssh" ? " · " + origin.textContent : ""));
     } else {
-      heading.remove();
       folder.remove();
     }
     const agents = lastData.details?.subagents;
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
-        activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
+        activity = createSessionActivity(doc, options.panelSlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
         panel.insertBefore(activity.element, environment.nextSibling);
       }
       activity.update(lastData.sessionId, activeTurns, agents);
@@ -615,6 +657,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     dispose() {
       doc.removeEventListener("pointerdown", onPointerDown);
       onEndInsetChange?.(0);
+      heading.actions?.dispose();
+      showRows?.(undefined);
+      showSections?.(undefined);
       closeDetails();
       releaseActivity();
       sharedTasks?.clear();

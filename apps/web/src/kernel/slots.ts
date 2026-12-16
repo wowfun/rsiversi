@@ -108,6 +108,7 @@ export interface SlotOutletOptions {
   props?: Record<string, unknown>;
   fallback?: Node | (() => Node | null);
   fallbackOnly?: boolean;
+  focusOnRemoval?(): void;
   /** Chain kind only: keep fallback permanently mounted and hidden during election. */
   overlay?: boolean;
   /** HOC kind only: innermost content wrapped by live layers. */
@@ -875,6 +876,7 @@ export class SlotRegistry {
         const entries = this.contributionsFor(name);
         const head = spec.kind === "single" && !rejected ? entries[0] : entries.find(eligible);
         if (head === winner) return;
+        if (opts.focusOnRemoval && element.contains(doc.activeElement)) opts.focusOnRemoval();
       }
       refresh();
     };

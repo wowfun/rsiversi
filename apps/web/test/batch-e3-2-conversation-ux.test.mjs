@@ -998,7 +998,7 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
     } });
   }
   const opened = [];
-  const panel = createSessionPanel({doc, storage: null, activitySlots: handles,
+  const panel = createSessionPanel({doc, storage: null, panelSlots: handles,
     onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
   doc.body.append(panel.panel);
   const view = {sessionId: "parent", viewMode: "chat", cwd: "/", location: {kind: "local"},
@@ -1154,7 +1154,7 @@ test("long subagent lists mount active rows and retire folded actions independen
     actions.set(ctx.props.itemId,ctx);
     return () => actions.delete(ctx.props.itemId);
   }});
-  const panel = createSessionPanel({doc,storage:null,activitySlots:handles,onSelectFoldMode() {}});
+  const panel = createSessionPanel({doc,storage:null,panelSlots:handles,onSelectFoldMode() {}});
   doc.body.append(panel.panel);
   panel.resize(1600,700);
   const siblings = prefix => Array.from({length:128}, (_,i) => ({

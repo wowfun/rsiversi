@@ -5174,6 +5174,28 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   z-index: 18;
   box-shadow: var(--rsi-elevation-prominent);
 }
+.rsi-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.rsi-panel-heading h2:empty,
+[data-slot="conversation.session.panel.section"] > :has(> .rsi-panel-section-body:empty),
+[data-panel-section="environment"]:not(:has(> .rsi-session-folder, > .rsi-session-details:not([hidden]),
+    [data-slot="conversation.session.panel.environment.row"] > :not(:empty))) {
+  display: none;
+}
+[data-slot="conversation.session.panel.section"] > [data-panel-section] {
+  margin-top: 10px;
+  border-top: 1px solid var(--rsi-border);
+  padding-top: 6px;
+}
+.rsi-panel-section-body {
+  padding: 4px 6px 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .rsi-session-panel-head {
   margin: 0;
   padding: 4px 6px 0;
@@ -5323,7 +5345,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-team-detail p { margin: 0; white-space: pre-wrap; }
 @media (pointer: coarse) {
-  [data-panel-section="shared-tasks"] .rsi-btn-ghost { min-height: 44px; }
+  [data-panel-section] .rsi-btn-ghost { min-height: 44px; }
 }
 .rsi-activity-fold { color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-panel-subagents {
