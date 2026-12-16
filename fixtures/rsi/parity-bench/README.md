@@ -343,8 +343,10 @@ intervals cover opening Settings, selecting the preference, reopening the
 conversation and checking the restored selection. These extra
 actions run only during operation measurement. Each diagnostic read resets
 the current main document and samples its live child frames and dedicated workers
-separately. Reports contain counts only, without URLs, arguments or results.
-Unavailable APIs are null. A child that cannot be sampled is `unknown`.
+separately. A frame detached or worker closed since the previous read contributes
+one `unknown` tail in its group, even when its whole lifetime fell between reads.
+A live child that cannot be sampled also reports `unknown`. Reports contain counts
+only, without URLs, arguments or results. Unavailable APIs are null.
 Each realm checks one known call per available JSON, text, URI and Base64
 operation before counting application calls. The isolated browser test also
 calibrates digest input bytes for bounded views, verification calls and Web

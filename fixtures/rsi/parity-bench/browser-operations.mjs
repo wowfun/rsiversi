@@ -62,9 +62,15 @@ function instrumentBrowserOperations() {
   }});
 }
 
+const retired = new WeakMap();
+
 export async function observeBrowserOperations(page) {
+  const missed = {frames: 0, workers: 0};
+  retired.set(page, missed);
   await page.addInitScript(instrumentBrowserOperations);
+  page.on('framedetached', () => missed.frames++);
   page.on('worker', worker => {
+    worker.once('close', () => missed.workers++);
     // Workers can close before evaluation. An absent probe reads as unknown.
     worker.evaluate(instrumentBrowserOperations).catch(() => {});
   });
@@ -73,11 +79,17 @@ export async function observeBrowserOperations(page) {
 export async function readBrowserCalls(page) {
   const main = page.mainFrame();
   const sample = realm => realm.evaluate(() => globalThis.__rsiBenchmarkReadCalls());
-  const children = realms => Promise.all(realms.map(realm => sample(realm).catch(() => 'unknown')));
+  const missed = retired.get(page);
+  const children = (kind, realms) => {
+    const calls = realms.map(realm => sample(realm).catch(() => 'unknown'));
+    for (let i = 0; i < missed[kind]; i++) calls.push('unknown');
+    missed[kind] = 0;
+    return Promise.all(calls);
+  };
   const [document, frames, workers] = await Promise.all([
     sample(main),
-    children(page.frames().filter(frame => frame !== main)),
-    children(page.workers()),
+    children('frames', page.frames().filter(frame => frame !== main)),
+    children('workers', page.workers()),
   ]);
   return {document, frames, workers};
 }

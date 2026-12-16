@@ -90,7 +90,26 @@ test('browser intervals isolate document, child frame and dedicated worker calls
   assert.equal(granted['LockManager.acquired'], 1);
 
   const closed = worker.waitForEvent('close');
-  await page.evaluate(() => window.worker.terminate());
-  await closed;
-  assert.deepEqual((await readBrowserCalls(page)).workers, []);
+  const detached = page.waitForEvent('framedetached');
+  await page.evaluate(() => {
+    window.worker.terminate();
+    document.querySelector('iframe').remove();
+  });
+  await Promise.all([closed, detached]);
+  const retired = await readBrowserCalls(page);
+  assert.deepEqual(retired.frames, ['unknown']);
+  assert.deepEqual(retired.workers, ['unknown']);
+
+  const transient = page.waitForEvent('framedetached');
+  await page.evaluate(() => {
+    const child = document.createElement('iframe');
+    document.body.append(child);
+    child.contentWindow.JSON.stringify('unobserved');
+    child.remove();
+  });
+  await transient;
+  const next = await readBrowserCalls(page);
+  assert.deepEqual(next.frames, ['unknown']);
+  assert.deepEqual(next.workers, []);
+  assert.deepEqual((await readBrowserCalls(page)).frames, []);
 });
