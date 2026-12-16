@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { desktopPage } from './desktop-workbench.mjs';
 import { waitForDefaultWorkspace } from './idle-workbench.mjs';
-import { closeReferenceDesktop } from './shell-process.mjs';
+import { closeReferenceDesktop, launchShell, referenceDesktopLaunch } from './shell-process.mjs';
+
+test('reference Web and Desktop opt out of telemetry at launch', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'paired-launch-'));
+  t.after(() => rm(home, {recursive:true, force:true}));
+  const cli = join(home, 'apps', 'cli', 'lib');
+  const electron = join(home, 'apps', 'desktop', 'node_modules', 'electron');
+  await mkdir(cli, {recursive:true});
+  await mkdir(electron, {recursive:true});
+  await writeFile(join(electron, 'index.js'), 'module.exports = "fixture";');
+  await writeFile(join(cli, 'bin.js'), 'console.log("rsi web: http://localhost/");');
+  const web = launchShell({product:'reference', home, reference:home});
+  try {
+    await web.ticket;
+    const {options} = referenceDesktopLaunch(home, home, join(home, 'profile'), 'en');
+    for (const env of [web.env, options.env]) {
+      assert.equal(env.HOME, home);
+      assert.equal(Object.entries(env).find(([name]) => name.endsWith('_TELEMETRY_DISABLED'))?.[1], '1');
+    }
+  } finally {
+    await web.close();
+  }
+});
 
 test('reference shutdown confirms only the isolated application quit prompt', async () => {
   const forwarded = [];

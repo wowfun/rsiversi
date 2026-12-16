@@ -305,28 +305,33 @@ export function seedReferenceCorpus(home, { cwd, sessions, writeProjectionCache 
   return realCwd;
 }
 
-export function launchShell({ product, home, reference, binary, assets, environment = {} }) {
-  const native = product === 'native';
-  const homes = ['config', 'data', 'cache', 'state', 'tmp'].flatMap(name => [`--${name}-home`, join(home, name)]);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG)$/i.test(key)));
+function isolate(env, home, product) {
   env.HOME = home;
   if (process.platform === 'win32') {
     env.USERPROFILE = home;
     env.APPDATA = join(home, 'AppData', 'Roaming');
     env.LOCALAPPDATA = join(home, 'AppData', 'Local');
   }
-  if (native) {
+  if (product === 'native') {
     env.RSI_PERSONAL_HOME = home;
   } else {
     env.DSH_HOME = home;
-    if (process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
+    env.DSH_TELEMETRY_DISABLED = '1';
   }
+}
+
+export function launchShell({ product, home, reference, binary, assets, environment = {} }) {
+  const native = product === 'native';
+  const homes = ['config', 'data', 'cache', 'state', 'tmp'].flatMap(name => [`--${name}-home`, join(home, name)]);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG)$/i.test(key)));
+  if (!native && process.env.NODE_PATH) env.NODE_PATH = process.env.NODE_PATH;
+  Object.assign(env, environment);
+  isolate(env, home, product);
   const command = native ? binary : process.execPath;
   const args = native ? [...homes, 'web', '--port', '0', '--no-open', '--assets', assets]
     : [join(reference, 'apps/cli/lib/bin.js'), '--profile', 'web', '--no-open', '--port', '0'];
   const started = performance.now();
-  Object.assign(env, environment);
   const commandOptions = { env, cwd: home, windowsHide: true };
   if (native) execFileSync(binary, [...homes, 'config', 'init'], { ...commandOptions, stdio: ['ignore', 'ignore', 'pipe'] });
   const child = spawn(command, args, { env, cwd: home, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -397,11 +402,10 @@ export function referenceDesktopLaunch(reference, home, profile, locale) {
   const app = join(reference, 'apps', 'desktop');
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG|LC_ALL|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)$/i.test(key)));
-  Object.assign(env, {HOME:home, DSH_HOME:home, DSH_DESKTOP_USER_DATA_DIR:profile,
+  isolate(env, home, 'reference');
+  Object.assign(env, {DSH_DESKTOP_USER_DATA_DIR:profile,
     DSH_DESKTOP_PRIMARY_RUNTIME_DIR:join(app,'.desktop-build','targets',
       process.platform === 'win32' ? 'win-x64' : 'linux-x64', 'runtime','primary-runtime')});
-  if (process.platform === 'win32') Object.assign(env, {USERPROFILE:home,
-    APPDATA:join(home,'AppData','Roaming'), LOCALAPPDATA:join(home,'AppData','Local')});
   return {
     options: {executablePath:createRequire(join(app,'package.json'))('electron'), cwd:app,
       args:['--user-data-dir=' + profile, '--lang=' + locale, app], env, chromiumSandbox:true, timeout:120000},

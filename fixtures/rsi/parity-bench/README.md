@@ -13,6 +13,10 @@ reference checkout is present, the alternate build must use the same commit.
 Native shell launches select the fixture's [personal home](../../../crates/rsi/core/docs/launch.md).
 Both products resolve the default workspace beneath the scratch Documents
 directory. Neither may use an existing workspace in the operator's account.
+Web and Electron opt out of reference product analytics and feedback uploads
+in the child environment before startup. The opt-out applies to every
+workload, including cold launches. Do not change account settings or create
+a preferences file for this. Measurements describe these isolated launches.
 Single-workspace scenarios stage files there and use the initial selection.
 They must not register another directory and reload the native page. Deliberate
 cross-workspace checks register additional roots separately.
