@@ -71,6 +71,7 @@ struct Events {
     entered: Notify,
     resume: Notify,
     delay_start: AtomicBool,
+    panic_on_start: AtomicBool,
     delay_write: AtomicBool,
     delay_read: AtomicBool,
     read_entered: Notify,
@@ -223,6 +224,10 @@ impl Backend {
     async fn child(&self, plan: BackendPlan, start: ExecutionPin) -> PResult<Arc<Child>> {
         plan.take::<()>()?;
         self.0.starts.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            !self.0.panic_on_start.load(Ordering::SeqCst),
+            "injected lost start"
+        );
         self.0.entered.notify_one();
         if self.0.delay_start.load(Ordering::SeqCst) {
             self.0.resume.notified().await;
@@ -760,6 +765,20 @@ async fn accepted_write_outlives_waiter_and_revocation_without_replay() {
     assert_eq!(gate.active.load(Ordering::SeqCst), 0);
     process.terminate();
     process.wait_settlement().await.unwrap();
+    assert_eq!(gate.active.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn losing_the_start_task_reports_an_unknown_outcome_without_replay() {
+    let events = Arc::new(Events::default());
+    let gate = Arc::new(Gate::default());
+    let lease = provider(&events, None, 0, 0).lease(gate.clone()).unwrap();
+    events.panic_on_start.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        lease.spawn(batch(prepare(&lease).await)).await,
+        Err(ProcessError::OutcomeUnknown)
+    ));
+    assert_eq!(events.starts.load(Ordering::SeqCst), 1);
     assert_eq!(gate.active.load(Ordering::SeqCst), 0);
 }
 

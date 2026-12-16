@@ -40,7 +40,9 @@ metadata and a monotonically assigned sequence for approval evidence; those
 values cannot reconstruct the plan or grant permission to execute it.
 
 Spawn admission transfers its owned permit to a retained task before calling the
-backend. Its publication guard retains the permit until the caller consumes the
+backend. The task result owns the unpublished child. Losing the waiter detaches
+the task and losing the task result reports an unknown outcome to a live waiter.
+Its publication guard retains the permit until the caller consumes the
 verified handle, or until an unpublished child is terminated and joined after
 reply loss. Abandonment synchronously requests termination even outside the
 creating runtime; joining stays on that runtime and retains admission. The runtime
