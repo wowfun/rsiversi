@@ -251,7 +251,7 @@ try {
   const deploymentInput = second.locator('#rsi-prov-deployment');
   assert.equal(await deploymentInput.inputValue(),'deepseek-3');
   assert.equal(await second.locator('#rsi-prov-slot').inputValue(),'deepseek-3');
-  const longName = 'tenant/product:@' + 'x'.repeat(232);
+  const longName = 'tenant/produ"t:@' + 'x'.repeat(232);
   assert.equal(longName.length,248);
   await deploymentInput.fill(longName + 'x');
   await second.locator('[data-action="save-provider"]').click();
@@ -274,9 +274,13 @@ try {
   assert.equal(changed.provider,'deepseek');
   assert(!('image' in changed.config));
   assert.equal(service.provider.requests.length, 0);
+  const quoted = second.locator('[data-deployment^="tenant/"] [data-action^="edit-provider-"]');
+  await quoted.click();
+  assert.equal(await deploymentInput.inputValue(),longName);
+  assert(await quoted.evaluate(el => el === document.activeElement),'restore focus for an action containing a quote');
   await writeFile(join(report,'names.json'),JSON.stringify({
     platform:process.platform,suggestedSlot:'deepseek-3',accepted:longName.length,
-    refused:longName.length+1,retainedIdentity:true,clearedKey:true,providerRequests:0,
+    refused:longName.length+1,retainedIdentity:true,quotedAction:true,clearedKey:true,providerRequests:0,
   }));
   await writeFile(join(report,'profile.json'),JSON.stringify({
     platform:process.platform, preservedExplicitEmptyEffort:true, preservedImageOnly:true,

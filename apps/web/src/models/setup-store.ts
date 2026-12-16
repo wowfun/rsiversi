@@ -223,8 +223,6 @@ export interface SetupModelState {
   defaultPermission: PermissionMode | null;
   defaultModel: ModelRefWire | null;
   defaultReasoningEffort: string | null;
-  discoveryRequest: DiscoveryRequestWire | null;
-  discoveredModels: DiscoveredModelWire[];
   receipts: SetupReceipt[];
   lastDiagnostic: string | null;
 }
@@ -315,8 +313,6 @@ export class SetupController {
     defaultPermission: null,
     defaultModel: null,
     defaultReasoningEffort: null,
-    discoveryRequest: null,
-    discoveredModels: [],
     receipts: [],
     lastDiagnostic: null,
   });
@@ -664,59 +660,23 @@ export class SetupController {
 
   async discoverModels(
     request: DiscoveryRequestWire,
-    transientSecret?: string,
+    transientSecret: string,
+    signal: AbortSignal,
   ): Promise<DiscoveredModelWire[]> {
-    const cleanEndpoint = request.endpoint.trim();
-    const cleanSlot = request.slot.trim() || "default";
-    const normalizedReq: DiscoveryRequestWire = {
-      provider: request.provider,
-      endpoint: cleanEndpoint,
-      slot: cleanSlot,
-    };
-    this.store.setState(s => ({
-      ...s,
-      busyOperation: "providers-discover",
-      discoveryRequest: normalizedReq,
-      discoveredModels: [],
-      lastDiagnostic: null,
-    }));
-    try {
-      const payload: Record<string, unknown> = { request: normalizedReq };
-      const trimmedSecret = transientSecret?.trim();
-      if (trimmedSecret) {
-        payload.secret = trimmedSecret;
-      }
-      const reply = await this.mux.call<{
-        request?: DiscoveryRequestWire;
-        models?: DiscoveredModelWire[];
-      }>(`/api/v2/${CONFIG_API}/providers/discover/2/read`, payload);
-
-      if (
-        !reply?.request ||
-        reply.request.provider !== normalizedReq.provider ||
-        reply.request.endpoint !== normalizedReq.endpoint ||
-        reply.request.slot !== normalizedReq.slot
-      ) {
-        throw new Error("Discovery reply mismatched the requested provider endpoint.");
-      }
-      const enriched = (reply.models ?? []).map(m =>
-        supplementDiscoveredModel(normalizedReq, m),
-      );
-      this.store.setState(s => ({
-        ...s,
-        discoveryRequest: normalizedReq,
-        discoveredModels: enriched,
-      }));
-      return enriched;
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastDiagnostic: String(err instanceof Error ? err.message : err),
-      }));
-      return [];
-    } finally {
-      this.store.setState(s => ({ ...s, busyOperation: null }));
+    const reply = await this.mux.call<{
+      request: DiscoveryRequestWire;
+      models: DiscoveredModelWire[];
+    }>(`/api/v2/${CONFIG_API}/providers/discover/2/read`, {
+      request, secret: transientSecret.trim() || undefined,
+    }, signal);
+    if (
+      reply.request.provider !== request.provider ||
+      reply.request.endpoint !== request.endpoint ||
+      reply.request.slot !== request.slot
+    ) {
+      throw new Error("Discovery reply mismatched the requested provider endpoint.");
     }
+    return reply.models;
   }
 
   async saveProviderDeployment(

@@ -1278,6 +1278,10 @@ The provider overview shows each deployment's endpoint and credential status.
 Model identifiers appear in the route selector and the deployment editor.
 Long identifiers fit within the settings panel at desktop and phone widths.
 Visible field labels also name the provider controls for assistive technology.
+On touch screens the provider editor offers 44-pixel targets. Adding,
+choosing or removing a model focuses the corresponding row or the add
+action. Refreshing the dialog can restore focus to an action for any
+valid deployment name, including names with quotation marks.
 The DeepSeek protocol picker shows the product names. The field label gives
 the selected request path, including on compact screens.
 Each model row identifies its numbered fields and removal action in the active
@@ -1301,6 +1305,16 @@ different default leaves the current session and any turn override untouched.
 Only an explicit selection in the composer changes the active session model.
 An open removal confirmation expires when the provider revision changes.
 Changing or cancelling an editor discards its unsubmitted key.
+Discover Models reads a single listing for the open editor, endpoint and
+key name. An entered key is used once and cleared from the field. A changed
+endpoint, key or editor, leaving Models or closing Settings retires the
+listing and cancels a pending read. Other settings remain usable. An empty
+listing and an unsuccessful request each offer a path to manual entry.
+Operators can search every returned model ID, including those past the
+first group. Choosing an existing ID focuses its row without overwriting
+edited limits. New rows use decimal capacity notation just like manual
+entry. A discovery result never becomes a provider setting until saved.
+
 Check balance in Models requests a one-time account reading for a saved
 provider. Only a reported balance can show a numeric amount. Unsupported
 providers, unavailable results and rejected keys have distinct messages.

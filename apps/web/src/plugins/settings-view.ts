@@ -146,6 +146,12 @@ export function createSettingsDialogController(
   }
   let editorAutoOpenedOnce = false;
   let draft: ProviderEditorDraft | null = null;
+  let discovery: {owner: ProviderEditorDraft; controller: AbortController; content: HTMLElement} | undefined;
+  function clearDiscovery() {
+    discovery?.controller.abort();
+    discovery?.content.remove();
+    discovery = undefined;
+  }
   let pendingDelete: {name: string; revision: string} | null = null;
   let localValidationError: string | null = null;
   let mountedSection: RegisteredSlotContribution | "general" | undefined;
@@ -170,6 +176,7 @@ export function createSettingsDialogController(
     navLocale = undefined;
     navSelected = undefined;
     activeTab = "general";
+    clearDiscovery();
     if (draft) draft.secret = "";
     pendingDelete = null;
     localValidationError = null;
@@ -634,6 +641,7 @@ export function createSettingsDialogController(
       epInput.value = d.endpoint;
 
       epInput.addEventListener("input", () => {
+        clearDiscovery();
         d.endpoint = epInput.value;
       });
 
@@ -708,6 +716,7 @@ export function createSettingsDialogController(
       secretInput.className = "rsi-input";
       secretInput.value = d.secret;
       secretInput.addEventListener("input", () => {
+        clearDiscovery();
         d.secret = secretInput.value;
       });
 
@@ -730,19 +739,50 @@ export function createSettingsDialogController(
       discoverBtn.dataset.action = "discover-models";
       discoverBtn.textContent = t("settings.models.discover");
       discoverBtn.disabled = Boolean(setupSnap.busyOperation);
-      discoverBtn.addEventListener("click", () => {
-        const transient = secretInput.value;
+      const focusModel = (index: number) => {
+        rerender();
+        const field = index >= 0 ? `#rsi-model-id-${index}` : '[data-action="add-model-row"]';
+        panel.querySelector<HTMLElement>(field)?.focus();
+      };
+      discoverBtn.addEventListener("click", async () => {
+        if (discoverBtn.ariaBusy === "true") return;
+        clearDiscovery();
+        const transient = d.secret;
         secretInput.value = "";
         d.secret = "";
-        localValidationError = null;
-        void controller.setup.discoverModels(
-          {
-            provider: d.provider,
-            endpoint: d.endpoint,
-            slot: d.slot,
-          },
-          transient || undefined,
-        );
+        const request = {provider: d.provider, endpoint: d.endpoint.trim(), slot: d.slot};
+        const content = doc.createElement("div");
+        const status = doc.createElement("div");
+        status.setAttribute("role", "status");
+        status.textContent = t("settings.models.listing");
+        content.className = "rsi-field";
+        content.append(status);
+        secretWrap.after(content);
+        const abort = new AbortController();
+        discovery = {owner: d, controller: abort, content};
+        discoverBtn.ariaBusy = "true";
+        let models;
+        try {
+          models = await controller.setup.discoverModels(request, transient, abort.signal);
+        } catch {
+          if (!abort.signal.aborted) status.textContent = t("settings.models.listFailed");
+          return;
+        } finally {
+          discoverBtn.ariaBusy = null;
+        }
+        if (abort.signal.aborted) return;
+        if (!models.length) {
+          status.textContent = t("settings.models.empty");
+          return;
+        }
+        renderCandidates(doc, content, status, models, candidate => {
+          const existing = d.rows.findIndex(row => row.id.trim() === candidate.id);
+          if (existing >= 0) return focusModel(existing);
+          const blank = d.rows.findIndex(row => !row.id.trim());
+          const index = blank < 0 ? d.rows.length : blank;
+          d.rows[index] = discoveredRow(supplementDiscoveredModel(request, candidate));
+          focusModel(index);
+        });
       });
 
       const unsetBtn = doc.createElement("button");
@@ -754,6 +794,7 @@ export function createSettingsDialogController(
       unsetBtn.addEventListener("click", () => {
         secretInput.value = "";
         d.secret = "";
+        clearDiscovery();
         void controller.setup.unsetCredential(d.provider, d.slot);
       });
 
@@ -767,6 +808,7 @@ export function createSettingsDialogController(
         unsetBtn.hidden = readOnly || available?.kind !== "configured" || available.source.kind === "environment";
       };
       slotInput.addEventListener("input", () => {
+        clearDiscovery();
         d.slot = slotInput.value.trim() || "default";
         showKey();
       });
@@ -779,40 +821,7 @@ export function createSettingsDialogController(
       secretWrap.append(secretLbl, secretRow);
       editorCard.appendChild(secretWrap);
 
-      // Discovered model candidate chips (one click adds/fills model row!)
-      if (
-        setupSnap.discoveredModels.length > 0 &&
-        setupSnap.discoveryRequest?.provider === d.provider
-      ) {
-        const candWrap = doc.createElement("div");
-        candWrap.className = "rsi-field";
-        const candLbl = doc.createElement("label");
-        candLbl.textContent = `${t("settings.models.discovered")} (${setupSnap.discoveredModels.length})`;
-        const chipBox = doc.createElement("div");
-        chipBox.className = "rsi-candidate-chips";
-        for (const cand of setupSnap.discoveredModels.slice(0, 24)) {
-          const btn = doc.createElement("button");
-          btn.type = "button";
-          btn.className = "rsi-btn";
-          btn.dataset.candidateId = cand.id;
-          const ctxNum = cand.context_window_tokens;
-          const humanCap =
-            typeof ctxNum === "number" && ctxNum > 0
-              ? ctxNum % (1024 * 1024) === 0
-                ? `${ctxNum / (1024 * 1024)}M`
-                : formatCapacity(ctxNum)
-              : "";
-          const capLabel = humanCap ? ` · ${humanCap}` : "";
-          btn.textContent = `+ ${cand.id}${capLabel}`;
-          btn.addEventListener("click", () => {
-            addOrUpdateDraftModelRow(d, cand);
-            rerender();
-          });
-          chipBox.appendChild(btn);
-        }
-        candWrap.append(candLbl, chipBox);
-        editorCard.appendChild(candWrap);
-      }
+      if (discovery) editorCard.append(discovery.content);
 
       // Model rows editor
       const rowsHeading = doc.createElement("div");
@@ -826,7 +835,7 @@ export function createSettingsDialogController(
       addRowBtn.textContent = `+ ${t("settings.models.addModelRow")}`;
       addRowBtn.addEventListener("click", () => {
         d.rows.push({ id: "", contextText: "128K", outputText: "8192" });
-        rerender();
+        focusModel(d.rows.length - 1);
       });
       rowsHeading.append(rowsLbl, addRowBtn);
       editorCard.appendChild(rowsHeading);
@@ -894,7 +903,7 @@ export function createSettingsDialogController(
           rmRowBtn.addEventListener("click", () => {
             d.rows.splice(idx, 1);
             if (!d.rows.length) d.setAsDefault = false;
-            rerender();
+            focusModel(Math.min(idx, d.rows.length - 1));
           });
           outWrap.appendChild(rmRowBtn);
         }
@@ -946,6 +955,7 @@ export function createSettingsDialogController(
             view?.panelEl.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
             return;
           }
+          clearDiscovery();
           const key = d.secret;
           const slot = d.slot;
           const model = {deployment: built.definition.config.deployment, model: built.firstModelId};
@@ -1083,6 +1093,7 @@ export function createSettingsDialogController(
     }
 
     const sections = slots.contributionsFor("settings.section");
+    if (discovery && (activeTab !== "models" || draft !== discovery.owner)) clearDiscovery();
     const previousTab = activeTab;
     if (typeof previousTab !== "string" && sections !== navSections && !sections.includes(previousTab)) {
       activeTab = sections.find(s => s.pluginId === previousTab.pluginId && s.id === previousTab.id) ?? "general";
@@ -1174,7 +1185,7 @@ export function createSettingsDialogController(
       }
       if (!target && priorFocusAction) {
         target = dialogEl.querySelector<HTMLElement>(
-          `[data-action="${priorFocusAction}"]:not([disabled])`,
+          `[data-action="${CSS.escape(priorFocusAction)}"]:not([disabled])`,
         );
       }
       if (!target) {
@@ -1258,24 +1269,64 @@ export function createSettingsDialogController(
   };
 }
 
-function addOrUpdateDraftModelRow(draft: ProviderEditorDraft, cand: DiscoveredModelWire): void {
-  const existing = draft.rows.find(r => r.id.trim() === cand.id || r.id.trim() === "");
-  const ctxText = formatCapacity(cand.context_window_tokens ?? null) || "128K";
-  const outText =
-    formatCapacity(
-      cand.max_output_tokens && cand.context_window_tokens && cand.max_output_tokens >= cand.context_window_tokens
-        ? Math.min(4_096, cand.context_window_tokens - 1)
-        : (cand.max_output_tokens ?? null),
-    ) || "8192";
-  if (existing) {
-    existing.id = cand.id;
-    existing.contextText = ctxText;
-    existing.outputText = outText;
-  } else {
-    draft.rows.push({
-      id: cand.id,
-      contextText: ctxText,
-      outputText: outText,
+function discoveredRow(model: DiscoveredModelWire): ModelRowDraft {
+  const context = model.context_window_tokens ?? 128_000;
+  const output = model.max_output_tokens ?? 8_192;
+  return {
+    id: model.id,
+    contextText: formatCapacity(context),
+    outputText: formatCapacity(output < context ? output : Math.min(4_096, context - 1)),
+  };
+}
+
+function renderCandidates(
+  doc: Document, content: HTMLElement, status: HTMLElement,
+  models: DiscoveredModelWire[], choose: (model: DiscoveredModelWire) => void,
+) {
+  const batch = 12;
+  const numbers = new Intl.NumberFormat(localeStore.getSnapshot());
+  const list = doc.createElement("div");
+  list.className = "rsi-candidate-chips";
+  const more = doc.createElement("button");
+  more.type = "button";
+  more.className = "rsi-btn-ghost";
+  more.textContent = t("settings.models.more");
+  let matches = models;
+  function append() {
+    const start = list.childElementCount;
+    for (const model of matches.slice(start, start + batch)) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-btn";
+      button.dataset.candidateId = model.id;
+      button.textContent = model.context_window_tokens
+        ? t("settings.models.candidate", {id: model.id, context: numbers.format(model.context_window_tokens)})
+        : model.id;
+      button.addEventListener("click", () => choose(model));
+      list.append(button);
+    }
+    status.textContent = matches.length
+      ? t("settings.models.discovered", {shown: list.childElementCount, count: matches.length})
+      : t("settings.models.noMatches");
+    more.hidden = list.childElementCount === matches.length;
+  }
+  more.addEventListener("click", () => {
+    const next = list.childElementCount;
+    append();
+    (list.children[next] as HTMLButtonElement).focus();
+  });
+  if (models.length > batch) {
+    const search = doc.createElement("input");
+    search.type = "search";
+    search.className = "rsi-input";
+    content.append(makeField(doc, "rsi-filter-models", t("settings.models.filter"), search));
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLowerCase();
+      matches = query ? models.filter(model => model.id.toLowerCase().includes(query)) : models;
+      list.replaceChildren();
+      append();
     });
   }
+  content.append(list, more);
+  append();
 }

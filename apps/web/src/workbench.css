@@ -3405,6 +3405,14 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: var(--rsi-del-bg);
 }
 
+@media (pointer: coarse) {
+  [data-section="provider-editor"] :is(button, .rsi-input, .rsi-select, .rsi-leaf-toggle) {
+    min-height: 44px;
+  }
+  [data-section="provider-editor"] button { min-width: 44px; }
+}
+
+.rsi-candidate-chips button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
 .rsi-candidate-chips {
   display: flex;
   flex-wrap: wrap;
