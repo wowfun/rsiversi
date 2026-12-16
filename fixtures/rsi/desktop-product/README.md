@@ -325,7 +325,9 @@ request. The report keeps the observed checks and screenshots. It never
 retains full provider requests.
 
 `--presentation` changes the Profile theme and conversation font size through
-Settings in WebKitGTK. It checks the rendered transcript size, resolved color
+Settings in WebKitGTK. At 390 × 844 it expands the font options by keyboard
+and checks that the first focused editor fits within the visible panel.
+It checks the rendered transcript size, resolved color
 scheme, input text contrast against the painted composer card and keyboard
 focus after dismissal. After two animation frames it reads the empty
 input's first line with GdkPixbuf (Python GI), excluding the border,

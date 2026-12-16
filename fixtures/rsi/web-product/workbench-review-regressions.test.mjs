@@ -1174,6 +1174,31 @@ window.__E2E__ = {
       await dialog.locator('.rsi-shortcuts-close').tap();
       await dialog.waitFor({state:'detached'});
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
+      await nav.locator('[data-action=open-settings]').tap();
+      await touchTargets(touchPage.locator('#rsi-setting-lang'), 1);
+      const timing = touchPage.locator('#rsi-setting-display-collapse_timing');
+      await timing.scrollIntoViewIfNeeded();
+      assert(await timing.evaluate(el => {
+        const label = el.closest('.rsi-field').querySelector('.rsi-field-text');
+        return el.getBoundingClientRect().left >= label.getBoundingClientRect().right
+          && parseFloat(getComputedStyle(el).fontSize) >= 16;
+      }), 'At 390px the touch selector fits beside the description');
+      await touchTargets(timing, 1);
+      const editKeys = touchPage.locator('#rsi-edit-shortcuts');
+      await editKeys.scrollIntoViewIfNeeded();
+      await touchTargets(editKeys, 1);
+      const fontToggle = touchPage.locator('.rsi-font-toggle');
+      await fontToggle.tap();
+      await touchTargets(touchPage.locator('#rsi-setting-fontSize, .rsi-font-toggle'), 2);
+      const textFont = touchPage.locator('#rsi-setting-textFontFamily');
+      await textFont.tap();
+      await touchTargets(textFont, 1);
+      assert(await textFont.evaluate(el => document.activeElement === el));
+      const fontFields = touchPage.locator('.rsi-font-row input, .rsi-font-family-row input');
+      assert(await fontFields.evaluateAll(fields => fields.every(
+        el => parseFloat(getComputedStyle(el).fontSize) >= 16)));
+      await touchPage.locator('[data-action=close-settings]').tap();
+
       await nav.locator('[data-action=open-schedules]').tap();
       const schedules = touchPage.locator('.rsi-schedule-column');
       const options = schedules.locator('[data-action=reminder-options]');
@@ -5998,8 +6023,14 @@ async function checkSettingsSections(page, name) {
   assert.equal(await page.evaluate(() => window.__E2E__.controller.preferences.store.getSnapshot().locale), displayed);
   assert.equal(await language.inputValue(), displayed);
   assert.equal(await page.evaluate(() => localStorage.getItem('rsi.web.locale')), null);
-  await fonts.click();
+  await fonts.press('Enter');
+  await page.keyboard.press('Tab');
   const family = dialog.locator('#rsi-setting-textFontFamily');
+  assert(await family.evaluate(input => {
+    const field = input.getBoundingClientRect();
+    const panel = input.closest('[role="tabpanel"]').getBoundingClientRect();
+    return document.activeElement === input && field.top >= panel.top && field.bottom + 2 <= panel.bottom;
+  }), 'Settings scrolls the focused font field and its ring into view');
   await family.fill('Language change draft');
   await family.evaluate(el => { window.__editingFamily = el; el.setSelectionRange(3, 9); });
   await page.evaluate(other => window.__E2E__.controller.preferences.saveLocale(other), displayed === 'en' ? 'zh-CN' : 'en');
@@ -6058,7 +6089,7 @@ async function checkSettingsSections(page, name) {
   }), [1, 1, null, false]);
   await originalAction.dispose();
   const viewport = page.viewportSize();
-  for (const [width, rows] of [[320, 3], [390, 3], [640, 1]]) {
+  for (const [width, rows] of [[320, 3], [350, 3], [390, 3], [640, 1]]) {
     await page.setViewportSize({width, height:viewport.height});
     assert(await documentAction.evaluate(button => {
       const rect = button.getBoundingClientRect();
@@ -6094,7 +6125,7 @@ async function checkSettingsSections(page, name) {
         const text = select.closest('.rsi-field').firstElementChild;
         return text.getBoundingClientRect().bottom <= select.getBoundingClientRect().top;
       }));
-    assert.deepEqual(stacked, [width === 320, width === 320], `preference layout at ${width}px`);
+    assert.deepEqual(stacked, [width <= 350, width === 320], `preference layout at ${width}px`);
   }
   await page.setViewportSize({width:280, height:viewport.height});
   await general.press('Tab');

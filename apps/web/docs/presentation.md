@@ -1606,11 +1606,15 @@ An unedited font field follows the Profile even while focused. A draft
 font value stays editable until committed. Devices with read access can
 inspect the shared values.
 The three appearance options share a row when their group is at least 360 CSS
-pixels wide and stack vertically in narrower groups. In a preference group
-with less than 280 CSS pixels for content, controls sit below their labels and descriptions.
+pixels wide and stack vertically in narrower groups. Selectors fit their options.
+A group with less than 320 CSS pixels for content places selectors below
+their descriptions. The remaining rows stack below 280 CSS pixels.
 Conversation text uses 10–22 px (default 14). An adjacent disclosure exposes
 inline code, code blocks, diffs and tool output at 10–16 px (default 11), and
 terminal output at 10–20 px (default 13).
+On coarse pointers General gives each selector, the shortcut button,
+the font disclosure and editable fields at least 44 × 44 CSS pixels of hit
+area. Selectors and editable fields use text of at least 16 CSS pixels.
 The disclosure also accepts a comma-separated list of local font families for
 interface and conversation text, code, and terminal output. Enter or leaving
 the field applies the list. Enter during IME composition keeps the editor
@@ -1624,6 +1628,8 @@ are read when Models is selected. On wide screens the Settings panel has a
 vertical section rail and keeps its size as the selection changes. Below 768
 CSS pixels the dialog fills the viewport and the sections scroll horizontally.
 The header and section controls stay visible while the selected panel scrolls.
+The scroll area leaves room above and below focused controls for the whole
+field and its focus outline, including when the keyboard opens font options.
 Closing Settings returns focus to the current opener even if the session list refreshed.
 
 The Models section

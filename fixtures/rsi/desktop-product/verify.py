@@ -560,6 +560,24 @@ try:
     element('[data-settings-tab="models"]')
     element('#rsi-theme-system:enabled')
     if args.presentation:
+        initial = desktop_view()
+        resize_window(390, 844)
+        script("document.querySelector('#rsi-setting-fontSize').focus()")
+        chord('\ue004')
+        assert script("return document.activeElement.matches('.rsi-font-toggle')")
+        chord('\ue007')
+        chord('\ue004')
+        painted()
+        assert script('''
+            const field = document.activeElement
+            if (!field.matches('#rsi-setting-textFontFamily')) return false
+            const rect = field.getBoundingClientRect()
+            const panel = field.closest('[role="tabpanel"]').getBoundingClientRect()
+            return rect.top >= panel.top && rect.bottom <= panel.bottom
+        '''), 'Keyboard focus left part of the font editor outside Settings'
+        chord('\ue008', '\ue004')
+        chord('\ue007')
+        resize_window(initial['width'], initial['height'])
         until(lambda: script('''
             const action = document.querySelector('[data-action="open-settings-file"]')
             if (!action?.getClientRects().length || action.ariaDisabled === 'true') return false
