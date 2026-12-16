@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -149,7 +149,7 @@ struct Entry {
     target: SessionId,
     principal: Option<DeviceId>,
     expires: Instant,
-    _capacity: OwnedSemaphorePermit,
+    _capacity: Arc<OwnedSemaphorePermit>,
 }
 impl Drop for Entry {
     fn drop(&mut self) {
@@ -209,10 +209,10 @@ impl FilesView {
         }
         Ok(())
     }
-    fn view(&self, entry: &Entry) -> Result<Arc<dyn Files>> {
+    fn view(&self, entry: &Arc<Entry>) -> Result<impl Files + use<>> {
         entry
             .resource
-            .view(&self.lease)
+            .guarded_view(&self.lease, (self.read.clone(), entry.clone()))
             .map_err(|error| execution_error(&error))
     }
     pub fn describe(&self, binding: &FilesBinding, token: &FileToken) -> Result<OpenedFile> {
@@ -261,36 +261,23 @@ impl FilesView {
             .lease
             .retain_files()
             .map_err(|error| execution_error(&error))?;
+        let capacity = Arc::new(capacity);
         let files = resource
-            .view(&self.lease)
+            .guarded_view(&self.lease, (self.read.clone(), capacity.clone()))
             .map_err(|error| execution_error(&error))?;
-        let target = self.target.clone();
-        let principal = self.principal.clone();
         let expires = Instant::now() + FILE_TOKEN_LIFETIME;
-        let read = self.read.clone();
-        // The reply owns the scope and capacity even if the waiter disappears
-        // before or after completion. No unconsumed token escapes publication.
-        let (reply, result) = oneshot::channel();
-        tokio::spawn(async move {
-            let opened = files.open(binding, path, kind, cancellation).await;
-            let fence = read.fence().clone();
-            drop(read);
-            let _ = reply.send(opened.map(|opened| {
-                let entry = Arc::new(Entry {
-                    marker: Arc::new(()),
-                    released: CancellationToken::new(),
-                    read: fence,
-                    provider_token: opened.token,
-                    resource,
-                    target,
-                    principal,
-                    expires,
-                    _capacity: capacity,
-                });
-                (opened, entry)
-            }));
+        let opened = files.open(binding, path, kind, cancellation).await?;
+        let entry = Arc::new(Entry {
+            marker: Arc::new(()),
+            released: CancellationToken::new(),
+            read: self.read.fence().clone(),
+            provider_token: opened.token,
+            resource,
+            target: self.target.clone(),
+            principal: self.principal.clone(),
+            expires,
+            _capacity: capacity,
         });
-        let (opened, entry) = result.await.unwrap_or(Err(FilesError::OutcomeUnknown))?;
         self.owners.publish(opened, entry)
     }
     pub async fn read(
@@ -303,27 +290,17 @@ impl FilesView {
     ) -> Result<FilePage> {
         let entry = self.entry(&token)?;
         let files = self.view(&entry)?;
-        let retained = entry.clone();
-        let selected_binding = binding.clone();
-        let read = self.read.clone();
-        let result = tokio::spawn(async move {
-            let _read = read;
-            files
-                .read(
-                    selected_binding,
-                    retained.provider_token,
-                    offset,
-                    maximum,
-                    cancellation,
-                )
-                .await
-        })
-        .await
-        .unwrap_or(Err(FilesError::OutcomeUnknown));
-        if matches!(result, Err(FilesError::Unavailable))
-            && let Ok(files) = self.view(&entry)
-        {
-            self.check_unavailable(files.as_ref(), &binding, &token, &entry);
+        let result = files
+            .read(
+                binding.clone(),
+                entry.provider_token,
+                offset,
+                maximum,
+                cancellation,
+            )
+            .await;
+        if matches!(result, Err(FilesError::Unavailable)) {
+            self.check_unavailable(&files, &binding, &token, &entry);
         }
         result
     }
@@ -337,27 +314,17 @@ impl FilesView {
     ) -> Result<DirectoryPage> {
         let entry = self.entry(&token)?;
         let files = self.view(&entry)?;
-        let retained = entry.clone();
-        let selected_binding = binding.clone();
-        let read = self.read.clone();
-        let result = tokio::spawn(async move {
-            let _read = read;
-            files
-                .list(
-                    selected_binding,
-                    retained.provider_token,
-                    offset,
-                    maximum,
-                    cancellation,
-                )
-                .await
-        })
-        .await
-        .unwrap_or(Err(FilesError::OutcomeUnknown));
-        if matches!(result, Err(FilesError::Unavailable))
-            && let Ok(files) = self.view(&entry)
-        {
-            self.check_unavailable(files.as_ref(), &binding, &token, &entry);
+        let result = files
+            .list(
+                binding.clone(),
+                entry.provider_token,
+                offset,
+                maximum,
+                cancellation,
+            )
+            .await;
+        if matches!(result, Err(FilesError::Unavailable)) {
+            self.check_unavailable(&files, &binding, &token, &entry);
         }
         result
     }

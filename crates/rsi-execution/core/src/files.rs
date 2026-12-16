@@ -8,14 +8,13 @@ use std::{
     future::Future,
     sync::{Arc, Mutex},
 };
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
-pub(crate) struct BoundFiles {
-    pub inner: Arc<dyn Files>,
-    pub pin: ExecutionPin,
-    pub resource: ExecutionFiles,
+struct BoundFiles<G> {
+    pin: ExecutionPin,
+    resource: ExecutionFiles,
+    guard: G,
 }
 /// Retained Files scope without operation authority; views require a current caller lease.
 #[derive(Clone, Debug)]
@@ -41,17 +40,27 @@ impl ExecutionFiles {
     }
     /// Checks the exact provider before admission or backend access.
     pub fn view(&self, lease: &ExecutionLease) -> rsi_process::Result<Arc<dyn Files>> {
+        Ok(Arc::new(self.guarded_view(lease, ())?))
+    }
+
+    /// Pins the caller's additional scope through admitted work, even after waiter loss.
+    pub fn guarded_view<G: Clone + std::fmt::Debug + Send + Sync + 'static>(
+        &self,
+        lease: &ExecutionLease,
+        guard: G,
+    ) -> rsi_process::Result<impl Files + use<G>> {
         if !Arc::ptr_eq(&self.0.provider, &lease.0.provider) {
             return Err(rsi_process::ProcessError::InvalidInput(
                 "Files resource belongs to a different execution provider".into(),
             ));
         }
-        let _permit = ExecutionPin(lease.clone()).publication()?;
-        Ok(Arc::new(BoundFiles {
-            inner: self.0.inner.clone(),
-            pin: ExecutionPin(lease.clone()),
+        let pin = ExecutionPin(lease.clone());
+        let _permit = pin.publication()?;
+        Ok(BoundFiles {
+            pin,
             resource: self.clone(),
-        }))
+            guard,
+        })
     }
 }
 #[derive(Debug, Default)]
@@ -65,7 +74,7 @@ struct Caller {
     published: bool,
 }
 impl Callers {
-    fn binding(&self, binding: &FilesBinding) -> Result<FilesBinding> {
+    fn binding(&self, binding: FilesBinding) -> Result<FilesBinding> {
         let callers = self
             .0
             .lock()
@@ -74,9 +83,9 @@ impl Callers {
             .iter()
             .find(|caller| &caller.original == binding.caller())
             .ok_or(FilesError::Binding)?;
-        Ok(binding.clone().with_caller(caller.scoped.clone()))
+        Ok(binding.with_caller(caller.scoped.clone()))
     }
-    fn reserve(&self, binding: &FilesBinding) -> Result<FilesBinding> {
+    fn reserve(&self, binding: FilesBinding) -> Result<FilesBinding> {
         let mut callers = self
             .0
             .lock()
@@ -86,7 +95,7 @@ impl Callers {
             .find(|caller| &caller.original == binding.caller())
         {
             caller.opening += 1;
-            return Ok(binding.clone().with_caller(caller.scoped.clone()));
+            return Ok(binding.with_caller(caller.scoped.clone()));
         }
         if callers.len() >= MAXIMUM_FILE_CALLERS {
             return Err(FilesError::Capacity);
@@ -98,7 +107,7 @@ impl Callers {
             opening: 1,
             published: false,
         });
-        Ok(binding.clone().with_caller(scoped))
+        Ok(binding.with_caller(scoped))
     }
     fn remove(&self, caller: &FilesCaller) -> Option<FilesCaller> {
         let mut callers = self
@@ -152,7 +161,6 @@ impl Drop for OpenCaller {
     }
 }
 struct OpenPublication {
-    inner: Arc<dyn Files>,
     binding: FilesBinding,
     opened: Option<OpenedFile>,
     caller: OpenCaller,
@@ -160,11 +168,16 @@ struct OpenPublication {
 impl Drop for OpenPublication {
     fn drop(&mut self) {
         if let Some(opened) = self.opened.take() {
-            let _ = self.inner.release(&self.binding, &opened.token);
+            let _ = self
+                .caller
+                .resource
+                .0
+                .inner
+                .release(&self.binding, &opened.token);
         }
     }
 }
-impl BoundFiles {
+impl<G: Clone + Send + 'static> BoundFiles<G> {
     fn admit(&self) -> Result<crate::ExecutionOperation> {
         self.pin.admit().map_err(|error| match error {
             rsi_process::ProcessError::Capacity
@@ -179,23 +192,25 @@ impl BoundFiles {
             _ => FilesError::Cancelled,
         })
     }
-    async fn operation<T: Send + 'static>(
+
+    async fn operation<T: Send + 'static, F: Future<Output = Result<T>> + Send>(
         &self,
         permit: crate::ExecutionOperation,
-        future: impl Future<Output = Result<T>> + Send + 'static,
+        dispatch: impl FnOnce(ExecutionFiles) -> F + Send + 'static,
     ) -> Result<T> {
         let pin = self.pin.clone();
         let resource = self.resource.clone();
-        let (reply, result) = oneshot::channel();
+        let guard = self.guard.clone();
         tokio::spawn(async move {
-            let (_permit, _pin, _resource) = (permit, pin, resource);
-            let _ = reply.send(future.await);
-        });
-        result.await.unwrap_or(Err(FilesError::OutcomeUnknown))
+            let (_permit, _pin, _guard) = (permit, pin, guard);
+            dispatch(resource).await
+        })
+        .await
+        .unwrap_or(Err(FilesError::OutcomeUnknown))
     }
 }
 #[async_trait]
-impl Files for BoundFiles {
+impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G> {
     async fn read_workspace_file(
         &self,
         binding: FilesBinding,
@@ -204,9 +219,10 @@ impl Files for BoundFiles {
         cancellation: CancellationToken,
     ) -> Result<rsi_files_protocol::WorkspaceFile> {
         let permit = self.admit()?;
-        let inner = self.inner.clone();
-        self.operation(permit, async move {
-            inner
+        self.operation(permit, move |resource| async move {
+            resource
+                .0
+                .inner
                 .read_workspace_file(binding, path, maximum, cancellation)
                 .await
         })
@@ -220,9 +236,10 @@ impl Files for BoundFiles {
         cancellation: CancellationToken,
     ) -> Result<Vec<u8>> {
         let permit = self.admit()?;
-        let inner = self.inner.clone();
-        self.operation(permit, async move {
-            inner
+        self.operation(permit, move |resource| async move {
+            resource
+                .0
+                .inner
                 .read_host_file(binding, path, maximum, cancellation)
                 .await
         })
@@ -234,21 +251,22 @@ impl Files for BoundFiles {
         cancellation: CancellationToken,
     ) -> Result<rsi_files_protocol::PathPage> {
         let permit = self.admit()?;
-        let inner = self.inner.clone();
-        self.operation(permit, async move {
-            inner.read_path(request, cancellation).await
+        self.operation(permit, move |resource| async move {
+            resource.0.inner.read_path(request, cancellation).await
         })
         .await
     }
     fn release_caller(&self, caller: &FilesCaller) {
         if let Some(scoped) = self.resource.0.callers.remove(caller) {
-            self.inner.release_caller(&scoped);
+            self.resource.0.inner.release_caller(&scoped);
         }
     }
     fn describe(&self, binding: &FilesBinding, token: &FileToken) -> Result<OpenedFile> {
         let _permit = self.admit()?;
-        self.inner
-            .describe(&self.resource.0.callers.binding(binding)?, token)
+        self.resource
+            .0
+            .inner
+            .describe(&self.resource.0.callers.binding(binding.clone())?, token)
     }
     async fn open(
         &self,
@@ -258,35 +276,31 @@ impl Files for BoundFiles {
         cancellation: CancellationToken,
     ) -> Result<OpenedFile> {
         let permit = self.admit()?;
-        let binding = self.resource.0.callers.reserve(&binding)?;
+        let binding = self.resource.0.callers.reserve(binding)?;
         let caller = OpenCaller {
             resource: self.resource.clone(),
             scoped: binding.caller().clone(),
             published: false,
         };
-        let (inner, pin) = (self.inner.clone(), self.pin.clone());
-        let resource = self.resource.clone();
-        let (reply, result) = oneshot::channel();
-        tokio::spawn(async move {
-            let (_permit, _pin, _resource) = (permit, pin, resource);
-            let opened = inner.open(binding.clone(), path, kind, cancellation).await;
-            let _ = reply.send(opened.map(|opened| OpenPublication {
-                inner,
-                binding,
-                opened: Some(opened),
-                caller,
-            }));
-        });
-        result
-            .await
-            .unwrap_or(Err(FilesError::OutcomeUnknown))
-            .map(|mut publication| {
-                publication.caller.published = true;
-                publication
-                    .opened
-                    .take()
-                    .expect("one publication consumes one Files token")
+        let mut publication = self
+            .operation(permit, move |resource| async move {
+                let opened = resource
+                    .0
+                    .inner
+                    .open(binding.clone(), path, kind, cancellation)
+                    .await?;
+                Ok(OpenPublication {
+                    binding,
+                    opened: Some(opened),
+                    caller,
+                })
             })
+            .await?;
+        publication.caller.published = true;
+        Ok(publication
+            .opened
+            .take()
+            .expect("one publication consumes one Files token"))
     }
     async fn read(
         &self,
@@ -297,10 +311,11 @@ impl Files for BoundFiles {
         cancellation: CancellationToken,
     ) -> Result<FilePage> {
         let permit = self.admit()?;
-        let binding = self.resource.0.callers.binding(&binding)?;
-        let inner = self.inner.clone();
-        self.operation(permit, async move {
-            inner
+        let binding = self.resource.0.callers.binding(binding)?;
+        self.operation(permit, move |resource| async move {
+            resource
+                .0
+                .inner
                 .read(binding, token, offset, maximum, cancellation)
                 .await
         })
@@ -315,18 +330,19 @@ impl Files for BoundFiles {
         cancellation: CancellationToken,
     ) -> Result<DirectoryPage> {
         let permit = self.admit()?;
-        let binding = self.resource.0.callers.binding(&binding)?;
-        let inner = self.inner.clone();
-        self.operation(permit, async move {
-            inner
+        let binding = self.resource.0.callers.binding(binding)?;
+        self.operation(permit, move |resource| async move {
+            resource
+                .0
+                .inner
                 .list(binding, token, offset, maximum, cancellation)
                 .await
         })
         .await
     }
     fn release(&self, binding: &FilesBinding, token: &FileToken) -> Result<()> {
-        match self.resource.0.callers.binding(binding) {
-            Ok(binding) => self.inner.release(&binding, token),
+        match self.resource.0.callers.binding(binding.clone()) {
+            Ok(binding) => self.resource.0.inner.release(&binding, token),
             // This lease never issued a token to this caller, or already released
             // its entire caller scope. Cleanup has no remaining authority to use.
             Err(FilesError::Binding) => Ok(()),

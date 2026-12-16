@@ -4,6 +4,7 @@ use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::AuthenticatedDevice;
 use rsi_execution::ExecutionLocation;
 use rsi_files_protocol::FilesCaller;
+use tokio::sync::oneshot;
 
 #[allow(dead_code)]
 #[path = "../../../../fixtures/rsi/execution/metadata.rs"]
@@ -675,13 +676,9 @@ async fn admitted_open_keeps_capacity_after_waiter_loss_and_cannot_publish_after
             root.path().canonicalize().unwrap(),
         )
         .unwrap();
-        let view = FilesView::new(
-            owners.clone(),
-            lease,
-            target,
-            &CallOrigin::Local,
-            test_read(),
-        );
+        let read = test_read();
+        let weak = Arc::downgrade(&read);
+        let view = FilesView::new(owners.clone(), lease, target, &CallOrigin::Local, read);
         let (entered, entering) = oneshot::channel();
         let (finish, finishing) = oneshot::channel();
         *backend.pause.lock().unwrap() = Some((entered, finishing));
@@ -698,14 +695,14 @@ async fn admitted_open_keeps_capacity_after_waiter_loss_and_cannot_publish_after
         assert_eq!(owners.capacity.available_permits(), MAXIMUM_FILE_TOKENS - 1);
         if abandon {
             request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            assert!(weak.upgrade().is_some());
+            assert_eq!(owners.capacity.available_permits(), MAXIMUM_FILE_TOKENS - 1);
+            finish.send(()).unwrap();
         } else {
             owners.clear();
-        }
-        assert_eq!(owners.capacity.available_permits(), MAXIMUM_FILE_TOKENS - 1);
-        finish.send(()).unwrap();
-        if abandon {
-            assert!(request.await.unwrap_err().is_cancelled());
-        } else {
+            assert_eq!(owners.capacity.available_permits(), MAXIMUM_FILE_TOKENS - 1);
+            finish.send(()).unwrap();
             assert_eq!(request.await.unwrap(), Err(FilesError::Cancelled));
         }
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -715,7 +712,9 @@ async fn admitted_open_keeps_capacity_after_waiter_loss_and_cannot_publish_after
         })
         .await
         .unwrap();
+        assert!(weak.upgrade().is_none());
         assert!(owners.entries.lock().unwrap().is_empty());
+        assert!(backend.entries.lock().unwrap().1.is_empty());
     }
 }
 

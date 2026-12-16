@@ -65,7 +65,10 @@ tokens keep their caller mapping until explicit caller or resource release.
 An explicit `ExecutionFiles` resource may retain that private scope beyond its
 creator lease. It grants no read access: each operation view requires a current
 lease from the exact same provider object and checks that caller's admission.
-Accepted operations retain both the resource and the current operation permit.
+A guarded view can also retain the caller's finite read or other scope through
+backend settlement. The single operation task holds that guard, the resource,
+the pin and the operation permit even when its waiter disappears. Guard ownership
+does not grant access. Only a consumed open reply publishes its caller mapping.
 Dropping the last resource/view releases its private caller identities; dropping
 an individual view does not invalidate another view's tokens. Replacement
 providers cannot consume existing resources, even at equal filesystem paths.
