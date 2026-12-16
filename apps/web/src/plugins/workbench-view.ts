@@ -79,6 +79,8 @@ import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from ".
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   BUILTIN_RIGHT_DOCK_TABS,
+  SIDEBAR_COLLAPSED,
+  SIDEBAR_DEFAULT,
   createDockStore,
   pluginDockKey,
   rightDockTabDatasetValue,
@@ -197,7 +199,9 @@ export function mountWorkbenchApp(
   const inspectorSize = createInspectorDivider(shell, rightAside);
   const syncInspectorWidth = () => {
     const state = dock.store.getSnapshot();
-    if (state.rightOpen && !state.isCompactViewport && !state.floatMode) inspectorSize.sync(window.innerWidth, state.leftOpen);
+    if (state.rightOpen && !state.isCompactViewport && !state.floatMode) {
+      inspectorSize.sync(window.innerWidth, state.leftOpen ? SIDEBAR_DEFAULT : windowMenu ? 0 : SIDEBAR_COLLAPSED);
+    }
   };
   const overlayOutlet = doc.createElement("div");
   const showOverlay = slotList(overlayOutlet, slots, "shell.overlay",

@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  CENTER_MIN,
   DEFAULT_RIGHT_DOCK_TAB,
-  RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE,
   SIDEBAR_COLLAPSED,
   SIDEBAR_DEFAULT,
   SIDEBAR_DRAWER_BREAKPOINT,
-  computeColumns,
   createDockStore,
+  maxInspectorWidth,
   pluginDockKey,
   rightDockTabEquals,
   truncateDockTabTitle,
@@ -225,15 +223,17 @@ test("a window menu keeps inline navigation independent of the compact inspector
   assert.equal(current().leftOpen, true);
 });
 
-test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 768px drawer", () => {
+test("the inspector reserves the conversation column only while sharing its row", () => {
+  assert.equal(maxInspectorWidth(1099, SIDEBAR_DEFAULT), 769);
+  assert.equal(maxInspectorWidth(1100, SIDEBAR_DEFAULT), 420);
+  assert.equal(maxInspectorWidth(1100, SIDEBAR_COLLAPSED), 644);
+  assert.equal(maxInspectorWidth(1100, 0), 700);
+  assert.equal(maxInspectorWidth(1440, 0), 1008);
+});
+
+test("Web navigation collapses below 1024px and becomes a drawer below 768px", () => {
   assert.equal(SIDEBAR_AUTO_COLLAPSE, 1024);
   assert.equal(SIDEBAR_DRAWER_BREAKPOINT, 768);
-  assert.deepEqual(computeColumns(1440, SIDEBAR_DEFAULT, 600), { sidebar: 280, center: 560, rightbar: 600 });
-  assert.deepEqual(computeColumns(1024, SIDEBAR_DEFAULT, 600), { sidebar: 280, center: 400, rightbar: 344 });
-  assert.deepEqual(computeColumns(900, 0, 500), { sidebar: SIDEBAR_COLLAPSED, center: 400, rightbar: 444 });
-  assert.deepEqual(computeColumns(700, 0, 400), { sidebar: SIDEBAR_COLLAPSED, center: 644, rightbar: 0 });
-  assert.ok(computeColumns(1440, SIDEBAR_DEFAULT, 9999).center >= CENTER_MIN);
-  assert.ok(computeColumns(1440, SIDEBAR_DEFAULT, 100).rightbar >= RIGHTBAR_MIN);
 
   const dock = createDockStore(1440);
   assert.equal(dock.store.getSnapshot().leftOpen, true);

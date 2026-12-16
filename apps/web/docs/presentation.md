@@ -238,8 +238,10 @@ text and attachments and leaves submission to the user.
 The resizable inspector first opens at 45% of the frame width. It keeps its
 preferred pixel width across close and reopen in the same workbench. Resizing
 allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
-400 pixels for the conversation when the inspector shares its row. Below
-768 pixels the open inspector fills the viewport. Crossing that
+400 pixels for the conversation when the inspector shares its row (at
+1100 pixels and above). Only visible navigation uses space in this row.
+The divider exposes the same limits for dragging, arrow keys, Home and End.
+Below 768 pixels the open inspector fills the viewport. Crossing that
 breakpoint keeps the primary tab mounted, including any draft and its
 focus. Floating and split layouts end on entering the drawer. Floating
 and manual fullscreen controls are omitted at that width. User

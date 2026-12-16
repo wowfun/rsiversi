@@ -1,18 +1,8 @@
 import { createStore } from "./store.ts";
 
-export interface Columns {
-  sidebar: number;
-  center: number;
-  rightbar: number;
-}
-
 /** Center width protected while the normal right column is open. */
-export const CENTER_MIN = 400;
-/** Sidebar drag clamp floor. */
-export const SIDEBAR_MIN = 264;
-/** Sidebar drag clamp ceiling. */
-export const SIDEBAR_MAX = 420;
-/** Sidebar width before any user drag. */
+const CENTER_MIN = 400;
+/** Expanded navigation width. */
 export const SIDEBAR_DEFAULT = 280;
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56;
@@ -22,8 +12,6 @@ export const SIDEBAR_DRAWER_BREAKPOINT = 768;
 export const SIDEBAR_AUTO_COLLAPSE = 1024;
 /** Right column drag clamp floor. */
 export const RIGHTBAR_MIN = 300;
-/** Maximum normal right panel width as a fraction of the frame. */
-export const RIGHTBAR_MAX_RATIO = 0.7;
 /** First-open right panel preference as a fraction of the frame. */
 export const RIGHTBAR_DEFAULT_RATIO = 0.45;
 
@@ -31,23 +19,9 @@ export function clampWidth(px: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(px)));
 }
 
-export function computeColumns(
-  viewport: number,
-  sidebar: number,
-  rightbar: number,
-  collapsedWidth = SIDEBAR_COLLAPSED,
-  centeredSidebar = false,
-): Columns {
-  const s = sidebar === 0
-    ? collapsedWidth
-    : centeredSidebar
-      ? viewport / 2
-      : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX);
-  const available = viewport - s - CENTER_MIN;
-  const r = rightbar === 0 || available < RIGHTBAR_MIN
-    ? 0
-    : Math.min(available, clampWidth(rightbar, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO));
-  return { sidebar: s, center: Math.max(0, viewport - s - r), rightbar: r };
+export function maxInspectorWidth(viewport: number, sidebar: number): number {
+  const limit = Math.floor(viewport * 70 / 100);
+  return viewport < 1100 ? limit : Math.min(limit, viewport - sidebar - CENTER_MIN);
 }
 
 export type BuiltinRightDockTab = "files" | "review" | "terminal" | "tasks";

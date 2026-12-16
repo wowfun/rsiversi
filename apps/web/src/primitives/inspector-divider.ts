@@ -1,14 +1,10 @@
 import {
-  CENTER_MIN,
   DOCK_SPLIT_MAX_FRACTION,
   DOCK_SPLIT_MIN_FRACTION,
   RIGHTBAR_DEFAULT_RATIO,
-  RIGHTBAR_MAX_RATIO,
   RIGHTBAR_MIN,
-  SIDEBAR_COLLAPSED,
-  SIDEBAR_DEFAULT,
   clampWidth,
-  computeColumns,
+  maxInspectorWidth,
 } from "../kernel/dockkit.ts";
 
 type Move = (event: PointerEvent) => void;
@@ -90,13 +86,9 @@ export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElemen
     divider.setAttribute("aria-valuenow", String(width));
   }
 
-  function sync(viewport: number, navigationOpen: boolean) {
+  function sync(viewport: number, sidebar: number) {
     preferred ??= Math.round(viewport * RIGHTBAR_DEFAULT_RATIO);
-    maximum = Math.floor(viewport * RIGHTBAR_MAX_RATIO);
-    if (viewport >= 1100) {
-      const cols = computeColumns(viewport, navigationOpen ? SIDEBAR_DEFAULT : 0, maximum, SIDEBAR_COLLAPSED);
-      maximum = Math.min(maximum, Math.max(minimum, cols.rightbar || (viewport - (navigationOpen ? SIDEBAR_DEFAULT : SIDEBAR_COLLAPSED) - CENTER_MIN)));
-    }
+    maximum = maxInspectorWidth(viewport, sidebar);
     divider.setAttribute("aria-valuemax", String(maximum));
     apply();
   }
