@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { fillReferenceSeed } from './idle-workbench.mjs';
+import { sendReferenceSeed } from './idle-workbench.mjs';
 import { waitUntil } from '../web-product/service.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { configureReferenceWorkspace, referenceDesktopLaunch } from './shell-process.mjs';
@@ -64,14 +64,13 @@ const send = page => page.getByRole('button',{name:/^(Send message|发送消息)
 export const stop = page => page.getByRole('button',{name:/^(Stop generating|停止生成)$/});
 
 export async function seedWorkspace(page, corpus) {
-  await fillReferenceSeed(editor(page),send(page),corpus.seed);
-  await send(page).click();
+  await sendReferenceSeed(editor(page),send(page),corpus.seed);
   await page.getByText(corpus.answer,{exact:true}).last().waitFor();
   await stop(page).waitFor({state:'hidden'});
 }
 
 export async function heldPreview(page, corpus) {
-  await fillReferenceSeed(editor(page),send(page),corpus.prompt);
+  await editor(page).fill(corpus.prompt);
   await send(page).click();
   await page.getByText(corpus.waiting,{exact:true}).last().waitFor();
   await stop(page).waitFor();

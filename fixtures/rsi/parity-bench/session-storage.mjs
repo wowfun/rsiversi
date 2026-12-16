@@ -11,7 +11,7 @@ import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHis
 import { verifyRecovery } from './native-recovery.mjs';
 import { measureBrowserFields } from './browser-storage.mjs';
 import { messagesProvider } from './messages-provider.mjs';
-import { fillReferenceSeed, navigateShell } from './idle-workbench.mjs';
+import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
 import { launchShell } from './shell-process.mjs';
 import { measureConversationOpen, measureTrajectorySwitch, nativeHistory, referenceHistory,
   verifyChatBoundaries, verifyStoredTurns } from './conversation-open.mjs';
@@ -165,10 +165,13 @@ async function referenceCorpus(page) {
       const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
       await selected.getByText('New Session', { exact: true }).waitFor();
       if (!measureTiming && !measureBlank) await privateDraft(editor, home);
-      for (const prompt of prompts) {
-        if (prompt === prompts[0]) await fillReferenceSeed(editor, send, prompt);
-        else await editor.fill(prompt);
-        await send.click();
+      for (const [index, prompt] of prompts.entries()) {
+        if (index === 0) {
+          await sendReferenceSeed(editor, send, prompt);
+        } else {
+          await editor.fill(prompt);
+          await send.click();
+        }
         await page.getByText('Reviewed: ' + prompt, { exact: true }).last().waitFor();
       }
       assert.deepEqual(provider.requests.filter(prompt => prompt.startsWith('Storage corpus turn ')), prompts);

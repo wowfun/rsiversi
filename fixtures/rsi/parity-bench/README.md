@@ -17,6 +17,10 @@ Web and Electron opt out of reference product analytics and feedback uploads
 in the child environment before startup. The opt-out applies to every
 workload, including cold launches. Do not change account settings or create
 a preferences file for this. Measurements describe these isolated launches.
+For Web and Desktop, send each prepared seed once. If the reference clears
+its initial draft before Send becomes available, restore only the unsent
+text. Once clicked, wait for the expected reply even if the editor becomes
+empty. Subsequent turns use a single fill and send.
 Single-workspace scenarios stage files there and use the initial selection.
 They must not register another directory and reload the native page. Deliberate
 cross-workspace checks register additional roots separately.
@@ -297,9 +301,6 @@ finding it by title, the first visible reply fragment, previewing a workspace
 text file during that reply, and final settlement. Each sample starts from
 a stopped product and a fresh browser process. One seeded conversation and
 one preview file are prepared outside the timed interval in isolated homes.
-Preparation fills the editable composer and sends the seed once. If the
-reference replaces its blank draft before Send becomes available, preparation
-restores the unsent text. The timed turn uses a single fill and send.
 Both local providers hold the same reply open until the preview shows the
 expected file contents. The runner records elapsed milestones, alternates
 product order across three complete pairs and measures two endpoints from launch.

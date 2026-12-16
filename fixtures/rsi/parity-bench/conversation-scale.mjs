@@ -24,7 +24,7 @@ import { seedNativeSessions } from './session-scale-browser.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 import { scaleSeed } from './messages-provider.mjs';
 import { matchesStreamContent } from './stream-content.mjs';
-import { fillReferenceSeed, navigateShell } from './idle-workbench.mjs';
+import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 
@@ -454,16 +454,19 @@ async function measureStreaming(page, payloads, folding, verified, corpusChars) 
   const stop = native ? '[data-action="stop-turn"]' : 'button[aria-label="Stop generating"]';
   const answer = native ? '.rsi-entry-assistant .rsi-entry-body' : '[data-chat-flow-kind="assistant-step"]:not([hidden])';
   const reply = page.locator(answer).last();
-  const fill = text => native ? editor.fill(text) : fillReferenceSeed(editor, send, text);
 
-  await fill('STREAM_ATTACH_WARMUP');
-  await send.click();
+  if (native) {
+    await editor.fill('STREAM_ATTACH_WARMUP');
+    await send.click();
+  } else {
+    await sendReferenceSeed(editor, send, 'STREAM_ATTACH_WARMUP');
+  }
   await reply.filter({ hasText: 'Ack:' }).waitFor();
   await page.locator(stop).waitFor({ state: 'hidden' });
 
   let lifecycle3;
   for (const [round, payload] of payloads.entries()) {
-    await fill(`STREAM_100K_ROUND_${round}`);
+    await editor.fill(`STREAM_100K_ROUND_${round}`);
     if (ceremonyOnly) await readBrowserCalls(page);
     await send.evaluate((button, { stop, answer, marker, native }) => {
       window.__scaleSampleMs = new Promise((resolve, reject) => {

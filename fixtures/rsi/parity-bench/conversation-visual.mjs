@@ -5,7 +5,7 @@ import {cleanupAll} from '../web-product/cleanup.mjs';
 import {startService, reviewedToolReply, waitUntil} from '../web-product/service.mjs';
 import {chooseConversationAction, fixtureDefaultWorkspace} from '../web-product/workbench-browser.mjs';
 import {configureReferenceWorkspace, launchShell} from './shell-process.mjs';
-import {fillReferenceSeed, navigateShell} from './idle-workbench.mjs';
+import {sendReferenceSeed, navigateShell} from './idle-workbench.mjs';
 import {messagesProvider, presentFile} from './messages-provider.mjs';
 
 const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
@@ -41,8 +41,7 @@ async function publish(page, native, workspace, tool, reply) {
     const send = page.getByRole('button', {name: 'Send message', exact: true});
     const editor = page.locator('[data-composer-input][contenteditable="true"]');
     await editor.click();
-    await fillReferenceSeed(editor, send, seed);
-    await send.click();
+    await sendReferenceSeed(editor, send, seed);
   }
   await page.getByText(reply, {exact:true}).last().waitFor();
   const stop = native ? page.locator('[data-action="stop-turn"]')

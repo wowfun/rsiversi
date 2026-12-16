@@ -14,7 +14,7 @@ import {
   waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
-import { fillReferenceSeed } from './idle-workbench.mjs';
+import { sendReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
@@ -401,16 +401,7 @@ async function runReference(page) {
     await selected.getByText('New Session', { exact: true }).waitFor();
 
     const seedPrompt = 'Storage corpus turn 01';
-    await fillReferenceSeed(editor, send, seedPrompt);
-    await send.click();
-    const deadline = Date.now() + 5_000;
-    while (provider.requests.length === 0 && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    if (provider.requests.length === 0 && (await editor.innerText()).trim() === '') {
-      await fillReferenceSeed(editor, send, seedPrompt);
-      await send.click();
-    }
+    await sendReferenceSeed(editor, send, seedPrompt);
     await page.getByText('Reviewed: ' + seedPrompt, { exact: true }).last().waitFor();
 
     if (ceremonyOnly) {

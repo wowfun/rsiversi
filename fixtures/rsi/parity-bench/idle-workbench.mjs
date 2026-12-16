@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { waitUntil } from '../web-product/service.mjs';
 
-export async function fillReferenceSeed(editor, send, text) {
+export async function sendReferenceSeed(editor, send, text) {
   await editor.fill(text);
   await waitUntil(async () => {
     const draft = (await editor.innerText()).trim();
@@ -10,6 +10,7 @@ export async function fillReferenceSeed(editor, send, text) {
     await editor.fill(text);
     return false;
   }, 'reference seed ready to send');
+  await send.click();
 }
 
 export async function navigateShell(page, url) {

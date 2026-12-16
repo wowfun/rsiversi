@@ -1,16 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fillReferenceSeed, openIdleWorkbench } from './idle-workbench.mjs';
+import { sendReferenceSeed, openIdleWorkbench } from './idle-workbench.mjs';
 
-test('reference preparation restores a discarded seed without submitting it', async () => {
+test('reference preparation restores a discarded draft and submits only once', async () => {
   const fills = [];
   let draft;
   const editor = {
     fill: async value => { fills.push(value); draft = fills.length === 1 ? '' : value; },
     innerText: async () => draft,
   };
-  await fillReferenceSeed(editor, {isEnabled: async () => Boolean(draft)}, 'first turn');
+  let clicks = 0;
+  const send = {
+    isEnabled: async () => Boolean(draft),
+    click: async () => { ++clicks; draft = ''; },
+  };
+  await sendReferenceSeed(editor, send, 'first turn');
   assert.deepEqual(fills, ['first turn', 'first turn']);
+  assert.equal(clicks, 1);
+  assert.equal(draft, '');
+});
+
+test('reference preparation leaves a different draft alone', async () => {
+  let fills = 0;
+  const editor = {fill: async () => { ++fills; }, innerText: async () => 'other'};
+  await assert.rejects(sendReferenceSeed(editor, {}, 'seed'), /changed the unsent seed/);
+  assert.equal(fills, 1);
 });
 
 test('navigation failures preserve the reason without recording the launch ticket', async () => {

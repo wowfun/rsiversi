@@ -12,7 +12,7 @@ import { chooseConversationAction, launchBrowserOptions, fixtureDefaultWorkspace
 import { messagesProvider, presentFile } from './messages-provider.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 import { openSettings, waitForTheme } from './workbench-settings.mjs';
-import { fillReferenceSeed } from './idle-workbench.mjs';
+import { sendReferenceSeed } from './idle-workbench.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
 import { browserPid, pageHeapBytes, workbenchPageOptions } from './browser-memory.mjs';
 
@@ -58,25 +58,9 @@ function stop() {
 async function submit(text) {
   const input = editor();
   const send = native ? page.locator('[data-action="send-prompt"]') : page.getByRole('button',{name:'Send message',exact:true});
-  const before = provider ? provider.requests.length : 0;
-  if (!native && text === seed) await fillReferenceSeed(input, send, text);
-  else await input.fill(text);
+  if (!native && text === seed) return sendReferenceSeed(input, send, text);
+  await input.fill(text);
   await send.click();
-  if (!native && text === seed && provider) {
-    // Reference's async Lexical draft hydration can clear the composer before click on untimed seed submit.
-    const deadline = performance.now() + 8000;
-    while (provider.requests.length === before && performance.now() < deadline) {
-      await page.waitForTimeout(1000);
-      if (provider.requests.length > before) break;
-      if (await stop().isVisible().catch(() => false)) break;
-      if (await page.getByText(text, { exact: true }).count().catch(() => 0) > 0) break;
-      const value = (await input.innerText().catch(() => '')).trim();
-      if (!value) {
-        await fillReferenceSeed(input, send, text);
-        await send.click();
-      }
-    }
-  }
 }
 async function verifyToolTurn() {
   await page.getByText(reviewedToolReply,{exact:true}).waitFor();
