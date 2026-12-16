@@ -241,6 +241,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     provider editor must preserve the active session's model and revision.
     The fixture reads back explicit model overrides and an image-only
     deployment, then checks that deleting a model drops its overrides.
+    It checks deployment name bounds, suggested key isolation and a change
+    of provider family that retains the edited deployment.
     A subsequent session must open on the chosen default.
   - `provider-quota-verify.mjs` checks that one redacted status request covers the distinct credential slots, then checks explicit account reads, stale deployments, unsuccessful reads and exact reported zero with an isolated server. Passing `--live` and the explicit live fixture environment instead requests a saved DeepSeek balance. Only the status is retained in live evidence.
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.

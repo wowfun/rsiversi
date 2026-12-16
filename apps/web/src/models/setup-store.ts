@@ -128,7 +128,7 @@ export interface CredentialStatusWire {
 
 export interface ManagedProviderWire {
   provider: ProviderKind;
-  config: Record<string, unknown>;
+  config: Record<string, unknown> & {deployment: string};
 }
 
 export type ProviderQuota =
@@ -231,7 +231,6 @@ export interface SetupModelState {
 
 const CAPACITY_PATTERN = /^(\d+(?:\.\d+)?)([km])?$/i;
 const CAPACITY_SCALE: Record<string, number> = { k: 1_000, m: 1_000_000 };
-const IDENTIFIER_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 export function modelRouteKey(ref: ModelRefWire): string {
   return `${ref.deployment} / ${ref.model}`;
@@ -300,38 +299,6 @@ export function providerSlot({config}: ManagedProviderWire): string {
 
 export function credentialMapKey(provider: ProviderKind, slot: string): string {
   return `${provider}:${slot}`;
-}
-
-export function buildNewProviderDefinition(
-  provider: ProviderKind,
-  deploymentName?: string,
-  existingDeployments: ManagedProviderWire[] = [],
-): ManagedProviderWire {
-  const baseName =
-    deploymentName?.trim() ||
-    (provider === "deepseek" ? "deepseek" : provider === "openai" ? "openai" : "compatible");
-  const hasSameFamily = existingDeployments.some(d => d.provider === provider);
-  const slot = hasSameFamily ? baseName : "default";
-  const endpoint = DEFAULT_ENDPOINT_BY_KIND[provider];
-  const config: Record<string, unknown> = {
-    deployment: baseName,
-    endpoint,
-    credential: {
-      owner: PROVIDER_OWNER_BY_KIND[provider],
-      slot,
-    },
-    language_models: {},
-  };
-  if (provider === "openai") {
-    config.language = true;
-    config.image = false;
-  } else if (provider === "openai-compatible") {
-    config.path = "/v1/chat/completions";
-    config.allow_image_input = false;
-  } else {
-    config.protocol = "responses";
-  }
-  return { provider, config };
 }
 
 export class SetupController {
@@ -759,16 +726,7 @@ export class SetupController {
   ): Promise<ProvidersSnapshotWire | null> {
     const currentProviders = this.store.getSnapshot().providersSnapshot;
     if (!currentProviders) return null;
-    const deploymentName = String(definition.config.deployment ?? "").trim();
-    if (!IDENTIFIER_RE.test(deploymentName)) {
-      this.#pushReceipt(
-        "providers-replace",
-        "failed",
-        ["settings.models.nameInvalid"],
-      );
-      return null;
-    }
-
+    const deploymentName = definition.config.deployment;
     const deployments = currentProviders.deployments;
     if (
       previousName !== deploymentName &&
@@ -835,7 +793,7 @@ export class SetupController {
     const currentProviders = this.store.getSnapshot().providersSnapshot;
     if (!currentProviders) return false;
     const nextDeployments = currentProviders.deployments.filter(
-      d => String(d.config?.deployment ?? "") !== deploymentName,
+      d => d.config.deployment !== deploymentName,
     );
     if (nextDeployments.length === currentProviders.deployments.length) return true;
 

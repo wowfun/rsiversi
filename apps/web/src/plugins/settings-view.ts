@@ -10,7 +10,7 @@ import { localizeGeneralSettings, renderGeneralSettings } from "./general-settin
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
   PROVIDER_OWNER_BY_KIND,
-  buildNewProviderDefinition,
+  DEFAULT_ENDPOINT_BY_KIND,
   credentialMapKey,
   providerSlot,
   formatCapacity,
@@ -36,7 +36,6 @@ interface ModelRowDraft {
 interface ProviderEditorDraft {
   openedAt: string;
   secret: string;
-  editingExistingName: string | null;
   baseDefinition: ManagedProviderWire | null;
   provider: ProviderKind;
   deployment: string;
@@ -77,52 +76,57 @@ function credentialLabel(status?: CredentialStatusWire): string {
   }
 }
 
-function providerDraft(
-  entry: ManagedProviderWire,
-  openedAt: string,
-  options: {existing?: boolean; setAsDefault?: boolean},
-): ProviderEditorDraft {
-  const {existing = false, setAsDefault = false} = options;
-  const cfg = entry.config ?? {};
-  const deployment = typeof cfg.deployment === "string" ? cfg.deployment : entry.provider;
-  const endpoint = typeof cfg.endpoint === "string" ? cfg.endpoint : "";
-  const slot = providerSlot(entry);
-  const rawModels = (cfg.language_models ?? {}) as Record<string, Partial<LanguageModelLimitsWire>>;
-  const rows: ModelRowDraft[] = Object.entries(rawModels).map(([id, lim]) => ({
-    id,
-    contextText: formatCapacity(lim?.context_window_tokens ?? null),
-    outputText: formatCapacity(lim?.max_output_reserve_tokens ?? null),
-  }));
-  if (!existing) {
-    if (entry.provider === "deepseek") {
-      rows.push({
-        id: "deepseek-flash",
-        contextText: "1M",
-        outputText: "384K",
-      });
-    } else if (entry.provider === "openai") {
-      rows.push({
-        id: "gpt-5-mini",
-        contextText: "400K",
-        outputText: "128K",
-      });
-    } else {
-      rows.push({ id: "", contextText: "128K", outputText: "8192" });
-    }
-  }
+function editProvider(entry: ManagedProviderWire, openedAt: string): ProviderEditorDraft {
+  const cfg = entry.config;
+  const models = cfg.language_models as Record<string, LanguageModelLimitsWire>;
   return {
     openedAt,
     secret: "",
-    editingExistingName: existing ? deployment : null,
-    baseDefinition: existing ? entry : null,
+    baseDefinition: entry,
     provider: entry.provider,
-    deployment,
-    endpoint,
-    slot,
+    deployment: cfg.deployment,
+    endpoint: String(cfg.endpoint),
+    slot: providerSlot(entry),
     deepseekProtocol: cfg.protocol === "chat-completions" ? "chat-completions" : "responses",
     compatiblePath: typeof cfg.path === "string" ? cfg.path : "/v1/chat/completions",
-    rows,
-    setAsDefault,
+    rows: Object.entries(models).map(([id, limits]) => ({
+      id,
+      contextText: formatCapacity(limits.context_window_tokens),
+      outputText: formatCapacity(limits.max_output_reserve_tokens),
+    })),
+    setAsDefault: false,
+  };
+}
+
+function newProvider(
+  provider: ProviderKind, openedAt: string, deployments: ManagedProviderWire[], setAsDefault: boolean,
+): ProviderEditorDraft {
+  const stem = provider === "openai-compatible" ? "compatible" : provider;
+  const taken = new Set<string>();
+  let sameFamily = false;
+  for (const entry of deployments) {
+    taken.add(entry.config.deployment);
+    if (entry.provider === provider) {
+      sameFamily = true;
+      taken.add(providerSlot(entry));
+    }
+  }
+  let deployment: string = stem;
+  for (let suffix = 2; taken.has(deployment); suffix++) deployment = `${stem}-${suffix}`;
+  const row = provider === "deepseek"
+    ? {id: "deepseek-flash", contextText: "1M", outputText: "384K"}
+    : provider === "openai"
+      ? {id: "gpt-5-mini", contextText: "400K", outputText: "128K"}
+      : {id: "", contextText: "128K", outputText: "8192"};
+  return {
+    openedAt, provider, deployment, setAsDefault,
+    secret: "",
+    baseDefinition: null,
+    slot: sameFamily ? deployment : "default",
+    endpoint: DEFAULT_ENDPOINT_BY_KIND[provider],
+    deepseekProtocol: "responses",
+    compatiblePath: "/v1/chat/completions",
+    rows: [row],
   };
 }
 
@@ -181,7 +185,7 @@ export function createSettingsDialogController(
     d: ProviderEditorDraft,
   ): { definition: ManagedProviderWire; firstModelId: string } | { error: string } => {
     const deployment = d.deployment.trim();
-    if (!/^[A-Za-z0-9._-]{1,128}$/.test(deployment)) {
+    if (!/^[!-~]{1,248}$/.test(deployment)) {
       return { error: t("settings.models.nameInvalid") };
     }
     const endpoint = d.endpoint.trim();
@@ -197,7 +201,7 @@ export function createSettingsDialogController(
     const languageModels: Record<string, LanguageModelLimitsWire> = Object.create(null);
     let firstModelId = "";
 
-    const baseCfg = d.baseDefinition?.config;
+    const baseCfg = d.baseDefinition?.provider === d.provider ? d.baseDefinition.config : undefined;
     const baseModels = ((baseCfg?.language_models ?? {}) as Record<
       string,
       Partial<LanguageModelLimitsWire>
@@ -251,9 +255,7 @@ export function createSettingsDialogController(
       return { error: t("settings.models.modelsRequired") };
     }
 
-    const config: Record<string, unknown> = { ...baseCfg };
-    config.deployment = deployment;
-    config.endpoint = endpoint;
+    const config: ManagedProviderWire["config"] = { ...baseCfg, deployment, endpoint };
     config.credential = {
       owner: PROVIDER_OWNER_BY_KIND[d.provider],
       slot,
@@ -297,9 +299,19 @@ export function createSettingsDialogController(
       }
     };
     const firstSetup = deployments.length === 0 && !setupSnap.defaultModel;
-    const startProvider = (provider: ProviderKind, revision: string, setAsDefault = firstSetup) => {
+    const startProvider = (provider: ProviderKind, revision: string, prior?: ProviderEditorDraft) => {
       localValidationError = null;
-      draft = providerDraft(buildNewProviderDefinition(provider, undefined, deployments), revision, {setAsDefault});
+      const original = prior?.baseDefinition;
+      draft = original?.provider === provider
+        ? editProvider(original, revision)
+        : newProvider(provider, revision, deployments, firstSetup);
+      if (prior) {
+        draft.setAsDefault = prior.setAsDefault && draft.rows.length > 0;
+        if (original) {
+          draft.baseDefinition = original;
+          draft.deployment = prior.deployment;
+        }
+      }
       checkKey(draft);
       rerender();
     };
@@ -308,7 +320,7 @@ export function createSettingsDialogController(
     if (pendingDelete && pendingDelete.revision !== revision) pendingDelete = null;
     if (!editorAutoOpenedOnce && revision !== undefined && setupSnap.allowed && deployments.length === 0) {
       editorAutoOpenedOnce = true;
-      draft ??= providerDraft(buildNewProviderDefinition("deepseek"), revision, {setAsDefault: firstSetup});
+      draft ??= newProvider("deepseek", revision, deployments, firstSetup);
     }
 
     if (!setupSnap.allowed && !setupSnap.loading) {
@@ -448,7 +460,7 @@ export function createSettingsDialogController(
     panel.appendChild(headerRow);
 
     for (const entry of deployments) {
-      const depName = String(entry.config?.deployment ?? entry.provider);
+      const depName = entry.config.deployment;
       const slot = providerSlot(entry);
       const credStatus = setupSnap.credentialByKey[credentialMapKey(entry.provider, slot)];
 
@@ -484,7 +496,7 @@ export function createSettingsDialogController(
         editBtn.textContent = t("settings.models.edit");
         editBtn.addEventListener("click", () => {
           localValidationError = null;
-          draft = providerDraft(entry, revision, {existing:true});
+          draft = editProvider(entry, revision);
           rerender();
         });
         actions.appendChild(editBtn);
@@ -564,8 +576,9 @@ export function createSettingsDialogController(
       const editorTop = doc.createElement("div");
       editorTop.className = "rsi-card-header";
       const edHeading = doc.createElement("strong");
-      edHeading.textContent = d.editingExistingName
-        ? `${t("settings.models.edit")}: ${d.editingExistingName}`
+      const editing = d.baseDefinition?.config.deployment;
+      edHeading.textContent = editing
+        ? `${t("settings.models.edit")}: ${editing}`
         : t("settings.models.addProvider");
       const cancelEdBtn = doc.createElement("button");
       cancelEdBtn.type = "button";
@@ -594,7 +607,7 @@ export function createSettingsDialogController(
         opt.selected = d.provider === val;
         kindSelect.appendChild(opt);
       }
-      kindSelect.addEventListener("change", () => startProvider(kindSelect.value as ProviderKind, d.openedAt, d.setAsDefault));
+      kindSelect.addEventListener("change", () => startProvider(kindSelect.value as ProviderKind, d.openedAt, d));
 
       const depInput = doc.createElement("input");
       depInput.type = "text";
@@ -871,7 +884,7 @@ export function createSettingsDialogController(
         });
         outWrap.appendChild(outInput);
 
-        if (d.rows.length > 1 || d.baseDefinition?.config.image) {
+        if (d.rows.length > 1 || (d.provider === "openai" && d.baseDefinition?.config.image)) {
           const rmRowBtn = doc.createElement("button");
           rmRowBtn.type = "button";
           rmRowBtn.className = "rsi-btn-ghost";
@@ -935,18 +948,17 @@ export function createSettingsDialogController(
           }
           const key = d.secret;
           const slot = d.slot;
-          const model = {deployment: String(built.definition.config.deployment), model: built.firstModelId};
+          const model = {deployment: built.definition.config.deployment, model: built.firstModelId};
           const setDefault = d.setAsDefault;
           d.secret = "";
           secretInput.value = "";
-          const saved = await controller.setup.saveProviderDeployment(built.definition, d.openedAt, d.editingExistingName);
+          const saved = await controller.setup.saveProviderDeployment(built.definition, d.openedAt, d.baseDefinition?.config.deployment ?? null);
           if (!saved) {
             if (draft === d) view?.panelEl.querySelector<HTMLElement>(".rsi-provider-error")?.focus();
             return;
           }
           d.openedAt = saved.desired_revision;
           d.baseDefinition = built.definition;
-          d.editingExistingName = model.deployment;
           if (key.trim() && !await controller.setup.saveCredential(d.provider, slot, key)) return;
           if (saved.applying || saved.applied_revision !== saved.desired_revision || saved.diagnostic) return;
           if (setDefault) {

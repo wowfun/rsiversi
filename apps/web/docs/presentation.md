@@ -1286,7 +1286,12 @@ A provider form saves against the revision the operator opened. Refreshing
 the list keeps the draft at that revision. A conflicting save preserves the
 draft and the other editor's configuration. A refused form save focuses
 the explanation beside its Save button. Creating a deployment requires
-an unused name. Saving the form writes an entered key only after the Host
+an unused [managed deployment name](../../../crates/rsi/managed-providers/README.md).
+New drafts suggest a free name and a key name unused by other deployments of
+the same provider family. Operators can still choose to share a key. Changing
+the family in an existing editor keeps the deployment being edited and clears
+the previous family's key input and provider-specific fields.
+Saving the form writes an entered key only after the Host
 accepts the provider definition. Save Key remains an independent action.
 The editor offers to make its first model the default for new conversations.
 Only first-time setup with no configured default preselects that option.

@@ -219,9 +219,12 @@ try {
     deployment:'illustration',endpoint:'https://images.invalid',language:false,image:true,language_models:{},
     credential:{owner:'rsi.ai.provider.openai',slot:'illustration'},
   }};
+  const other = {provider:'deepseek',config:{...definition.config,
+    deployment:'deepseek',credential:{...definition.config.credential,slot:'deepseek-2'},
+  }};
   const prior = (await read()).body;
   const added = await rsiApi(second,protocols.configuration,'providers','replace',1,'mutation',{
-    expected_revision:prior.desired_revision, deployments:[...prior.deployments,imageOnly],
+    expected_revision:prior.desired_revision, deployments:[...prior.deployments,imageOnly,other],
   });
   assert.equal(added.status,200);
   const configOf = async name => (await read()).body.deployments.find(p => p.config.deployment === name).config;
@@ -244,7 +247,37 @@ try {
   for (const field of ['reasoning_efforts','image_input','default_output_tokens']) {
     assert.deepEqual(after[field] ?? {},{},field);
   }
+  await second.locator('[data-action="add-provider"]').click();
+  const deploymentInput = second.locator('#rsi-prov-deployment');
+  assert.equal(await deploymentInput.inputValue(),'deepseek-3');
+  assert.equal(await second.locator('#rsi-prov-slot').inputValue(),'deepseek-3');
+  const longName = 'tenant/product:@' + 'x'.repeat(232);
+  assert.equal(longName.length,248);
+  await deploymentInput.fill(longName + 'x');
+  await second.locator('[data-action="save-provider"]').click();
+  await second.locator('.rsi-provider-error:focus').waitFor({timeout:3000});
+  await deploymentInput.fill(longName);
+  await second.locator('#rsi-prov-endpoint').fill('https://example.invalid');
+  await save();
+  assert.equal((await configOf(longName)).credential.slot,'deepseek-3');
+  await second.locator('[data-action="edit-provider-illustration"]').click();
+  await second.locator('#rsi-prov-secret').fill('not-a-key');
+  await second.locator('#rsi-prov-family').selectOption('deepseek');
+  assert.equal(await deploymentInput.inputValue(),'illustration');
+  assert.equal(await second.locator('#rsi-prov-secret').inputValue(),'');
+  assert.equal(await second.locator('#rsi-prov-slot').inputValue(),'deepseek-4');
+  await second.locator('#rsi-prov-endpoint').fill('https://example.invalid');
+  await save();
+  const final = (await read()).body.deployments;
+  assert.equal(final.length,4);
+  const changed = final.find(p => p.config.deployment === 'illustration');
+  assert.equal(changed.provider,'deepseek');
+  assert(!('image' in changed.config));
   assert.equal(service.provider.requests.length, 0);
+  await writeFile(join(report,'names.json'),JSON.stringify({
+    platform:process.platform,suggestedSlot:'deepseek-3',accepted:longName.length,
+    refused:longName.length+1,retainedIdentity:true,clearedKey:true,providerRequests:0,
+  }));
   await writeFile(join(report,'profile.json'),JSON.stringify({
     platform:process.platform, preservedExplicitEmptyEffort:true, preservedImageOnly:true,
     removedOverrides:true, providerRequests:service.provider.requests.length,

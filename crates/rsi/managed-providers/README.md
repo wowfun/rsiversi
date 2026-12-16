@@ -67,6 +67,9 @@ existing OpenAI, OpenAI-compatible or DeepSeek factory. Those factories own
 configuration validation; arbitrary Profile text, factories, native artifacts and
 secret values are not accepted. Credential references must belong to the selected
 provider's existing owner identity; arbitrary credential owners are rejected.
+A deployment name uses the AI identifier alphabet (printable ASCII without
+whitespace). The Host puts it after `managed.` in a Profile entry with a
+256-byte ID limit. This leaves 248 characters for the deployment name.
 
 A fixed child Host catalog contains only those three linked Replayable factories
 and inherits the parent's Language/Image registrars. Its ordinary ScopedProfile
