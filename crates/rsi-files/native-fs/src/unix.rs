@@ -54,6 +54,25 @@ impl Directory {
             _ => EntryKind::Other,
         })
     }
+    /// Open or create one regular, singly linked child for read/write locking.
+    pub fn open_lock_file(&self, name: &Path) -> std::io::Result<File> {
+        use rustix::fs::{Mode, OFlags, openat};
+        use std::os::unix::fs::MetadataExt as _;
+
+        single_name(name)?;
+        let file = File::from(openat(
+            self,
+            name,
+            OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(std::io::Error::other("expected a singly linked lock file"));
+        }
+        Ok(file)
+    }
+
     /// Clone the same native directory authority without reopening its path.
     pub fn try_clone(&self) -> std::io::Result<Self> {
         self.0.try_clone().map(Self)

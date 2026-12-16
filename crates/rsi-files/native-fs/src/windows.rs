@@ -55,14 +55,8 @@ impl NamespaceLease {
         source: &Path,
         destination: &Path,
     ) -> io::Result<()> {
-        let source = single_name(source)?;
-        let destination = single_name(destination)?;
-        native::link_child(
-            &self.directory().0,
-            source_parent.private_handle()?,
-            &source,
-            &destination,
-        )
+        self.directory()
+            .link_child(source_parent, source, destination)
     }
     /// Remove a single regular child through the retained namespace.
     pub fn remove_child(&self, name: &Path) -> io::Result<()> {
@@ -145,6 +139,26 @@ impl Directory {
 
     fn open_child(&self, name: &[u16]) -> io::Result<Self> {
         native::relative(&self.0, name, true).map(|file| self.same_volume(file))
+    }
+
+    /// Open or create one regular, singly linked child for read/write locking.
+    pub fn open_lock_file(&self, name: &Path) -> io::Result<File> {
+        native::open_lock_file(&self.0, &single_name(name)?)
+    }
+
+    /// Hard-link a private child through retained parents without replacement.
+    pub fn link_child(
+        &self,
+        source_parent: &Directory,
+        source: &Path,
+        destination: &Path,
+    ) -> io::Result<()> {
+        native::link_child(
+            self.private_handle()?,
+            source_parent.private_handle()?,
+            &single_name(source)?,
+            &single_name(destination)?,
+        )
     }
 
     /// Removes a link/reparse child itself, without acquiring its target.

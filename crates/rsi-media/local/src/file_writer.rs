@@ -57,11 +57,10 @@ pub struct LocalAttachmentWriter {
 
 #[derive(Debug)]
 struct AttachmentStore {
-    root: PathBuf,
     files_dir: native::Directory,
     staging_dir: native::Directory,
     _staging_lease: File,
-    quota: Mutex<Quota>,
+    quota: Mutex<Option<Quota>>,
     max_store_bytes: u64,
     max_objects: usize,
     live_sinks: Arc<tokio::sync::Semaphore>,
@@ -162,39 +161,21 @@ impl LocalAttachmentWriter {
         #[cfg(unix)]
         super::unix::make_private(&staging_dir)?;
 
-        let lock_path = root.join(".staging").join(STAGING_LOCK_NAME);
-        let lock_file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)
+        let lock_file = staging_dir
+            .open_lock_file(Path::new(STAGING_LOCK_NAME))
             .map_err(super::native::io_error)?;
         if lock_file.try_lock().is_ok() {
             sweep_orphaned_staging(&staging_dir)?;
-            let _ = staging_dir.sync_all();
             let _ = lock_file.unlock();
         }
         lock_file.lock_shared().map_err(super::native::io_error)?;
 
-        let publish_lock_path = root.join(".staging").join(PUBLISH_LOCK_NAME);
-        let publish_file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&publish_lock_path)
-            .map_err(super::native::io_error)?;
         Ok(Self {
             store: Arc::new(AttachmentStore {
-                root,
                 files_dir,
                 staging_dir,
                 _staging_lease: lock_file,
-                quota: Mutex::new(Quota {
-                    lock: publish_file,
-                    usage: StoreUsage::default(),
-                }),
+                quota: Mutex::default(),
                 max_store_bytes: config
                     .maximum_store_bytes
                     .unwrap_or(MAXIMUM_FILE_ATTACHMENT_STORE_BYTES),
@@ -226,6 +207,7 @@ fn write_publish_generation(mut file: &File, generation: u64) -> std::io::Result
 }
 
 fn sweep_orphaned_staging(staging_dir: &native::Directory) -> Result<()> {
+    let mut removed = false;
     for entry in staging_dir.entries().map_err(super::native::io_error)? {
         let entry = entry.map_err(super::native::io_error)?;
         let name = entry.file_name();
@@ -237,8 +219,11 @@ fn sweep_orphaned_staging(staging_dir: &native::Directory) -> Result<()> {
             .map_err(super::native::io_error)?
             .is_file()
         {
-            let _ = staging_dir.remove_child(Path::new(&name));
+            removed |= staging_dir.remove_child(Path::new(&name)).is_ok();
         }
+    }
+    if removed {
+        let _ = staging_dir.sync_all();
     }
     Ok(())
 }
@@ -555,7 +540,16 @@ impl AttachmentStore {
             .quota
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Quota { lock, usage } = &mut *state;
+        let Quota { lock, usage } = match &mut *state {
+            Some(quota) => quota,
+            None => state.insert(Quota {
+                lock: self
+                    .staging_dir
+                    .open_lock_file(Path::new(PUBLISH_LOCK_NAME))
+                    .map_err(super::native::io_error)?,
+                usage: StoreUsage::default(),
+            }),
+        };
         lock.lock().map_err(super::native::io_error)?;
         let _unlock = FileUnlockGuard(lock);
         let shard = &digest_hex[..2];
@@ -575,7 +569,8 @@ impl AttachmentStore {
                             "attachment filename alias limit exceeded for digest".into(),
                         ));
                     }
-                    link_existing_alias(&self.root, &directory, digest_hex, &existing, leaf_name)
+                    directory
+                        .link_child(&directory, Path::new(&existing), Path::new(leaf_name))
                         .map_err(super::native::io_error)?;
                     return directory
                         .sync_all()
@@ -605,15 +600,9 @@ impl AttachmentStore {
         // A peer must rescan even if this worker exits after linking but before sync.
         let next = generation.wrapping_add(1).max(1);
         write_publish_generation(lock, next).map_err(super::native::io_error)?;
-        link_staged_file(
-            &self.root,
-            &self.staging_dir,
-            staging_name,
-            &digest_dir,
-            digest_hex,
-            leaf_name,
-        )
-        .map_err(super::native::io_error)?;
+        digest_dir
+            .link_child(&self.staging_dir, staging_name, Path::new(leaf_name))
+            .map_err(super::native::io_error)?;
         digest_dir
             .sync_all()
             .and_then(|()| shard_dir.sync_all())
@@ -662,64 +651,82 @@ fn inspect_digest_directory(
     Ok((canonical, exact_exists, count))
 }
 
-#[cfg(unix)]
-fn link_existing_alias(
-    _root: &Path,
-    digest_dir: &native::Directory,
-    _digest_hex: &str,
-    existing_leaf: &OsString,
-    new_leaf: &str,
-) -> std::io::Result<()> {
-    digest_dir.link_child(digest_dir, Path::new(existing_leaf), Path::new(new_leaf))
-}
-
-#[cfg(windows)]
-fn link_existing_alias(
-    root: &Path,
-    _digest_dir: &native::Directory,
-    digest_hex: &str,
-    existing_leaf: &OsString,
-    new_leaf: &str,
-) -> std::io::Result<()> {
-    let base = root.join("files").join(&digest_hex[..2]).join(digest_hex);
-    std::fs::hard_link(base.join(existing_leaf), base.join(new_leaf))
-}
-
-#[cfg(unix)]
-fn link_staged_file(
-    _root: &Path,
-    staging_dir: &native::Directory,
-    staging_name: &Path,
-    digest_dir: &native::Directory,
-    _digest_hex: &str,
-    leaf_name: &str,
-) -> std::io::Result<()> {
-    digest_dir.link_child(staging_dir, staging_name, Path::new(leaf_name))
-}
-
-#[cfg(windows)]
-fn link_staged_file(
-    root: &Path,
-    _staging_dir: &native::Directory,
-    staging_name: &Path,
-    _digest_dir: &native::Directory,
-    digest_hex: &str,
-    leaf_name: &str,
-) -> std::io::Result<()> {
-    let src = root.join(".staging").join(staging_name);
-    let dst = root
-        .join("files")
-        .join(&digest_hex[..2])
-        .join(digest_hex)
-        .join(leaf_name);
-    std::fs::hard_link(src, dst)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::LocalAttachmentReader;
     use rsi_media_protocol::FileRead as _;
+
+    #[tokio::test]
+    async fn idle_reopen_and_cancel_leave_publication_state_absent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let staging = root.join(".staging");
+        let marker = staging.join(PUBLISH_LOCK_NAME);
+        drop(LocalAttachmentWriter::open(root.clone()).await.unwrap());
+        let orphan = staging.join(".upload.42.1.tmp");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        drop(LocalAttachmentWriter::open(root.clone()).await.unwrap());
+        assert!(!orphan.try_exists().unwrap());
+        let writer = LocalAttachmentWriter::open(root).await.unwrap();
+        let sink = writer
+            .begin_publish(
+                FilePublishOptions {
+                    name: "a.txt".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        drop(sink);
+        assert!(!marker.try_exists().unwrap());
+    }
+
+    #[tokio::test]
+    async fn publication_and_aliases_stay_in_the_original_files_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let files = root.join("files");
+        let saved = temp.path().join("saved");
+        std::fs::create_dir(&saved).unwrap();
+        let writer = LocalAttachmentWriter::open(root).await.unwrap();
+        std::fs::rename(&files, saved.join("files")).unwrap();
+        std::fs::create_dir(&files).unwrap();
+        let reader = LocalAttachmentReader::open(saved).await.unwrap();
+        for name in ["a.txt", "b.txt"] {
+            let file = writer
+                .publish_bytes(FilePublishOptions { name: name.into() }, b"reopen")
+                .await
+                .unwrap();
+            reader.verify(&file).await.unwrap();
+        }
+        assert_eq!(std::fs::read_dir(files).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn shared_files_cannot_supply_writer_or_publication_locks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("attachments");
+        let staging = root.join(".staging");
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(&other, b"original").unwrap();
+        std::fs::hard_link(&other, staging.join(STAGING_LOCK_NAME)).unwrap();
+        assert!(LocalAttachmentWriter::open(root.clone()).await.is_err());
+        std::fs::remove_file(staging.join(STAGING_LOCK_NAME)).unwrap();
+        let writer = LocalAttachmentWriter::open(root).await.unwrap();
+        std::fs::hard_link(&other, staging.join(PUBLISH_LOCK_NAME)).unwrap();
+        let result = writer
+            .publish_bytes(
+                FilePublishOptions {
+                    name: "a.txt".into(),
+                },
+                b"data",
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(other).unwrap(), b"original");
+    }
 
     #[tokio::test]
     async fn reopening_preserves_a_sink_after_its_writer_drops() {
@@ -815,11 +822,7 @@ mod tests {
         );
         let reader = LocalAttachmentReader::open(root.clone()).await.unwrap();
         let marker = root.join(".staging").join(PUBLISH_LOCK_NAME);
-        assert_eq!(
-            std::fs::metadata(&marker).unwrap().len(),
-            0,
-            "idle writers must leave quota state empty"
-        );
+        assert!(!marker.try_exists().unwrap());
 
         // 1. Fragmented small chunks coalesce into <= 1 blocking flush for a 120 KiB payload.
         let payload_one = vec![0x5a_u8; 120 * 1024];

@@ -9,6 +9,40 @@ use std::{
 };
 
 #[test]
+fn lock_files_reuse_only_regular_children_of_the_retained_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let dir = base.join("dir");
+    let saved = base.join("saved");
+    fs::create_dir(&dir).unwrap();
+    let parent = open_absolute_directory_no_follow(&dir).unwrap();
+    fs::rename(&dir, &saved).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let name = Path::new("publisher.lock");
+    parent
+        .open_lock_file(name)
+        .unwrap()
+        .write_all(b"version")
+        .unwrap();
+    let mut contents = String::new();
+    parent
+        .open_lock_file(name)
+        .unwrap()
+        .read_to_string(&mut contents)
+        .unwrap();
+    assert_eq!(contents, "version");
+    assert!(!dir.join(name).try_exists().unwrap());
+    assert!(parent.open_lock_file(Path::new("../other")).is_err());
+
+    let alias = saved.join("alias");
+    symlink(name, &alias).unwrap();
+    assert!(parent.open_lock_file(Path::new("alias")).is_err());
+    fs::remove_file(&alias).unwrap();
+    fs::hard_link(saved.join(name), &alias).unwrap();
+    assert!(parent.open_lock_file(name).is_err());
+}
+
+#[test]
 fn direct_child_opens_use_one_available_descriptor() {
     const CHILD: &str = "RSI_NATIVE_FS_DESCRIPTOR_BUDGET_CHILD";
     if std::env::var_os(CHILD).is_none() {

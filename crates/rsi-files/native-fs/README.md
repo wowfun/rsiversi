@@ -31,8 +31,11 @@ the listing without opening children.
 
 Private staging creation, single-component hard-link publication and removal use
 retained directory handles. Publication never replaces an existing destination;
-callers own content verification, synchronization order and recovery. Windows
-also exposes explicit rename of a private regular file or private directory
+callers own content verification, synchronization order and recovery. A lock file is one
+regular, singly linked child opened read/write through the retained parent.
+Opening creates a missing name without replacing or truncating an existing
+one. Callers select the lock scope and keep that name stable while in use.
+Windows also exposes explicit rename of a private regular file or private directory
 through its retained parent. The caller selects replacement. The source handle
 must match the requested type and private policy. The parent may have an
 inherited ACL. The caller owns exclusive maintenance admission.

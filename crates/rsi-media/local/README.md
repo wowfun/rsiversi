@@ -36,10 +36,13 @@ the existing published digest inode), cleaning orphaned `.staging/` files under 
 exclusive lock at startup and immediately unlinking incomplete files on drop or
 cancellation, then fsyncing and atomically hard-linking completed files into place to
 return `FileRef`. A live upload retains the staging lease until it finishes or is
-dropped, including when its writer is deactivated. Opening a writer leaves the
-quota marker untouched. Publication loads usage on demand and invalidates the
-other writers' cached usage before making a new digest visible. Filename aliases
-share the existing digest's charge.
+dropped, including when its writer is deactivated. An empty sweep does not
+flush the staging directory. The first publication opens or creates the shared
+quota marker. Opening a writer and staging or cancelling an upload do not touch
+it. The writer acquires both lock files and publishes new digests and aliases
+through the retained directories. Publication loads usage on demand and
+invalidates the other writers' cached usage before making a new digest visible.
+Filename aliases share the existing digest's charge.
 
 Factory preparation preserves malformed configuration as `MetaError::InvalidInput`
 and reports unavailable native capability as `MetaError::Activation`, the Meta

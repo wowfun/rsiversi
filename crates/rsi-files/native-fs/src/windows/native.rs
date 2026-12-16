@@ -116,6 +116,7 @@ const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 const OBJ_DONT_REPARSE: u32 = 0x1000;
 const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
+const FILE_OPEN_IF: u32 = 3;
 const FILE_DIRECTORY_FILE: u32 = 1;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
@@ -245,8 +246,9 @@ fn acquire_with_access(
     // SAFETY: All input records, the counted UTF-16 slice (possibly empty for an
     // internal directory reopen), output records and parent handle remain live.
     // SYNCHRONOUS_IO_NONALERT avoids pending I/O; OBJ_INHERIT is absent. The optional
-    // owned descriptor stays live and is applied only by FILE_CREATE. FILE_OPEN
-    // cannot mutate. OBJ_DONT_REPARSE rejects reparses during name parsing;
+    // owned descriptor stays live and is supplied only for FILE_CREATE. FILE_OPEN_IF
+    // opens an existing child without truncation or creates a missing one.
+    // OBJ_DONT_REPARSE rejects reparses during name parsing;
     // FILE_OPEN_REPARSE_POINT bypasses final-component reparse processing. The
     // owning README links both NT contracts. Payload callers use check_opened
     // to reject reparses; child_kind checks the exact name and classifies the
@@ -281,6 +283,15 @@ fn acquire_with_access(
 pub(super) fn writable_relative(parent: &File, name: &[u16], directory: bool) -> io::Result<File> {
     let (file, _) = acquire_with_access(parent, name, directory, None, 0x0012_019f, FILE_OPEN, 7)?;
     check_opened(&file, name, directory)?;
+    Ok(file)
+}
+
+pub(super) fn open_lock_file(parent: &File, name: &[u16]) -> io::Result<File> {
+    let (file, _) = acquire_with_access(parent, name, false, None, 0x0012_019f, FILE_OPEN_IF, 3)?;
+    check_opened(&file, name, false)?;
+    if length_and_links(&file)?.1 != 1 {
+        return Err(names::invalid("expected a singly linked lock file"));
+    }
     Ok(file)
 }
 
