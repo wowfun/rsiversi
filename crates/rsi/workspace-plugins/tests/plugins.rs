@@ -413,7 +413,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
                     title: "Graduated Chart".into(),
                     module_js: "export function render(root) { root.textContent = 'v100'; }".into(),
                     style_css: Some("#sandbox-root { font-weight: 600; }".into()),
-                    props: json!({ "limit": 10, "largeBlob": "p".repeat(55 * 1024) }),
+                    props: json!({ "limit": 10, "samples": vec![0; 28 * 1024] }),
                     capabilities: vec![
                         SandboxCapability::PrefillPrompt,
                         SandboxCapability::WorkspaceReadText,
@@ -603,7 +603,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let _decl_receipt: GraduateSurfaceReceipt =
         serde_json::from_slice(decl_rep.json.as_bytes()).unwrap();
 
-    // S2 + R21: `list/1` returns inline `loaded` payloads directly for `Approved` plugins (including ~55 KiB props -> >55 KiB plugin.json)!
+    // The 56 KiB sample array fits the props limit but indentation alone can exceed the manifest limit.
     let ApiOutput::Reply(rep_list_approved) = invoke_op(
         &registry1,
         &list_spec,
@@ -657,6 +657,10 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let loaded_chart: LoadedWorkspacePlugin =
         serde_json::from_slice(loaded_rep.json.as_bytes()).unwrap();
     assert_eq!(loaded_chart.content_sha256, ok_receipts[0].content_sha256);
+    let SurfacePayload::SandboxEsm { props, .. } = &*loaded_chart.payload else {
+        panic!("expected the published chart");
+    };
+    assert_eq!(props["samples"], json!(vec![0; 28 * 1024]));
 
     // 5. CRITICAL P1-5 TEST: Same-size edit with restored `mtime` mounted via `load/1` *WITHOUT* `list/1` (`Rescan`)
     //    MUST fail closed with `approval_required`!
@@ -862,6 +866,13 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let restarted_chart: LoadedWorkspacePlugin =
         serde_json::from_slice(restarted_rep.json.as_bytes()).unwrap();
     assert_eq!(restarted_chart.content_sha256, drifted_sha);
+    let SurfacePayload::SandboxEsm {
+        props: reopened, ..
+    } = &*restarted_chart.payload
+    else {
+        panic!("expected the chart after restart");
+    };
+    assert_eq!(reopened, props);
 
     api2.close().await;
     registry2.close().await;

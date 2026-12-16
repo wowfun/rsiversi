@@ -38,8 +38,11 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
      (`CallOrigin::Local` or granted owner device; paired non-owner devices receive `403 Unauthorized`).
    - Graduation enforces `expected_revision` against the live surface, serializes
      per-workspace writes, recovers any interrupted `.backup-<id>` directories and
-     reclaims stale `.tmp-stage-*` trees, writes, `sync_all`s, and reader-validates
-     private files inside `.rsi/plugins/.tmp-stage-<nonce>`, moves any existing
+     reclaims stale `.tmp-stage-*` trees and writes private files inside
+     `.rsi/plugins/.tmp-stage-<nonce>`. Generated manifest and view JSON use
+     the same compact encoding as the surface limits. Module and stylesheet
+     bytes pass through unchanged. The writer syncs and reader-validates the
+     staged files, then moves any existing
      `<plugin_id>` to `.backup-<plugin_id>` (never swept before `<plugin_id>` is in
      place), publishes the staging directory through the retained plugins
      directory without replacing another writer's entry, `sync_all`s

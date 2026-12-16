@@ -614,17 +614,82 @@ fn rename_directory_in_parent(
     )
 }
 
-/// Phase 1 of two-phase graduation: reclaims stale `.stage-*` directories, stages files into
-/// `.rsi/plugins/.stage-<nonce>`, `sync_all`s files and directories, and atomically publishes
-/// `<plugin_id>`, returning the exact `ContentSha256` and declared capabilities.
+fn write_surface(
+    stage_dir: &Directory,
+    plugin_id: &str,
+    surface: PublishedSurface,
+) -> Result<(), WorkspacePluginDomainError> {
+    let write = |name: &str, bytes: &[u8]| {
+        let mut f = create_relative_private_file_no_follow(stage_dir, Path::new(name))
+            .map_err(|e| domain_err("io_error", format!("create `{name}`: {e}"), None))?;
+        f.write_all(bytes)
+            .and_then(|()| f.sync_all())
+            .map_err(|e| domain_err("io_error", format!("write `{name}`: {e}"), None))
+    };
+    let serialize_error = |e: serde_json::Error| domain_err("serialize_error", e.to_string(), None);
+    let manifest = match surface.payload {
+        SurfacePayload::Declarative { view, actions } => {
+            write(
+                "view.json",
+                &serde_json::to_vec(&view).map_err(serialize_error)?,
+            )?;
+            WorkspacePluginManifest {
+                format_version: 1,
+                id: plugin_id.to_owned(),
+                title: if view.title.trim().is_empty() {
+                    plugin_id.to_owned()
+                } else {
+                    view.title
+                },
+                slot: surface.slot,
+                kind: WorkspacePluginKind::Declarative,
+                actions,
+                style: None,
+                props: serde_json::Value::Null,
+                capabilities: Vec::new(),
+            }
+        }
+        SurfacePayload::SandboxEsm {
+            title,
+            module_js,
+            style_css,
+            props,
+            capabilities,
+        } => {
+            write("index.js", module_js.as_bytes())?;
+            let style = if let Some(css) = style_css.filter(|s| !s.is_empty()) {
+                write("style.css", css.as_bytes())?;
+                Some("style.css".into())
+            } else {
+                None
+            };
+            WorkspacePluginManifest {
+                format_version: 1,
+                id: plugin_id.to_owned(),
+                title,
+                slot: surface.slot,
+                kind: WorkspacePluginKind::SandboxEsm,
+                actions: BTreeMap::new(),
+                style,
+                props,
+                capabilities,
+            }
+        }
+    };
+    write(
+        "plugin.json",
+        &serde_json::to_vec(&manifest).map_err(serialize_error)?,
+    )
+}
+
+/// Stage private files, check them through the delivery reader and publish the directory.
 pub(crate) fn stage_and_publish_graduated_plugin(
     workspace_root: &Path,
     plugin_id: &str,
-    surface: &PublishedSurface,
+    surface: PublishedSurface,
     overwrite: bool,
     cache: &VerifiedClosureCache,
-) -> Result<(String, Vec<rsi_session_surfaces_api::SandboxCapability>), WorkspacePluginDomainError>
-{
+) -> Result<(String, Vec<SandboxCapability>), WorkspacePluginDomainError> {
     if !plugin_id_valid(plugin_id) {
         return Err(domain_err("invalid_plugin_id", "invalid plugin_id", None));
     }
@@ -697,85 +762,11 @@ pub(crate) fn stage_and_publish_graduated_plugin(
     let stage_dir = create_directory_no_follow(&plugins_dir, OsStr::new(&stage_name))
         .map_err(|e| domain_err("io_error", format!("create `{stage_name}`: {e}"), None))?;
 
-    let write_stage_file = |name: &str, bytes: &[u8]| -> Result<(), WorkspacePluginDomainError> {
-        let mut f = create_relative_private_file_no_follow(&stage_dir, Path::new(name))
-            .map_err(|e| domain_err("io_error", format!("create `{name}`: {e}"), None))?;
-        f.write_all(bytes)
-            .and_then(|()| f.sync_all())
-            .map_err(|e| domain_err("io_error", format!("write `{name}`: {e}"), None))
-    };
-
-    let (manifest, files_to_write): (WorkspacePluginManifest, Vec<(&'static str, Vec<u8>)>) =
-        match &surface.payload {
-            SurfacePayload::Declarative { view, actions } => {
-                let view_bytes = serde_json::to_vec_pretty(view)
-                    .map_err(|e| domain_err("serialize_error", e.to_string(), None))?;
-                let manifest = WorkspacePluginManifest {
-                    format_version: 1,
-                    id: plugin_id.to_owned(),
-                    title: if view.title.trim().is_empty() {
-                        plugin_id.to_owned()
-                    } else {
-                        view.title.clone()
-                    },
-                    slot: surface.slot,
-                    kind: WorkspacePluginKind::Declarative,
-                    actions: actions.clone(),
-                    style: None,
-                    props: serde_json::Value::Null,
-                    capabilities: Vec::new(),
-                };
-                (manifest, vec![("view.json", view_bytes)])
-            }
-            SurfacePayload::SandboxEsm {
-                title,
-                module_js,
-                style_css,
-                props,
-                capabilities,
-            } => {
-                let has_css = style_css.as_ref().is_some_and(|s| !s.is_empty());
-                let manifest = WorkspacePluginManifest {
-                    format_version: 1,
-                    id: plugin_id.to_owned(),
-                    title: title.clone(),
-                    slot: surface.slot,
-                    kind: WorkspacePluginKind::SandboxEsm,
-                    actions: BTreeMap::new(),
-                    style: has_css.then(|| "style.css".into()),
-                    props: props.clone(),
-                    capabilities: capabilities.clone(),
-                };
-                let mut payload_files = vec![("index.js", module_js.as_bytes().to_vec())];
-                if let Some(css) = style_css
-                    && !css.is_empty()
-                {
-                    payload_files.push(("style.css", css.as_bytes().to_vec()));
-                }
-                (manifest, payload_files)
-            }
-        };
-
-    manifest
-        .validate(plugin_id)
-        .map_err(|e| domain_err("invalid_manifest", e.0, None))?;
-    let plugin_json_bytes = serde_json::to_vec_pretty(&manifest)
-        .map_err(|e| domain_err("serialize_error", e.to_string(), None))?;
-
-    let mut all_files: BTreeMap<&'static str, Vec<u8>> = BTreeMap::new();
-    all_files.insert("plugin.json", plugin_json_bytes.clone());
-    for (name, bytes) in files_to_write {
-        all_files.insert(name, bytes);
-    }
-
-    let write_and_verify_res = (|| -> Result<VerifiedDiskPlugin, WorkspacePluginDomainError> {
-        for (name, bytes) in &all_files {
-            write_stage_file(name, bytes)?;
-        }
+    let write_and_verify_res = (|| {
+        write_surface(&stage_dir, plugin_id, surface)?;
         stage_dir
             .sync_all()
             .map_err(|e| domain_err("io_error", format!("sync stage dir: {e}"), None))?;
-        // R21: Validate staged directory through the exact reader path BEFORE renaming into `<plugin_id>`!
         let mut verify_budget = MAXIMUM_SCAN_TOTAL_BYTES;
         read_plugin_from_dir_handle(&stage_dir, plugin_id, &mut verify_budget, cache)
     })();

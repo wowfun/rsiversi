@@ -512,7 +512,7 @@ impl WorkspacePlugins {
         let slot = surface.slot;
         let cache = self.verified_cache.clone();
         let (content_sha256, capabilities) = tokio::task::spawn_blocking(move || {
-            fs_ops::stage_and_publish_graduated_plugin(&root_buf, &pid, &surface, overwrite, &cache)
+            fs_ops::stage_and_publish_graduated_plugin(&root_buf, &pid, surface, overwrite, &cache)
         })
         .await
         .map_err(|e| WorkspacePluginDomainError {
