@@ -28,8 +28,10 @@ An input source addresses the content owned by its Fact. For an original claim t
 index selects a block of the claimed message. For a preparation it selects a block
 among authored replacement and added messages, in final order, including developer
 blocks. Unchanged references consume no authored index. Tool context claims address
-the flattened text blocks of their messages. Details and recorded references use
-the same positions. Input indices cover the full preparation Fact.
+the flattened text blocks of their messages. The first message starts at zero.
+For later messages, index the preceding blocks on demand and reuse those
+offsets for out-of-order visits to the same Tool batch. Details and recorded
+references use the same positions. Input indices cover the full preparation Fact.
 
 Assistant source fields address the ordered text, reasoning or Tool-argument
 deltas of one ModelAttemptSettled Fact. A block's start establishes its field

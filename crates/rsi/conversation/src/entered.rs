@@ -2,7 +2,7 @@
 use crate::{FactField, SourceRef};
 use rsi_agent_session_protocol::{
     AgentMessageContent, InputMessageSource, PreparedInput, PreparedInputRole, SessionFact,
-    SessionFactBody,
+    SessionFactBody, SettledToolContext,
 };
 use rsi_media_protocol::{ImagePresentation, MediaRef};
 
@@ -186,6 +186,22 @@ impl<'a> EnteredInput<'a> {
     }
 }
 
+fn block_count<T>(blocks: &[T]) -> u32 {
+    u32::try_from(blocks.len()).expect("block counts fit the Session Fact byte limit")
+}
+
+fn tool_offset(ends: &mut Vec<u32>, preceding: &[SettledToolContext]) -> u32 {
+    if preceding.is_empty() {
+        return 0;
+    }
+    let mut end = ends.last().copied().unwrap_or(0);
+    for row in preceding.iter().skip(ends.len()) {
+        end += block_count(&row.message.text);
+        ends.push(end);
+    }
+    ends[preceding.len() - 1]
+}
+
 /// Visits the final user inputs in order. Missing unchanged claims are read on demand.
 ///
 /// # Errors
@@ -207,12 +223,13 @@ pub async fn visit_inputs<'a, E, F: Future<Output = Result<Option<SessionFact>, 
     let mut last: Option<SessionFact> = None;
     let mut authored = 0;
     // A Tool claim may contain thousands of messages in any requested order.
-    let mut tool_offsets = (0, Vec::new());
+    let mut tool_seq = 0;
+    let mut tool_ends = Vec::new();
     for (index, entry) in decision.messages().unwrap_or_default().iter().enumerate() {
         let row = match entry {
             PreparedInput::Added { message } | PreparedInput::Replacement { message, .. } => {
                 let offset = authored;
-                authored += u32::try_from(message.content().len()).expect("bounded prepared input");
+                authored += block_count(message.content());
                 if message.role() == PreparedInputRole::Developer {
                     continue;
                 }
@@ -261,19 +278,13 @@ pub async fn visit_inputs<'a, E, F: Future<Output = Result<Option<SessionFact>, 
                     (SessionFactBody::ToolContextsClaimed { messages, .. }, ordinal) => {
                         let pos = ordinal as usize;
                         let message = &messages.get(pos).ok_or_else(&invalid)?.message;
-                        if tool_offsets.0 != seq {
-                            tool_offsets.0 = seq;
-                            tool_offsets.1.clear();
-                            let mut offset = 0;
-                            for row in messages {
-                                tool_offsets.1.push(offset);
-                                offset += u32::try_from(row.message.text.len())
-                                    .expect("bounded tool context");
-                            }
+                        if tool_seq != seq {
+                            tool_seq = seq;
+                            tool_ends.clear();
                         }
                         (
                             EnteredSource::Application(&message.source),
-                            tool_offsets.1[pos],
+                            tool_offset(&mut tool_ends, &messages[..pos]),
                             EnteredContent::Tool(&message.text),
                         )
                     }

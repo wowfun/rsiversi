@@ -175,3 +175,57 @@ async fn final_inputs_preserve_order_detail_coordinates_and_read_only_missing_cl
         [(Some(2), 1)]
     );
 }
+
+#[tokio::test]
+async fn tool_rows_keep_flat_block_coordinates_across_reordered_claims() {
+    use rsi_agent_session_protocol::SessionFact;
+    use rsi_conversation::{FactField, InputPart};
+    use serde_json::json;
+
+    let handle = support::Handle::new("tool-rows", false);
+    let source = |seq: usize| {
+        let messages = (0..64)
+            .map(|i| json!({
+                "session":"session", "effect":"tool", "ordinal":i,
+                "message":{"id":format!("m-{i}"), "source":{}, "text":vec![format!("row-{i}"); i % 3 + seq]}
+            }))
+            .collect::<Vec<_>>();
+        serde_json::from_value::<SessionFact>(json!({
+            "seq":seq, "timestamp_ms":1, "type":"tool_contexts_claimed", "turn_id":"turn",
+            "step_id":"step", "messages":messages
+        }))
+        .unwrap()
+    };
+    let page = [source(1), source(2)];
+    let claims = [(1, 0), (1, 3), (1, 1), (1, 3), (2, 1), (1, 2)]
+        .map(|(seq, i)| json!({"kind":"claimed","claim":{"fact_seq":seq,"ordinal":i}}));
+    let prepared = serde_json::from_value::<SessionFact>(json!({
+        "seq":3, "timestamp_ms":1, "type":"step_inputs_prepared", "turn_id":"turn",
+        "step_id":"step", "decision":{"kind":"enter","messages":claims}
+    }))
+    .unwrap();
+    let mut rows = Vec::new();
+    rsi_client::visit_prepared_inputs(handle.as_ref(), &prepared, &page, |row| {
+        let (source, InputPart::Text(text)) = row.parts().next().unwrap() else {
+            panic!("expected text")
+        };
+        let FactField::InputText { index } = source.field else {
+            panic!("expected input source")
+        };
+        rows.push((source.seq, index, text.to_owned()));
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (1, 0, "row-0".into()),
+            (1, 6, "row-3".into()),
+            (1, 1, "row-1".into()),
+            (1, 6, "row-3".into()),
+            (2, 2, "row-1".into()),
+            (1, 3, "row-2".into())
+        ]
+    );
+    assert!(handle.source_reads.requests.lock().unwrap().is_empty());
+}

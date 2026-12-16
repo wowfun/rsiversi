@@ -155,7 +155,7 @@ fn created_task_requires_its_successful_result_and_exact_intent_in_either_read_o
     *result = ToolResult::new(json!({
         "status":"created_armed","request_id":"new-task","state":{"reminders":[
             {"id":"older-task","prompt":"Wrong task","interval_ms":null},
-            {"id":"new-task","prompt":"\n  Review changes  \nKeep the details in the Session","interval_ms":3600000}
+            {"id":"new-task","prompt":"\n  Review changes  \nKeep the details in the Session","interval_ms":3_600_000}
         ]}
     }),vec![],false).unwrap();
     let settled = SessionFact::new(6, 1, body.clone()).unwrap();
