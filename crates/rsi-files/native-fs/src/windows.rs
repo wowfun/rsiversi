@@ -13,7 +13,7 @@ mod native;
 
 /// An owned no-follow directory capability, without path-based directory methods.
 #[derive(Debug)]
-pub struct Directory(File);
+pub struct Directory(File, u32);
 
 /// Retains the directory identity and keeps it nonempty for the duration of the lease.
 #[derive(Debug)]
@@ -57,7 +57,12 @@ impl NamespaceLease {
     ) -> io::Result<()> {
         let source = single_name(source)?;
         let destination = single_name(destination)?;
-        native::link_child(&self.directory().0, &source_parent.0, &source, &destination)
+        native::link_child(
+            &self.directory().0,
+            source_parent.private_handle()?,
+            &source,
+            &destination,
+        )
     }
     /// Remove a single regular child through the retained namespace.
     pub fn remove_child(&self, name: &Path) -> io::Result<()> {
@@ -128,6 +133,20 @@ impl From<FileVersion> for FileStamp {
 }
 
 impl Directory {
+    fn private_handle(&self) -> io::Result<&File> {
+        native::check_persistent_acls_flags(self.1)?;
+        Ok(&self.0)
+    }
+
+    // Only for a duplicate or a no-reparse descendant of this handle.
+    fn same_volume(&self, file: File) -> Self {
+        Self(file, self.1)
+    }
+
+    fn open_child(&self, name: &[u16]) -> io::Result<Self> {
+        native::relative(&self.0, name, true).map(|file| self.same_volume(file))
+    }
+
     /// Removes a link/reparse child itself, without acquiring its target.
     pub fn remove_link(&self, name: &Path) -> io::Result<()> {
         native::remove_link(&self.0, &single_name(name)?)
@@ -141,7 +160,7 @@ impl Directory {
         replace: bool,
     ) -> io::Result<()> {
         native::rename_in_directory(
-            &self.0,
+            self.private_handle()?,
             &single_name(source)?,
             &single_name(destination)?,
             kind,
@@ -183,25 +202,25 @@ impl Directory {
 
     /// Verify the retained directory's exact `TokenUser` private policy without mutation.
     pub fn verify_private(&self) -> io::Result<()> {
-        native::verify_private_directory(&self.0)
+        native::verify_private_directory(self)
     }
 
     /// Pin the namespace using an owner's existing private regular child.
     pub fn pin_namespace_with_existing_child(&self, name: &Path) -> io::Result<NamespaceLease> {
-        let child = native::private_file(&self.0, &single_name(name)?, false)?;
+        let child = native::private_file(self, &single_name(name)?, false)?;
         self.pin_with_anchor(child).map(NamespaceLease)
     }
 
     fn pin_with_anchor(&self, child: File) -> io::Result<std::sync::Arc<NamespacePin>> {
         Ok(std::sync::Arc::new(NamespacePin {
-            directory: Directory(native::pin_namespace(&self.0)?),
+            directory: self.same_volume(native::pin_namespace(self)?),
             _anchor: child,
         }))
     }
 
     /// Pin this same directory's namespace for path-based native consumers.
     pub fn pin_namespace(&self) -> io::Result<NamespaceLease> {
-        native::verify_private_directory(&self.0)?;
+        native::verify_private_directory(self)?;
         let identity = native::identity(&self.0)?;
         let mut pins = NAMESPACE_PINS
             .lock()
@@ -215,10 +234,10 @@ impl Directory {
         }
         drop(pins);
         let name: Vec<u16> = ".rsi-namespace-pin".encode_utf16().collect();
-        let anchor = match native::private_file(&self.0, &name, true) {
+        let anchor = match native::private_file(self, &name, true) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                native::private_file(&self.0, &name, false)?
+                native::private_file(self, &name, false)?
             }
             Err(e) => return Err(e),
         };
@@ -245,7 +264,7 @@ impl Directory {
     }
     /// Clone the same native authority without reopening its path.
     pub fn try_clone(&self) -> io::Result<Self> {
-        self.0.try_clone().map(Self)
+        self.0.try_clone().map(|file| self.same_volume(file))
     }
 
     /// Inspect the retained directory, without looking up its absolute name.
@@ -272,7 +291,7 @@ impl Directory {
             .get(&identity)
             .and_then(std::sync::Weak::upgrade);
         if let Some(file) = pinned {
-            native::verify_private_directory(&self.0)?;
+            native::verify_private_directory(self)?;
             return file.directory.0.sync_all();
         }
         let writable = native::writable_relative(&self.0, &[], true)?;
@@ -370,7 +389,7 @@ pub fn remove_child_tree_no_follow(parent: &Directory, name: &std::ffi::OsStr) -
             let path = Path::new(&name);
             match kind {
                 EntryKind::Directory => {
-                    let dir = Directory(native::relative(&current.0, &single_name(path)?, true)?);
+                    let dir = current.open_child(&single_name(path)?)?;
                     let entries = dir.entries()?;
                     directories.push((dir, entries, name));
                 }
@@ -407,29 +426,25 @@ pub fn validate_absolute_path(path: &Path) -> io::Result<()> {
 /// Acquire a directory without following any reparse component.
 pub fn open_absolute_directory_no_follow(path: &Path) -> io::Result<Directory> {
     let (drive, components) = names::absolute(path)?;
-    let mut directory = Directory(native::root(drive, false)?);
+    let mut directory = native::root(drive, false)?;
     for name in components {
-        directory = Directory(native::relative(&directory.0, &name, true)?);
+        directory = directory.open_child(&name)?;
     }
     Ok(directory)
 }
 
-fn descend(parent: &File, directories: &[Vec<u16>]) -> io::Result<Option<File>> {
+fn descend(parent: &Directory, directories: &[Vec<u16>]) -> io::Result<Option<Directory>> {
     let mut opened = None;
     for name in directories {
-        opened = Some(native::relative(
-            opened.as_ref().unwrap_or(parent),
-            name,
-            true,
-        )?);
+        opened = Some(opened.as_ref().unwrap_or(parent).open_child(name)?);
     }
     Ok(opened)
 }
 
 /// Descend from an owned directory; an empty path clones the native handle.
 pub fn open_relative_directory_no_follow(parent: &Directory, path: &Path) -> io::Result<Directory> {
-    match descend(&parent.0, &names::relative(path)?)? {
-        Some(opened) => Ok(Directory(opened)),
+    match descend(parent, &names::relative(path)?)? {
+        Some(opened) => Ok(opened),
         None => parent.try_clone(),
     }
 }
@@ -437,19 +452,21 @@ pub fn open_relative_directory_no_follow(parent: &Directory, path: &Path) -> io:
 fn with_file_parent(
     parent: &Directory,
     path: &Path,
-    open: impl FnOnce(&File, &[u16]) -> io::Result<File>,
+    open: impl FnOnce(&Directory, &[u16]) -> io::Result<File>,
 ) -> io::Result<File> {
     let components = names::relative(path)?;
     let (name, parents) = components
         .split_last()
         .ok_or_else(|| names::invalid("file path has no name"))?;
-    let opened = descend(&parent.0, parents)?;
-    open(opened.as_ref().unwrap_or(&parent.0), name)
+    let opened = descend(parent, parents)?;
+    open(opened.as_ref().unwrap_or(parent), name)
 }
 
 /// Open an exact relative regular-file name read-only, without reparse traversal.
 pub fn open_relative_file_no_follow(parent: &Directory, path: &Path) -> io::Result<File> {
-    with_file_parent(parent, path, |dir, name| native::relative(dir, name, false))
+    with_file_parent(parent, path, |dir, name| {
+        native::relative(&dir.0, name, false)
+    })
 }
 
 /// Open a relative file read/write without following any reparse component.
@@ -458,7 +475,7 @@ pub fn open_relative_file_read_write_no_follow(
     path: &Path,
 ) -> io::Result<File> {
     with_file_parent(parent, path, |dir, name| {
-        native::writable_relative(dir, name, false)
+        native::writable_relative(&dir.0, name, false)
     })
 }
 
@@ -505,11 +522,11 @@ pub fn set_private_directory_permissions_no_follow(path: &Path) -> io::Result<Di
     let name = components
         .pop()
         .ok_or_else(|| names::invalid("cannot privatize a drive root"))?;
-    let mut parent = Directory(native::root(drive, true)?);
+    let mut parent = native::root(drive, true)?;
     for component in components {
-        parent = Directory(native::relative(&parent.0, &component, true)?);
+        parent = parent.open_child(&component)?;
     }
-    native::privatize_directory(&parent.0, &name).map(Directory)
+    native::privatize_directory(&parent, &name).map(|file| parent.same_volume(file))
 }
 
 /// Privatize one TokenUser-owned child without reopening its retained parent.
@@ -517,7 +534,7 @@ pub fn set_relative_private_directory_permissions_no_follow(
     parent: &Directory,
     name: &Path,
 ) -> io::Result<Directory> {
-    native::privatize_directory(&parent.0, &single_name(name)?).map(Directory)
+    native::privatize_directory(parent, &single_name(name)?).map(|file| parent.same_volume(file))
 }
 
 /// Flush an admitted no-follow local directory and report native failure.
@@ -548,13 +565,13 @@ pub fn create_absolute_directory_and_sync_no_follow(path: &Path) -> io::Result<D
 
 fn create_absolute_directory(path: &Path, sync: bool) -> io::Result<Directory> {
     let (drive, components) = names::absolute(path)?;
-    let mut directory = Directory(native::root(drive, true)?);
+    let mut directory = native::root(drive, true)?;
     for name in components {
-        directory = match native::relative(&directory.0, &name, true) {
-            Ok(file) => Directory(file),
+        directory = match directory.open_child(&name) {
+            Ok(child) => child,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let (file, created) = create_or_open_directory(&directory, &name)?;
-                let child = Directory(file);
+                let child = directory.same_volume(file);
                 if sync && created {
                     child.sync_all()?;
                     directory.sync_all()?;
@@ -568,7 +585,7 @@ fn create_absolute_directory(path: &Path, sync: bool) -> io::Result<Directory> {
 }
 
 fn create_or_open_directory(parent: &Directory, name: &[u16]) -> io::Result<(File, bool)> {
-    match native::create_directory(&parent.0, name) {
+    match native::create_directory(parent, name) {
         Ok(file) => Ok((file, true)),
         Err(DirectoryCreationError::NotCreated(error))
             if error.kind() == io::ErrorKind::AlreadyExists =>
@@ -596,7 +613,7 @@ pub fn create_directory_no_follow(
         .take(names::MAX_COMPONENT_UNITS + 1)
         .collect();
     names::validate_component(&units).map_err(DirectoryCreationError::NotCreated)?;
-    native::create_directory(&parent.0, &units).map(Directory)
+    native::create_directory(parent, &units).map(|file| parent.same_volume(file))
 }
 
 #[cfg(test)]

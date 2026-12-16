@@ -20,7 +20,64 @@ fn volume_capability_grading_admits_persistent_acls_and_rejects_exfat_before_wri
     // Real fixed volume handle used by temp dir supports persistent ACLs.
     let temporary = tempfile::tempdir().unwrap();
     let dir = open_absolute_directory_no_follow(temporary.path()).unwrap();
-    native::require_persistent_acls(&dir.0).unwrap();
+    dir.private_handle().unwrap();
+}
+
+#[test]
+fn descendants_without_persistent_acls_support_only_workspace_writes() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut root = create_absolute_directory_no_follow(&temporary.path().join("root")).unwrap();
+    create_directory_no_follow(&root, "child".as_ref()).unwrap();
+    // Inject only the missing volume capability on a real retained directory.
+    root.1 &= !native::FILE_PERSISTENT_ACLS;
+    let child =
+        open_relative_directory_no_follow(&root.try_clone().unwrap(), Path::new("child")).unwrap();
+    drop(create_relative_workspace_file_no_follow(&child, Path::new("visible")).unwrap());
+    assert_eq!(
+        child.child_kind(Path::new("visible")).unwrap(),
+        EntryKind::File
+    );
+    let private = Path::new("secret");
+    let unsupported = io::ErrorKind::Unsupported;
+    assert_eq!(
+        create_relative_private_file_no_follow(&root, Path::new("child/secret"))
+            .unwrap_err()
+            .kind(),
+        unsupported
+    );
+    assert!(
+        matches!(create_directory_no_follow(&child, private.as_os_str()),
+        Err(DirectoryCreationError::NotCreated(error)) if error.kind() == unsupported)
+    );
+    assert_eq!(child.verify_private().unwrap_err().kind(), unsupported);
+    assert_eq!(child.pin_namespace().unwrap_err().kind(), unsupported);
+    assert_eq!(
+        child.child_kind(private).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(child.entries().unwrap().count(), 1);
+}
+
+#[test]
+fn retained_directories_share_volume_information_but_standalone_files_query_their_handle() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("state");
+    native::VOLUME_QUERIES.with(|count| count.set(0));
+    let directory = create_absolute_directory_no_follow(&root).unwrap();
+    let child = create_directory_no_follow(&directory, "child".as_ref()).unwrap();
+    child.verify_private().unwrap();
+    let lease = child.try_clone().unwrap().pin_namespace().unwrap();
+    let name = Path::new("data");
+    drop(create_relative_private_file_no_follow(lease.directory(), name).unwrap());
+    let file = open_relative_private_file_no_follow(&directory, Path::new("child/data")).unwrap();
+    assert_eq!(native::VOLUME_QUERIES.with(std::cell::Cell::get), 1);
+    verify_private_file(&file).unwrap();
+    assert_eq!(native::VOLUME_QUERIES.with(std::cell::Cell::get), 2);
+    open_absolute_directory_no_follow(&root)
+        .unwrap()
+        .verify_private()
+        .unwrap();
+    assert_eq!(native::VOLUME_QUERIES.with(std::cell::Cell::get), 3);
 }
 
 #[test]
@@ -578,7 +635,7 @@ fn creation_collision_acquires_only_an_existing_no_follow_directory() {
     );
     fs::create_dir(base.join("existing")).unwrap();
     let existing = open_relative_directory_no_follow(&root, Path::new("existing")).unwrap();
-    assert!(matches!(native::create_directory(&root.0, &name),
+    assert!(matches!(native::create_directory(&root, &name),
         Err(DirectoryCreationError::NotCreated(error)) if error.kind() == io::ErrorKind::AlreadyExists));
     let (acquired, created) = create_or_open_directory(&root, &name).unwrap();
     assert!(

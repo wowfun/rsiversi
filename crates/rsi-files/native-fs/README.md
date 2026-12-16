@@ -108,14 +108,19 @@ for regular files without reopening paths. Callers own input length,
 read bounds, cancellation, authorization and directory-handle lifetime.
 
 Windows read-only and non-private workspace acquisition accepts any fixed local
-drive (`DRIVE_FIXED`: NTFS, ReFS, Dev Drive, and local volumes without
-persistent ACLs) via `GetVolumeInformationByHandleW`, with exact long-name
-spelling for every existing component. Private directory/file creation,
-private-file opens, ACL privatization, descriptor verification, and
-`NamespaceLease` pinning enforce `FILE_PERSISTENT_ACLS` (`0x0000_0008`),
+drive (`DRIVE_FIXED`), with exact long-name spelling for every existing
+component. Read volume capabilities once on the acquired drive root with
+`GetVolumeInformationByHandleW`. Clones and relative descendants retain that
+result because handle-relative descent rejects all reparse points, including
+volume mount points. A fresh absolute acquisition or a standalone file supplied
+for private verification queries its own handle. Never cache by drive letter.
+Private creation, private-file opens and publication, ACL privatization,
+descriptor verification and `NamespaceLease` pinning require
+`FILE_PERSISTENT_ACLS` (`0x0000_0008`),
 admitting NTFS and persistent-ACL ReFS/Dev Drive while failing closed with
 `io::ErrorKind::Unsupported` before mutating volumes lacking persistent ACLs
-(such as `exFAT`). It rejects UNC/device/verbatim input, traversal, ADS, DOS
+(such as `exFAT`). Object identity, type and private descriptor checks still
+use the current handles. Windows rejects UNC/device/verbatim input, traversal, ADS, DOS
 device names, trailing dots or ASCII spaces, and all reparse points. Native I/O
 adds the verbatim prefix only for the drive-root open. Subsequent `NtCreateFile`
 calls are relative to the retained parent, with non-inheritable handles and
