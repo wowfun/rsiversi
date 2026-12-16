@@ -141,10 +141,13 @@ coordinates, protection scope and label across reads. A cached horizon still
 needs a matching Store epoch or a fresh read. Neither registration nor grants
 are cached across requests. The exclusive cache writer loads its generation and revision
 when it opens the database. Only a successful SQLite commit publishes its
-revision, generation and catalog changes. Registering a new scope invalidates
-the catalog. Indexing and resetting keep its order and update only affected
-positions, without reloading unrelated scopes. A reset hides those positions
-before document cleanup starts.
+revision, generation and catalog changes. A loaded catalog keeps its
+committed scope byte total. The 4,096-scope and 1 MiB compact JSON limits
+apply to new registrations across the catalog. Registration extends it in
+key order, consulting SQLite for any pre-existing position of a new scope.
+Duplicate scopes consume no extra space. Existing scopes and positions
+need no further read or decode. Indexing and resetting update only affected positions.
+A reset hides those positions before document cleanup starts.
 Catalog readers load registered scopes in key order with their optional positions.
 Registration skips keys in this snapshot. Direct reads and index publication
 reuse the same validated positions, including a registered scope with no
@@ -152,9 +155,9 @@ progress. Keys absent from the catalog still require a position lookup because
 a position alone does not register a scope. Decode borrowed row values before
 advancing the reader.
 Discovery registers the page and reads the selected catalog in one worker
-call. Repeated scopes consume one slot. If registration reaches capacity,
-the entire page rolls back and discovery still reads previously committed
-scopes and reports the limit. Direct advance registers the scope and reads
+call. If registration reaches capacity, the entire page rolls back and
+discovery still reads previously committed scopes and reports the limit.
+Direct advance registers the scope and reads
 its position in one worker call, sharing one key with publication. Reading or
 freezing an original uses source authority directly without a catalog key.
 Transcript validation is reserved for actual indexing and original reads.

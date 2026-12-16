@@ -163,7 +163,7 @@ pub(super) fn scan_hits<'a, T>(
     Ok((items, false, last))
 }
 
-fn register<K: AsRef<str>>(
+fn register<K: AsRef<str> + Into<String>>(
     db: &mut Database,
     scopes: impl Iterator<Item = (K, Scope)>,
 ) -> Result<()> {
@@ -176,40 +176,52 @@ fn register<K: AsRef<str>>(
 
     let tx = db.connection.transaction().map_err(sql)?;
     let mut totals = None;
+    let mut additions = Vec::new();
     {
-        let mut known = tx
-            .prepare_cached("SELECT 1 FROM state WHERE key=?1")
-            .map_err(sql)?;
         let mut insert = tx
-            .prepare_cached("INSERT INTO state(key,value) VALUES(?1,?2)")
+            .prepare_cached(
+                "INSERT INTO state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO NOTHING",
+            )
             .map_err(sql)?;
         for (source_key, scope) in scopes {
-            let state_key = catalog_key(source_key.as_ref());
-            if known.exists([&state_key]).map_err(sql)? {
+            let encoded = serde_json::to_string(&scope).map_err(invalid)?;
+            if insert
+                .execute(params![catalog_key(source_key.as_ref()), encoded])
+                .map_err(sql)?
+                == 0
+            {
                 continue;
             }
-            let (count, bytes) = match &mut totals {
-                Some(usage) => usage,
-                slot => slot.insert(tx.query_row(
-                    "SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM state WHERE key>='c:' AND key<'c;'",
+            // Without a snapshot, the first count already includes this insert.
+            let prior =
+                totals.or_else(|| db.meta.catalog.as_ref().map(|c| (c.entries.len(), c.bytes)));
+            let (count, bytes) = match prior {
+                Some((count, bytes)) => (count + 1, bytes + encoded.len()),
+                None => tx.query_row(
+                    "SELECT count(*),sum(length(CAST(value AS BLOB))) FROM state WHERE key>='c:' AND key<'c;'",
                     [],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                ).map_err(sql)?),
+                    |row| Ok((row.get::<_, u32>(0)? as usize, row.get::<_, u32>(1)? as usize)),
+                ).map_err(sql)?,
             };
-            let encoded = serde_json::to_string(&scope).map_err(invalid)?;
-            *count += 1;
-            *bytes += i64::try_from(encoded.len()).map_err(invalid)?;
-            if *count > 4096 || *bytes > 1024 * 1024 {
+            if count > 4096 || bytes > 1024 * 1024 {
                 return Err(ApiError::Capacity);
             }
-            insert.execute(params![state_key, encoded]).map_err(sql)?;
+            totals = Some((count, bytes));
+            if db.meta.catalog.is_some() {
+                let position = read_position(&tx, source_key.as_ref())?;
+                additions.push((source_key.into(), (scope, position)));
+            }
         }
     }
-    if totals.is_some() {
-        db.meta.commit(tx, None)
-    } else {
-        tx.commit().map_err(sql)
+    let Some((_, bytes)) = totals else {
+        return tx.commit().map_err(sql);
+    };
+    db.meta.commit(tx, None)?;
+    if let Some(catalog) = &mut db.meta.catalog {
+        catalog.bytes = bytes;
+        catalog.entries.extend(additions);
     }
+    Ok(())
 }
 
 impl Cache {
@@ -262,13 +274,13 @@ impl Cache {
                 Some(entries) => entries,
                 slot => {
                     let mut retained = 0;
-                    let mut entries = Vec::new();
+                    let mut entries = BTreeMap::new();
                     let mut stmt = db
                         .connection
                         .prepare_cached(
                             "SELECT substr(c.key,3),c.value,s.value
                              FROM state AS c LEFT JOIN state AS s ON s.key='s:'||substr(c.key,3)
-                             WHERE c.key>='c:' AND c.key<'c;' ORDER BY c.key",
+                             WHERE c.key>='c:' AND c.key<'c;'",
                         )
                         .map_err(sql)?;
                     let mut rows = stmt.query([]).map_err(sql)?;
@@ -289,15 +301,19 @@ impl Cache {
                             .map_err(invalid)?
                             .map(decode_coverage)
                             .transpose()?;
-                        entries.push((row.get(0).map_err(sql)?, scope, coverage));
+                        entries.insert(row.get(0).map_err(sql)?, (scope, coverage));
                     }
-                    slot.insert(entries)
+                    slot.insert(Catalog {
+                        entries,
+                        bytes: retained,
+                    })
                 }
             };
             let selected = snapshot
+                .entries
                 .iter()
-                .filter(|(_, scope, _)| range.contains(scope))
-                .cloned()
+                .filter(|(_, (scope, _))| range.contains(scope))
+                .map(|(key, (scope, coverage))| (key.clone(), scope.clone(), coverage.clone()))
                 .collect();
             Ok((selected, limited))
         })
@@ -396,7 +412,82 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn mixed_registration_adds_one_copy_and_expires_the_old_catalog() {
+    async fn extending_a_loaded_catalog_needs_only_the_new_position() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache");
+        let cache = Cache::open(path.clone()).await.unwrap();
+        let stop = CancellationToken::new();
+        let scope = |id: String| -> Scope {
+            serde_json::from_value(json!({
+                "workspace":"a".repeat(64), "conversation":{"kind":"external","id":id},
+            }))
+            .unwrap()
+        };
+        let first = (0..1_000).map(|n| scope(n.to_string())).collect();
+        let (entries, limited) = cache
+            .catalog(QueryScope::AccessibleHost, first, stop.clone())
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert_eq!(entries.len(), 1_000);
+        let new = scope("new".into());
+        let state = source_state_key(&key(&new));
+        let prior = initial(ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "new".into(),
+            epoch: 17,
+        });
+        let encoded = serde_json::to_string(&prior).unwrap();
+        cache
+            .run(stop.clone(), move |db| {
+                db.connection
+                    .execute("INSERT INTO state VALUES(?1,?2)", params![state, encoded])
+                    .map_err(sql)?;
+                db.connection.flush_prepared_statement_cache();
+                db.connection
+                    .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                        AuthAction::Function {
+                            function_name: "sum" | "count" | "substr",
+                        } => Authorization::Deny,
+                        _ => Authorization::Allow,
+                    }))
+                    .map_err(sql)
+            })
+            .await
+            .unwrap();
+        let (updated, limited) = cache
+            .catalog(
+                QueryScope::AccessibleHost,
+                vec![new.clone(), new.clone()],
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert_eq!(updated.len(), 1_001);
+        assert_eq!(
+            updated
+                .iter()
+                .find(|(_, scope, _)| *scope == new)
+                .unwrap()
+                .2,
+            Some(prior)
+        );
+        cache.close().await;
+        let reopened = Cache::open(path).await.unwrap();
+        assert_eq!(
+            reopened
+                .known_and_coverages(QueryScope::AccessibleHost, stop)
+                .await
+                .unwrap(),
+            updated
+        );
+        reopened.close().await;
+    }
+
+    #[tokio::test]
+    async fn mixed_registration_extends_the_catalog_only_after_the_whole_page_fits() {
         let directory = tempfile::tempdir().unwrap();
         let cache = Cache::open(directory.path().join("cache")).await.unwrap();
         let stop = CancellationToken::new();
@@ -428,6 +519,32 @@ mod tests {
         let (complete, limited) = page(vec![scope("last")]).await.unwrap();
         assert!(!limited);
         assert_eq!(complete.len(), 4096);
+        cache.close().await;
+    }
+
+    #[tokio::test]
+    async fn long_native_ids_reach_the_byte_limit_before_the_row_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let scope = |n: usize| -> Scope {
+            serde_json::from_value(json!({
+                "workspace": "a".repeat(64), "conversation": {"kind": "native", "id": format!("{n:0256}")},
+            }))
+            .unwrap()
+        };
+        let page = |scopes| cache.catalog(QueryScope::AccessibleHost, scopes, stop.clone());
+        let fit = 1024 * 1024 / serde_json::to_vec(&scope(0)).unwrap().len();
+        assert!(fit < 4096);
+        let (initial, limited) = page((1..fit).map(scope).collect()).await.unwrap();
+        assert!(!limited);
+        let (unchanged, limited) = page(vec![scope(fit), scope(fit + 1)]).await.unwrap();
+        assert!(limited);
+        assert_eq!(unchanged, initial);
+        let (full, limited) = page(vec![scope(fit)]).await.unwrap();
+        assert!(!limited);
+        assert_eq!(full.len(), fit);
+        assert!(page(vec![scope(fit + 1)]).await.unwrap().1);
         cache.close().await;
     }
 
@@ -499,10 +616,12 @@ mod tests {
                     [source_state_key(&key(&scopes[2]))],
                 )
                 .map_err(sql)?;
-                db.meta.commit(tx, None)
+                tx.commit().map_err(sql)
             })
             .await
             .unwrap();
+        cache.close().await;
+        let cache = Cache::open(directory.path().join("cache")).await.unwrap();
         assert!(
             cache
                 .known_and_coverages(QueryScope::AccessibleHost, stop)

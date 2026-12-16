@@ -9,6 +9,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest as _, Sha256};
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     path::Path,
 };
@@ -96,19 +97,18 @@ fn source_state_key(source_key: &str) -> String {
 struct CacheMeta {
     generation: String,
     revision: i64,
-    catalog: Option<Vec<CatalogEntry>>,
+    catalog: Option<Catalog>,
 }
 
-fn catalog_index(entries: &[CatalogEntry], key: &str) -> Option<usize> {
-    entries
-        .binary_search_by(|(candidate, _, _)| candidate.as_str().cmp(key))
-        .ok()
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Catalog {
+    entries: BTreeMap<String, (Scope, Option<Coverage>)>,
+    bytes: usize,
 }
 
 impl CacheMeta {
-    fn registered(&self, key: &str) -> Option<&CatalogEntry> {
-        let entries = self.catalog.as_ref()?;
-        Some(&entries[catalog_index(entries, key)?])
+    fn registered(&self, key: &str) -> Option<&(Scope, Option<Coverage>)> {
+        self.catalog.as_ref()?.entries.get(key)
     }
 
     fn position<'a>(
@@ -116,22 +116,10 @@ impl CacheMeta {
         connection: &Connection,
         key: &str,
     ) -> Result<Option<Cow<'a, Coverage>>> {
-        if let Some((_, _, coverage)) = self.registered(key) {
+        if let Some((_, coverage)) = self.registered(key) {
             return Ok(coverage.as_ref().map(Cow::Borrowed));
         }
-        let mut stmt = connection
-            .prepare_cached("SELECT value FROM state WHERE key=?1")
-            .map_err(sql)?;
-        let mut rows = stmt.query([source_state_key(key)]).map_err(sql)?;
-        let Some(row) = rows.next().map_err(sql)? else {
-            return Ok(None);
-        };
-        let text = row
-            .get_ref(0)
-            .map_err(sql)?
-            .as_str()
-            .map_err(|_| invalid("invalid history coverage"))?;
-        Ok(Some(Cow::Owned(decode_coverage(text)?)))
+        Ok(read_position(connection, key)?.map(Cow::Owned))
     }
 
     fn commit(&mut self, tx: rusqlite::Transaction<'_>, generation: Option<String>) -> Result<()> {
@@ -145,8 +133,6 @@ impl CacheMeta {
         self.revision = revision;
         if let Some(generation) = generation {
             self.generation = generation;
-        } else {
-            self.catalog = None;
         }
         Ok(())
     }
@@ -157,15 +143,31 @@ impl CacheMeta {
         changes: impl Iterator<Item = (&'a str, Option<&'a Coverage>)>,
     ) -> Result<()> {
         self.commit(tx, Some(generation()?))?;
-        if let Some(entries) = &mut self.catalog {
+        if let Some(catalog) = &mut self.catalog {
             for (key, position) in changes {
-                if let Some(index) = catalog_index(entries, key) {
-                    entries[index].2 = position.cloned();
+                if let Some((_, stored)) = catalog.entries.get_mut(key) {
+                    *stored = position.cloned();
                 }
             }
         }
         Ok(())
     }
+}
+
+fn read_position(connection: &Connection, key: &str) -> Result<Option<Coverage>> {
+    let mut stmt = connection
+        .prepare_cached("SELECT value FROM state WHERE key=?1")
+        .map_err(sql)?;
+    let mut rows = stmt.query([source_state_key(key)]).map_err(sql)?;
+    let Some(row) = rows.next().map_err(sql)? else {
+        return Ok(None);
+    };
+    let text = row
+        .get_ref(0)
+        .map_err(sql)?
+        .as_str()
+        .map_err(|_| invalid("invalid history coverage"))?;
+    Ok(Some(decode_coverage(text)?))
 }
 
 fn read_meta(connection: &Connection) -> Result<CacheMeta> {
@@ -1272,7 +1274,7 @@ mod tests {
             )
             .unwrap();
         let original = meta.clone();
-        meta.catalog = Some(Vec::new());
+        meta.catalog = Some(Catalog::default());
         let tx = connection.transaction().unwrap();
         tx.execute("INSERT INTO child VALUES(1)", []).unwrap();
         assert!(meta.commit(tx, Some(generation().unwrap())).is_err());
@@ -1284,7 +1286,7 @@ mod tests {
         meta.commit(connection.transaction().unwrap(), None)
             .unwrap();
         assert_eq!(meta.generation, original.generation);
-        assert!(meta.catalog.is_none());
+        assert_eq!(meta.catalog, Some(Catalog::default()));
         assert_eq!(meta.revision, original.revision + 1);
         meta.commit(
             connection.transaction().unwrap(),
@@ -1293,6 +1295,7 @@ mod tests {
         .unwrap();
         assert_ne!(meta.generation, original.generation);
         assert_eq!(meta.revision, original.revision + 2);
+        assert_eq!(meta.catalog.take(), Some(Catalog::default()));
         assert_eq!(read_meta(&connection).unwrap(), meta);
     }
 
