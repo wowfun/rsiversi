@@ -27,7 +27,10 @@ try {
   const definition = {provider:'deepseek',config:{
     deployment:'collaboration', endpoint:'https://initial.invalid',protocol:'chat-completions',
     credential:{owner:'rsi.ai.provider.deepseek',slot:'provider-edit-test'},
-    language_models:{test:{context_window_tokens:128000,default_output_reserve_tokens:4096,max_output_reserve_tokens:8192}},
+    language_models:{'deepseek-flash':{context_window_tokens:128000,default_output_reserve_tokens:4096,max_output_reserve_tokens:8192}},
+    reasoning_efforts:{'deepseek-flash':{supported:[]}},
+    image_input:{'deepseek-flash':false},
+    default_output_tokens:{'deepseek-flash':2048},
   }};
   const seeded = await rsiApi(first,protocols.configuration,'providers','replace',1,'mutation',{
     expected_revision:initial.body.desired_revision, deployments:[definition],
@@ -99,6 +102,9 @@ try {
   const committed = (await read()).body;
   assert.equal(committed.deployments[0].config.endpoint, winner);
   assert(Object.hasOwn(committed.deployments[0].config.language_models, modelId));
+  for (const field of ['reasoning_efforts','image_input','default_output_tokens']) {
+    assert.deepEqual(committed.deployments[0].config[field],definition.config[field],field);
+  }
   await second.locator('[data-setting="default-model"]').selectOption({label:'collaboration / '+modelId});
   await waitUntil(async () => {
     const snapshot = await rsiApi(second,protocols.settings,'settings','read',1,'read',{namespace:'rsi.agent'});
@@ -209,7 +215,40 @@ try {
     platform:process.platform, activeSelectionPreserved:true, activeRevisionPreserved:true,
     newSessionUsesFirstModel:true, providerRequests:service.provider.requests.length,
   }));
+  const imageOnly = {provider:'openai',config:{
+    deployment:'illustration',endpoint:'https://images.invalid',language:false,image:true,language_models:{},
+    credential:{owner:'rsi.ai.provider.openai',slot:'illustration'},
+  }};
+  const prior = (await read()).body;
+  const added = await rsiApi(second,protocols.configuration,'providers','replace',1,'mutation',{
+    expected_revision:prior.desired_revision, deployments:[...prior.deployments,imageOnly],
+  });
+  assert.equal(added.status,200);
+  const configOf = async name => (await read()).body.deployments.find(p => p.config.deployment === name).config;
+  const save = async () => {
+    await second.locator('[data-action="save-provider"]').click();
+    await second.locator('[data-section="provider-editor"]').waitFor({state:'hidden',timeout:5000});
+  };
+  await second.locator('[data-action="open-settings"]').click();
+  await second.locator('[data-settings-tab="models"]').click();
+  await second.locator('[data-action="edit-provider-illustration"]').click();
+  assert.equal(await second.locator('#rsi-model-id-0').count(),0);
+  assert(await makeDefault.isDisabled());
+  await save();
+  assert.deepEqual(await configOf('illustration'),imageOnly.config);
+  await second.locator('[data-action="edit-provider-collaboration"]').click();
+  await second.locator('[data-action="remove-model-row-0"]').click();
+  await save();
+  const after = await configOf('collaboration');
+  assert.deepEqual(Object.keys(after.language_models),[modelId]);
+  for (const field of ['reasoning_efforts','image_input','default_output_tokens']) {
+    assert.deepEqual(after[field] ?? {},{},field);
+  }
   assert.equal(service.provider.requests.length, 0);
+  await writeFile(join(report,'profile.json'),JSON.stringify({
+    platform:process.platform, preservedExplicitEmptyEffort:true, preservedImageOnly:true,
+    removedOverrides:true, providerRequests:service.provider.requests.length,
+  }));
 } finally {
   try { await browser?.close(); }
   finally { try { await service?.close(); } finally { await closePaired(); } }

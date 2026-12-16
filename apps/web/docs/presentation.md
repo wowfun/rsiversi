@@ -1303,7 +1303,12 @@ Closing the editor or leaving Models discards account readings. They do
 not enter preferences, transcripts or exports.
 
 Unedited provider fields keep their values, including model identifiers
-that match JavaScript object property names.
+that match JavaScript object property names. Reasoning profiles (including
+an explicit empty list and an omitted default), image input overrides and
+default output token limits belong to their exact model ID. Removing or
+renaming a row drops that ID’s overrides. Opening an image-only OpenAI
+deployment keeps its language model list empty and the provider cannot
+be set as the default conversation model until a model is added.
 The Settings header offers “Open configuration file” in `settings.action`
 only when the Host reports an editable document for this local operator.
 Opening it asks the Host to launch its native editor. A failure or unknown

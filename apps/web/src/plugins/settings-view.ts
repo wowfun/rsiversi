@@ -31,7 +31,6 @@ interface ModelRowDraft {
   id: string;
   contextText: string;
   outputText: string;
-  effortsText: string;
 }
 
 interface ProviderEditorDraft {
@@ -45,8 +44,6 @@ interface ProviderEditorDraft {
   slot: string;
   deepseekProtocol: "chat-completions" | "responses";
   compatiblePath: string;
-  allowImageInput: boolean;
-  openaiImage: boolean;
   rows: ModelRowDraft[];
   setAsDefault: boolean;
 }
@@ -91,35 +88,26 @@ function providerDraft(
   const endpoint = typeof cfg.endpoint === "string" ? cfg.endpoint : "";
   const slot = providerSlot(entry);
   const rawModels = (cfg.language_models ?? {}) as Record<string, Partial<LanguageModelLimitsWire>>;
-  const rawEfforts = (cfg.reasoning_efforts ?? {}) as Record<
-    string,
-    { supported?: string[]; default?: string | null }
-  >;
   const rows: ModelRowDraft[] = Object.entries(rawModels).map(([id, lim]) => ({
     id,
     contextText: formatCapacity(lim?.context_window_tokens ?? null),
     outputText: formatCapacity(lim?.max_output_reserve_tokens ?? null),
-    effortsText: Array.isArray(rawEfforts[id]?.supported)
-      ? rawEfforts[id]!.supported!.join(",")
-      : "",
   }));
-  if (rows.length === 0) {
+  if (!existing) {
     if (entry.provider === "deepseek") {
       rows.push({
         id: "deepseek-flash",
         contextText: "1M",
         outputText: "384K",
-        effortsText: "",
       });
     } else if (entry.provider === "openai") {
       rows.push({
         id: "gpt-5-mini",
         contextText: "400K",
         outputText: "128K",
-        effortsText: "",
       });
     } else {
-      rows.push({ id: "", contextText: "128K", outputText: "8192", effortsText: "" });
+      rows.push({ id: "", contextText: "128K", outputText: "8192" });
     }
   }
   return {
@@ -133,8 +121,6 @@ function providerDraft(
     slot,
     deepseekProtocol: cfg.protocol === "chat-completions" ? "chat-completions" : "responses",
     compatiblePath: typeof cfg.path === "string" ? cfg.path : "/v1/chat/completions",
-    allowImageInput: Boolean(cfg.allow_image_input ?? false),
-    openaiImage: Boolean(cfg.image ?? false),
     rows,
     setAsDefault,
   };
@@ -209,17 +195,12 @@ export function createSettingsDialogController(
     }
     const slot = d.slot;
     const languageModels: Record<string, LanguageModelLimitsWire> = Object.create(null);
-    const reasoningEfforts: Record<string, { supported: string[]; default: string | null }> = Object.create(null);
     let firstModelId = "";
 
     const baseCfg = d.baseDefinition?.config;
     const baseModels = ((baseCfg?.language_models ?? {}) as Record<
       string,
       Partial<LanguageModelLimitsWire>
-    >);
-    const baseEfforts = ((baseCfg?.reasoning_efforts ?? {}) as Record<
-      string,
-      { supported?: string[]; default?: string | null }
     >);
 
     for (const row of d.rows) {
@@ -264,38 +245,9 @@ export function createSettingsDialogController(
         default_output_reserve_tokens: preservedReserve,
         max_output_reserve_tokens: out,
       };
-
-      const effTrim = row.effortsText.trim();
-      if (effTrim) {
-        const parts = effTrim
-          .split(",")
-          .map(p => p.trim())
-          .filter(Boolean);
-        const unique = Array.from(new Set(parts));
-        if (unique.length !== parts.length || unique.length > 16) {
-          return { error: t("settings.models.effortsInvalid", {id}) };
-        }
-        const prevEff = baseEfforts[id];
-        let resolvedDefault: string | null;
-        if (prevEff && Object.prototype.hasOwnProperty.call(prevEff, "default")) {
-          if (prevEff.default === null) {
-            resolvedDefault = null;
-          } else if (typeof prevEff.default === "string" && unique.includes(prevEff.default)) {
-            resolvedDefault = prevEff.default;
-          } else {
-            resolvedDefault = unique.includes("off") ? "off" : (unique[0] ?? null);
-          }
-        } else {
-          resolvedDefault = unique.includes("off") ? "off" : (unique[0] ?? null);
-        }
-        reasoningEfforts[id] = {
-          supported: unique,
-          default: resolvedDefault,
-        };
-      }
     }
 
-    if (!firstModelId) {
+    if (!firstModelId && (d.provider !== "openai" || !baseCfg?.image || d.setAsDefault)) {
       return { error: t("settings.models.modelsRequired") };
     }
 
@@ -307,19 +259,25 @@ export function createSettingsDialogController(
       slot,
     };
     config.language_models = languageModels;
-    if (Object.keys(reasoningEfforts).length > 0) {
-      config.reasoning_efforts = reasoningEfforts;
-    } else {
-      delete config.reasoning_efforts;
+    for (const field of ["reasoning_efforts", "image_input", "default_output_tokens"]) {
+      const values = baseCfg?.[field] as Record<string, unknown> | undefined;
+      if (!values) continue;
+      let retained = values;
+      for (const id of Object.keys(values)) {
+        if (Object.hasOwn(languageModels, id)) continue;
+        if (retained === values) retained = { ...values };
+        delete retained[id];
+      }
+      config[field] = retained;
     }
     if (d.provider === "deepseek") {
       config.protocol = d.deepseekProtocol;
     } else if (d.provider === "openai") {
-      config.language = true;
-      config.image = d.openaiImage;
+      config.language = Boolean(firstModelId);
+      config.image ??= false;
     } else {
       config.path = d.compatiblePath.trim() || "/v1/chat/completions";
-      config.allow_image_input = d.allowImageInput;
+      config.allow_image_input ??= false;
     }
 
     return {
@@ -854,7 +812,7 @@ export function createSettingsDialogController(
       addRowBtn.dataset.action = "add-model-row";
       addRowBtn.textContent = `+ ${t("settings.models.addModelRow")}`;
       addRowBtn.addEventListener("click", () => {
-        d.rows.push({ id: "", contextText: "128K", outputText: "8192", effortsText: "" });
+        d.rows.push({ id: "", contextText: "128K", outputText: "8192" });
         rerender();
       });
       rowsHeading.append(rowsLbl, addRowBtn);
@@ -913,7 +871,7 @@ export function createSettingsDialogController(
         });
         outWrap.appendChild(outInput);
 
-        if (d.rows.length > 1) {
+        if (d.rows.length > 1 || d.baseDefinition?.config.image) {
           const rmRowBtn = doc.createElement("button");
           rmRowBtn.type = "button";
           rmRowBtn.className = "rsi-btn-ghost";
@@ -922,6 +880,7 @@ export function createSettingsDialogController(
           rmRowBtn.setAttribute("aria-label", t("settings.models.removeModel", {row: idx + 1}));
           rmRowBtn.addEventListener("click", () => {
             d.rows.splice(idx, 1);
+            if (!d.rows.length) d.setAsDefault = false;
             rerender();
           });
           outWrap.appendChild(rmRowBtn);
@@ -947,6 +906,7 @@ export function createSettingsDialogController(
       const defaultCb = doc.createElement("input");
       defaultCb.type = "checkbox";
       defaultCb.checked = d.setAsDefault;
+      defaultCb.disabled = d.rows.length === 0;
       defaultCb.addEventListener("change", () => {
         d.setAsDefault = defaultCb.checked;
       });
@@ -1304,7 +1264,6 @@ function addOrUpdateDraftModelRow(draft: ProviderEditorDraft, cand: DiscoveredMo
       id: cand.id,
       contextText: ctxText,
       outputText: outText,
-      effortsText: "",
     });
   }
 }
