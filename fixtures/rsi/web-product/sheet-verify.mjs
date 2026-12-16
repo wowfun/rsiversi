@@ -239,6 +239,15 @@ async function exercise(engine, name, locale) {
     assert(await warning.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
     await page.screenshot({path:join(directory,'formula-mobile.png')});
     await close.click();
+    const selectedFile = panel.getByRole('button', {name:'stock.xlsx', exact:true});
+    assert(await selectedFile.evaluate(el => el === document.activeElement));
+    const parked = panel.locator('.rsi-file-viewer iframe');
+    assert(await parked.isHidden());
+    assert(await parked.evaluate(el => {
+      el.focus();
+      return el.offsetWidth > 0 && el.offsetHeight > 0 && getComputedStyle(el).pointerEvents === 'none'
+        && document.activeElement !== el;
+    }));
     await open('sample.tsv');
     await grid.getByRole('gridcell', {name:'=3+4'}).click();
     assert.equal(await copySelection(grid), '=3+4');

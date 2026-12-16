@@ -166,8 +166,9 @@ and enforce the complete client composition contract:
     the file watch. Timing out
     releases a watch that has not reported readiness. Loading feedback is
     deferred by 80 ms. The attached
-    navigator and viewer alternate visibility without detaching the compositor.
-    Closing resets the viewer, releasing per-document listeners, observers,
+    navigator and viewer alternate visibility. A closed pane returns focus to
+    the chosen file. Its reusable frame stays laid out, invisible and outside
+    pointer and keyboard interaction. Closing resets the viewer, releasing per-document listeners, observers,
     workers, highlights and Blob URLs. Leaving HTML retires the entire frame
     and all of its retained bytes. A later preview creates its replacement.
     Preview controls and text follow the workbench color scheme while open,
