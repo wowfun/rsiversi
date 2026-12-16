@@ -9,7 +9,7 @@ const CAPACITY: usize = 256;
 pub(super) struct ColdValidation {
     callers: Arc<Semaphore>,
     jobs: Arc<Semaphore>,
-    pub(super) flights: Mutex<BTreeMap<SessionId, Arc<Flight>>>,
+    pub(super) flights: Mutex<BTreeMap<SessionId, ProofResult>>,
     cache_hits: AtomicU64,
     shared_flights: AtomicU64,
     refusals: AtomicU64,
@@ -47,62 +47,99 @@ impl ColdValidation {
     }
 }
 
-pub(super) struct Flight {
-    #[cfg(test)]
-    pub(super) state: Mutex<FlightState>,
-    result: watch::Sender<Option<Result<()>>>,
-}
-#[cfg(test)]
-pub(super) struct FlightState {
-    pub(super) waiters: usize,
-}
-struct FlightCompletion {
+type ProofResult = watch::Receiver<Result<()>>;
+
+struct PendingProof {
     owner: Arc<StoreInner>,
-    selected: SessionId,
-    flight: Arc<Flight>,
-    _job: Arc<OwnedSemaphorePermit>,
-    result: Mutex<Option<Result<()>>>,
+    session: SessionId,
+    _job: OwnedSemaphorePermit,
 }
-impl Drop for FlightCompletion {
+
+impl Drop for PendingProof {
     fn drop(&mut self) {
-        let result = self
-            .result
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .unwrap_or_else(|| Err(StoreError::Io("SQLite validation worker stopped".into())));
-        self.flight.result.send_replace(Some(result));
-        let mut flights = self
-            .owner
+        self.owner
             .cold_validation
             .flights
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if flights
-            .get(&self.selected)
-            .is_some_and(|flight| Arc::ptr_eq(flight, &self.flight))
-        {
-            flights.remove(&self.selected);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.session);
+    }
+}
+
+struct ProofJob {
+    // On unwind the flight and its resources must retire before the sender closes.
+    pending: PendingProof,
+    result: watch::Sender<Result<()>>,
+}
+
+impl ProofJob {
+    fn new(owner: &Arc<StoreInner>, session: SessionId) -> Result<(Self, ProofResult)> {
+        let pending = PendingProof {
+            _job: owner.cold_validation.job()?,
+            owner: owner.clone(),
+            session,
+        };
+        let (result, receiver) = watch::channel(Ok(()));
+        Ok((Self { pending, result }, receiver))
+    }
+
+    fn finish(self, result: Result<()>) {
+        drop(self.pending);
+        let _ = self.result.send(result);
+    }
+
+    fn start(self) {
+        let queued = std::time::Instant::now();
+        let lane = &self.pending.owner.validation_admission;
+        if let Ok(permit) = lane.clone().try_acquire_owned() {
+            self.dispatch(permit, queued);
+        } else {
+            // Only a queued proof needs a task to wait independently of its callers.
+            let lane = lane.clone();
+            tokio::spawn(async move {
+                match lane.acquire_owned().await {
+                    Ok(permit) => self.dispatch(permit, queued),
+                    Err(_) => self.finish(Err(closed())),
+                }
+            });
         }
     }
-}
-struct Waiter {
-    #[cfg(test)]
-    flight: Arc<Flight>,
-    _caller: OwnedSemaphorePermit,
-}
-#[cfg(test)]
-impl Drop for Waiter {
-    fn drop(&mut self) {
-        let mut state = self
-            .flight
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.waiters -= 1;
-        // A Session proof is reusable work owned by the bounded job, not its waiters.
+
+    fn dispatch(self, permit: OwnedSemaphorePermit, queued: std::time::Instant) {
+        #[cfg(feature = "test-support")]
+        let dispatched = std::time::Instant::now();
+        tokio::task::spawn_blocking(move || {
+            let PendingProof { owner, session, .. } = &self.pending;
+            let result = run_validation(
+                owner,
+                queued,
+                #[cfg(feature = "test-support")]
+                dispatched,
+                ReadMode::Proof,
+                |transaction| {
+                    if !owner.touch_validated_session(session) {
+                        owner.validate_selected(transaction, session)?;
+                    }
+                    Ok(())
+                },
+                |()| {
+                    let mut cache = owner.validated_sessions.lock().map_err(|_| {
+                        StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
+                    })?;
+                    cache.insert(session.clone());
+                    Ok(())
+                },
+            );
+            drop(permit);
+            self.finish(result);
+        });
     }
 }
+
+fn closed() -> StoreError {
+    StoreError::Io("SQLite validation admission closed".into())
+}
+
 struct StopOnDrop(CancellationToken);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -110,13 +147,17 @@ impl Drop for StopOnDrop {
     }
 }
 
-thread_local! {
-    static READ_SCOPE: RefCell<Option<CancellationToken>> = const { RefCell::new(None) };
+enum ReadMode {
+    Proof,
+    Private(CancellationToken),
 }
-struct ReadScope(Option<CancellationToken>);
+thread_local! {
+    static READ_SCOPE: RefCell<Option<ReadMode>> = const { RefCell::new(None) };
+}
+struct ReadScope(Option<ReadMode>);
 impl ReadScope {
-    fn enter(stop: CancellationToken) -> Self {
-        Self(READ_SCOPE.with(|scope| scope.replace(Some(stop))))
+    fn enter(mode: ReadMode) -> Self {
+        Self(READ_SCOPE.with(|scope| scope.replace(Some(mode))))
     }
 }
 impl Drop for ReadScope {
@@ -129,10 +170,7 @@ pub(super) fn in_read_scope() -> bool {
 }
 pub(super) fn check() -> Result<()> {
     if READ_SCOPE.with(|scope| {
-        scope
-            .borrow()
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
+        matches!(scope.borrow().as_ref(), Some(ReadMode::Private(stop)) if stop.is_cancelled())
     }) {
         Err(abandoned())
     } else {
@@ -152,69 +190,35 @@ impl Drop for ProgressGuard<'_> {
     }
 }
 
-async fn read_job<T, U, F, G>(
-    owner: Arc<StoreInner>,
-    stop: CancellationToken,
-    job: Arc<OwnedSemaphorePermit>,
-    operation: F,
-    publish: G,
-) -> Result<U>
-where
-    T: Send + 'static,
-    U: Send + 'static,
-    F: FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
-    G: FnOnce(T) -> Result<U> + Send + 'static,
-{
-    let queued = std::time::Instant::now();
-    let permit = tokio::select! { biased;
-        () = stop.cancelled() => return Err(abandoned()),
-        permit = owner.validation_admission.clone().acquire_owned() =>
-            permit.map_err(|_| StoreError::Io("SQLite validation admission closed".into()))?,
-    };
+fn run_validation<T, U>(
+    owner: &StoreInner,
+    queued: std::time::Instant,
+    #[cfg(feature = "test-support")] dispatched: std::time::Instant,
+    mode: ReadMode,
+    operation: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    publish: impl FnOnce(T) -> Result<U>,
+) -> Result<U> {
     #[cfg(feature = "test-support")]
-    let dispatched = std::time::Instant::now();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(feature = "test-support")]
-        let _measurement = test_support::LaneProbe::start(
-            Some(owner.validation_measurements.clone()),
-            queued,
-            dispatched,
-            super::StoreOperation::Validation,
-            std::any::type_name::<U>(),
-        );
-        let _job = job;
-        let _permit = permit;
-        if stop.is_cancelled() {
-            return Err(abandoned());
-        }
-        owner.validation_queue_ns.fetch_add(
-            u64::try_from(queued.elapsed().as_nanos()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
-        let mut connection = owner.validation_reader()?;
-        let _epoch_guard = owner.enter_reader_epoch(2);
-        super::run_connection(&mut connection, &owner.validation_admission, |connection| {
-            #[cfg(any(test, feature = "test-support"))]
-            let steps = owner.validation_vm_steps.clone();
-            connection
-                .progress_handler(
-                    1_000,
-                    Some(move || {
-                        #[cfg(any(test, feature = "test-support"))]
-                        steps.fetch_add(1_000, Ordering::Relaxed);
-                        // rusqlite returns INTERRUPT for true, unlike the SQLx reference.
-                        check().is_err()
-                    }),
-                )
-                .map_err(sql_error)?;
-            let progress = ProgressGuard(connection);
-            let transaction = progress
-                .0
+    let _measurement = test_support::LaneProbe::start(
+        Some(owner.validation_measurements.clone()),
+        queued,
+        dispatched,
+        super::StoreOperation::Validation,
+        std::any::type_name::<U>(),
+    );
+    owner.validation_queue_ns.fetch_add(
+        u64::try_from(queued.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+    let mut connection = owner.validation_reader()?;
+    let _epoch_guard = owner.enter_reader_epoch(2);
+    super::run_connection(&mut connection, &owner.validation_admission, |connection| {
+        let cancellable = matches!(mode, ReadMode::Private(_));
+        let read = |db: &mut Connection| {
+            let transaction = db
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            // Scope ends before rollback/commit, making the callback inert while
-            // the transaction still borrows the connection. The guard then removes it.
-            let scope = ReadScope::enter(stop);
+            let scope = ReadScope::enter(mode);
             let started = std::time::Instant::now();
             let result = operation(&transaction);
             owner.validation_work_ns.fetch_add(
@@ -224,13 +228,28 @@ where
             drop(scope);
             let result = result?;
             transaction.commit().map_err(sql_error)?;
-            drop(progress);
-            // A completed, committed read is valid even if its final waiter just left.
-            publish(result)
-        })
+            Ok(result)
+        };
+        let result = if cancellable {
+            #[cfg(any(test, feature = "test-support"))]
+            let steps = owner.validation_vm_steps.clone();
+            connection
+                .progress_handler(
+                    1_000,
+                    Some(move || {
+                        #[cfg(any(test, feature = "test-support"))]
+                        steps.fetch_add(1_000, Ordering::Relaxed);
+                        check().is_err()
+                    }),
+                )
+                .map_err(sql_error)?;
+            let progress = ProgressGuard(connection);
+            read(progress.0)?
+        } else {
+            read(connection)?
+        };
+        publish(result)
     })
-    .await
-    .map_err(|error| StoreError::Io(format!("SQLite worker failed: {error}")))?
 }
 
 impl SqliteStore {
@@ -254,9 +273,38 @@ impl SqliteStore {
         G: FnOnce(T) -> Result<U> + Send + 'static,
     {
         let _caller = self.inner.cold_validation.caller()?;
-        let job = Arc::new(self.inner.cold_validation.job()?);
+        let job = self.inner.cold_validation.job()?;
+        let queued = std::time::Instant::now();
+        let permit = self
+            .inner
+            .validation_admission
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| closed())?;
         let stop = StopOnDrop(CancellationToken::new());
-        read_job(self.inner.clone(), stop.0.clone(), job, operation, publish).await
+        let cancel = stop.0.clone();
+        let owner = self.inner.clone();
+        #[cfg(feature = "test-support")]
+        let dispatched = std::time::Instant::now();
+        tokio::task::spawn_blocking(move || {
+            let _job = job;
+            let _permit = permit;
+            if cancel.is_cancelled() {
+                return Err(abandoned());
+            }
+            run_validation(
+                &owner,
+                queued,
+                #[cfg(feature = "test-support")]
+                dispatched,
+                ReadMode::Private(cancel),
+                operation,
+                publish,
+            )
+        })
+        .await
+        .map_err(|error| StoreError::Io(format!("SQLite worker failed: {error}")))?
     }
 
     pub(super) async fn ensure_session_validated(&self, id: &SessionId) -> Result<()> {
@@ -271,8 +319,8 @@ impl SqliteStore {
             self.inner.cold_validation.hit();
             return Ok(());
         }
-        let caller = self.inner.cold_validation.caller()?;
-        let (flight, job) = {
+        let _caller = self.inner.cold_validation.caller()?;
+        let (mut result, job) = {
             let mut flights = self
                 .inner
                 .cold_validation
@@ -283,91 +331,24 @@ impl SqliteStore {
                 self.inner.cold_validation.hit();
                 return Ok(());
             }
-            if let Some(flight) = flights.get(id) {
+            if let Some(result) = flights.get(id) {
                 self.inner.cold_validation.shared();
-                #[cfg(test)]
-                {
-                    let mut state = flight
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.waiters += 1;
-                }
-                (flight.clone(), None)
+                (result.clone(), None)
             } else {
-                let job = Arc::new(self.inner.cold_validation.job()?);
-                let flight = Arc::new(Flight {
-                    #[cfg(test)]
-                    state: Mutex::new(FlightState { waiters: 1 }),
-                    result: watch::channel(None).0,
-                });
-                flights.insert(id.clone(), flight.clone());
-                (flight, Some(job))
+                let (job, result) = ProofJob::new(&self.inner, id.clone())?;
+                flights.insert(id.clone(), result.clone());
+                (result, Some(job))
             }
-        };
-        let waiter = Waiter {
-            #[cfg(test)]
-            flight: flight.clone(),
-            _caller: caller,
         };
         if let Some(job) = job {
-            let owner = self.inner.clone();
-            let selected = id.clone();
-            let flight = flight.clone();
-            // Move completion into the task before its first poll. Blocking closures
-            // retain it too, so abort/unwind cannot retire an actual running job.
-            let completion = Arc::new(FlightCompletion {
-                owner: owner.clone(),
-                selected: selected.clone(),
-                flight,
-                _job: job.clone(),
-                result: Mutex::new(None),
-            });
-            tokio::spawn(async move {
-                let reading = owner.clone();
-                let publishing = owner.clone();
-                let candidate = selected.clone();
-                let operation_owner = completion.clone();
-                let publication_owner = completion.clone();
-                let result = read_job(
-                    owner.clone(),
-                    CancellationToken::new(),
-                    job.clone(),
-                    move |transaction| {
-                        let _completion = operation_owner;
-                        if !reading.touch_validated_session(&candidate) {
-                            reading.validate_selected(transaction, &candidate)?;
-                        }
-                        Ok(candidate)
-                    },
-                    move |candidate| {
-                        let _completion = publication_owner;
-                        let mut cache = publishing.validated_sessions.lock().map_err(|_| {
-                            StoreError::Io("SQLite Session proof cache mutex was poisoned".into())
-                        })?;
-                        cache.insert(candidate);
-                        Ok(())
-                    },
-                )
-                .await;
-                *completion
-                    .result
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-            });
+            job.start();
         }
-        let mut result = flight.result.subscribe();
-        loop {
-            let completed = result.borrow_and_update().clone();
-            if let Some(completed) = completed {
-                drop(waiter);
-                return completed;
-            }
-            result
-                .changed()
-                .await
-                .map_err(|_| StoreError::Io("SQLite validation worker stopped".into()))?;
-        }
+        // Every subscriber is installed before the single result is sent.
+        result
+            .changed()
+            .await
+            .map_err(|_| StoreError::Io("SQLite validation worker stopped".into()))?;
+        result.borrow_and_update().clone()
     }
 }
 
@@ -379,6 +360,52 @@ mod tests {
     #[cfg(unix)]
     use std::task::Poll;
 
+    #[test]
+    fn proof_wakes_waiters_after_releasing_its_writer_lease() {
+        use std::task::{Context, Wake, Waker};
+
+        struct OfflineProbe {
+            root: std::path::PathBuf,
+            acquired: std::sync::atomic::AtomicBool,
+        }
+        impl Wake for OfflineProbe {
+            fn wake(self: Arc<Self>) {
+                let lease = filesystem::acquire_existing_writer_lock(&self.root);
+                self.acquired.store(lease.is_ok(), Ordering::SeqCst);
+            }
+        }
+
+        let root = super::super::tests::private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let id = SessionId::new("wake-proof").unwrap();
+        let (job, mut result) = ProofJob::new(&store.inner, id.clone()).unwrap();
+        store
+            .inner
+            .cold_validation
+            .flights
+            .lock()
+            .unwrap()
+            .insert(id, result.clone());
+        let probe = Arc::new(OfflineProbe {
+            root: root.path().to_owned(),
+            acquired: std::sync::atomic::AtomicBool::new(false),
+        });
+        let waker = Waker::from(probe.clone());
+        let mut changed = std::pin::pin!(result.changed());
+        assert!(
+            changed
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        drop(store);
+        job.finish(Ok(()));
+        assert!(
+            probe.acquired.load(Ordering::SeqCst),
+            "proof worker still owns the writer at notification"
+        );
+    }
+
     #[tokio::test]
     #[cfg(unix)]
     async fn failed_flight_owner_resolves_waiters_and_allows_a_new_proof() {
@@ -387,24 +414,14 @@ mod tests {
         let id = super::super::tests::seed_session(&store, "failed-flight").await;
         drop(store);
         let store = SqliteStore::open(root.path()).unwrap();
-        let flight = Arc::new(Flight {
-            state: Mutex::new(FlightState { waiters: 0 }),
-            result: watch::channel(None).0,
-        });
+        let (job, result) = ProofJob::new(&store.inner, id.clone()).unwrap();
         store
             .inner
             .cold_validation
             .flights
             .lock()
             .unwrap()
-            .insert(id.clone(), flight.clone());
-        let completion = Arc::new(FlightCompletion {
-            owner: store.inner.clone(),
-            selected: id.clone(),
-            flight: flight.clone(),
-            _job: Arc::new(store.inner.cold_validation.job().unwrap()),
-            result: Mutex::new(None),
-        });
+            .insert(id.clone(), result);
         let mut waiter = Box::pin(store.ensure_session_validated(&id));
         std::future::poll_fn(|cx| {
             assert!(waiter.as_mut().poll(cx).is_pending());
@@ -412,7 +429,7 @@ mod tests {
         })
         .await;
         let task = tokio::spawn(async move {
-            let _completion = completion;
+            let _pending = job;
             panic!("injected validation owner failure");
         });
         assert!(task.await.unwrap_err().is_panic());
@@ -795,7 +812,7 @@ mod tests {
     fn cancelled_read_scope_refuses_instead_of_reporting_io() {
         let stop = CancellationToken::new();
         stop.cancel();
-        let scope = ReadScope::enter(stop);
+        let scope = ReadScope::enter(ReadMode::Private(stop));
         assert!(matches!(check(), Err(StoreError::ValidationBusy)));
         drop(scope);
         assert!(check().is_ok());
@@ -810,7 +827,7 @@ mod tests {
             )
         };
         assert!(matches!(sql_error(interrupted()), StoreError::Io(_)));
-        let scope = ReadScope::enter(CancellationToken::new());
+        let scope = ReadScope::enter(ReadMode::Proof);
         assert!(matches!(
             sql_error(interrupted()),
             StoreError::ValidationBusy

@@ -2392,23 +2392,7 @@ async fn one_cancelled_waiter_preserves_shared_work_for_another() {
     let worker = store.clone();
     let candidate = id.clone();
     let second = tokio::spawn(async move { worker.validate_session(&candidate).await });
-    loop {
-        if store
-            .inner
-            .cold_validation
-            .flights
-            .lock()
-            .unwrap()
-            .get(&id)
-            .unwrap()
-            .state
-            .lock()
-            .unwrap()
-            .waiters
-            == 2
-        {
-            break;
-        }
+    while store.cold_validation_metrics().shared_flights == 0 {
         tokio::task::yield_now().await;
     }
     first.abort();

@@ -360,10 +360,11 @@ async fn excessive_ready_rows_do_not_grow_aggregate_peak() {
         online.push(measured.0);
         drop(store);
         let before = begin_peak();
-        assert!(matches!(
-            SqliteStore::verify(root.path()),
-            Err(StoreError::Corrupt(_))
-        ));
+        let checked = SqliteStore::verify(root.path());
+        assert!(
+            matches!(checked, Err(StoreError::Corrupt(_))),
+            "offline index check with {count} ready rows returned {checked:?}"
+        );
         let audited = end_peak(before);
         offline.push(audited.0);
         println!(

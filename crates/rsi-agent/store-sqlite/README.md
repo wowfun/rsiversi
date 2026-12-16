@@ -757,9 +757,11 @@ Session-proof misses share one flight. Each waiter needs caller admission;
 only a new flight needs job admission, so job pressure does not refuse a caller
 joining an existing flight while caller capacity remains. An admitted Session-proof
 flight finishes and publishes its proof even without waiters, so client deadlines
-cannot repeatedly restart its full scan. The finite job admission remains owned
-through completion. Completion ownership removes the flight and resolves its
-waiters even after task failure, retaining admission until actual blocking work ends.
+cannot repeatedly restart its full scan. The job owns its admission and Store handle until
+the blocking work ends. Before waking waiters it retires the flight, returns
+admission and releases that handle, including on task failure. A caller can
+drop the last Store after an awaited read and immediately run offline verification
+when no other work or handle remains.
 Other private validation reads cancel cooperatively when their
 waiter leaves; their results are not reusable Session proofs.
 The [Store failure contract](../store-protocol/src/lib.rs) owns pre-write refusal semantics.
@@ -768,9 +770,10 @@ classification. Connection poisoning, worker panic and closed admission remain
 I/O faults. A poisoned proof cache refuses publication rather than issuing an
 uncached proof; interruptions outside a validation read scope do not acquire refusal
 semantics.
-The validation reader uses a 100 ms busy timeout and a scoped cancellation progress
-handler checked every 1,000 SQLite VM operations, plus Rust record checkpoints.
-The handler is removed before transaction settlement and connection reuse.
+The validation reader uses a 100 ms busy timeout. Private reads check cancellation
+at Rust record boundaries and every 1,000 SQLite VM operations. Cancellation
+ends before transaction settlement and the handler is removed before connection
+reuse. Shared proofs have no cancellation token or SQLite progress callback.
 Validation rechecks the proof cache after admission. A complete successful read
 commit publishes its proof even if its last waiter subsequently leaves. Long cold scans
 therefore do not hold the foreground reader or writer.
