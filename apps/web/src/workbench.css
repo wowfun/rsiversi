@@ -606,8 +606,7 @@ pre,
   flex-direction: column;
   gap: 4px;
 }
-.rsi-file-list button,
-.rsi-file-list summary {
+.rsi-file-list button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -962,10 +961,16 @@ pre,
 .rsi-file-inline-form .is-danger { color: var(--rsi-danger); }
 .rsi-file-inline-form [aria-disabled="true"] { opacity: .6; cursor: progress; }
 .rsi-file-action-status { overflow-wrap: anywhere; }
-.rsi-file-row { display: flex; align-items: flex-start; gap: 2px; }
-.rsi-file-row > .rsi-file-entry-btn, .rsi-file-row > details { flex: 1 1 auto; min-width: 0; }
-.rsi-file-dir-summary { display: flex; align-items: center; gap: 6px; }
-.rsi-file-row-menu { opacity: 0.72; flex: 0 0 auto; padding: 2px 6px; }
+.rsi-file-row { display: flex; align-items: center; gap: 2px; }
+.rsi-file-row > button:first-child { flex: 1; min-width: 0; }
+.rsi-file-row > button > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rsi-file-dir-summary > svg { color: var(--rsi-text-muted); }
+.rsi-file-row-menu { opacity: 0.72; flex: none; }
 .rsi-file-row-menu:hover, .rsi-file-row-menu:focus-visible { opacity: 1; }
 @media (pointer: coarse) {
   .rsi-file-nav-header button:not([hidden]),
@@ -1012,15 +1017,16 @@ pre,
   overflow-y: auto;
 }
 
-.rsi-file-list summary,
 .rsi-file-list button {
   padding: 5px 8px;
   text-align: start;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.rsi-file-list details > ul { margin-inline-start: 14px; border-inline-start: 1px solid var(--rsi-border); }
-.rsi-file-list :is(button, summary):focus-visible,
+.rsi-file-list .rsi-file-list {
+  margin-inline-start: clamp(0px, 100% - 12em, min(3%, 14px));
+}
+.rsi-file-list button:focus-visible,
 .rsi-file-layout input:focus-visible { outline-offset: -2px; }
 .rsi-dock-body p:empty { display: none; }
 .rsi-dock-body:has(> .rsi-file-preview, > .rsi-terminal-pane) { padding: 0; min-height: 0; }

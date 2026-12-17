@@ -109,8 +109,8 @@ try {
   assert.equal(toolbar[1].height, toolbar[0].height, 'folder creation must fit a single line');
   assert.equal(toolbar[1].y, toolbar[0].y);
   async function menu(name, action) {
-    const directory = nav.locator('details').filter({has: page.getByText(folder, {exact:true})}).first();
-    if (name !== folder && !await directory.evaluate(el => el.open)) await directory.locator('summary').first().click();
+    const directory = nav.getByRole('button', {name:folder, exact:true});
+    if (name !== folder && await directory.getAttribute('aria-expanded') !== 'true') await directory.click();
     await nav.getByRole('button', {name:'File actions: ' + name, exact:true}).click();
     await page.locator('[data-file-action="' + action + '"]').click();
   }

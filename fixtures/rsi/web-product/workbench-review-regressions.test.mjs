@@ -79,9 +79,19 @@ async function checkFilePrompts(browser, origin, locale) {
       };
     }, path);
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
-    await page.locator('.rsi-file-list summary').filter({hasText:'docs'}).click();
+    const folder = page.locator('.rsi-file-dir-summary').filter({hasText:'docs'});
+    await folder.press('Enter');
+    assert.equal(await folder.getAttribute('aria-expanded'), 'true');
     const label = locale === 'en' ? 'File actions' : '文件操作';
+    const folderMenu = page.getByRole('button', {name:label + ': docs', exact:true});
     const opener = page.getByRole('button', {name:label + ': ' + path.slice(5), exact:true});
+    await opener.waitFor();
+    await page.keyboard.press('Tab');
+    assert(await folderMenu.evaluate(el => document.activeElement === el));
+    assert.equal((await opener.boundingBox()).x, (await folderMenu.boundingBox()).x);
+    const nested = page.getByRole('button', {name:path.slice(5), exact:true});
+    assert.equal((await nested.boundingBox()).height, (await folder.boundingBox()).height);
+    assert.equal(await nested.getAttribute('title'), path.slice(5));
     const form = page.locator('.rsi-file-inline-form');
     const create = page.locator('[data-file-toolbar-action="new-file"]');
     const field = form.getByRole('textbox');
@@ -139,7 +149,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await page.goto(origin + '/workbench');
   await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
   await chooseConversationAction(page, 'button[data-dock-tab="files"]');
-  await page.locator('.rsi-file-list summary').filter({hasText:'docs'}).click();
+  await page.locator('.rsi-file-dir-summary').filter({hasText:'docs'}).click();
   const reads = () => page.evaluate(() =>
     window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/document/2/read')).length);
   const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
@@ -3259,7 +3269,7 @@ window.__E2E__ = {
     const reveal = page.getByRole('button', {name:revealName});
     const beforeRemoteFiles = await catalogReads();
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
-    await page.locator('.rsi-file-list summary').first().waitFor();
+    await page.locator('.rsi-file-dir-summary').first().waitFor();
     const creation = page.locator('#rsi-file-navigator [data-file-toolbar-action]');
     const buttonsDisabled = () => creation.evaluateAll(actions => actions.map(el => el.disabled));
     assert.deepEqual(await buttonsDisabled(), [true, true]);
@@ -3461,7 +3471,7 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.finishReveal(true));
     assert.deepEqual(await revealCalls(), ['/repo/a','/repo/a']);
     assert.equal(await catalogReads(), beforeLocalFiles);
-    const docs = page.locator('.rsi-file-list summary').filter({hasText:'docs'});
+    const docs = page.locator('.rsi-file-dir-summary').filter({hasText:'docs'});
     const watchPaths = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path).sort());
     const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
     await docs.click();
@@ -3558,7 +3568,7 @@ window.__E2E__ = {
     const match = navigator.getByRole('button', {name:'docs/notes.txt', exact:true});
     await match.waitFor();
     await page.evaluate(() => window.__E2E__.finishFileLookup());
-    assert.equal(await navigator.locator('summary:visible').filter({hasText:'docs'}).count(), 1);
+    assert.equal(await navigator.locator('.rsi-file-dir-summary:visible').filter({hasText:'docs'}).count(), 1);
     await match.click();
     await frame.locator('pre').waitFor();
     await page.keyboard.press('Control+Alt+p');
@@ -3754,7 +3764,7 @@ window.__E2E__ = {
     assert.deepEqual(await watchPaths(), [], 'closed navigator cannot restart a watch');
     assert.deepEqual(await revealCalls(), beforeClose, 'closed navigator cannot open the file manager');
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
-    await page.locator('.rsi-file-list summary').first().waitFor();
+    await page.locator('.rsi-file-dir-summary').first().waitFor();
     await reveal.waitFor();
     assert.equal(await catalogReads(), 1);
     assert.equal((await fileInspector.boundingBox()).width, 500);

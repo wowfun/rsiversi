@@ -98,8 +98,8 @@ export function mountWorkspaceFiles(
   const search = doc.createElement("input");
   search.type = "search";
   search.className = "rsi-input";
-  search.placeholder = t("files.find");
-  search.setAttribute("aria-label", search.placeholder);
+  search.placeholder = t("files.searchHint");
+  search.setAttribute("aria-label", t("files.find"));
   search.autocomplete = "off";
   search.spellcheck = false;
 
@@ -148,7 +148,7 @@ export function mountWorkspaceFiles(
     if (!entry.bytes) viewerFrame?.frame.contentWindow?.postMessage({type: "forget", pathKey: key}, "*");
     if (selected?.path !== key) stopPreviewWatch(key);
   });
-  const directories = new Map<HTMLElement, {
+  const directories = new Map<Element, {
     path: string;
     refresh: (force: boolean) => Promise<void>;
     observe: () => void;
@@ -603,6 +603,13 @@ export function mountWorkspaceFiles(
       event.stopPropagation();
       const rect = button.getBoundingClientRect();
       contextMenu.open({x: rect.left, y: rect.bottom + 4, opener: button}, buildActionsForEntry(entry));
+    } else if (entry.kind === "directory") {
+      const item = row.parentElement!;
+      const expanded = directories.get(item);
+      button.setAttribute("aria-expanded", String(!expanded));
+      button.firstElementChild!.replaceWith(icon(doc, expanded ? "folder" : "folder-open"));
+      if (expanded) expanded.dispose();
+      else directory(item, entry.path);
     } else {
       void open({path: entry.path, name: entry.name, button});
     }
@@ -632,13 +639,6 @@ export function mountWorkspaceFiles(
       buildActionsForEntry(rowEntries.get(row)!),
     );
   }, listeners);
-
-  tree.addEventListener("toggle", event => {
-    const details = event.target;
-    if (!(details instanceof HTMLDetailsElement)) return;
-    if (details.open) directory(details, rowEntries.get(details.parentElement!)!.path);
-    else directories.get(details)?.dispose();
-  }, {capture: true, signal: lifetime.signal});
 
   function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview) {
     const {frame} = view;
@@ -746,45 +746,40 @@ export function mountWorkspaceFiles(
 
   function createEntryRow(entry: TreeEntry) {
     const {name, path, kind} = entry;
-    const row = doc.createElement("li");
+    const item = doc.createElement("li");
+    const row = doc.createElement("div");
     row.className = "rsi-file-row";
     rowEntries.set(row, entry);
+    const main = button("");
+    main.title = name;
     if (kind === "directory") {
-      const details = doc.createElement("details");
-      const summary = doc.createElement("summary");
-      summary.className = "rsi-file-dir-summary";
-      summary.title = name;
-      summary.append(
-        createFileTypeIcon(doc, { kind: "folder", size: 16 }),
-        doc.createTextNode(name),
-      );
-      details.append(summary);
-      row.append(details);
+      main.classList.add("rsi-file-dir-summary");
+      main.setAttribute("aria-expanded", "false");
+      main.append(icon(doc, "folder"));
     } else {
-      const file = doc.createElement("button");
-      file.type = "button";
-      file.className = "rsi-btn-ghost rsi-file-entry-btn";
-      file.value = path;
-      file.title = name;
-      file.draggable = true;
+      main.classList.add("rsi-file-entry-btn");
+      main.value = path;
+      main.draggable = true;
       if (selected?.path === path) {
-        selected.button = file;
-        file.setAttribute("aria-current", "true");
+        selected.button = main;
+        main.setAttribute("aria-current", "true");
       }
-      file.append(createFileTypeIcon(doc, { path: name, size: 16 }), doc.createTextNode(name));
-      row.append(file);
+      main.append(createFileTypeIcon(doc, {path: name, size: 16}));
     }
+    const label = doc.createElement("span");
+    label.textContent = name;
+    main.append(label);
     const trigger = button("⋯");
-    trigger.className = "rsi-btn-ghost rsi-file-row-menu";
+    trigger.classList.add("rsi-file-row-menu");
     trigger.title = t("files.actions");
     trigger.setAttribute("aria-label", `${t("files.actions")}: ${name}`);
-    row.append(trigger);
-    return row;
+    row.append(main, trigger);
+    item.append(row);
+    return item;
   }
 
-  function releaseRow(row: Element) {
-    const details = row.firstElementChild;
-    if (details instanceof HTMLDetailsElement) directories.get(details)?.dispose();
+  function releaseRow(item: Element) {
+    directories.get(item)?.dispose();
   }
 
   function directory(container: HTMLElement, path: string) {
@@ -808,11 +803,11 @@ export function mountWorkspaceFiles(
       getGap: () => 4,
       threshold: 160,
       overscanPx: 400,
-      getFocusTarget: el => el.querySelector<HTMLElement>("button, summary"),
+      getFocusTarget: el => el.querySelector("button"),
       renderItem: (entry, existing) => {
-        if (existing && rowEntries.get(existing)!.kind === entry.kind) {
+        if (existing && rowEntries.get(existing.firstElementChild!)!.kind === entry.kind) {
           if (entry.kind === "file") {
-            const btn = existing.firstElementChild!;
+            const btn = existing.querySelector("button")!;
             if (selected?.path === entry.path) btn.setAttribute("aria-current", "true");
             else btn.removeAttribute("aria-current");
           }
@@ -849,7 +844,7 @@ export function mountWorkspaceFiles(
         dirList.update(entries, "tree");
         if (!reset && doc.activeElement === more) {
           if (entries.length > 0) dirList.scrollToIndex(Math.min(previousCount, entries.length - 1), true);
-          else (container.querySelector<HTMLElement>("summary") ?? closeInspector).focus();
+          else (container.querySelector<HTMLButtonElement>(".rsi-file-dir-summary") ?? closeInspector).focus();
         }
         retryReset = false;
         more.hidden = entries.length >= body.total || !body.entries.length;
@@ -944,7 +939,7 @@ export function mountWorkspaceFiles(
     lookup?.abort();
     const query = search.value.trim();
     browse.hidden = Boolean(query);
-    for (const row of matches.children) releaseRow(row);
+    for (const item of matches.children) releaseRow(item);
     matches.replaceChildren();
     searchStatus.textContent = "";
     if (!query) {
