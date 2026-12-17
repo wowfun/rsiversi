@@ -159,18 +159,6 @@ impl WorkspacePluginManifest<'_> {
         }
         Ok(())
     }
-
-    /// Exact sorted set of regular depth-1 filenames permitted in `<plugin_id>/`.
-    #[must_use]
-    pub fn expected_filenames(&self) -> &'static [&'static str] {
-        match self.kind {
-            WorkspacePluginKind::Declarative => &["plugin.json", "view.json"],
-            WorkspacePluginKind::SandboxEsm if self.style.is_some() => {
-                &["index.js", "plugin.json", "style.css"]
-            }
-            WorkspacePluginKind::SandboxEsm => &["index.js", "plugin.json"],
-        }
-    }
 }
 
 /// Computes the canonical `ContentSha256` over `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`.

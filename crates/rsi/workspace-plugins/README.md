@@ -26,14 +26,14 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
    - `ContentSha256` hashes `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`
      across every regular file in `<workspace>/.rsi/plugins/<plugin_id>/`.
    - Every `list/1`, `observe/1`, and `load/1` opens `<plugin_id>` no-follow, reads bounded file bytes into
-     memory once, computes `ContentSha256`, verifies `(WorkspaceId, ExecutionLocation::Local, PluginId) -> (ApprovedContentSha256, ApprovedCapabilities, enabled = true)`
-     in [`rsi-settings`](../../rsi-settings/README.md) (`rsi.workspace-plugins`),
-     and serves those exact verified in-memory buffers without re-reading disk.
-     A bounded in-process verified closure cache (`<= 64` entries, `<= 4 MiB` total
-     by source size) shares an immutable `SurfacePayload` between listings, observers
-     and direct loads with the same `ContentSha256`. Each scan validates the manifest
-     and checks the declared file set before opening payload files. A cache hit
-     after hashing those files needs no payload parsing or copy. Approval still
+     memory once and checks the [closure](../workspace-plugins-api/README.md).
+     The in-process cache holds at most 64 verified closures totalling at
+     most 4 MiB of source. It retains the exact JSON input. Scripts and
+     styles already have exact UTF-8 bytes in the shared `SurfacePayload`.
+     The directory ID and manifest bytes must match a validated entry or
+     the reader validates a new manifest. The reader checks the declared
+     file set before opening the payload files. Only an exact match of
+     those bytes reuses the verified digest and immutable payload. Approval
      comes from live Settings. Any content or capability drift—even a same-size edit with
      restored `mtime` loaded without `Rescan`—produces a new `ContentSha256` and fails
      closed with `approval_required`.

@@ -17,10 +17,11 @@ graduation of live [`rsi-session-surfaces`](../session-surfaces/README.md) surfa
   namespace, including approvals and graduations from other tabs and devices.
   A remote workspace reports its unsupported location once and ends the stream.
 - `workspace-plugins/load/1` (`OperationAccess::Authenticated`, `Data`, `Read`):
-  delivery-time single-read closure verification computing `ContentSha256` over
-  `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`,
-  verifying `(WorkspaceId, ExecutionLocation::Local, PluginId)` approval in Settings,
-  and returning those exact in-memory buffers without re-reading disk.
+  delivery-time single-read closure verification. `ContentSha256` covers
+  `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`.
+  Only an exact match of the directory ID, file set and every byte permits
+  reuse of a verified digest. Each delivery checks the current
+  `(WorkspaceId, ExecutionLocation::Local, PluginId)` approval in Settings.
   Inline and direct results share the same immutable payload in process.
   The wire carries the complete payload in either reply.
 - `workspace-plugins/set-approval/1` (`OperationAccess::Credential`, `Control`, `Mutation`):

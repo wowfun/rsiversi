@@ -1058,6 +1058,26 @@ async fn verified_closure_cache_reuses_exact_digest_and_rejects_drift_or_revocat
         .unwrap();
     assert!(Arc::ptr_eq(&enabled.payload, &loaded1.payload));
 
+    let other_ws = WorkspaceId::from_bytes([0x33; 32]);
+    let other = owner
+        .load_verified_sync(&other_ws, &ws_canonical, "cached_panel")
+        .unwrap_err();
+    assert_eq!(other.code, "approval_required");
+
+    let style_path = plugin_dir.join("style.css");
+    let css = std::fs::read(&style_path).unwrap();
+    std::fs::write(&style_path, b"#sandbox-root { padding: 5px; }").unwrap();
+    let changed = owner
+        .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
+        .unwrap_err();
+    assert_eq!(changed.code, "approval_required");
+    assert_ne!(changed.content_sha256.unwrap(), loaded1.content_sha256);
+    std::fs::write(&style_path, css).unwrap();
+    let restored = owner
+        .load_verified_sync(&ws_id, &ws_canonical, "cached_panel")
+        .unwrap();
+    assert!(Arc::ptr_eq(&restored.payload, &loaded1.payload));
+
     let js_path = plugin_dir.join("index.js");
     let orig_mtime = std::fs::metadata(&js_path).unwrap().modified().unwrap();
     std::fs::write(
