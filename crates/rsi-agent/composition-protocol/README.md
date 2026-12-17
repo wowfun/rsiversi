@@ -286,8 +286,8 @@ may freeze an admission while retaining the draft for failed-submission retries;
 it serializes freezing, initial-state changes and first publication under one
 draft mutation admission. A frozen admission shares its immutable domain commit and held messages
 with the draft and keeps its generation and resources alive. Each snapshot
-owns the order and delivery of those messages. Removing an input leaves
-earlier snapshots intact. Readers borrow snapshots in domain-name order.
+owns the order and delivery of those messages. A state-only command preserves
+the draft's list. Removing an input leaves earlier snapshots intact. Readers borrow snapshots in domain-name order.
 Draft callbacks and projections receive owned views at revision zero, captured
 directly from the same commit. An initial-state batch is validated as a whole and either replaces
 all requested domains or leaves the draft intact. An empty update or fork overlay
@@ -404,9 +404,11 @@ Each ordinary command receives a read-only publication outcome handle. Its
 move-only owner transfers through callback preparation and admission. Dropping
 it before Store admission proves rejection; entering a potentially durable write
 first marks the outcome unresolved under exclusive ownership. Only exact canonical evidence resolves that
-state. The owner records the complete durable control or applied draft receipt,
-baseline and held inputs before notifying observers. Draft notifications borrow
-that immutable outcome throughout delivery. Independent readers can observe the
+state. Before notification the owner records the canonical control or the
+applied draft receipt, baseline and held inputs. A retained outcome reader
+or a publication observer can require that evidence independently. With
+neither, applying a draft keeps only its ordinary state and retry receipt.
+Draft notifications borrow one immutable outcome throughout delivery. Independent readers can observe the
 first recorded outcome without waiting for the writer. A failed notification cannot
 erase that evidence. Reconciliation reads this retained outcome and never reruns
 the callback; unresolved evidence cannot authorize rollback. Initial continuation

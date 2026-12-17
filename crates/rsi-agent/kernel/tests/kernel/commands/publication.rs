@@ -317,6 +317,61 @@ async fn lost_command_ack_preserves_receipt_and_retry_never_replays_callback() {
 }
 
 #[tokio::test]
+async fn draft_outcomes_hold_resources_only_for_readers_or_notification() {
+    use rsi_agent_composition_protocol::CommandOutcomeEvidence;
+    for (reader, notify) in [(false, false), (true, false), (false, true)] {
+        let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
+        let mut draft = AgentSessionDraft::new(header("outcome"), fixture.composition.clone())
+            .await
+            .unwrap();
+        let observer = notify.then(|| Observer::new(&fixture, false, false));
+        *fixture.callback.inputs.lock().unwrap() = vec![super::inputs::text_input(
+            rsi_agent_session_protocol::MessageDelivery::NextStep,
+            "held",
+        )];
+        let input = SessionCommandInvocation {
+            command: draft.command_descriptors()[0].id().clone(),
+            request_id: DomainRequestId::new("local").unwrap(),
+            expected_revision: draft.revision(),
+            arguments: CommandArguments::new(true.into()).unwrap(),
+        };
+        let DraftCommandPreparation::Run(prepared) = draft.prepare_command(input.clone()).unwrap()
+        else {
+            panic!("new request")
+        };
+        let mutation = prepared.execute(CancellationToken::new()).await.unwrap();
+        let handle = fixture
+            .callback
+            .contexts
+            .lock()
+            .unwrap()
+            .pop()
+            .unwrap()
+            .outcome
+            .filter(|_| reader);
+        let applied = draft.apply_command(mutation);
+        let receipt = draft.command_receipt(&input.request_id).unwrap();
+        let message = Arc::downgrade(&draft.command_inputs()[0].message);
+        draft.clear_command_inputs().unwrap();
+        assert_eq!(message.upgrade().is_some(), reader || notify);
+        if let Some(handle) = &handle {
+            assert!(matches!(handle.evidence().as_deref(),
+                Some(CommandOutcomeEvidence::Draft{receipt: stored,inputs,..})
+                    if stored == &receipt && inputs.len()==1
+            ));
+        }
+        assert_eq!(applied.finish().await.unwrap(), receipt);
+        if let Some(observer) = observer {
+            assert_eq!(observer.confirmed.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(message.upgrade().is_some(), reader);
+        drop(handle);
+        assert!(message.upgrade().is_none());
+        fixture.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn draft_publication_cancellation_preserves_swap_and_cross_draft_rejects() {
     let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
     let mut draft =

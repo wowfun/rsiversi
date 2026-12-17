@@ -97,22 +97,29 @@ impl CommandOutcomeOwner {
 
     /// Records the exact applied draft state and shares it with its publication observers.
     pub(super) fn draft_committed(
-        &mut self,
+        mut self,
         draft: &AgentSessionDraft,
         receipt: &SessionCommandReceipt,
-    ) -> Arc<CommandOutcomeEvidence> {
-        Arc::clone(self.record(|| CommandOutcomeEvidence::Draft {
+        notify: bool,
+    ) -> Option<Arc<CommandOutcomeEvidence>> {
+        // Consuming the owner closes the only way to create a first reader.
+        if !notify && Arc::strong_count(&self.outcome.0) == 1 {
+            self.reject_on_drop = false;
+            return None;
+        }
+        let recorded = self.record(|| CommandOutcomeEvidence::Draft {
             selection: draft.composition.selection().clone(),
             session_id: draft.header.session_id().clone(),
             receipt: receipt.clone(),
             baseline: draft.baseline.clone(),
             inputs: draft.command_inputs.clone(),
-        }))
+        });
+        notify.then(|| Arc::clone(recorded))
     }
 }
 impl Drop for CommandOutcomeOwner {
     fn drop(&mut self) {
-        if self.reject_on_drop {
+        if self.reject_on_drop && Arc::strong_count(&self.outcome.0) != 1 {
             self.rejected();
         }
     }

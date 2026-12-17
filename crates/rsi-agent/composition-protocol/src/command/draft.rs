@@ -11,7 +11,7 @@ use rsi_agent_session_protocol::{
     CommandRevision, DomainRequestId, SessionCommandDescriptor, SessionCommandInvocation,
     SessionCommandReceipt,
 };
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -326,8 +326,11 @@ impl AgentSessionDraft {
     /// changed request, invalid proposals or capacity, and must finish outside admission.
     pub fn apply_command(&mut self, mut mutation: DraftCommandMutation) -> AppliedDraftCommand {
         let result = self.apply_command_state(&mut mutation);
+        let publications = mutation.output.publications;
         let evidence = if let Ok(receipt) = &result {
-            Some(mutation.outcome.draft_committed(self, receipt))
+            mutation
+                .outcome
+                .draft_committed(self, receipt, !publications.is_empty())
         } else {
             mutation.outcome.rejected();
             None
@@ -335,7 +338,7 @@ impl AgentSessionDraft {
         AppliedDraftCommand {
             result,
             evidence,
-            publications: std::mem::take(&mut mutation.output.publications),
+            publications,
         }
     }
 
@@ -360,8 +363,10 @@ impl AgentSessionDraft {
         }
         let mut baseline = self.baseline.clone();
         baseline.apply_batch(&mutation.output.domains)?;
-        let mut inputs = self.command_inputs.clone();
-        mutation.append_inputs(&mut inputs)?;
+        let mut inputs = Cow::Borrowed(self.command_inputs.as_slice());
+        if !mutation.output.inputs.is_empty() {
+            mutation.append_inputs(inputs.to_mut())?;
+        }
         let state_sha256 = super::initial_commit(&baseline, &inputs, self.composition.selection())?
             .request_sha256()
             .to_owned();
@@ -370,7 +375,9 @@ impl AgentSessionDraft {
             unreachable!("draft receipt")
         };
         self.baseline = baseline;
-        self.command_inputs = inputs;
+        if let Cow::Owned(inputs) = inputs {
+            self.command_inputs = inputs;
+        }
         self.revision = revision;
         self.command_receipts
             .insert(mutation.invocation.request_id.clone(), receipt.clone());
