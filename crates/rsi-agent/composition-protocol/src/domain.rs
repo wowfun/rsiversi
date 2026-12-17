@@ -559,7 +559,7 @@ impl DomainCatalog {
 #[derive(Clone, Debug)]
 pub struct DomainBaseline {
     catalog: DomainCatalog,
-    commit: Option<Arc<DomainStateCommit>>,
+    commit: Option<DomainStateCommit>,
     retained: BTreeMap<String, Arc<dyn DomainRetention>>,
     sources: Vec<Arc<dyn DomainRetention>>,
 }
@@ -583,7 +583,7 @@ impl DomainBaseline {
             .cloned()
             .map(DomainStateUpdate::initial)
             .collect();
-        let commit = baseline_commit(updates)?.map(Arc::new);
+        let commit = baseline_commit(updates)?;
         Ok(Self {
             catalog,
             commit,
@@ -626,7 +626,7 @@ impl DomainBaseline {
             self.commit.clone()
         } else {
             merged.extend_from_slice(saved);
-            baseline_commit(merged)?.map(Arc::new)
+            baseline_commit(merged)?
         };
         Ok(Self {
             catalog,
@@ -697,10 +697,7 @@ impl DomainBaseline {
                 self.retained.remove(id);
             }
         }
-        match (next, self.commit.as_mut().and_then(Arc::get_mut)) {
-            (Some(next), Some(current)) => *current = next,
-            (next, _) => self.commit = next.map(Arc::new),
-        }
+        self.commit = next;
     }
 
     /// Overlays an exact historical set on this target catalog's defaults for a new fork.
@@ -792,7 +789,7 @@ impl DomainBaseline {
 
     /// Returns the canonical initial-state request, or none for the empty set.
     pub fn commit(&self) -> Option<&DomainStateCommit> {
-        self.commit.as_deref()
+        self.commit.as_ref()
     }
 
     /// Returns the baseline content identity; sixty-four zeroes denote the empty set.

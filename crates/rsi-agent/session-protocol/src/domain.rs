@@ -596,8 +596,13 @@ impl<'de> Deserialize<'de> for DomainFactSpan {
 
 /// One bounded canonical domain request; all replacements and its receipt commit together.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+#[schemars(with = "DomainRequest")]
+pub struct DomainStateCommit(std::sync::Arc<DomainRequest>);
+
+#[derive(schemars::JsonSchema, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DomainStateCommit {
+struct DomainRequest {
     request_id: Option<crate::DomainRequestId>,
     source: DomainMutationSource,
     updates: Vec<DomainStateUpdate>,
@@ -751,7 +756,7 @@ impl DomainStateCommit {
                 actual: bytes,
             });
         }
-        let mut commit = Self {
+        let mut commit = DomainRequest {
             request_id,
             source,
             updates,
@@ -769,9 +774,11 @@ impl DomainStateCommit {
             ));
         }
         commit.request_sha256 = commit.request_digest()?;
-        Ok(commit)
+        Ok(Self(std::sync::Arc::new(commit)))
     }
+}
 
+impl DomainRequest {
     fn validate_removed(&self) -> Result<()> {
         let removed = &self.removed;
         if (!removed.is_empty() && (!self.source.is_generation() || self.source.is_initial()))
@@ -799,10 +806,6 @@ impl DomainStateCommit {
             }
         }
         Ok(())
-    }
-    /// Exact owners removed from the active set by this generation.
-    pub fn removed(&self) -> &[DomainIdentity] {
-        &self.removed
     }
     fn validate_command_inputs(&self) -> Result<()> {
         let inputs = &self.command_inputs;
@@ -855,12 +858,8 @@ impl DomainStateCommit {
             },
         )
     }
-    /// Exact ordered inputs that must be accepted in this same transaction.
-    pub fn command_inputs(&self) -> &[crate::CommandMessage] {
-        &self.command_inputs
-    }
-    /// Original invocation identity when a command created this Session.
-    pub fn first_command_source(&self) -> Option<&crate::CommandMessageSource> {
+
+    fn first_command_source(&self) -> Option<&crate::CommandMessageSource> {
         let input = self.command_inputs.last()?;
         if self.source.is_initial()
             && input.delivery == crate::MessageDelivery::NextTurn
@@ -870,25 +869,40 @@ impl DomainStateCommit {
         }
         None
     }
+}
+
+impl DomainStateCommit {
+    /// Exact owners removed from the active set by this generation.
+    pub fn removed(&self) -> &[DomainIdentity] {
+        &self.0.removed
+    }
+    /// Exact ordered inputs that must be accepted in this same transaction.
+    pub fn command_inputs(&self) -> &[crate::CommandMessage] {
+        &self.0.command_inputs
+    }
+    /// Original invocation identity when a command created this Session.
+    pub fn first_command_source(&self) -> Option<&crate::CommandMessageSource> {
+        self.0.first_command_source()
+    }
     /// Returns the exact canonical Fact interval, absent for control-only requests.
-    pub const fn fact_span(&self) -> Option<&DomainFactSpan> {
-        self.fact_span.as_ref()
+    pub fn fact_span(&self) -> Option<&DomainFactSpan> {
+        self.0.fact_span.as_ref()
     }
     /// Returns the idempotent request identity; baseline has no client request.
-    pub const fn request_id(&self) -> Option<&crate::DomainRequestId> {
-        self.request_id.as_ref()
+    pub fn request_id(&self) -> Option<&crate::DomainRequestId> {
+        self.0.request_id.as_ref()
     }
     /// Returns the admitted provenance.
-    pub const fn source(&self) -> &DomainMutationSource {
-        &self.source
+    pub fn source(&self) -> &DomainMutationSource {
+        &self.0.source
     }
     /// Returns the complete ordered replacements.
     pub fn updates(&self) -> &[DomainStateUpdate] {
-        &self.updates
+        &self.0.updates
     }
     /// Returns the content identity independent of control sequence and timestamp.
     pub fn request_sha256(&self) -> &str {
-        &self.request_sha256
+        &self.0.request_sha256
     }
 }
 
@@ -896,18 +910,7 @@ impl<'de> Deserialize<'de> for DomainStateCommit {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            request_id: Option<crate::DomainRequestId>,
-            source: DomainMutationSource,
-            updates: Vec<DomainStateUpdate>,
-            removed: Vec<DomainIdentity>,
-            fact_span: Option<DomainFactSpan>,
-            command_inputs: Vec<crate::CommandMessage>,
-            request_sha256: String,
-        }
-        let wire = Wire::deserialize(deserializer)?;
+        let wire = DomainRequest::deserialize(deserializer)?;
         let commit = Self::assemble(
             wire.request_id,
             wire.source,
@@ -917,7 +920,7 @@ impl<'de> Deserialize<'de> for DomainStateCommit {
             wire.command_inputs,
         )
         .map_err(serde::de::Error::custom)?;
-        if commit.request_sha256 != wire.request_sha256 {
+        if commit.request_sha256() != wire.request_sha256 {
             return Err(serde::de::Error::custom(
                 "domain request digest does not match complete provenance and replacements",
             ));

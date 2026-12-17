@@ -127,6 +127,31 @@ fn invocation() -> SessionCommandInvocation {
 }
 
 #[test]
+fn command_controls_and_receipts_share_the_entire_sealed_request() {
+    let invocation = invocation();
+    let message = input(&invocation, 0);
+    let commit = DomainStateCommit::new_with_command_inputs(
+        Some(invocation.request_id.clone()),
+        DomainMutationSource::Command { invocation },
+        vec![],
+        vec![message],
+    )
+    .unwrap();
+    let copy = commit.clone();
+    assert!(std::ptr::eq(copy.source(), commit.source()));
+    assert!(std::ptr::eq(copy.command_inputs(), commit.command_inputs()));
+    assert!(std::ptr::eq(copy.request_sha256(), commit.request_sha256()));
+    let mut wire = serde_json::to_value(&copy).unwrap();
+    drop(commit);
+    assert_eq!(
+        serde_json::from_value::<DomainStateCommit>(wire.clone()).unwrap(),
+        copy
+    );
+    wire["command_inputs"][0]["message"]["content"][0]["text"] = serde_json::json!("changed");
+    assert!(serde_json::from_value::<DomainStateCommit>(wire).is_err());
+}
+
+#[test]
 fn request_equality_preserves_nested_argument_order_like_its_digest() {
     let mut original = invocation();
     original.arguments =

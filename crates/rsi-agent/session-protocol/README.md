@@ -543,8 +543,10 @@ sequences and fixed tags. The largest canonical receipt fits the 4 KiB
 budget by construction.
 
 A `DomainStateCommit` binds all replacements, inputs, removals and Fact
-coordinates at construction. It has no mutable publication stage. It can
-publish domain replacements, command-produced inputs, or both. An input-only commit requires a command or an initial publication.
+coordinates at construction. The control record, receipt, retained outcome
+and retry share that immutable request. Decoding a record establishes a new
+validated request. A commit can publish domain replacements, command-produced
+inputs, or both. An input-only commit requires a command or an initial publication.
 A generation selection can have no replacements or inputs. Turn and continuation
 domain mutations require replacements. Readers validate the complete publication
 and verify one digest covering the source, replacements, removed owners, Fact

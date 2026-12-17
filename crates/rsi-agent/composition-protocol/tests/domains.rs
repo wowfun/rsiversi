@@ -24,8 +24,8 @@ fn frozen_baselines_retain_complete_resource_owners_until_replacement_is_admitte
     baseline.apply(&proposal).unwrap();
     let frozen = baseline.clone();
     assert!(std::ptr::eq(
-        frozen.commit().unwrap(),
-        baseline.commit().unwrap()
+        frozen.commit().unwrap().updates(),
+        baseline.commit().unwrap().updates()
     ));
     drop(proposal);
     assert!(weak.upgrade().is_some());
@@ -779,8 +779,8 @@ fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
     let rebound = baseline.rebind(catalog.clone()).unwrap();
     assert_eq!(REBOUND_VALUES.load(Ordering::Relaxed), 1);
     assert!(std::ptr::eq(
-        baseline.commit().unwrap(),
-        rebound.commit().unwrap()
+        baseline.commit().unwrap().updates(),
+        rebound.commit().unwrap().updates()
     ));
     let unchanged = rebound.rebind(catalog.clone()).unwrap();
     assert_eq!(REBOUND_VALUES.load(Ordering::Relaxed), 1);
