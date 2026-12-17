@@ -61,7 +61,7 @@ async fn directory_retry_concurrent_initialization_and_deliberate_removal() {
     let initialize = || owner.clone().initialize(CallOrigin::Local);
     let blocked = documents.join("RSIversi");
     std::fs::write(&blocked, b"keep").unwrap();
-    assert!(matches!(initialize().await, Err(ApiError::Backend(_))));
+    assert!(matches!(initialize().await, Ok(Err(_))));
     assert!(registry.list(None, 1).await.unwrap().records.is_empty());
     assert_eq!(std::fs::read(&blocked).unwrap(), b"keep");
     std::fs::remove_file(blocked).unwrap();

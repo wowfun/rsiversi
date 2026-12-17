@@ -12,7 +12,8 @@ observing the previous committed snapshot while durable I/O is in flight. Once
 a mutation acquires the commit slot, a service-owned task completes durability
 and live publication even if the requesting future is dropped.
 Retirement fences new access and drains the commit slot before withdrawing either
-registry registration. Accepted commits run on the owning Execution runtime.
+registry registration. Accepted commits run on the owning Execution runtime. Losing the task result
+leaves the commit outcome unknown for native and remote callers alike.
 Complete order membership streams visible records into its count and byte bound;
 it does not materialize the entire registry before detecting overflow.
 

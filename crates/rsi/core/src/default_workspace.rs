@@ -41,16 +41,6 @@ fn create_default_directory(mut directory: PathBuf) -> std::io::Result<PathBuf> 
     Ok(directory)
 }
 
-fn read_failure(error: impl std::fmt::Display) -> ApiError {
-    let mut message = error.to_string();
-    let mut end = message.len().min(512);
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message.truncate(end);
-    ApiError::Backend(message)
-}
-
 #[derive(Debug)]
 pub(crate) struct Factory {
     pub documents: Option<PathBuf>,
@@ -69,7 +59,7 @@ impl DefaultWorkspacePolicy for Owner {
             .list_sessions(None, 1)
             .await
             .map(|page| !page.sessions.is_empty())
-            .map_err(|error| WorkspaceError::Api(read_failure(error)))
+            .map_err(|error| WorkspaceError::Storage(error.to_string()))
     }
 
     async fn create_directory(&self) -> rsi_workspace_protocol::Result<Option<PathBuf>> {
@@ -84,10 +74,10 @@ impl DefaultWorkspacePolicy for Owner {
             create_default_directory(directory)
                 .map(Some)
                 .map_err(|error| {
-                    WorkspaceError::Api(ApiError::Backend(format!(
+                    WorkspaceError::Storage(format!(
                         "Default workspace directory could not be opened: {}",
                         error.kind()
-                    )))
+                    ))
                 })
         })
         .await
@@ -101,11 +91,14 @@ impl Owner {
         origin: CallOrigin,
     ) -> rsi_api_protocol::Result<std::result::Result<Option<WorkspaceRecord>, String>> {
         let _grant = self.access.admit(&origin)?;
-        match self.ingress.initialize_default(origin, self.as_ref()).await {
-            Ok(record) => Ok(Ok(record)),
-            Err(WorkspaceError::Api(error)) => Err(error),
-            Err(error) => Ok(Err(error.to_string())),
-        }
+        let mut diagnostic = match self.ingress.initialize_default(origin, self.as_ref()).await {
+            Ok(record) => return Ok(Ok(record)),
+            Err(WorkspaceError::Api(error)) => return Err(error),
+            Err(WorkspaceError::Storage(message)) => message,
+            Err(error) => error.to_string(),
+        };
+        diagnostic.truncate(diagnostic.floor_char_boundary(512));
+        Ok(Err(diagnostic))
     }
 }
 

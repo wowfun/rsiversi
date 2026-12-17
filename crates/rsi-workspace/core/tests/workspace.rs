@@ -122,10 +122,11 @@ async fn registration_removal_can_retry_cleanup_after_the_registry_commit() {
     #[async_trait::async_trait]
     impl WorkspaceRegistrationCleanup for Cleanup {
         async fn forget(&self, _: &WorkspaceId) -> rsi_api_protocol::Result<()> {
-            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Err(rsi_api_protocol::ApiError::Unavailable);
+            match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(rsi_api_protocol::ApiError::Unavailable),
+                2 => panic!("lost task after deleting the registration"),
+                _ => Ok(()),
             }
-            Ok(())
         }
     }
     #[derive(Debug)]
@@ -191,7 +192,15 @@ async fn registration_removal_can_retry_cleanup_after_the_registry_commit() {
         Err(WorkspaceError::Unknown(_))
     ));
     assert!(!registry.delete_registration(&row.id).await.unwrap());
-    assert_eq!(cleanup.0.load(Ordering::SeqCst), 2);
+    let another = registry.get_or_create(directory.path()).await.unwrap();
+    assert_eq!(
+        registry.delete_registration(&another.id).await,
+        Err(WorkspaceError::Api(
+            rsi_api_protocol::ApiError::OutcomeUnknown
+        ))
+    );
+    assert!(!registry.delete_registration(&another.id).await.unwrap());
+    assert_eq!(cleanup.0.load(Ordering::SeqCst), 4);
     assert!(directory.path().is_dir());
     assert!(runtime.shutdown().await.is_clean());
 }

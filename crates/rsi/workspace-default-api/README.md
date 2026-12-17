@@ -22,7 +22,8 @@ contents alone and ends automatic creation permanently, even if the same
 path is registered again. Directory failure leaves initialization retryable.
 The registered mutation owns admitted work through settlement.
 
-Read and directory failures are backend diagnostics, bounded to 512 UTF-8 bytes
-at the client boundary; they are not malformed requests or uncertain mutations.
+A failed Session lookup or directory preparation precedes registration.
+The Service sends a domain diagnostic of at most 512 UTF-8 bytes. The
+client exposes it as a backend failure. A later request may retry.
 `OutcomeUnknown` is reserved for interrupted admitted work and an uncertain
 registration commit. A retry uses the committed registration when present.

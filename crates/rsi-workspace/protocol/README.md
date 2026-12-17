@@ -84,5 +84,8 @@ decides eligibility across all locations, including registrations hidden from
 the caller. A manual registration never becomes the default by path equality.
 After initialization, a retry under Local admission returns the current
 record or absence without consulting the directory or Session policy.
+During initialization `WorkspaceError::Storage` carries a known preparation
+failure. Losing the commit task returns `WorkspaceError::Api` with
+`OutcomeUnknown`, as does an uncertain storage commit.
 
 The native ingress can expose a process-local directory revision. Publishing, renaming, deleting or moving a registration changes the revision. Reusing an existing record or an unchanged display position leaves it unchanged.

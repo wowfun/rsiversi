@@ -62,7 +62,12 @@ async fn initialize(host: &rsi_host::RunningHost) -> serde_json::Value {
         .await;
     let ApiOutput::Reply(reply) = (match output {
         Ok(value) => value,
-        Err(rsi_api_protocol::ApiError::Domain(_)) => return serde_json::json!({"error":true}),
+        Err(rsi_api_protocol::ApiError::Domain(bytes)) => {
+            let message: String = serde_json::from_slice(bytes.as_bytes()).unwrap();
+            assert!(message.starts_with("Default workspace directory could not be opened"));
+            assert!(message.len() <= 512);
+            return serde_json::json!({"error":true});
+        }
         Err(error) => panic!("{error:?}"),
     }) else {
         panic!("finite reply")

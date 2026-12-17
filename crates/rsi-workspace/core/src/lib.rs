@@ -173,9 +173,7 @@ impl WorkspaceRegistry for Service {
                 Ok(result)
             })
             .await
-            .map_err(|error| {
-                WorkspaceError::Storage(format!("workspace commit task failed: {error}"))
-            })?
+            .map_err(|_| WorkspaceError::Api(ApiError::OutcomeUnknown))?
     }
 
     async fn order_seed(&self) -> Result<rsi_workspace_protocol::WorkspaceOrderSeed> {
@@ -363,9 +361,7 @@ impl WorkspaceRegistry for Service {
                 Ok(true)
             })
             .await
-            .map_err(|error| {
-                WorkspaceError::Storage(format!("workspace commit task failed: {error}"))
-            })?
+            .map_err(|_| WorkspaceError::Api(ApiError::OutcomeUnknown))?
     }
 }
 
@@ -646,9 +642,7 @@ impl Service {
                 Ok(record)
             })
             .await
-            .map_err(|error| {
-                WorkspaceError::Storage(format!("workspace commit task failed: {error}"))
-            })?
+            .map_err(|_| WorkspaceError::Api(ApiError::OutcomeUnknown))?
     }
 
     async fn registration_coordinates(
@@ -807,9 +801,7 @@ impl Service {
                 Ok((record, true))
             })
             .await
-            .map_err(|error| {
-                WorkspaceError::Storage(format!("workspace commit task failed: {error}"))
-            })?
+            .map_err(|_| WorkspaceError::Api(ApiError::OutcomeUnknown))?
     }
     fn ensure_available(&self) -> Result<()> {
         if self.closed.load(Ordering::Acquire) {
