@@ -140,13 +140,12 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
         assert clip_res.get('ok') is True, clip_res
         png_bytes = _assert_png_2x2(clip_res['value'])
 
-        # 4. Titlebar drag-region attribute & interactive button avoidance
-        drag_attr = script('return document.querySelector(".rsi-topbar")?.getAttribute("data-rsi-drag-region")')
-        assert drag_attr == 'deep', drag_attr
-        click('[data-action="conversation-actions"]')
-        popover_open = until(lambda: script('return Boolean(document.querySelector(".rsi-topbar :popover-open"))'), 10)
-        assert popover_open is True
+        # 4. The draggable region must leave the Application button interactive.
+        click('.rsi-window-bar[data-rsi-drag-region="deep"] [data-action="application-menu"]')
+        menu_open = 'return Boolean(document.querySelector(\'.rsi-window-bar [role="menu"]:popover-open\'))'
+        until(lambda: script(menu_open), 10)
         chord('\ue00c')
+        until(lambda: not script(menu_open), 10)
 
         # 5. Native file drag-in delivery to composer card
         script(

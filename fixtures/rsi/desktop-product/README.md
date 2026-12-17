@@ -297,6 +297,8 @@ Native close scenarios send WM_DELETE_WINDOW on their isolated Xvfb display usin
 libX11, rather than granting the document a test-only Tauri capability. The normal
 `--window-close` scenario also proves the Tauri close command is denied, then
 observes Application cleanup after the native event.
+The Linux bridge check clicks Application inside the draggable window bar,
+checks its menu and dismisses it with Escape before testing file drop.
 Before native close or keyboard input, the fixture verifies that DISPLAY belongs
 to a same-user Xvfb spawned by an ancestor of this fixture process. Bare invocations
 on an existing desktop display fail before sending events. Save-dialog input also
