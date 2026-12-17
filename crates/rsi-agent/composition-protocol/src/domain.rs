@@ -586,7 +586,13 @@ impl DomainBaseline {
     /// # Errors
     /// Rejects a baseline that cannot satisfy the canonical complete-request bounds.
     pub fn new(catalog: DomainCatalog) -> Result<Self> {
-        let commit = baseline_commit(catalog.baseline().to_vec())?.map(Arc::new);
+        let updates = catalog
+            .baseline()
+            .iter()
+            .cloned()
+            .map(DomainStateUpdate::initial)
+            .collect();
+        let commit = baseline_commit(updates)?.map(Arc::new);
         Ok(Self {
             catalog,
             commit,
@@ -605,19 +611,32 @@ impl DomainBaseline {
     /// # Errors
     /// Rejects missing, incompatible or invalid codecs and aggregate bounds.
     pub fn rebind(&self, catalog: DomainCatalog) -> Result<Self> {
-        let mut states: BTreeMap<_, _> = catalog
-            .baseline()
-            .iter()
-            .map(|state| (state.identity().id(), state))
-            .collect();
-        if let Some(commit) = &self.commit {
-            for update in commit.updates() {
-                let state = update.snapshot();
-                states.insert(state.identity().id(), state);
+        if Arc::ptr_eq(&self.catalog.inner, &catalog.inner) {
+            return Ok(self.clone());
+        }
+        for snapshot in self.initial_states() {
+            catalog.validate_snapshot(snapshot)?;
+        }
+        // Keep the original commit until the new catalog introduces a name.
+        let mut saved = self.updates();
+        let mut merged = Vec::new();
+        for initial in catalog.baseline() {
+            if let Err(index) = update_index(saved, initial.identity().id()) {
+                if merged.is_empty() {
+                    merged.reserve(catalog.baseline().len());
+                }
+                let (before, after) = saved.split_at(index);
+                merged.extend_from_slice(before);
+                merged.push(DomainStateUpdate::initial(initial.clone()));
+                saved = after;
             }
         }
-        catalog.validate_complete_states(states.values().copied())?;
-        let commit = baseline_commit(states.into_values().cloned().collect())?.map(Arc::new);
+        let commit = if merged.is_empty() {
+            self.commit.clone()
+        } else {
+            merged.extend_from_slice(saved);
+            baseline_commit(merged)?.map(Arc::new)
+        };
         Ok(Self {
             catalog,
             commit,
@@ -647,15 +666,15 @@ impl DomainBaseline {
         if proposals.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
-        let mut snapshots: Vec<_> = self.initial_states().cloned().collect();
-        self.overlay_proposals(&mut snapshots, proposals)?;
-        self.install_commit(baseline_commit(snapshots)?, proposals);
+        let mut updates = self.updates().to_vec();
+        self.overlay_proposals(&mut updates, proposals)?;
+        self.install_commit(baseline_commit(updates)?, proposals);
         Ok(())
     }
 
     fn overlay_proposals<'a>(
         &self,
-        snapshots: &mut [DomainSnapshot],
+        updates: &mut [DomainStateUpdate],
         proposals: &'a [ValidatedDomainProposal],
     ) -> Result<std::collections::BTreeSet<&'a str>> {
         let mut seen = std::collections::BTreeSet::new();
@@ -668,10 +687,8 @@ impl DomainBaseline {
             if !seen.insert(id) {
                 return Err(DomainError::Duplicate(id.into()));
             }
-            let index = snapshots
-                .binary_search_by(|snapshot| snapshot.identity().id().cmp(id))
-                .map_err(|_| DomainError::WrongGeneration)?;
-            snapshots[index] = proposal.snapshot().clone();
+            let index = update_index(updates, id).map_err(|_| DomainError::WrongGeneration)?;
+            updates[index] = DomainStateUpdate::initial(proposal.snapshot().clone());
         }
         Ok(seen)
     }
@@ -724,7 +741,7 @@ impl DomainBaseline {
         }
         let mut inherited_ids = std::collections::BTreeSet::new();
         let mut required = std::collections::BTreeSet::new();
-        let mut snapshots: Vec<_> = self.initial_states().cloned().collect();
+        let mut updates = self.updates().to_vec();
         for snapshot in inherited {
             let id = snapshot.identity().id();
             if !inherited_ids.insert(id) {
@@ -737,9 +754,11 @@ impl DomainBaseline {
                 .definitions
                 .get(id)
                 .map_or(DomainForkPolicy::Inherit, |def| def.codec.fork_policy());
-            match snapshots.binary_search_by(|current| current.identity().id().cmp(id)) {
+            match update_index(&updates, id) {
                 Ok(index) => match policy {
-                    DomainForkPolicy::Inherit => snapshots[index] = snapshot.clone(),
+                    DomainForkPolicy::Inherit => {
+                        updates[index] = DomainStateUpdate::initial(snapshot.clone());
+                    }
                     DomainForkPolicy::Transform => {
                         required.insert(id);
                     }
@@ -749,12 +768,12 @@ impl DomainBaseline {
                     if id == PLUGIN_RECORDS_DOMAIN
                         && snapshot.identity() == &PluginRecords::domain_identity() =>
                 {
-                    snapshots.insert(index, snapshot.clone());
+                    updates.insert(index, DomainStateUpdate::initial(snapshot.clone()));
                 }
                 Err(_) => return Err(DomainError::Unsupported(snapshot.identity().clone())),
             }
         }
-        let proposed = self.overlay_proposals(&mut snapshots, transformed)?;
+        let proposed = self.overlay_proposals(&mut updates, transformed)?;
         if !required.is_subset(&proposed)
             || transformed.iter().any(|proposal| {
                 let identity = proposal.snapshot().identity();
@@ -768,7 +787,7 @@ impl DomainBaseline {
                 reason: "fork requires the exact declared transform set".into(),
             });
         }
-        let next = baseline_commit(snapshots)?;
+        let next = baseline_commit(updates)?;
         self.retained.retain(|id, _| {
             !inherited_ids.contains(id.as_str())
                 || self
@@ -795,13 +814,15 @@ impl DomainBaseline {
         )
     }
 
-    /// Borrows the actual initial states in ascending domain-name order.
-    pub fn initial_states(&self) -> impl ExactSizeIterator<Item = &DomainSnapshot> {
+    fn updates(&self) -> &[DomainStateUpdate] {
         self.commit()
             .map(DomainStateCommit::updates)
             .unwrap_or_default()
-            .iter()
-            .map(DomainStateUpdate::snapshot)
+    }
+
+    /// Borrows the actual initial states in ascending domain-name order.
+    pub fn initial_states(&self) -> impl ExactSizeIterator<Item = &DomainSnapshot> {
+        self.updates().iter().map(DomainStateUpdate::snapshot)
     }
 
     /// Captures the revision-zero state views for a draft callback or projection.
@@ -816,10 +837,8 @@ impl DomainBaseline {
 
     /// Borrows one draft domain without materializing the baseline.
     pub fn initial_state(&self, domain: &str) -> Option<&DomainSnapshot> {
-        let updates = self.commit()?.updates();
-        let index = updates
-            .binary_search_by(|update| update.snapshot().identity().id().cmp(domain))
-            .ok()?;
+        let updates = self.updates();
+        let index = update_index(updates, domain).ok()?;
         Some(updates[index].snapshot())
     }
 
@@ -844,17 +863,14 @@ impl DomainBaseline {
     }
 }
 
-fn baseline_commit(snapshots: Vec<DomainSnapshot>) -> Result<Option<DomainStateCommit>> {
-    if snapshots.is_empty() {
+fn update_index(updates: &[DomainStateUpdate], id: &str) -> std::result::Result<usize, usize> {
+    updates.binary_search_by(|update| update.snapshot().identity().id().cmp(id))
+}
+
+fn baseline_commit(updates: Vec<DomainStateUpdate>) -> Result<Option<DomainStateCommit>> {
+    if updates.is_empty() {
         return Ok(None);
     }
-    let updates = snapshots
-        .into_iter()
-        .map(|snapshot| {
-            DomainStateUpdate::new(DomainRevision::new(0), snapshot)
-                .map_err(|_| DomainError::Capacity)
-        })
-        .collect::<Result<Vec<_>>>()?;
     DomainStateCommit::new(None, DomainMutationSource::Baseline, updates)
         .map(Some)
         .map_err(|_| DomainError::Capacity)

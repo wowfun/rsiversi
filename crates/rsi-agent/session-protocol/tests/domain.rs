@@ -90,6 +90,12 @@ fn updates_require_advanced_revisions_and_explicit_wire_successors() {
         DomainIdentity::new("policy", 1).unwrap(),
         DomainStateValue::new(true.into()).unwrap(),
     );
+    let initial = DomainStateUpdate::initial(snapshot.clone());
+    assert_eq!(
+        initial,
+        DomainStateUpdate::new(DomainRevision::new(0), snapshot.clone()).unwrap()
+    );
+    assert!(DomainStateUpdate::new(DomainRevision::new(u64::MAX), snapshot.clone()).is_err());
     let update = DomainStateUpdate::new(DomainRevision::new(7), snapshot.clone()).unwrap();
     let wire = serde_json::to_value(&update).unwrap();
     assert_eq!(

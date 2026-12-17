@@ -142,7 +142,8 @@ reads use that same protocol bound. A Domain commit admits at most 1,024 distinc
 durable references across all its snapshots, before it can become a publication.
 
 `DomainStateUpdate` encodes both expected and successor revisions. Ordinary
-mutations advance once. Generation commits may retain a nonzero revision or
+mutations advance once. A baseline update always carries zero and one, even
+when it replaces a previous draft value. Generation commits may retain a nonzero revision or
 introduce an absent Domain at a nonzero revision; Store admission checks the
 canonical state and control sequence under the
 [generation contract](../docs/subsystems/composition-generations.md).

@@ -619,6 +619,54 @@ fn current_codec_validates_persisted_references_across_repeated_generations() {
 }
 
 #[test]
+fn rebind_inserts_only_missing_defaults_and_rejects_invalid_captured_values() {
+    use rsi_agent_composition_protocol::{DomainBaseline, DomainReferencePolicy};
+    let domain = |name: &str, value: bool| {
+        DomainDefinition::new(
+            DomainIdentity::new(name, 1).unwrap(),
+            &value,
+            |_| Ok(()),
+            DomainReferencePolicy::None,
+        )
+        .unwrap()
+        .registration()
+    };
+    let saved =
+        DomainBaseline::new(DomainCatalog::new([domain("b", true), domain("d", true)]).unwrap())
+            .unwrap();
+    let extended =
+        DomainCatalog::new(["a", "b", "c", "d", "e"].map(|name| domain(name, false))).unwrap();
+    let expected = DomainBaseline::new(
+        DomainCatalog::new(
+            ["a", "b", "c", "d", "e"].map(|name| domain(name, matches!(name, "b" | "d"))),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let changed = saved.rebind(extended).unwrap();
+    assert_eq!(changed.commit(), expected.commit());
+    let reject = DomainDefinition::new(
+        DomainIdentity::new("d", 1).unwrap(),
+        &false,
+        |v| {
+            if *v {
+                Err("unsupported state".into())
+            } else {
+                Ok(())
+            }
+        },
+        DomainReferencePolicy::None,
+    )
+    .unwrap();
+    let catalog = DomainCatalog::new([domain("b", false), reject.registration()]).unwrap();
+    assert!(matches!(
+        saved.rebind(catalog),
+        Err(DomainError::InvalidState { .. })
+    ));
+    assert!(saved.initial_states().all(|s| s.state().value() == true));
+}
+
+#[test]
 fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
     use rsi_agent_composition_protocol::{DomainBaseline, DomainReferencePolicy};
     use std::sync::{
@@ -660,6 +708,13 @@ fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
     let catalog = DomainCatalog::new([replacement.registration()]).unwrap();
     let rebound = baseline.rebind(catalog.clone()).unwrap();
     assert_eq!(REBOUND_VALUES.load(Ordering::Relaxed), 1);
+    assert!(std::ptr::eq(
+        baseline.commit().unwrap(),
+        rebound.commit().unwrap()
+    ));
+    let unchanged = rebound.rebind(catalog.clone()).unwrap();
+    assert_eq!(REBOUND_VALUES.load(Ordering::Relaxed), 1);
+    drop(unchanged);
     assert!(
         catalog
             .bind(&replacement)

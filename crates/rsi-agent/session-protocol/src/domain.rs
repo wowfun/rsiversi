@@ -385,9 +385,21 @@ pub struct DomainStateUpdate {
 }
 
 impl DomainStateUpdate {
+    /// Freezes a revision-zero draft value for its first publication.
+    pub const fn initial(snapshot: DomainSnapshot) -> Self {
+        Self {
+            expected_revision: DomainRevision::new(0),
+            revision: DomainRevision::new(1),
+            snapshot,
+        }
+    }
     /// Creates a replacement whose successor revision is representable.
     pub fn new(expected_revision: DomainRevision, snapshot: DomainSnapshot) -> Result<Self> {
-        Self::with_revision(expected_revision, expected_revision.next()?, snapshot)
+        Ok(Self {
+            expected_revision,
+            revision: expected_revision.next()?,
+            snapshot,
+        })
     }
     /// Introduces an absent Domain at its generation's canonical control sequence.
     pub fn introduced(control_seq: u64, snapshot: DomainSnapshot) -> Result<Self> {

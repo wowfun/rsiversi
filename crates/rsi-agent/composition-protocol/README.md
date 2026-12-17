@@ -14,6 +14,10 @@ A fork supplies its captured baseline directly for fresh admission. The
 baseline must belong to the exact pinned catalog and the Header must match
 the pin's preset. The submission retains the source owners through the
 write. Only a new Session without a prepared baseline freezes defaults.
+When a fork changes preset, each captured snapshot must pass the new catalog's
+codec and reference checks. A change of generation alone shares the original
+immutable commit. Any added domains contribute their validated defaults in
+name order and the expanded commit must fit the publication bounds.
 
 A pin shares the immutable generation across drafts, callbacks, projections
 and running requests. The generation's validated source digest is also the
