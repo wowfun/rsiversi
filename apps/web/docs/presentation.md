@@ -154,8 +154,12 @@ Touch layouts give message actions a 44px target and reduce adjacent
 spacing. The virtual list uses the same gap as the displayed rows.
 
 While an assistant reply streams in Chat, completed Markdown blocks retain their
-DOM nodes and keyboard focus through settlement. The final text updates the
-same body, with message actions added after it. A replacement snapshot or
+DOM nodes and keyboard focus through settlement. In an open bullet list
+or table, each newline completes a row. Later items leave the previous rows
+and their links mounted. Only the incomplete row can change as more text
+arrives. An unfinished table delimiter can still turn back into paragraph
+text, preserving the original line spacing. The final text updates the same
+body, with message actions added after it. A replacement snapshot or
 settlement may revise earlier text.
 Chat and Trajectory offer a separate disclosure for nonblank reasoning
 provided with a message. It starts closed in every Work details mode.
@@ -177,8 +181,7 @@ languages, lines over 1,000 UTF-16 code units and browsers without CSS Custom
 Highlights keep their literal text. Highlight ranges belong to the mounted
 block. Closing a file review or removing another block leaves them intact.
 Pipe tables use column headers and delimiter alignment. Rows accept the same
-inline content as paragraphs. While a reply grows, completed rows and their
-links stay mounted. Tables with four or more columns scroll horizontally
+inline content as paragraphs. Tables with four or more columns scroll horizontally
 inside the message and can be reached by keyboard.
 
 The primary sidebar opens at 280 CSS pixels. It starts collapsed below

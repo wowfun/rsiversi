@@ -8670,6 +8670,18 @@ async function checkStreamingMarkdown(page) {
       }
     }
     const fenceStable = {fenceReplacements, copies};
+    let bullets = '- [First](https://example.invalid/)\r\n';
+    const listLink = show(bullets).querySelector('li a');
+    listLink.focus();
+    for (const char of '* **two**\r\n- three\n\nNext') {
+      bullets += char;
+      const live = show(bullets);
+      renderSafeMarkdown(fresh, bullets, () => {});
+      if (fresh.innerHTML !== live.innerHTML) mismatch ??= bullets;
+      if (listLink !== document.activeElement || listLink !== live.querySelector('li a')) {
+        throw Error("Appending a list item replaced an earlier focused link");
+      }
+    }
     const header = 'Name | State | Left | Right\r\n:--- | :--: | --- | ---:\r\n';
     const firstRow = '[One](https://example.invalid/) | **ready** | `a\\|b` | 12\r\n';
     let tableSource = '';
@@ -8695,7 +8707,9 @@ async function checkStreamingMarkdown(page) {
     const ended = show(tableSource + '# Next').lastElementChild?.textContent;
     const invalid = !show('One | Two\n--- | --- | ---\nA | B').querySelector('table');
     for (const source of ['First\n| :- |\nonly\n\nNext', 'A | B\n-|:-:\n1\n> quoted',
-      'A | B\n-|-\n#literal | B\n---\n', '- item\nFirst | Second\n-|:-\nA | B']) {
+      'A | B\n-|-\n#literal | B\n---\n', '- item\nFirst | Second\n-|:-\nA | B',
+      'A | B\n-|-\na | b\n- tail\n* two\n```js\ncode\n```\n- next',
+      '- x\n- y\n# Title\n* z\n\n- end', 'Read\nStatus\n:- |--\nNext']) {
       for (let i = 1; i <= source.length; i++) {
         const prefix = source.slice(0, i);
         renderSafeMarkdown(fresh, prefix, () => {});

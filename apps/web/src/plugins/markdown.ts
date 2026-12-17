@@ -167,16 +167,17 @@ interface OpenFence {
 
 interface MarkdownTail {
   offset: number;
-  after: ChildNode | null;
+  partial?: Element;
+  restoreHeader?: Element;
   fence?: OpenFence;
   headerStart?: number;
   table?: OpenTable;
+  list?: HTMLUListElement;
 }
 
 interface OpenTable {
   body: HTMLTableSectionElement;
   align: string[];
-  partialRow?: HTMLTableRowElement;
 }
 
 function tableCells(line: string, columns = Infinity): string[] {
@@ -277,23 +278,21 @@ function extendFence(fence: OpenFence, markdown: string): number {
 
 /** Keep completed blocks mounted while the current reply grows. */
 export function streamMarkdown(container: HTMLElement, onCopyCode: CopyText) {
-  const tail: MarkdownTail = { offset: 0, after: null };
+  let tail: MarkdownTail | undefined;
   let previous = "";
   return (markdown: string) => {
     if (markdown === previous) return;
-    if (!markdown.startsWith(previous)) {
-      tail.offset = 0;
-      tail.after = null;
-      tail.fence = undefined;
-      tail.table = undefined;
-      tail.headerStart = undefined;
+    if (!tail || !markdown.startsWith(previous)) {
+      container.replaceChildren();
+      tail = { offset: 0 };
+    } else if (tail.restoreHeader) {
+      container.lastElementChild!.replaceWith(tail.restoreHeader);
+      tail.restoreHeader = undefined;
+    } else if (tail.partial) {
+      tail.partial.remove();
+      tail.partial = undefined;
     }
     previous = markdown;
-    if (tail.after) {
-      while (container.lastChild !== tail.after) container.lastChild!.remove();
-    } else {
-      container.replaceChildren();
-    }
     appendMarkdown(container, markdown, onCopyCode, tail);
   };
 }
@@ -310,27 +309,21 @@ function appendMarkdown(
     start = end + 1;
     tail.fence = undefined;
   }
-  let currentList: HTMLUListElement | null = null;
+  let list = tail?.list;
   let headerStart = tail?.headerStart;
   let table = tail?.table;
-  table?.partialRow?.remove();
-
-  const flushList = () => {
-    if (currentList) {
-      container.appendChild(currentList);
-      currentList = null;
-    }
-  };
 
   while (start <= markdown.length) {
-    if (tail && !currentList) {
-      tail.offset = start;
-      tail.after = container.lastChild;
-      tail.headerStart = headerStart;
-      tail.table = table;
-    }
     const lineStart = start;
     const lf = markdown.indexOf("\n", start);
+    // Only the last, unterminated line needs a restart position.
+    const pending = lf < 0 ? tail : undefined;
+    if (pending) {
+      pending.offset = start;
+      pending.headerStart = headerStart;
+      pending.table = table;
+      pending.list = list;
+    }
     const end = lf < 0 ? markdown.length : lf;
     const line = markdown.slice(start, lf > start && markdown[lf - 1] === "\r" ? lf - 1 : end);
     start = end + 1;
@@ -339,25 +332,19 @@ function appendMarkdown(
       if (!content && lf < 0) break;
       if (content && !/^ {0,3}(?:```|~~~|#{1,6}(?:\s|$)|>|(?:[-*+]|1[.)])\s|(?:-\s*){3,}$|(?:\*\s*){3,}$|(?:_\s*){3,}$)/.test(line)) {
         const row = tableRow(table.body, "td", tableCells(line, table.align.length), table.align);
-        table.partialRow = lf < 0 && tail ? row : undefined;
+        if (pending) pending.partial = row;
         continue;
       }
       table = undefined;
-      if (tail && lf >= 0) tail.table = undefined;
     }
     if (headerStart !== undefined && /^[ \t]*[|:-][|:\- \t\r]*$/.test(line)) {
       const source = markdown.slice(headerStart, lineStart);
       if (line.includes("|") || line.includes(":") || source.includes("|")) {
         const header = container.lastElementChild!;
-        const before = header.previousSibling;
         table = openTable(header, source, line);
         if (table) {
-          if (tail && lf < 0) {
-            // A partial delimiter can acquire another column and invalidate this table.
-            tail.offset = headerStart;
-            tail.after = before;
-            tail.headerStart = undefined;
-          }
+          // More columns can invalidate this delimiter. Keep the original paragraph.
+          if (pending) pending.restoreHeader = header;
           headerStart = undefined;
           continue;
         }
@@ -365,15 +352,28 @@ function appendMarkdown(
     }
     const continued = headerStart !== undefined;
     headerStart = undefined;
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!list) {
+        list = doc.createElement("ul");
+        container.appendChild(list);
+      }
+      const item = doc.createElement("li");
+      appendInlineTokens(item, line.slice(2), doc);
+      list.appendChild(item);
+      if (pending) pending.partial = pending.list ? item : list;
+      continue;
+    }
+    list = undefined;
     if (line.startsWith("```")) {
-      flushList();
       if (lf < 0) break;
       const fence = openFence(container, line.slice(3).trim(), start, onCopyCode);
       const closedAt = extendFence(fence, markdown);
       if (closedAt < 0) {
         if (tail) {
           tail.fence = fence;
-          tail.after = container.lastChild;
+          tail.headerStart = undefined;
+          tail.table = undefined;
+          tail.list = undefined;
         }
         break;
       }
@@ -381,32 +381,18 @@ function appendMarkdown(
       continue;
     }
 
-    if (!line.trim()) {
-      flushList();
-      continue;
-    }
+    if (!line.trim()) continue;
 
     const headingMatch = /^(#{1,4})\s+(.*)$/.exec(line);
     if (headingMatch) {
-      flushList();
       const level = Math.min(4, headingMatch[1]?.length ?? 2);
       const h = doc.createElement(`h${level + 1}`);
       appendInlineTokens(h, headingMatch[2] ?? "", doc);
       container.appendChild(h);
+      if (pending) pending.partial = h;
       continue;
     }
 
-    if (line.startsWith("- ") || line.startsWith("* ")) {
-      if (!currentList) {
-        currentList = doc.createElement("ul");
-      }
-      const li = doc.createElement("li");
-      appendInlineTokens(li, line.slice(2), doc);
-      currentList.appendChild(li);
-      continue;
-    }
-
-    flushList();
     const p = doc.createElement("p");
     if (/^ {0,3}<\/?[A-Za-z][\w-]*(?:\s[^>]*)?\/?>/.test(line)) {
       p.className = "rsi-md-literal";
@@ -417,7 +403,6 @@ function appendMarkdown(
       headerStart = lineStart;
     }
     container.appendChild(p);
+    if (pending) pending.partial = p;
   }
-
-  flushList();
 }

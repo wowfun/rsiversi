@@ -2454,6 +2454,24 @@ test("code copy reports only the latest write and allows new streaming text", as
   assert.equal(doc.activeElement, copy);
 });
 
+test("appending bullets keeps completed list items and replaces only a partial row", () => {
+  const { doc } = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = streamMarkdown(host, () => {});
+  const start = "- **one**\r\n";
+  update(start);
+  const first = host.querySelector("li");
+  for (const next of ["*", "* tw", "* two\n", "* two\n- three\n\nNext"]) {
+    update(start + next);
+    assert.equal(host.querySelector("li"), first);
+  }
+  assert.equal(host.querySelectorAll("ul").length, 1);
+  assert.deepEqual([...host.querySelectorAll("li")].map(item => item.textContent), ["one", "two", "three"]);
+  update("- replacement");
+  assert.equal(host.querySelectorAll("li").length, 1);
+  assert.equal(host.querySelector("li").textContent, "replacement");
+});
+
 test("chat paragraphs preserve soft lines, blank separation and inert markup while streaming", () => {
   const { doc } = createFakeDoc();
   const host = doc.createElement("div");
