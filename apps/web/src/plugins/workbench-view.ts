@@ -157,7 +157,7 @@ export function mountWorkbenchApp(
   const browserOrigin = typeof location !== "undefined" ? location.origin : undefined;
   let browserFeatureEnabled = isSidebarBrowserEnabled(bridge.isDesktop);
   const mountedBrowsers = new Map<string, { host: HTMLElement; handle: SidebarBrowserPaneHandle }>();
-  const fileTransfers = createFileTransferManager();
+  const fileTransfers = createFileTransferManager(doc.defaultView!);
 
   const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
   const windowMenu = shortcuts.profile === "desktop:windows" || shortcuts.profile === "desktop:linux";
@@ -824,19 +824,15 @@ export function mountWorkbenchApp(
     setComposerDropActive(false);
   };
   composerForm.addEventListener("dragenter", event => {
-    if (!composerAddressable()) return;
-    const hasFiles = event.dataTransfer?.types?.includes("Files") || Boolean(fileTransfers.getActive());
-    if (!hasFiles) return;
+    if (!event.dataTransfer || !fileTransfers.canDrop(event.dataTransfer) || !composerAddressable()) return;
     event.preventDefault();
     composerDragDepth += 1;
     setComposerDropActive(true);
   });
   composerForm.addEventListener("dragover", event => {
-    if (!composerAddressable()) return;
-    const hasFiles = event.dataTransfer?.types?.includes("Files") || Boolean(fileTransfers.getActive());
-    if (!hasFiles) return;
+    if (!event.dataTransfer || !fileTransfers.canDrop(event.dataTransfer) || !composerAddressable()) return;
     event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    event.dataTransfer.dropEffect = "copy";
   });
   composerForm.addEventListener("dragleave", () => {
     composerDragDepth = Math.max(0, composerDragDepth - 1);
@@ -844,17 +840,17 @@ export function mountWorkbenchApp(
   });
   composerForm.addEventListener("drop", event => {
     resetComposerDrop();
-    if (!composerAddressable()) return;
+    const transfer = event.dataTransfer;
+    if (!transfer || !composerAddressable()) return;
     const activeSid = controller.store.getSnapshot().activeSessionId;
-    if (activeSid && fileTransfers.getActive()) {
+    const path = activeSid && fileTransfers.acceptDrop(activeSid, transfer);
+    if (path) {
       event.preventDefault();
-      const token = fileTransfers.acceptDrop(activeSid);
-      if (!token) return;
-      appendMentionPaths([token.path]);
+      appendMentionPaths([path]);
       return;
     }
-    const files = event.dataTransfer?.files;
-    if (!files?.length) return;
+    const files = transfer.files;
+    if (!files.length) return;
     event.preventDefault();
     for (const file of files) void controller.attachFile(file);
   });
@@ -3427,7 +3423,7 @@ export function mountWorkbenchApp(
       reviewView = {mode:reviewView.mode, page:1};
     }
     if (next.activeSessionId !== prevModel.activeSessionId) {
-      fileTransfers.onSessionChange(next.activeSessionId);
+      fileTransfers.cancel();
     }
     if (next.draft !== prevModel.draft) {
       unsubMedia();
@@ -4091,7 +4087,7 @@ export function mountWorkbenchApp(
       clearReviewHighlights();
       for (const entry of mountedBrowsers.values()) entry.handle.dispose();
       mountedBrowsers.clear();
-      fileTransfers.dispose();
+      fileTransfers.cancel();
       unsubInspectorSlots();
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);

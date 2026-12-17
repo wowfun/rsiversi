@@ -215,9 +215,8 @@ and enforce the complete client composition contract:
     copy of the viewer's rendering state.
     Authored HTML and paper surfaces keep their own content colors.
     The pane removes the frame on
-    dispose or session switch, binds `file-drag` gesture tokens with
-    deterministic Blob URL cleanup on cancel, session switch, tab close, or
-    `pagehide`, and runs zero-WASM binary parsing (`.pdf` with O(1) `xref`
+    dispose or session switch, supports [file drag](runtime.md)
+    and runs zero-WASM binary parsing (`.pdf` with O(1) `xref`
     byte-offset indexing, header-window `stream` probing, and lazy on-demand
     per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with
     namespace-aware streaming XML parsing) directly inside the sandboxed

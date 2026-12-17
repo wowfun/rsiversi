@@ -200,60 +200,54 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "builtin", tab: "files" });
 });
 
-test("FileTransferManager binds gesture tokens and revokes Blob URLs on cancel, drop, session switch, and unload", () => {
-  let seq = 0;
+test("file drag accepts only the current gesture in its session", async t => {
+  const win = new EventTarget();
+  const transfers = createFileTransferManager(win);
+  const blobs = [];
   const revoked = [];
-  const listeners = new Map();
-  const mgr = createFileTransferManager({
-    createObjectURL: () => `blob:test/${++seq}`,
-    revokeObjectURL: url => revoked.push(url),
-    addWindowListener: (ev, fn) => listeners.set(ev, fn),
-    removeWindowListener: ev => listeners.delete(ev),
-  });
+  t.mock.method(URL, "createObjectURL", blob => "blob:test/" + blobs.push(blob));
+  t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
 
-  const data = new Map();
-  const dt = {
-    effectAllowed: "none",
-    setData: (type, val) => data.set(type, val),
+  const start = (bytes, source = new EventTarget()) => {
+    const data = new Map([["text/plain", "stale"]]);
+    const transfer = {
+      items: {clear: () => data.clear()},
+      get types() { return [...data.keys()]; },
+      setData: (type, value) => data.set(type, value),
+      getData: type => data.get(type) ?? "",
+    };
+    transfers.beginDrag(source, transfer, {
+      sessionId: "a", path: "src/main.rs", name: "main.rs", mime: "text/plain", bytes,
+    });
+    assert.equal(transfer.effectAllowed, "copy");
+    assert.equal(transfers.canDrop(transfer), true);
+    return transfer;
   };
-  const token = mgr.beginDrag(
-    {
-      sessionId: "sess-1",
-      path: "src/main.rs",
-      name: "main.rs",
-      mime: "text/plain",
-      bytes: new TextEncoder().encode("fn main() {}"),
-    },
-    dt,
-  );
-  assert.equal(token.blobUrl, "blob:test/1");
-  assert.equal(mgr.activeBlobUrlCount, 1);
-  assert.equal(data.get("text/plain"), "@src/main.rs");
-  assert.equal(data.get("DownloadURL"), "text/plain:main.rs:blob:test/1");
+  const source = new EventTarget();
+  const first = start(undefined, source);
+  assert.deepEqual(first.types, ["application/x-rsi-workspace-file"]);
+  assert.equal(transfers.canDrop({types: ["text/plain"]}), false);
+  const data = Uint8Array.of(1, 2, 3);
+  const next = start(data.subarray(1));
+  assert.equal(next.getData("DownloadURL"), "text/plain:main.rs:blob:test/1");
+  assert.deepEqual(new Uint8Array(await blobs[0].arrayBuffer()), data.subarray(1));
+  source.dispatchEvent(new Event("dragend"));
+  assert.equal(transfers.acceptDrop("a", first), undefined);
+  assert.equal(transfers.acceptDrop("a", next), "src/main.rs");
+  assert.equal(transfers.acceptDrop("a", next), undefined);
+  assert.equal(transfers.canDrop(next), false);
+  assert.equal(transfers.canDrop({types: ["Files"]}), true);
+  assert.equal(transfers.acceptDrop("b", start(data)), undefined);
 
-  // Wrong-session drop rejects and revokes.
-  assert.equal(mgr.acceptDrop("sess-other"), null);
-  assert.equal(mgr.activeBlobUrlCount, 0);
-  assert.deepEqual(revoked, ["blob:test/1"]);
-
-  // Session switch revokes an in-flight drag.
-  mgr.beginDrag(
-    { sessionId: "sess-1", path: "a.png", name: "a.png", mime: "image/png", bytes: new Uint8Array([1, 2]) },
-    null,
-  );
-  assert.equal(mgr.activeBlobUrlCount, 1);
-  mgr.onSessionChange("sess-2");
-  assert.equal(mgr.activeBlobUrlCount, 0);
-  assert.equal(mgr.getActive(), null);
-
-  // pagehide revokes an in-flight drag.
-  mgr.beginDrag(
-    { sessionId: "sess-2", path: "b.txt", name: "b.txt", mime: "text/plain", bytes: new Uint8Array([3]) },
-    null,
-  );
-  listeners.get("pagehide")?.(new Event("pagehide"));
-  assert.equal(mgr.activeBlobUrlCount, 0);
-
-  mgr.dispose();
-  assert.equal(listeners.size, 0);
+  start(new Uint8Array(0));
+  win.dispatchEvent(new Event("drop"));
+  const later = start(data, source);
+  await Promise.resolve();
+  assert.equal(transfers.canDrop(later), true);
+  source.dispatchEvent(new Event("dragend"));
+  start(data);
+  win.dispatchEvent(new Event("pagehide"));
+  start(data);
+  transfers.cancel();
+  assert.deepEqual(revoked, [1, 2, 3, 4, 5, 6].map(n => "blob:test/" + n));
 });

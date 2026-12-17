@@ -1,147 +1,65 @@
-/** Gesture-bound cross-pane file drag manager with deterministic resource cleanup. */
+import { randomHex } from "../../kernel/mux-client.ts";
+import { fileBlob } from "./file-actions.ts";
 
-export interface DragFilePayload {
-  readonly sessionId: string;
-  readonly path: string;
-  readonly name: string;
-  readonly mime?: string;
-  readonly bytes?: Uint8Array;
+const TOKEN_TYPE = "application/x-rsi-workspace-file";
+
+interface DragFile {
+  sessionId: string;
+  path: string;
+  name: string;
+  mime?: string;
+  bytes?: Uint8Array<ArrayBuffer>;
 }
 
-export interface ActiveFileDragToken {
-  readonly id: number;
-  readonly sessionId: string;
-  readonly path: string;
-  readonly name: string;
-  readonly mime: string;
-  readonly blobUrl?: string;
-}
+export type FileTransferManager = ReturnType<typeof createFileTransferManager>;
 
-export interface FileTransferManager {
-  beginDrag: (
-    payload: DragFilePayload,
-    dataTransfer: DataTransfer | null | undefined,
-  ) => ActiveFileDragToken;
-  getActive: () => ActiveFileDragToken | null;
-  acceptDrop: (expectedSessionId: string) => ActiveFileDragToken | null;
-  cancel: () => void;
-  onSessionChange: (nextSessionId: string | null) => void;
-  dispose: () => void;
-  readonly activeBlobUrlCount: number;
-}
+export function createFileTransferManager(win: Window) {
+  let active: {sessionId: string; path: string; token: string; end: () => void} | undefined;
 
-export interface FileTransferEnv {
-  createObjectURL?: (blob: Blob) => string;
-  revokeObjectURL?: (url: string) => void;
-  addWindowListener?: (event: string, listener: EventListener) => void;
-  removeWindowListener?: (event: string, listener: EventListener) => void;
-}
+  function beginDrag(source: HTMLElement, transfer: DataTransfer, {sessionId, path, name, mime, bytes}: DragFile) {
+    active?.end();
+    const token = randomHex();
+    transfer.items.clear();
+    transfer.effectAllowed = "copy";
+    transfer.setData(TOKEN_TYPE, token);
 
-export function createFileTransferManager(env: FileTransferEnv = {}): FileTransferManager {
-  const createUrl =
-    env.createObjectURL ??
-    (typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
-      ? (blob: Blob) => URL.createObjectURL(blob)
-      : undefined);
-  const revokeUrl =
-    env.revokeObjectURL ??
-    (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function"
-      ? (url: string) => URL.revokeObjectURL(url)
-      : undefined);
-
-  let nextId = 1;
-  let active: ActiveFileDragToken | null = null;
-  const allocatedBlobUrls = new Set<string>();
-
-  function releaseAll() {
-    active = null;
-    for (const url of allocatedBlobUrls) {
-      try {
-        revokeUrl?.(url);
-      } catch {
-        // Best-effort revocation during cleanup.
-      }
+    let url: string | undefined;
+    function end() {
+      if (active?.end !== end) return;
+      active = undefined;
+      source.removeEventListener("dragend", end);
+      win.removeEventListener("drop", dropped);
+      win.removeEventListener("pagehide", end);
+      if (url) URL.revokeObjectURL(url);
     }
-    allocatedBlobUrls.clear();
+    function dropped() {
+      queueMicrotask(end);
+    }
+    active = {sessionId, path, token, end};
+    // The tree can recycle a row before dragend reaches its source.
+    source.addEventListener("dragend", end);
+    win.addEventListener("drop", dropped);
+    win.addEventListener("pagehide", end);
+    if (bytes) {
+      const blob = fileBlob(bytes, mime ?? "");
+      url = URL.createObjectURL(blob);
+      transfer.setData("DownloadURL", `${blob.type}:${name.replaceAll(":", "_")}:${url}`);
+    }
   }
 
-  const onUnload: EventListener = () => releaseAll();
-  const addListener =
-    env.addWindowListener ??
-    (typeof window !== "undefined" ? (ev, fn) => window.addEventListener(ev, fn) : undefined);
-  const removeListener =
-    env.removeWindowListener ??
-    (typeof window !== "undefined" ? (ev, fn) => window.removeEventListener(ev, fn) : undefined);
-
-  addListener?.("pagehide", onUnload);
-  addListener?.("beforeunload", onUnload);
-
   return {
-    beginDrag(payload, dataTransfer) {
-      releaseAll();
-      const mime = payload.mime || "application/octet-stream";
-      let blobUrl: string | undefined;
-      if (payload.bytes && payload.bytes.byteLength > 0 && createUrl) {
-        const copy = new Uint8Array(payload.bytes.byteLength);
-        copy.set(payload.bytes);
-        blobUrl = createUrl(new Blob([copy], { type: mime }));
-        allocatedBlobUrls.add(blobUrl);
-      }
-      const token: ActiveFileDragToken = {
-        id: nextId++,
-        sessionId: payload.sessionId,
-        path: payload.path,
-        name: payload.name,
-        mime,
-        blobUrl,
-      };
-      active = token;
-      if (dataTransfer) {
-        try {
-          dataTransfer.effectAllowed = "copyMove";
-          dataTransfer.setData("text/plain", `@${payload.path}`);
-          dataTransfer.setData(
-            "application/x-rsi-workspace-file",
-            JSON.stringify({ sessionId: payload.sessionId, path: payload.path, name: payload.name }),
-          );
-          if (blobUrl) {
-            const safeName = payload.name.replaceAll(":", "_");
-            dataTransfer.setData("DownloadURL", `${mime}:${safeName}:${blobUrl}`);
-          }
-        } catch {
-          // Some browsers restrict custom drag MIME types in synthetic events.
-        }
-      }
-      return token;
+    beginDrag,
+    canDrop(transfer: DataTransfer) {
+      return transfer.types.includes("Files") || (active !== undefined && transfer.types.includes(TOKEN_TYPE));
     },
-    getActive() {
-      return active;
-    },
-    acceptDrop(expectedSessionId) {
+    acceptDrop(sessionId: string, transfer: DataTransfer) {
+      if (!active || transfer.getData(TOKEN_TYPE) !== active.token) return;
       const current = active;
-      if (!current || current.sessionId !== expectedSessionId) {
-        releaseAll();
-        return null;
-      }
-      const accepted = current;
-      releaseAll();
-      return accepted;
+      current.end();
+      if (current.sessionId === sessionId) return current.path;
     },
     cancel() {
-      releaseAll();
-    },
-    onSessionChange(nextSessionId) {
-      if (active && active.sessionId !== nextSessionId) {
-        releaseAll();
-      }
-    },
-    dispose() {
-      releaseAll();
-      removeListener?.("pagehide", onUnload);
-      removeListener?.("beforeunload", onUnload);
-    },
-    get activeBlobUrlCount() {
-      return allocatedBlobUrls.size;
+      active?.end();
     },
   };
 }

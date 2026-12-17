@@ -477,8 +477,15 @@ image endpoint with its byte, pixel and type checks. Existing PNG data
 passes through. Other supported raster images are decoded and converted
 only for copying. A lost pane cancels outstanding reads and releases
 temporary resources.
-Cross-pane `file-drag` tokens bind strictly to the active drag gesture and revoke
-all temporary `Blob` URLs on drop, cancel, Session switch, tab close, or `pagehide`.
+
+Cross-pane `file-drag` keeps one active gesture. Only the matching opaque
+token dropped on the composer in the source Session inserts a workspace
+mention. The Session and path stay in the workbench. An already cached
+file may also supply a `DownloadURL` with its export name and original bytes.
+Dragging starts no read. A new drag, drop, cancellation, Session switch,
+pane disposal or `pagehide` retires the gesture and its temporary URL.
+External file drops use the regular attachment flow.
+
 The right-dock Browser validates [saved addresses](persistence.md) when
 enabled. Each saved page waits for **Restore** or **Reload** before framing
 its target. Opening a new tab always starts with an empty address.

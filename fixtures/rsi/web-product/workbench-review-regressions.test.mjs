@@ -3484,6 +3484,25 @@ window.__E2E__ = {
       paths:await watchPaths(),
     }, {reads:0, paths:["", "docs"]}, "an abandoned gesture must not open or observe the file");
     await inactiveFile();
+    const fileTarget = page.locator(".rsi-composer-input");
+    const draftBeforeDrop = await fileTarget.inputValue();
+    const dragInfo = await notes.evaluate(button => {
+      const dataTransfer = new DataTransfer();
+      button.dispatchEvent(new DragEvent("dragstart", {bubbles:true, dataTransfer}));
+      document.querySelector(".rsi-composer").dispatchEvent(new DragEvent("drop", {
+        bubbles:true, cancelable:true, dataTransfer:new DataTransfer(),
+      }));
+      return {
+        types:dataTransfer.types,
+        exposed:dataTransfer.getData("application/x-rsi-workspace-file").includes("notes.txt"),
+      };
+    });
+    assert.deepEqual(dragInfo, {types:["application/x-rsi-workspace-file"], exposed:false});
+    assert.equal(await fileTarget.inputValue(), draftBeforeDrop);
+    await notes.dragTo(fileTarget);
+    assert((await fileTarget.inputValue()).endsWith("@docs/notes.txt "));
+    await fileTarget.fill(draftBeforeDrop);
+    await inactiveFile();
     await notes.dispatchEvent("pointerdown", {pointerType:"touch", button:0});
     await notes.dispatchEvent("pointercancel", {pointerType:"touch"});
     await inactiveFile();

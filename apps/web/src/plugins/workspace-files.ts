@@ -611,6 +611,19 @@ export function mountWorkspaceFiles(
     if (file) void open({path: file.value, name: file.dataset.fileName ?? "", button: file});
   }, {signal: lifetime.signal});
 
+  tree.addEventListener("dragstart", event => {
+    const file = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[value]") : null;
+    if (!file || !event.dataTransfer) return;
+    const cached = viewerPool.get(file.value);
+    transfers.beginDrag(file, event.dataTransfer, {
+      sessionId: target,
+      path: workspacePathText(file.value) ?? "path_hex:" + file.value,
+      name: file.dataset.fileName!,
+      mime: cached?.mime,
+      bytes: cached?.bytes,
+    });
+  }, {signal: lifetime.signal});
+
   tree.addEventListener("contextmenu", event => {
     const targetEl = event.target instanceof Element ? event.target : null;
     const row = targetEl?.closest<HTMLElement>("[data-entry-path]");
@@ -773,20 +786,6 @@ export function mountWorkspaceFiles(
         file.setAttribute("aria-current", "true");
       }
       file.append(createFileTypeIcon(doc, { path: name, size: 16 }), doc.createTextNode(name));
-      file.addEventListener("dragstart", event => {
-        const cached = viewerPool.get(path);
-        transfers.beginDrag(
-          {
-            sessionId: target,
-            path: workspacePathText(path) ?? "path_hex:" + path,
-            name,
-            mime: cached?.mime,
-            bytes: cached?.bytes,
-          },
-          event.dataTransfer,
-        );
-      });
-      file.addEventListener("dragend", () => transfers.cancel());
       row.append(file, createRowMenuButton(name, path, kind));
     }
     return row;
