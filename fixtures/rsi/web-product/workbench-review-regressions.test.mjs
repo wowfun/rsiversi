@@ -1606,6 +1606,17 @@ window.__E2E__ = {
       observer.disconnect();
       for (let start = 10; start < 50; start += 5) more.click();
       const throughAttention = visible();
+      const scroll = directory.closest('.rsi-sidebar-scroll');
+      const wheel = deltaY => directory.dispatchEvent(new WheelEvent('wheel',
+        {bubbles:true, cancelable:true, deltaY}));
+      scroll.scrollTop = directory.scrollTop = 0;
+      const extent = scroll.scrollHeight - scroll.clientHeight;
+      wheel(extent + 48);
+      const down = [scroll.scrollTop === extent, directory.scrollTop];
+      wheel(-64);
+      const up = [scroll.scrollTop === extent - 16, directory.scrollTop];
+      result.gesture = {down, up};
+      scroll.scrollTop = 0;
       const attentionKept = group.contains(firstRows.find(button => button.dataset.sessionId === 'directory-49'));
       controller.store.setState(() => previous);
       return {...result, expectedOnline:!previous.connected, firstPage, secondPage, pageFocus, retainedRows,
@@ -1613,6 +1624,7 @@ window.__E2E__ = {
     });
     console.info('workspace reconnect', JSON.stringify({rows:reconnect.rows, mutations:reconnect.mutations,
       elapsed:reconnect.elapsed, sameFocus:reconnect.sameFocus, sameScroll:reconnect.sameScroll}));
+    assert.deepEqual(reconnect.gesture, {down:[true,48], up:[true,0]});
     assert.equal(reconnect.mutations, 0);
     assert(reconnect.sameFocus && reconnect.sameScroll);
     assert.equal(reconnect.online, reconnect.expectedOnline);
@@ -4083,9 +4095,25 @@ window.__E2E__ = {
     assert.deepEqual(pageErrors, []);
 
     const sessionOpener = page.locator('.rsi-session-item[data-session-id="sess_b"]');
+    const checkSidebarFocus = async row => {
+      assert(await row.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return el === document.activeElement &&
+          el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }), 'a focused sidebar row must remain reachable in a short window');
+    };
     await sessionOpener.focus();
+    const beforeResize = page.viewportSize();
+    await page.setViewportSize({width:1200, height:300});
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await checkSidebarFocus(sessionOpener);
     await page.keyboard.press('Control+Alt+k');
     await query.waitFor();
+    await query.fill('EXTRA_B_1');
+    await unnamedHit.focus();
+    await checkSidebarFocus(unnamedHit);
+    await query.focus();
+    await page.setViewportSize(beforeResize);
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,sessions:[...s.sessions]})));
     await query.press('Escape');
     await search.waitFor({state:'detached'});

@@ -326,5 +326,9 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   archived.onchange = () => filterRecent();
   form.addEventListener("submit", event => { event.preventDefault(); if (!archived.checked) void search(); });
   filterRecent();
-  return { element, focus: () => input.focus(), dismiss: () => close(false), dispose: cancel };
+  function focus() {
+    element.scrollIntoView({block:"nearest"});
+    input.focus({preventScroll:true});
+  }
+  return { element, scroll, focus, dismiss: () => close(false), dispose: cancel };
 }

@@ -1176,9 +1176,41 @@ export function mountWorkbenchApp(
     workspaceAdd.add.setAttribute("aria-label", t("workspace.add"));
     shortcuts.localizeButtons();
   }
+  const sidebarScroll = doc.createElement("div");
+  sidebarScroll.className = "rsi-sidebar-scroll";
+  const directorySection = doc.createElement("div");
+  directorySection.className = "rsi-sidebar-directory";
   const workspaceActions = doc.createElement("div");
   workspaceActions.className = "rsi-workspace-actions";
   let historySearch: ReturnType<typeof createHistorySearch> | undefined;
+  // A wheel gesture can cross from the panel shortcuts to the list in one step.
+  let lastSplit = -Infinity;
+  sidebarScroll.addEventListener("wheel", event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    const rows = historySearch?.scroll ?? workspaceBrowser.root;
+    const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? sidebarScroll.clientHeight : 1;
+    const delta = event.deltaY * scale;
+    // Native scrolling cannot take over partway through intercepted momentum.
+    if (!event.cancelable || event.timeStamp - lastSplit >= 100) {
+      const inList = sidebarScroll.scrollHeight - sidebarScroll.clientHeight - sidebarScroll.scrollTop < 1 &&
+        rows.contains(event.target as Node);
+      if (inList && (delta > 0 || rows.scrollTop + delta >= 0)) return;
+      if (!event.cancelable) {
+        if (inList) sidebarScroll.scrollTop += rows.scrollTop + delta;
+        return;
+      }
+    }
+    event.preventDefault();
+    lastSplit = event.timeStamp;
+    const first = delta > 0 ? sidebarScroll : rows;
+    const before = first.scrollTop;
+    first.scrollTop += delta;
+    const rest = delta - (first.scrollTop - before);
+    if (delta > 0 && rest > 0) rows.scrollTop += rest;
+    if (delta < 0 && rest < 0) sidebarScroll.scrollTop += rest;
+  }, {passive:false});
   function clearHistorySearch() {
     if (!historySearch) return;
     historySearch.dispose();
@@ -1409,7 +1441,9 @@ export function mountWorkbenchApp(
     logoutBtn.replaceChildren(icon(doc, "sign-out"));
     logoutStatus.textContent = t("nav.logoutFailed");
     footer.append(logoutBtn, logoutStatus);
-    leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
+    directorySection.replaceChildren(workspaceActions, sessionContainer);
+    sidebarScroll.replaceChildren(panels.root, directorySection);
+    leftAside.append(brandBar, newBtn, sidebarScroll, footer);
     if (historySearch) workspaceActions.after(historySearch.element);
     workspaceAdd.show(!historySearch);
     settingsSlot.show(true, expandedSettings);
@@ -3904,6 +3938,8 @@ export function mountWorkbenchApp(
       const previous = dock.store.getSnapshot();
       dock.syncViewportWidth(window.innerWidth, window.innerHeight);
       if (dock.store.getSnapshot() === previous) syncInspectorWidth();
+      const focused = doc.activeElement;
+      if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
     };
     const startComposition = () => { composing = true; };
     const endComposition = () => { composing = false; compositionEnded = true; };

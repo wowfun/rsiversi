@@ -426,7 +426,29 @@ pre,
   gap: 0;
   padding: 6px 8px;
 }
-.rsi-pane-left:not(.is-rail) > .rsi-panel-list { margin-block: 12px 8px; }
+.rsi-sidebar-scroll {
+  flex: 1;
+  min-height: 132px; /* Header and two touch rows. */
+  margin-inline: -4px;
+  padding-inline: 4px;
+  overflow: hidden auto;
+  container-type: size;
+  container-type: size scroll-state;
+  scrollbar-width: none;
+}
+.rsi-sidebar-scroll > .rsi-panel-list { margin-block: 12px 8px; }
+
+.rsi-sidebar-directory {
+  display: flex;
+  flex-direction: column;
+  max-height: 100cqh;
+}
+
+/* Move the panel shortcuts out of the way before scrolling through rows. */
+@container scroll-state(scrollable: bottom) {
+  .rsi-sidebar-directory :is(.rsi-session-scroll, .rsi-history-results) { overflow-y: hidden; }
+}
+
 .rsi-brand-bar {
   display: flex;
   align-items: center;
@@ -1502,6 +1524,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 }
 
 .rsi-workspace-actions {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -4369,6 +4392,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-history-results .rsi-btn:hover,
 .rsi-history-results [data-history="messages"] > div:is(:hover, :focus-within) { background: var(--rsi-hover-bg); }
 .rsi-history-search {
+  height: 100cqh;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;

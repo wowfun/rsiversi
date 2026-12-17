@@ -180,6 +180,17 @@ The navigation drawer keeps its expanded width where possible and leaves
 at least 48 pixels for dismissing it from the backdrop. Dismissing the navigation
 drawer with Escape or the backdrop returns focus to its toggle in
 the current header or window menu.
+
+In expanded navigation the panel shortcuts share a vertical scroll area with
+the session directory or history search. The shortcuts can scroll out of view
+to make room for rows. Keep the brand, New Session and footer outside this
+area. A vertical wheel gesture first moves the shortcuts away, then scrolls
+the rows with the remaining distance. Reversing the gesture brings back the
+shortcuts once the rows reach the top. Pinch zoom and horizontal gestures
+keep their native behavior.
+On short windows the sidebar itself can scroll so a focused session
+or search result stays reachable without shrinking its hit target.
+
 Opening navigation instead of the inspector dismisses its drawer,
 including fullscreen, floating and automatic plugin placement. Closing an
 already closed drawer or selecting an unchanged tab leaves the layout snapshot
@@ -764,7 +775,8 @@ keyboard shortcut expand a collapsed rail or open the compact drawer. Repeating
 the shortcut focuses the existing search. A wide workbench keeps the selected
 conversation visible and usable. Results scroll below a fixed search field,
 message search button and archive filter. Closing the sidebar releases the
-search, including pending requests. Search text and results stay in memory
+search, including pending requests. Opening search scrolls the full search
+area into view. Search text and results stay in memory
 only while search is open.
 An empty search shows the loaded directory in order. Typing filters recent
 conversation titles and paths locally. Saved title matches merge into that
