@@ -3,9 +3,9 @@
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use webkit2gtk::{
-    NavigationPolicyDecision, NavigationPolicyDecisionExt as _, PolicyDecisionExt as _,
+    CacheModel, NavigationPolicyDecision, NavigationPolicyDecisionExt as _, PolicyDecisionExt as _,
     PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _,
-    WebView, WebViewExt as _,
+    WebContextExt as _, WebView, WebViewExt as _,
     ffi::WebKitSettings,
     glib::{Cast as _, object::ObjectType as _},
 };
@@ -87,6 +87,9 @@ pub fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
 }
 
 pub fn enable(view: &WebView) {
+    if let Some(context) = view.context() {
+        context.set_cache_model(CacheModel::DocumentViewer);
+    }
     let settings = view.settings().expect("WebKitWebView owns its settings");
     // SAFETY: Tauri invokes this on the GTK thread. WebKit returns an owned
     // list, whose in-range features and NUL-terminated identifiers remain

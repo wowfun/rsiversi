@@ -34,7 +34,9 @@ preserves its Origin across restarts so that saved [shortcuts](../web/docs/persi
 remain accessible. Unsubmitted composer input belongs to the current document.
 Windows requires the Microsoft Edge WebView2 Runtime. Linux uses WebKitGTK 4.1
 (2.42 or later) and enables origin-private file storage and writable streams on
-the workbench WebView. WebKit owns the files inside the WebView profile.
+the workbench WebView. WebKit uses its document viewer cache model for
+the local workbench while retaining origin-private files in the WebView
+profile.
 The headless core does not depend on either runtime.
 
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) is independent of
