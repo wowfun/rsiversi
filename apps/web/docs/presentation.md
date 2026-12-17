@@ -156,9 +156,12 @@ spacing. The virtual list uses the same gap as the displayed rows.
 While an assistant reply streams in Chat, completed Markdown blocks retain their
 DOM nodes and keyboard focus through settlement. In an open bullet list
 or table, each newline completes a row. Later items leave the previous rows
-and their links mounted. Only the incomplete row can change as more text
-arrives. An unfinished table delimiter can still turn back into paragraph
-text, preserving the original line spacing. The final text updates the same
+and their links mounted. Within an unfinished paragraph, heading or bullet,
+completed inline links keep focus when more prose or formatting follows.
+A split CRLF keeps the heading and its controls in place. An earlier open
+delimiter can still change the meaning of later text.
+An unfinished table delimiter can turn back into paragraph text, preserving
+the original line spacing. The final text updates the same
 body, with message actions added after it. A replacement snapshot or
 settlement may revise earlier text.
 Chat and Trajectory offer a separate disclosure for nonblank reasoning

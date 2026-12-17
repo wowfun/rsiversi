@@ -82,16 +82,32 @@ function markdownImage(doc: Document, src: string, alt: string): HTMLImageElemen
   return img;
 }
 
-function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): void {
+interface InlineTail {
+  element: HTMLElement;
+  offset: number;
+  children: number;
+}
+
+function appendInlineTokens(parent: HTMLElement, text: string, doc: Document, tail?: InlineTail): void {
   const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)|!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\))/g;
-  let lastIndex = 0;
+  let lastIndex = tail?.offset ?? 0;
+  if (tail) {
+    while (parent.childNodes.length > tail.children) parent.lastChild!.remove();
+    pattern.lastIndex = lastIndex;
+  }
   let match: RegExpExecArray | null;
 
   while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parent.appendChild(doc.createTextNode(text.slice(lastIndex, match.index)));
-    }
     const token = match[0];
+    const gap = text.slice(lastIndex, match.index);
+    // An unmatched opener can absorb later tokens. [![alt](image) also
+    // parses as a plain link until the outer destination arrives.
+    if (tail && (/[`\[]|\*\*/.test(gap) || match[7]?.startsWith("!["))) {
+      tail.offset = lastIndex;
+      tail.children = parent.childNodes.length;
+      tail = undefined;
+    }
+    if (gap) parent.appendChild(doc.createTextNode(gap));
     if (token.startsWith("`") && token.endsWith("`")) {
       const code = doc.createElement("code");
       code.className = "rsi-md-inline-code";
@@ -144,9 +160,19 @@ function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): v
     }
     lastIndex = pattern.lastIndex;
   }
-  if (lastIndex < text.length) {
-    parent.appendChild(doc.createTextNode(text.slice(lastIndex)));
+  const rest = text.slice(lastIndex);
+  // A trailing ! can start an image, and CR may be the first half of CRLF.
+  if (tail && rest && !/[`\[]|\*\*|[!*\r]$/.test(rest)) {
+    const last = parent.lastChild;
+    if (last?.nodeType === 3) (last as Text).appendData(rest);
+    else parent.appendChild(doc.createTextNode(rest));
+    lastIndex = text.length;
   }
+  if (tail) {
+    tail.offset = lastIndex;
+    tail.children = parent.childNodes.length;
+  }
+  if (lastIndex < text.length) parent.appendChild(doc.createTextNode(rest));
 }
 
 export function renderSafeMarkdown(
@@ -168,11 +194,12 @@ interface OpenFence {
 interface MarkdownTail {
   offset: number;
   partial?: Element;
+  inline?: InlineTail;
   restoreHeader?: Element;
   fence?: OpenFence;
   headerStart?: number;
   table?: OpenTable;
-  list?: HTMLUListElement;
+  list?: HTMLElement;
 }
 
 interface OpenTable {
@@ -288,7 +315,7 @@ export function streamMarkdown(container: HTMLElement, onCopyCode: CopyText) {
     } else if (tail.restoreHeader) {
       container.lastElementChild!.replaceWith(tail.restoreHeader);
       tail.restoreHeader = undefined;
-    } else if (tail.partial) {
+    } else if (tail.partial && !tail.inline) {
       tail.partial.remove();
       tail.partial = undefined;
     }
@@ -309,9 +336,32 @@ function appendMarkdown(
     start = end + 1;
     tail.fence = undefined;
   }
+  // Reuse the unfinished line only if this append preserves its block type.
+  // A changed type retires the old root (the whole list for its first item).
+  const first = start;
+  const previous = tail?.inline;
+  let obsolete = tail?.partial;
+  if (tail) {
+    tail.inline = undefined;
+    tail.partial = undefined;
+  }
   let list = tail?.list;
   let headerStart = tail?.headerStart;
   let table = tail?.table;
+
+  const lineElement = (tag: string, source: string, position: number, pending?: MarkdownTail) => {
+    const existing = obsolete && previous && position === first && previous.element.tagName === tag.toUpperCase()
+      ? previous : undefined;
+    if (existing) obsolete = undefined;
+    const element = existing?.element ?? doc.createElement(tag);
+    const cursor = existing ?? (pending && {element, offset: 0, children: 0});
+    appendInlineTokens(element, source, doc, cursor);
+    if (pending) {
+      pending.inline = cursor;
+      pending.partial = element;
+    }
+    return element;
+  };
 
   while (start <= markdown.length) {
     const lineStart = start;
@@ -340,6 +390,8 @@ function appendMarkdown(
     if (headerStart !== undefined && /^[ \t]*[|:-][|:\- \t\r]*$/.test(line)) {
       const source = markdown.slice(headerStart, lineStart);
       if (line.includes("|") || line.includes(":") || source.includes("|")) {
+        obsolete?.remove();
+        obsolete = undefined;
         const header = container.lastElementChild!;
         table = openTable(header, source, line);
         if (table) {
@@ -353,14 +405,13 @@ function appendMarkdown(
     const continued = headerStart !== undefined;
     headerStart = undefined;
     if (line.startsWith("- ") || line.startsWith("* ")) {
+      const item = lineElement("li", line.slice(2), lineStart, pending);
       if (!list) {
-        list = doc.createElement("ul");
-        container.appendChild(list);
+        list = item.parentElement ?? doc.createElement("ul");
+        if (!list.parentNode) container.appendChild(list);
+        if (pending) pending.partial = list;
       }
-      const item = doc.createElement("li");
-      appendInlineTokens(item, line.slice(2), doc);
-      list.appendChild(item);
-      if (pending) pending.partial = pending.list ? item : list;
+      if (!item.parentNode) list.appendChild(item);
       continue;
     }
     list = undefined;
@@ -383,26 +434,27 @@ function appendMarkdown(
 
     if (!line.trim()) continue;
 
-    const headingMatch = /^(#{1,4})\s+(.*)$/.exec(line);
+    // Lines are already split on LF. A pending CR still belongs to this heading.
+    const headingMatch = /^(#{1,4})\s+(.*)$/s.exec(line);
     if (headingMatch) {
       const level = Math.min(4, headingMatch[1]?.length ?? 2);
-      const h = doc.createElement(`h${level + 1}`);
-      appendInlineTokens(h, headingMatch[2] ?? "", doc);
-      container.appendChild(h);
-      if (pending) pending.partial = h;
+      const h = lineElement(`h${level + 1}`, headingMatch[2] ?? "", lineStart, pending);
+      if (!h.parentNode) container.appendChild(h);
       continue;
     }
 
-    const p = doc.createElement("p");
     if (/^ {0,3}<\/?[A-Za-z][\w-]*(?:\s[^>]*)?\/?>/.test(line)) {
+      const p = doc.createElement("p");
       p.className = "rsi-md-literal";
       p.textContent = line;
+      container.appendChild(p);
+      if (pending) pending.partial = p;
     } else {
+      const p = lineElement("p", line, lineStart, pending);
       if (continued) p.className = "rsi-md-continuation";
-      appendInlineTokens(p, line, doc);
+      if (!p.parentNode) container.appendChild(p);
       headerStart = lineStart;
     }
-    container.appendChild(p);
-    if (pending) pending.partial = p;
   }
+  obsolete?.remove();
 }

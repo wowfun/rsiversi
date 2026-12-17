@@ -8670,6 +8670,20 @@ async function checkStreamingMarkdown(page) {
       }
     }
     const fenceStable = {fenceReplacements, copies};
+    for (const prefix of ['', '### ', '- ', 'Previous\n* ']) {
+      let line = prefix + '[First](https://example.invalid/)';
+      const first = show(line).querySelector('a');
+      first.focus();
+      for (const char of ' extra **content** and [Next](https://example.invalid/next)\r\n') {
+        line += char;
+        const live = show(line);
+        renderSafeMarkdown(fresh, line, () => {});
+        if (fresh.innerHTML !== live.innerHTML) mismatch ??= line;
+        if (first !== document.activeElement || first !== live.querySelector('a')) {
+          throw Error("An inline append replaced the focused link");
+        }
+      }
+    }
     let bullets = '- [First](https://example.invalid/)\r\n';
     const listLink = show(bullets).querySelector('li a');
     listLink.focus();

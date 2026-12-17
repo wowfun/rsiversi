@@ -2454,6 +2454,37 @@ test("code copy reports only the latest write and allows new streaming text", as
   assert.equal(doc.activeElement, copy);
 });
 
+test("inline additions leave earlier tokens mounted and reparse unfinished markup", () => {
+  const { doc } = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = streamMarkdown(host, () => {});
+  for (const prefix of ["", "- ", "### "]) {
+    let source = prefix + "[Guide](https://example.com)";
+    update(source);
+    const guide = host.querySelector("a");
+    for (const part of [" more", " words ", "**in", " bold**", " [next](", "https://example.org)", "\r", "\n"]) {
+      source += part;
+      update(source);
+      assert.equal(host.querySelector("a"), guide);
+    }
+    assert.equal(host.querySelectorAll("a").length, 2);
+    assert.equal(host.querySelector("strong").textContent, "in bold");
+  }
+  update("**[temporary](https://example.com)");
+  assert.ok(host.querySelector("a"));
+  update("**[temporary](https://example.com)**");
+  assert.equal(host.querySelector("a"), null);
+  assert.equal(host.querySelector("strong").textContent, "[temporary](https://example.com)");
+  update("[![preview](/preview.png)");
+  update("[![preview](/preview.png)](https://example.com)");
+  assert.ok(host.querySelector("a").querySelector("img"));
+  update("before!");
+  update("before![icon](/icon.png)");
+  assert.ok(host.querySelector("img"));
+  update("replacement");
+  assert.equal(host.textContent, "replacement");
+});
+
 test("appending bullets keeps completed list items and replaces only a partial row", () => {
   const { doc } = createFakeDoc();
   const host = doc.createElement("div");
