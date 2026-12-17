@@ -299,9 +299,11 @@ Store access, Profile catalog, executor loop, or CLI behavior.
 state, and the pure bounded validator for `T`. Encoding passes through the
 Session protocol's bounded complete-state value before a proposal can exist.
 `DomainCatalog` freezes unique definitions and bounds their combined baseline.
-Binding a definition produces a typed handle for that exact catalog generation;
-a proposal from another catalog is rejected even when its public identities
-match. A proposal carries expected revision and complete replacement state, but
+Each successful registration has a distinct owner. Withdrawal and proposal
+admission compare that owner with the live entry for the name. Reusing a
+definition after withdrawal or in another catalog never revives an old
+handle. Complete input can arrive in any order. Each required name must be
+present exactly once and any selected codec must match its version. A proposal carries expected revision and complete replacement state, but
 no Store writer, Session authority, request identity, or charging category.
 Those belong to Kernel mutation admission.
 

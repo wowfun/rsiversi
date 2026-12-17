@@ -231,7 +231,9 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
     }
     /// Erases only the state type for a frozen heterogeneous catalog.
     pub fn registration(&self) -> DomainRegistration {
-        DomainRegistration(self.codec.clone())
+        DomainRegistration {
+            codec: self.codec.clone(),
+        }
     }
     /// Registers under the caller's exact Meta generation and returns its typed handle and lease.
     ///
@@ -250,8 +252,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
     /// # Errors
     /// Returns `WrongGeneration` when the binding does not own this definition.
     pub fn bind(&self, binding: &DomainBinding) -> Result<DomainHandle<T>> {
-        let codec: Arc<dyn Codec> = self.codec.clone();
-        if !Arc::ptr_eq(&codec, &binding.entry.codec) {
+        if !std::ptr::addr_eq(Arc::as_ptr(&self.codec), Arc::as_ptr(&binding.entry.codec)) {
             return Err(DomainError::WrongGeneration);
         }
         Ok(DomainHandle {
@@ -263,13 +264,15 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
 
 /// Opaque validated definition accepted by a generation's composition stage.
 #[derive(Clone, Debug)]
-pub struct DomainRegistration(Arc<dyn Codec>);
+pub struct DomainRegistration {
+    codec: Arc<dyn Codec>,
+}
 
 /// Opaque exact staged registration; withdrawal cannot revoke a later replacement.
 #[derive(Clone, Debug)]
 pub struct DomainBinding {
-    generation: Arc<()>,
-    entry: Arc<Entry>,
+    // Allocated at registration, even when two builders receive the same definition.
+    entry: Arc<DomainRegistration>,
 }
 
 impl DomainBinding {
@@ -300,25 +303,24 @@ impl rsi_meta_contract::LocalContract for DomainRegistrarContract {
     type Service = dyn DomainRegistrar;
 }
 
-#[derive(Debug)]
-struct Entry {
-    codec: Arc<dyn Codec>,
-}
-
 /// Pure unpublished definition set. Its host owns registration lifecycle and sealing.
 #[derive(Debug, Default)]
 pub struct DomainCatalogBuilder {
-    generation: Arc<()>,
-    definitions: BTreeMap<String, Arc<Entry>>,
+    definitions: Vec<DomainBinding>,
 }
 
 impl DomainCatalogBuilder {
+    fn index(&self, id: &str) -> std::result::Result<usize, usize> {
+        self.definitions
+            .binary_search_by(|binding| binding.identity().id().cmp(id))
+    }
+
     /// Keeps an explicit file-access selection enforceable when a new preset omits its editor.
     ///
     /// # Errors
     /// Returns an error if registering the retained domain definition fails.
     pub fn retain_permission(&mut self, states: &[DomainSnapshot]) -> Result<()> {
-        if !self.definitions.contains_key(SessionPermission::DOMAIN)
+        if self.index(SessionPermission::DOMAIN).is_err()
             && let Some(snapshot) = states
                 .iter()
                 .find(|state| state.identity().id() == SessionPermission::DOMAIN)
@@ -333,7 +335,7 @@ impl DomainCatalogBuilder {
     /// # Errors
     /// Returns an error if registering the retained domain definition fails.
     pub fn retain_plugin_records(&mut self, states: &[DomainSnapshot]) -> Result<()> {
-        if !self.definitions.contains_key(PLUGIN_RECORDS_DOMAIN)
+        if self.index(PLUGIN_RECORDS_DOMAIN).is_err()
             && states
                 .iter()
                 .any(|state| state.identity().id() == PLUGIN_RECORDS_DOMAIN)
@@ -351,33 +353,26 @@ impl DomainCatalogBuilder {
     /// # Errors
     /// Returns `Duplicate` or `Capacity` before changing the set.
     pub fn register(&mut self, definition: DomainRegistration) -> Result<DomainBinding> {
-        let id = definition.0.identity().id();
-        if self.definitions.contains_key(id) {
+        let id = definition.codec.identity().id();
+        let Err(index) = self.index(id) else {
             return Err(DomainError::Duplicate(id.into()));
-        }
+        };
         if self.definitions.len() >= MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
-        let id = id.to_owned();
-        let entry = Arc::new(Entry {
-            codec: definition.0,
-        });
-        self.definitions.insert(id, entry.clone());
-        Ok(DomainBinding {
-            generation: self.generation.clone(),
-            entry,
-        })
+        let binding = DomainBinding {
+            entry: Arc::new(definition),
+        };
+        self.definitions.insert(index, binding.clone());
+        Ok(binding)
     }
+
     /// Withdraws only the matching live registration in this unpublished set.
     pub fn withdraw(&mut self, binding: &DomainBinding) -> bool {
-        let id = binding.entry.codec.identity().id();
-        if Arc::ptr_eq(&self.generation, &binding.generation)
-            && self
-                .definitions
-                .get(id)
-                .is_some_and(|entry| Arc::ptr_eq(entry, &binding.entry))
+        if let Ok(index) = self.index(binding.identity().id())
+            && Arc::ptr_eq(&self.definitions[index].entry, &binding.entry)
         {
-            self.definitions.remove(id);
+            self.definitions.remove(index);
             true
         } else {
             false
@@ -389,43 +384,34 @@ impl DomainCatalogBuilder {
     /// Returns `Capacity` when the combined baseline exceeds its encoded byte limit.
     pub fn finish(self) -> Result<DomainCatalog> {
         let mut bytes = 0_usize;
-        for entry in self.definitions.values() {
-            let size = entry
-                .codec
-                .initial()
-                .encoded_len()
-                .map_err(|_| DomainError::Capacity)?;
-            bytes = bytes.checked_add(size).ok_or(DomainError::Capacity)?;
+        let mut baseline = Vec::with_capacity(self.definitions.len());
+        for binding in &self.definitions {
+            let state = binding.entry.codec.initial();
+            bytes += state.encoded_len().map_err(|_| DomainError::Capacity)?;
             if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
                 return Err(DomainError::Capacity);
             }
+            baseline.push(state.clone());
         }
-        let baseline = self
-            .definitions
-            .values()
-            .map(|entry| entry.codec.initial().clone())
-            .collect();
         Ok(DomainCatalog {
             inner: Arc::new(Catalog {
-                generation: self.generation,
                 definitions: self.definitions,
-                baseline,
+                baseline: baseline.into_boxed_slice(),
             }),
         })
     }
 }
 
 /// Unique definitions and their bounded baseline, immutable after construction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DomainCatalog {
     inner: Arc<Catalog>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Catalog {
-    generation: Arc<()>,
-    definitions: BTreeMap<String, Arc<Entry>>,
-    baseline: Arc<[DomainSnapshot]>,
+    definitions: Vec<DomainBinding>,
+    baseline: Box<[DomainSnapshot]>,
 }
 
 impl DomainCatalog {
@@ -450,14 +436,19 @@ impl DomainCatalog {
         definition: &DomainDefinition<T>,
     ) -> Result<DomainHandle<T>> {
         let entry = self
-            .inner
-            .definitions
-            .get(definition.identity().id())
+            .binding(definition.identity().id())
             .ok_or(DomainError::WrongGeneration)?;
-        definition.bind(&DomainBinding {
-            generation: self.inner.generation.clone(),
-            entry: entry.clone(),
-        })
+        definition.bind(entry)
+    }
+
+    fn index(&self, id: &str) -> Option<usize> {
+        self.baseline()
+            .binary_search_by(|state| state.identity().id().cmp(id))
+            .ok()
+    }
+
+    fn binding(&self, id: &str) -> Option<&DomainBinding> {
+        self.index(id).map(|index| &self.inner.definitions[index])
     }
 
     /// Borrows complete initial states in stable domain-name order.
@@ -467,7 +458,7 @@ impl DomainCatalog {
 
     /// Whether this composition has a codec for the named Session domain.
     pub fn contains(&self, domain: &str) -> bool {
-        self.inner.definitions.contains_key(domain)
+        self.index(domain).is_some()
     }
 
     /// Checks codec availability and semantic state validity for execution admission.
@@ -475,10 +466,14 @@ impl DomainCatalog {
     /// # Errors
     /// Returns `Unsupported` for missing versions or `InvalidState` for invalid payloads.
     pub fn validate_snapshot(&self, snapshot: &DomainSnapshot) -> Result<()> {
+        Self::validate_value(self.binding(snapshot.identity().id()), snapshot)
+    }
+
+    fn validate_value(binding: Option<&DomainBinding>, snapshot: &DomainSnapshot) -> Result<()> {
         let identity = snapshot.identity();
-        match self.inner.definitions.get(identity.id()) {
-            Some(entry) if entry.codec.identity() == identity => {
-                let references = entry.codec.references(snapshot.state())?;
+        match binding {
+            Some(binding) if binding.identity() == identity => {
+                let references = binding.entry.codec.references(snapshot.state())?;
                 if &references != snapshot.references() {
                     return Err(invalid(
                         identity,
@@ -508,24 +503,32 @@ impl DomainCatalog {
         if states.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
-        let mut seen = std::collections::BTreeSet::new();
-        let mut bytes = 0_usize;
+        // One extra slot covers the built-in records owner when it is undeclared.
+        let mut seen = [false; MAXIMUM_SESSION_DOMAINS + 1];
+        let mut bytes = 0;
         for snapshot in states {
-            if !seen.insert(snapshot.identity().id()) {
-                return Err(DomainError::Duplicate(snapshot.identity().id().into()));
+            let id = snapshot.identity().id();
+            let index = match self.index(id) {
+                Some(index) => index,
+                None if id == PLUGIN_RECORDS_DOMAIN => self.inner.definitions.len(),
+                None => return Err(DomainError::Unsupported(snapshot.identity().clone())),
+            };
+            if std::mem::replace(&mut seen[index], true) {
+                return Err(DomainError::Duplicate(id.into()));
             }
-            bytes = bytes
-                .checked_add(snapshot.encoded_len().map_err(|_| DomainError::Capacity)?)
-                .ok_or(DomainError::Capacity)?;
+            bytes += snapshot.encoded_len().map_err(|_| DomainError::Capacity)?;
             if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
                 return Err(DomainError::Capacity);
             }
-            self.validate_snapshot(snapshot)?;
+            Self::validate_value(self.inner.definitions.get(index), snapshot)?;
         }
-        for (id, entry) in &self.inner.definitions {
-            if !seen.contains(id.as_str()) {
-                return Err(DomainError::MissingState(entry.codec.identity().clone()));
-            }
+        if let Some(missing) = seen[..self.inner.definitions.len()]
+            .iter()
+            .position(|present| !present)
+        {
+            return Err(DomainError::MissingState(
+                self.baseline()[missing].identity().clone(),
+            ));
         }
         Ok(())
     }
@@ -538,27 +541,13 @@ impl DomainCatalog {
         &self,
         proposal: &'a ValidatedDomainProposal,
     ) -> Result<&'a DomainStateValue> {
-        if !Arc::ptr_eq(&self.inner.generation, &proposal.binding.generation)
-            || !self
-                .inner
-                .definitions
-                .get(proposal.snapshot.identity().id())
-                .is_some_and(|entry| Arc::ptr_eq(entry, &proposal.binding.entry))
+        if self
+            .binding(proposal.snapshot.identity().id())
+            .is_some_and(|owner| Arc::ptr_eq(&owner.entry, &proposal.binding.entry))
         {
-            return Err(DomainError::WrongGeneration);
-        }
-        Ok(proposal.snapshot.state())
-    }
-}
-
-impl Default for DomainCatalog {
-    fn default() -> Self {
-        Self {
-            inner: Arc::new(Catalog {
-                generation: Arc::new(()),
-                definitions: BTreeMap::new(),
-                baseline: Arc::from([]),
-            }),
+            Ok(proposal.snapshot.state())
+        } else {
+            Err(DomainError::WrongGeneration)
         }
     }
 }
@@ -750,10 +739,10 @@ impl DomainBaseline {
             self.catalog.validate_snapshot(snapshot)?;
             let policy = self
                 .catalog
-                .inner
-                .definitions
-                .get(id)
-                .map_or(DomainForkPolicy::Inherit, |def| def.codec.fork_policy());
+                .binding(id)
+                .map_or(DomainForkPolicy::Inherit, |def| {
+                    def.entry.codec.fork_policy()
+                });
             match update_index(&updates, id) {
                 Ok(index) => match policy {
                     DomainForkPolicy::Inherit => {
@@ -792,10 +781,8 @@ impl DomainBaseline {
             !inherited_ids.contains(id.as_str())
                 || self
                     .catalog
-                    .inner
-                    .definitions
-                    .get(id)
-                    .is_some_and(|def| def.codec.fork_policy() != DomainForkPolicy::Inherit)
+                    .binding(id)
+                    .is_some_and(|def| def.entry.codec.fork_policy() != DomainForkPolicy::Inherit)
         });
         self.install_commit(next, transformed);
         Ok(())

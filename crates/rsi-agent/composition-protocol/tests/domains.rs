@@ -332,16 +332,21 @@ fn typed_proposals_require_valid_state_and_the_exact_frozen_generation() {
 fn withdrawn_registration_cannot_propose_into_the_frozen_replacement() {
     let definition = definition();
     let mut stage = DomainCatalogBuilder::new();
-    let old = stage.register(definition.registration()).unwrap();
+    let shared = definition.registration();
+    let mut other = DomainCatalogBuilder::new();
+    let foreign = other.register(shared.clone()).unwrap();
+    let old = stage.register(shared.clone()).unwrap();
+    assert!(!stage.withdraw(&foreign));
     let old_handle = definition.bind(&old).unwrap();
     assert!(matches!(
         stage.register(definition.registration()),
         Err(DomainError::Duplicate(_))
     ));
     assert!(stage.withdraw(&old));
-    let replacement = stage.register(definition.registration()).unwrap();
+    let replacement = stage.register(shared).unwrap();
     assert!(!stage.withdraw(&old));
     let current = definition.bind(&replacement).unwrap();
+    assert!(!other.withdraw(&replacement));
     let catalog = stage.finish().unwrap();
     let replacement_state = Plan {
         enabled: true,
@@ -362,6 +367,45 @@ fn withdrawn_registration_cannot_propose_into_the_frozen_replacement() {
                 .unwrap(),
         )
         .unwrap();
+}
+
+#[test]
+fn a_complete_read_accepts_any_order_and_accounts_for_an_undeclared_record_owner() {
+    use rsi_agent_composition_protocol::DomainReferencePolicy;
+    use rsi_agent_session_protocol::{MAXIMUM_SESSION_DOMAINS, PluginRecords};
+    let records = PluginRecords::default().to_snapshot().unwrap();
+    let names = (0..MAXIMUM_SESSION_DOMAINS - 1).rev().map(|index| {
+        DomainDefinition::new(
+            DomainIdentity::new(format!("d{index:02}"), 1).unwrap(),
+            &true,
+            |_| Ok(()),
+            DomainReferencePolicy::None,
+        )
+        .unwrap()
+        .registration()
+    });
+    let catalog = DomainCatalog::new(names).unwrap();
+    let baseline = catalog.baseline();
+    assert!(
+        baseline
+            .windows(2)
+            .all(|pair| pair[0].identity().id() < pair[1].identity().id())
+    );
+    let mut page: Vec<_> = baseline.iter().rev().collect();
+    page.insert(17, &records);
+    catalog
+        .validate_complete_states(page.iter().copied())
+        .unwrap();
+    page[0] = &records;
+    assert!(matches!(
+        catalog.validate_complete_states(page.iter().copied()),
+        Err(DomainError::Duplicate(_))
+    ));
+    page.remove(0);
+    assert!(matches!(
+        catalog.validate_complete_states(page.iter().copied()),
+        Err(DomainError::MissingState(_))
+    ));
 }
 
 #[test]
