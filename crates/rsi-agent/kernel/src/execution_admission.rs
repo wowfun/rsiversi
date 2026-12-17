@@ -80,12 +80,17 @@ impl Messages {
             .and_then(|messages| messages.get(message))
             .map(|pending| pending.execution.clone())
     }
-    pub(super) fn remove(&self, session: &SessionId, message: &MessageId) {
+    pub(super) fn retire<'a>(
+        &self,
+        retired: impl IntoIterator<Item = (&'a SessionId, &'a MessageId)>,
+    ) {
         let mut entries = self.entries.lock().expect("execution messages");
-        if let Some(messages) = entries.get_mut(session) {
-            messages.remove(message);
-            if messages.is_empty() {
-                entries.remove(session);
+        for (session, message) in retired {
+            if let Some(messages) = entries.get_mut(session) {
+                messages.remove(message);
+                if messages.is_empty() {
+                    entries.remove(session);
+                }
             }
         }
     }
@@ -259,7 +264,7 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(owner.get(&session, &existing), Some(replacement));
-        owner.remove(&session, &existing);
+        owner.retire([(&session, &existing)]);
         let unpublished = owner.reserve(&session, &extra, Some(&lease)).unwrap();
         drop(unpublished);
         assert!(owner.get(&session, &extra).is_none());
@@ -293,10 +298,12 @@ mod tests {
             MAXIMUM_PENDING_EXECUTION_LEASES - 2
         );
         owner.publish(reserved);
-        assert_eq!(owner.get(&a, &message), Some(lease));
-        owner.remove(&b, &message);
+        assert_eq!(owner.get(&a, &message), Some(lease.clone()));
+        owner.retire([(&b, &message)]);
         assert!(owner.get(&a, &message).is_some());
-        owner.remove(&a, &message);
+        let next = MessageId::new("next").unwrap();
+        owner.publish(owner.reserve(&b, &next, Some(&lease)).unwrap());
+        owner.retire([(&a, &message), (&b, &next)]);
         assert!(owner.entries.lock().unwrap().is_empty());
         assert_eq!(
             owner.slots.available_permits(),

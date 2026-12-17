@@ -515,8 +515,11 @@ Submission, cancellation, and flush barriers capture their exact flush-status
 receiver under the same Kernel lock as the source sequence. Completed Session
 eviction may close the sender but cannot erase an already published durable
 watermark. Waiting never looks up that Session again to recover its receipt.
-Successful Store commit watermarks notify only touched Sessions; publication
+Successful Store commit watermarks notify only touched Sessions. Publication
 of a new immutable Header also notifies that root's tree-membership watch.
+One atomic commit retires the execution leases of its claimed, discarded
+and replaced inputs together before notifying Session observers.
+Only Domain changes can revoke a running Program's Domain guard.
 Watch entries exist only while subscribed, coalesce revisions without payload
 queues, and are independent of the scheduler's global claim notification.
 Observers mark a revision before collecting a page and keep a five-second

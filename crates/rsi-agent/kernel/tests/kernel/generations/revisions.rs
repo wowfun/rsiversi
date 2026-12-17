@@ -137,6 +137,46 @@ async fn unchanged_generation_keeps_domain_revision_and_existing_read_guard() {
 }
 
 #[tokio::test]
+async fn removing_an_edited_domain_invalidates_its_catalog_only() {
+    use futures_util::{FutureExt, StreamExt};
+    let store = Arc::new(MemoryStore::new());
+    let (old, handle) = pin('a', 1, false, false);
+    let empty = AgentCompositionPin::new(
+        old.preset_id().clone(),
+        "b".repeat(64),
+        Arc::new(SourceOnlyTools),
+        old.context_builder(),
+        DomainCatalog::default(),
+        old.contributions().clone(),
+        Arc::new(()),
+    )
+    .unwrap();
+    let source = Arc::new(Source::new(old));
+    let run = Run::start(store.clone(), source.clone()).await;
+    run.kernel
+        .commit_domains(&run.claim, mutation(&handle, 1, "edit-before-removal"))
+        .await
+        .unwrap();
+    let mut target = run.kernel.watch_edited_domain("fixture.state").unwrap();
+    let mut unrelated = run.kernel.watch_edited_domain("fixture.other").unwrap();
+    adopt(&run, &source, empty).await;
+    let after = store
+        .read_domain_states(run.claim.session_id(), None, None)
+        .await
+        .unwrap();
+    assert!(
+        !after
+            .states
+            .iter()
+            .any(|s| s.head.identity.id() == "fixture.state")
+    );
+    assert_eq!(target.next().now_or_never(), Some(Some(())));
+    assert!(unrelated.next().now_or_never().is_none());
+    drop((target, unrelated));
+    run.stop().await;
+}
+
+#[tokio::test]
 async fn removing_then_reintroducing_a_domain_cannot_revive_its_old_guard() {
     let store = Arc::new(MemoryStore::new());
     let (old, _) = pin('a', 1, true, false);

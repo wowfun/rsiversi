@@ -77,7 +77,7 @@ pub trait SessionProjections: fmt::Debug + Send + Sync + 'static {
     fn watch_activity(&self) -> crate::Result<Option<SessionProjectionChanges>> {
         Ok(None)
     }
-    /// Coalesced hints for edits above the baseline revision or Session retirement.
+    /// Coalesced hints for edits above baseline, Domain removal or Session retirement.
     /// Subscribe before reading. Hints are Local and carry no caller visibility.
     fn watch_edited_domain(&self, _domain: &str) -> crate::Result<SessionProjectionChanges> {
         Err(crate::TurnError::Invalid(

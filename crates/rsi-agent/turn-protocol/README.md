@@ -553,6 +553,10 @@ count bound, terminate on shutdown, and release their registry entry on final
 drop. Consumers requery a complete snapshot and compare both durable cursors;
 duplicate hints never establish progress by themselves.
 
+The edited-domain watch also invalidates its selection when a generation
+removes the named domain. A hint requires a fresh authorized read, including
+after an uncertain write. A different domain's changes do not wake this watch.
+
 SessionProjections may expose an optional process-local durable activity revision
 without Store I/O, observer slots or generation retention. It changes after each
 Kernel commit; consumers capture it before reading durable metadata. An unavailable

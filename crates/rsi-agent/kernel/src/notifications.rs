@@ -197,15 +197,17 @@ impl KernelInner {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) async fn commit_agent(
         &self,
         mut commit: AtomicAgentCommit,
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::AtomicAgentCommitResult> {
         let mut completions = Vec::new();
         let mut started = false;
+        let mut needs_proof = false;
         correlate_terminal_boundaries(&mut commit, |id, fact| {
-            if self.event_context.is_some() {
+            if matches!(fact.body(), SessionFactBody::CancelRequested { .. }) {
+                needs_proof = true;
+            } else if self.event_context.is_some() {
                 match fact.body() {
                     SessionFactBody::TurnAccepted { .. }
                     | SessionFactBody::MessageTurnAccepted { .. }
@@ -217,69 +219,54 @@ impl KernelInner {
                 }
             }
         })?;
-        let created = commit
-            .sessions
-            .iter()
-            .filter_map(|append| append.header.as_ref())
-            .map(|header| header.agent_root_id().clone())
-            .collect::<Vec<_>>();
-        let revoked_programs = self.program_guard_revocations(&commit);
-        // A reader may subscribe while the Store is committing. Keep only the
-        // names needed to wake it after publication, never the snapshots.
-        let edited_domains = commit
-            .sessions
-            .iter()
-            .flat_map(|append| &append.controls)
-            .filter_map(|record| match record.body() {
-                AgentControlRecordBody::DomainStateCommitted { commit } => Some(commit.updates()),
-                _ => None,
-            })
-            .flatten()
-            .filter(|update| update.revision().get() > 1)
-            .map(|update| WatchKey::EditedDomain(update.snapshot().identity().id().to_owned()))
-            .collect();
-        let retired_messages = commit
-            .sessions
-            .iter()
-            .flat_map(|append| {
-                append
-                    .controls
-                    .iter()
-                    .filter_map(|record| match record.body() {
-                        AgentControlRecordBody::MessageDiscarded { message_id, .. }
-                        | AgentControlRecordBody::MessageClaimed { message_id, .. } => {
-                            Some((append.session_id.clone(), message_id.clone()))
-                        }
-                        AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
-                            Some((append.session_id.clone(), predecessor_id.clone()))
-                        }
-                        _ => None,
-                    })
-            })
-            .collect::<Vec<_>>();
-        let needs_proof = commit
-            .sessions
-            .iter()
-            .flat_map(|append| &append.controls)
-            .any(|record| {
-                matches!(
-                    record.body(),
+        let mut created = None;
+        let mut retired_messages = Vec::new();
+        // Readers can subscribe during the write. Keep changed names, never the snapshots.
+        let mut edited_domains = BTreeSet::new();
+        for (index, append) in commit.sessions.iter().enumerate() {
+            if let Some(header) = &append.header {
+                created = Some(header.agent_root_id().clone());
+            }
+            for record in &append.controls {
+                match record.body() {
+                    AgentControlRecordBody::DomainStateCommitted { commit } => {
+                        let edits = commit
+                            .updates()
+                            .iter()
+                            .filter(|update| update.revision().get() > 1)
+                            .map(|update| update.snapshot().identity());
+                        edited_domains.extend(
+                            edits
+                                .chain(commit.removed())
+                                .map(|identity| WatchKey::EditedDomain(identity.id().to_owned())),
+                        );
+                    }
+                    AgentControlRecordBody::MessageClaimed { message_id, .. }
+                    | AgentControlRecordBody::MessageSuccessor {
+                        predecessor_id: message_id,
+                        ..
+                    } => {
+                        retired_messages.push((index, message_id.clone()));
+                    }
+                    AgentControlRecordBody::MessageDiscarded { message_id, .. } => {
+                        retired_messages.push((index, message_id.clone()));
+                        needs_proof = true;
+                    }
                     AgentControlRecordBody::ProgramRun { .. }
-                        | AgentControlRecordBody::InboxPaused
-                        | AgentControlRecordBody::MessageDiscarded { .. }
-                )
-            })
-            || commit
-                .sessions
-                .iter()
-                .flat_map(|append| &append.facts)
-                .any(|fact| matches!(fact.body(), SessionFactBody::CancelRequested { .. }));
+                    | AgentControlRecordBody::InboxPaused => needs_proof = true,
+                    _ => {}
+                }
+            }
+        }
+        // Only a replacement or removal can invalidate an existing guard.
+        let revoked_programs = if edited_domains.is_empty() {
+            Vec::new()
+        } else {
+            self.program_guard_revocations(&commit)
+        };
         let proof = needs_proof.then(|| commit.clone());
         let mut result = self.store.commit_agent(commit).await;
-        if result.is_ok() || matches!(&result, Err(StoreError::Io(_))) {
-            self.session_changes.domains_changed(edited_domains);
-        }
-        if matches!(&result, Err(StoreError::Io(_)))
+        if matches!(result, Err(StoreError::Io(_)))
             && let Some(proof) = &proof
         {
             match self.reconcile_commit(proof).await {
@@ -288,14 +275,24 @@ impl KernelInner {
                 Err(error) => self.fail_unverified_cancellations(proof, &error),
             }
         }
-        if result.is_ok() || matches!(&result, Err(rsi_agent_store_protocol::StoreError::Io(_))) {
+        if matches!(result, Ok(_) | Err(StoreError::Io(_))) {
             for cancellation in revoked_programs {
                 cancellation.cancel();
             }
+            self.session_changes.domains_changed(edited_domains);
+            // A lost acknowledgement may still have published the child.
+            if let Some(root) = created {
+                self.session_changes.created_in_tree(&root);
+            }
         }
         if let Ok(committed) = &result {
-            for (session, message) in &retired_messages {
-                self.execution_messages.remove(session, message);
+            if !retired_messages.is_empty() {
+                // Atomic receipt watermarks follow request order.
+                self.execution_messages.retire(
+                    retired_messages
+                        .iter()
+                        .map(|(index, message)| (&committed.sessions[*index].session_id, message)),
+                );
             }
             self.notify_committed(committed);
             if started && completions.is_empty() {
@@ -304,11 +301,6 @@ impl KernelInner {
             for event in completions {
                 self.emit_activity(event);
             }
-        }
-        // An I/O error can lose the acknowledgement of a committed creation.
-        // Membership watches carry only requery hints, so failed attempts may wake them.
-        for root in &created {
-            self.session_changes.created_in_tree(root);
         }
         result
     }
@@ -352,7 +344,6 @@ pub(super) fn correlate_terminal_boundaries(
                 terminal_boundary_record(seq, fact)
                     .map_err(|error| StoreError::Invalid(error.to_string()))?,
             );
-            break;
         }
     }
     Ok(())
