@@ -59,6 +59,9 @@ from the checkout root before starting the native application.
 Linux Tauri window under `xvfb-run -a dbus-run-session --`. Start Xvfb first
 so the session bus activates accessibility services on the private display.
 Otherwise concurrent runs can share an AT-SPI socket on the caller's display.
+Native keyboard, pointer and close requests use the fixture-owned X display.
+Focus targets a single visible top-level window with the expected title.
+A close request requires a single matching application window.
 
 The fixture creates isolated product homes with a deterministic provider and
 default model. WebDriver
@@ -167,6 +170,12 @@ use the same workspace plugin probe for `--sandbox-slice`. It records
 the outcome of each low-level operation separately. Both verify the
 contents and isolation of the actual preview document before revoking
 the changed plugin.
+
+On Linux the same check gives the application window input focus after
+the native directory chooser closes. With the document active, Tab from
+the workspace name must reach the named New Session button on that row.
+Its center must be reachable. An element can be the active element in an
+inactive document while the row's keyboard controls are hidden.
 
 `--action-cards` adds a page proposal to the reply. The user creates it in
 the native WebView. With `--restart`, reopening must offer the saved page

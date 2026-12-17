@@ -59,12 +59,12 @@ def _assert_png_2x2(payload):
 
 def verify_linux_bridge(script, async_script, click, enter, chord, until, workspace, report, protocol):
     """Verify pick_directory, read_clipboard_image, titlebar avoidance, and file drop on Linux Xvfb."""
-    from session_export import NativeKeys
+    from native_window import XDisplay
 
     picked_target = (workspace / 'picked-dir').resolve()
     picked_target.mkdir(exist_ok=True)
 
-    keys = NativeKeys()
+    keys = XDisplay()
 
     clipboard_proc = None
     try:
@@ -80,7 +80,7 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
             """,
             [protocol],
         )
-        until(lambda: keys.chooser(b'Select workspace folder'), 20)
+        until(lambda: keys.focus(b'Select workspace folder'), 20)
         keys.chord('Escape')
         cancel_res = until(lambda: script('return window.__pickCancel'), 15)
         assert cancel_res == {'ok': True, 'value': {'path': None}}, cancel_res
@@ -95,7 +95,7 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
             '.some(el => el.textContent === "picked-dir")'
         ), 15)
         click('[data-action="pick-native-directory"]')
-        until(lambda: keys.chooser(b'Select workspace folder'), 20)
+        until(lambda: keys.focus(b'Select workspace folder'), 20)
         time.sleep(0.15)
         keys.chord('Control_L', 'l')
         time.sleep(0.15)
@@ -140,12 +140,32 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
         assert clip_res.get('ok') is True, clip_res
         png_bytes = _assert_png_2x2(clip_res['value'])
 
+        until(lambda: keys.focus(b'RSIversi'), 10)
+        until(lambda: script('return document.hasFocus()'), 10)
+
         # 4. The draggable region must leave the Application button interactive.
         click('.rsi-window-bar[data-rsi-drag-region="deep"] [data-action="application-menu"]')
         menu_open = 'return Boolean(document.querySelector(\'.rsi-window-bar [role="menu"]:popover-open\'))'
         until(lambda: script(menu_open), 10)
         chord('\ue00c')
         until(lambda: not script(menu_open), 10)
+
+        # WebKit only reveals the row actions for keyboard focus in an active window.
+        workspace_id = script("""
+            const workspace = document.querySelector('[data-action="select-workspace"]')
+            workspace.focus()
+            return workspace.dataset.workspaceId
+        """)
+        chord('\ue004')
+        if script("""return document.activeElement.matches('.rsi-ws-row-actions [data-action="workspace-draft"]')"""):
+            chord('\ue004')
+        assert script("""
+            const button = document.activeElement
+            const rect = button.getBoundingClientRect()
+            return button.matches('[data-action="new-workspace-session"]:focus') &&
+                button.dataset.workspaceId === arguments[0] && !!button.getAttribute('aria-label') &&
+                button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+        """, [workspace_id]), 'New Session must be reachable from the workspace row'
 
         # 5. Native file drag-in delivery to composer card
         script(
@@ -182,6 +202,7 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
             'readClipboardImageSize': [2, 2],
             'titlebarDragRegionDeep': True,
             'titlebarInteractiveAvoided': True,
+            'workspaceNewSessionKeyboard': True,
             'nativeFileDropMention': dropped_prompt.strip(),
         }
         (report / 'native-bridge.json').write_text(json.dumps(result, indent=2))

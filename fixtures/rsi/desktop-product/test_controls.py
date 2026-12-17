@@ -20,10 +20,23 @@ class InputControlTest(unittest.TestCase):
         self.assertLess(hint, 4.5)
         self.assertGreater(hint, 4.4)
 
+    def test_keys_stop_when_the_target_window_is_gone(self):
+        from native_window import XDisplay
+
+        keys = XDisplay.__new__(XDisplay)
+        keys.x, keys.display, keys.focus_window = Mock(), 1, 7
+        keys.find_window = Mock(return_value=None)
+        self.assertFalse(keys.focus(b'Export session'))
+        self.assertIsNone(keys.focus_window)
+        keys.x.XSetInputFocus.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, 'input focus'):
+            keys.chord('Return')
+        keys.x.XStringToKeysym.assert_not_called()
+
     def test_export_does_not_take_focus_back_from_a_closing_chooser(self):
         from session_export import verify
 
-        with tempfile.TemporaryDirectory() as directory, patch('session_export.NativeKeys') as native:
+        with tempfile.TemporaryDirectory() as directory, patch('session_export.XDisplay') as native:
             report = Path(directory)
             keys = native.return_value
             events = []
@@ -42,7 +55,7 @@ class InputControlTest(unittest.TestCase):
                 if names[-1] == 'Return':
                     (report / 'native-export.md').write_text('result')
 
-            keys.chooser.side_effect = focus
+            keys.focus.side_effect = focus
             keys.chord.side_effect = chord
             def enabled(source):
                 self.assertIn('export-markdown', source)
