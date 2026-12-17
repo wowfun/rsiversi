@@ -791,7 +791,8 @@ async fn acceptance_runs_share_capacity_and_root_without_per_message_reads() {
     let store = SqliteStore::open(root.path()).unwrap();
     let id = seed_session(&store, "capacity").await;
     // Settle enough messages to reach immutable history with the production threshold.
-    for run in 0..14 {
+    let runs = 20;
+    for run in 0..runs {
         let mut batch = ready_append(&id, 0);
         let base = run * 128;
         batch.expected_control_seq = base;
@@ -825,7 +826,7 @@ async fn acceptance_runs_share_capacity_and_root_without_per_message_reads() {
         .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
         .unwrap();
     let mut batch = ready_append(&id, 0);
-    let base = 14 * 128;
+    let base = runs * 128;
     batch.expected_control_seq = base;
     batch
         .controls

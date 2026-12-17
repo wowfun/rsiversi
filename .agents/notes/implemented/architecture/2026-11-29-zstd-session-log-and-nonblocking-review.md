@@ -74,6 +74,13 @@ already identify their slot. Command inputs likewise carry the invocation
 digest in their canonical message ID. Keeping the request separate preserves
 its full identifier range and still distinguishes invocations of that request.
 
+A settled lookup needs an identity and positions. It already reads the
+acceptance to return the message. Duplicating acceptance metadata on each
+settlement increases index decoding and rewriting as the tail grows. Keep
+the state that subsequent controls can change, including the resolved target
+and inherited successor slot. Keep the discard reason so a discarded message
+needs only the acceptance read. Claims still select the exact claim control.
+
 In `rsi-workspace-review` and `rsi-agent-executor`, probe local workspace
 ancestors for `.git` before spawning `git` and start turn-baseline capture
 asynchronously in the background without blocking model dispatch, awaiting

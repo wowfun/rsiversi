@@ -1173,22 +1173,14 @@ pub(super) fn validate_settled_message(
     seq: u64,
     reason: Option<MessageDiscardReason>,
 ) -> Result<()> {
-    let expected_has_options =
-        expected.message.options != rsi_agent_session_protocol::MessageOptions::default();
+    let inherited = (expected.queue_slot.control_seq != expected.accepted_control_seq)
+        .then_some(&expected.queue_slot);
     if expected.encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES
         || settled.settled_control_seq != seq
         || settled.discarded_reason != reason
         || settled.message_id != expected.message.message_id.as_str()
         || settled.accepted_control_seq != expected.accepted_control_seq
-        || settled.accepted_timestamp_ms != expected.accepted_timestamp_ms
-        || settled.delivery() != expected.delivery
-        || settled.bound_turn_id != expected.bound_turn_id
-        || settled.queue_slot_id() != expected.queue_slot.id.as_str()
-        || settled.queue_timestamp_ms() != expected.queue_slot.timestamp_ms
-        || settled.queue_control_seq() != expected.queue_slot.control_seq
-        || settled.root_session_id != expected.root_session_id.as_str()
-        || settled.message_source() != expected.message.source.kind()
-        || settled.has_turn_options != expected_has_options
+        || settled.slot.as_ref() != inherited
         || settled.target() != expected.target
     {
         return Err(StoreError::Corrupt(

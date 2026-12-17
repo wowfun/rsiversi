@@ -16,7 +16,7 @@ use super::{
     StoreSessionWatermarks, Transaction, TurnId, encode_json, params, read_session_header_row,
     sql_error, sqlite_u64, validate_message_claim_fact,
 };
-use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery};
+use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery, QueueSlot};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -973,21 +973,9 @@ impl PendingMessageRecord<'_> {
         discarded_reason: Option<MessageDiscardReason>,
     ) -> SettledMessageEntry {
         SettledMessageEntry {
-            queue_slot_id: self.slot.as_ref().map(|slot| slot.id.to_string()),
             message_id: message_id.to_string(),
             accepted_control_seq: self.ac,
-            accepted_timestamp_ms: self.at,
-            delivery: self.d,
-            bound_turn_id: self.bt,
-            queue_timestamp_ms: self
-                .slot
-                .as_ref()
-                .map(|slot| slot.timestamp_ms)
-                .filter(|ts| *ts != self.at),
-            queue_control_seq: self.slot.map(|slot| slot.control_seq),
-            root_session_id: self.r.into_owned(),
-            message_source: (self.src != AgentMessageSourceKind::Human).then_some(self.src),
-            has_turn_options: self.o,
+            slot: self.slot,
             target: (self.rc.is_none()).then_some(MessageTarget::NextStep),
             settled_control_seq,
             discarded_reason,
@@ -1128,20 +1116,24 @@ impl session_log::ControlReader<'_> {
         row: &PendingMessageRecord<'_>,
     ) -> Result<StoreAgentMessage> {
         let acceptance = self.read_or_staged(state, staged, row.ac, MAXIMUM_SESSION_FACT_BYTES)?;
-        let (slot_id, timestamp, seq) = row.queue_slot(id);
-        build_store_agent_message(
+        let entry = build_store_agent_message(
             acceptance.into_owned(),
             id,
             row.ac,
-            row.at,
-            slot_id,
-            timestamp,
-            seq,
-            row.src,
-            row.o,
+            row.slot.as_ref(),
             mailbox_target(row.rc.is_some()),
             StoreAgentMessageState::Pending,
-        )
+        )?;
+        if entry.accepted_timestamp_ms != row.at
+            || entry.message.source.kind() != row.src
+            || (entry.message.options != rsi_agent_session_protocol::MessageOptions::default())
+                != row.o
+        {
+            return Err(StoreError::Corrupt(
+                "pending mailbox metadata differs from its acceptance".into(),
+            ));
+        }
+        Ok(entry)
     }
 
     pub(super) fn settled_message(
@@ -1196,12 +1188,7 @@ impl session_log::ControlReader<'_> {
             acceptance.into_owned(),
             &entry.message_id,
             entry.accepted_control_seq,
-            entry.accepted_timestamp_ms,
-            entry.queue_slot_id(),
-            entry.queue_timestamp_ms(),
-            entry.queue_control_seq(),
-            entry.message_source(),
-            entry.has_turn_options,
+            entry.slot.as_ref(),
             entry.target(),
             msg_state,
         )
@@ -1250,27 +1237,20 @@ impl session_log::ControlReader<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_store_agent_message(
     acceptance: AgentControlRecord,
     message_id: &str,
     accepted_control_seq: u64,
-    accepted_timestamp_ms: u64,
-    queue_slot_id: &str,
-    queue_timestamp_ms: u64,
-    queue_control_seq: u64,
-    message_source: AgentMessageSourceKind,
-    has_turn_options: bool,
+    slot: Option<&QueueSlot>,
     target: MessageTarget,
     state: StoreAgentMessageState,
 ) -> Result<StoreAgentMessage> {
-    if acceptance.seq() != accepted_control_seq
-        || acceptance.timestamp_ms() != accepted_timestamp_ms
-    {
+    if acceptance.seq() != accepted_control_seq {
         return Err(StoreError::Corrupt(
-            "mailbox acceptance coordinates differ from its control".into(),
+            "mailbox acceptance sequence differs from its control".into(),
         ));
     }
+    let accepted_timestamp_ms = acceptance.timestamp_ms();
     let AgentControlRecordBody::MessageAccepted {
         message,
         delivery,
@@ -1296,25 +1276,14 @@ fn build_store_agent_message(
             "Agent message exceeds mailbox byte capacity".into(),
         ));
     }
-    if message_source != message.source.kind() {
-        return Err(StoreError::Corrupt(
-            "mailbox source discriminator differs from its typed message".into(),
-        ));
-    }
-    if has_turn_options
-        != (message.options != rsi_agent_session_protocol::MessageOptions::default())
-    {
-        return Err(StoreError::Corrupt(
-            "mailbox option presence differs from its typed message".into(),
-        ));
-    }
     Ok(StoreAgentMessage {
-        queue_slot: rsi_agent_session_protocol::QueueSlot {
-            id: rsi_agent_session_protocol::QueueSlotId::new(queue_slot_id)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-            timestamp_ms: queue_timestamp_ms,
-            control_seq: queue_control_seq,
-        },
+        queue_slot: slot.cloned().unwrap_or_else(|| {
+            QueueSlot::initial(
+                &message.message_id,
+                accepted_timestamp_ms,
+                accepted_control_seq,
+            )
+        }),
         delivery,
         bound_turn_id,
         accepted_timestamp_ms,

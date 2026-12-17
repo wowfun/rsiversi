@@ -16,8 +16,7 @@ use super::{
 use records::{FrameRecord, iter_frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
 use rsi_agent_session_protocol::{
-    AgentMessageContent, AgentMessageSourceKind, InputMessageSource, MessageDelivery,
-    MessageDiscardReason, MessageTarget,
+    AgentMessageContent, InputMessageSource, MessageDiscardReason, MessageTarget, QueueSlot,
 };
 use rsi_agent_store_protocol::StoreProgramHead;
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
@@ -174,22 +173,8 @@ pub(super) struct IndexedTurn {
 pub(super) struct SettledMessageEntry {
     pub message_id: String,
     pub accepted_control_seq: u64,
-    pub accepted_timestamp_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<MessageDelivery>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bound_turn_id: Option<TurnId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue_slot_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue_timestamp_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue_control_seq: Option<u64>,
-    pub root_session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_source: Option<AgentMessageSourceKind>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub has_turn_options: bool,
+    pub slot: Option<QueueSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<MessageTarget>,
     pub settled_control_seq: u64,
@@ -198,21 +183,10 @@ pub(super) struct SettledMessageEntry {
 }
 
 impl SettledMessageEntry {
-    pub fn delivery(&self) -> MessageDelivery {
-        self.delivery.unwrap_or(MessageDelivery::NextTurn)
-    }
     pub fn queue_slot_id(&self) -> &str {
-        self.queue_slot_id.as_deref().unwrap_or(&self.message_id)
-    }
-    pub fn queue_timestamp_ms(&self) -> u64 {
-        self.queue_timestamp_ms
-            .unwrap_or(self.accepted_timestamp_ms)
-    }
-    pub fn queue_control_seq(&self) -> u64 {
-        self.queue_control_seq.unwrap_or(self.accepted_control_seq)
-    }
-    pub fn message_source(&self) -> AgentMessageSourceKind {
-        self.message_source.unwrap_or(AgentMessageSourceKind::Human)
+        self.slot
+            .as_ref()
+            .map_or(&self.message_id, |slot| slot.id.as_str())
     }
     pub fn target(&self) -> MessageTarget {
         self.target.unwrap_or(MessageTarget::NextTurn)

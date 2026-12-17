@@ -249,10 +249,9 @@ and order. A promotion in a validated writer transaction reads the pending
 projection once. It updates only the ready cursor and does not fetch the
 acceptance body. A missing, ineligible or already ready row rejects the
 append.
-Pending and settled rows use the protocol source and delivery enums with
-their existing JSON tags. Settled entries keep overrides in the same
-compact form in memory and on disk. Omitted values are resolved from the
-acceptance when read. An acceptance inherits a slot only from the immediately preceding successor
+Pending rows use the protocol source and delivery enums with their
+existing JSON tags. An acceptance inherits a slot only from the
+immediately preceding successor
 link in the same append. A slot read compares the latest pending and settled
 acceptances, then materializes the selected row without looking it up again.
 A Session inspection uses one snapshot of the live subtree, the root summary
@@ -691,8 +690,14 @@ control sequence and disposition. Replay checks message identity uniqueness
 across settled and pending entries. The pending row check and the surplus
 probe establish that no settled entry remains pending. Each comparison
 uses the replayed acceptance and transitions. They do not reload the canonical acceptance
-body to reconstruct a second message. The acceptance coordinates, source,
-options presence, route, queue slot, and final state must all agree.
+body to reconstruct a second message. Pending rows must match the acceptance
+coordinates, source, options presence, route, queue slot and final state.
+Settled entries keep the message ID, acceptance and settlement sequences,
+resolved target, inherited slot for successors and reason for discards. A
+full message read takes the timestamp, delivery, turn binding, source,
+options and root from the selected acceptance. An ordinary slot uses
+that same acceptance. Slot lookups compare the inherited ID or the
+message ID without reading controls until the entry is selected.
 The pending key holds the Session and message IDs, separated by the same
 reserved byte used in other Session keys. Indexes and row reads project
 both IDs from that key. The payload omits next-Turn delivery and a false
@@ -895,7 +900,7 @@ final-component symlink window after the path precheck.
 The exact current schema stores immutable queue successors and a lifetime-retained queue operation index with individually bounded receipts. The format admits version 3 selected-reference envelopes and the current mandatory Agent-preset
 Header encoding, indexes Fact rows by turn, and tracks which accepted
 turns do not yet have a terminal Fact. Agent-node root/path lookups have one
-schema-owned index, and mailbox rows project the validated message-source class
+schema-owned index, and pending rows project the validated message-source class
 needed by metadata-only completion-summary reads. Index maintenance is atomic with append;
 the Session row also retains the last `ActivationSettled` control sequence.
 Subtree snapshots capture it with the control tail, and cold control validation

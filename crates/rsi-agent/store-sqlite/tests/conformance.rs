@@ -1464,15 +1464,6 @@ fn verify_rejects_a_fabricated_claim_for_a_never_claimed_message() {
             serde_json::json!([{
                 "message_id": message.as_str(),
                 "accepted_control_seq": 1,
-                "accepted_timestamp_ms": 1,
-                "delivery": "next_turn",
-                "queue_slot_id": format!("{message}"),
-                "queue_timestamp_ms": 1,
-                "queue_control_seq": 1,
-                "root_session_id": session.as_str(),
-                "message_source": "human",
-                "has_turn_options": false,
-                "target": "next_turn",
                 "settled_control_seq": 2,
             }]),
         );

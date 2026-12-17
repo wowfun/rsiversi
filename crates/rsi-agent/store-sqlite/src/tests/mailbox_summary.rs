@@ -99,21 +99,21 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         )
     };
     check(&base_state.index.settled_messages[0], &expected).unwrap();
-    for case in 0..13_u8 {
-        let mut settled = base_state.index.settled_messages[0].clone();
+    let entry = &base_state.index.settled_messages[0];
+    let json = serde_json::to_value(entry).unwrap();
+    assert_eq!(
+        json.as_object().unwrap().len(),
+        4,
+        "an ordinary discard keeps its id, acceptance, settlement and reason"
+    );
+    for case in 0..6_u8 {
+        let mut settled = entry.clone();
         match case {
             0 => settled.message_id = "different".into(),
-            1 => settled.message_source = Some(AgentMessageSourceKind::Application),
-            2 => settled.root_session_id = "foreign".into(),
-            3 => settled.target = Some(MessageTarget::NextStep),
-            4 => settled.accepted_control_seq = 3,
-            5 => settled.delivery = Some(MessageDelivery::NextStep),
-            6 => settled.bound_turn_id = Some(TurnId::new("other-turn").unwrap()),
-            7 => settled.accepted_timestamp_ms = 9,
-            8 => settled.queue_slot_id = Some("different".into()),
-            9 => settled.queue_timestamp_ms = Some(9),
-            10 => settled.queue_control_seq = Some(1),
-            11 => settled.has_turn_options = true,
+            1 => settled.target = Some(MessageTarget::NextStep),
+            2 => settled.accepted_control_seq = 3,
+            3 => settled.slot = Some(expected.queue_slot.clone()),
+            4 => settled.discarded_reason = None,
             _ => settled.settled_control_seq = 2,
         }
         assert!(
@@ -629,6 +629,19 @@ async fn queue_replay_edit_and_withdrawal_use_only_the_canonical_stream() {
     validation::validate_session(root.path(), &db, &id).unwrap();
     let rereads = crate::session_log::ADMITTED_CONTROL_DECODES.get();
     assert_eq!(rereads, 0, "a queue edit or withdrawal reread a control");
+    let message = validation::read_indexed_agent_message(root.path(), &db, &id, &edited).unwrap();
+    assert_eq!(message.queue_slot, slot);
+    assert_eq!(
+        (message.accepted_control_seq, message.accepted_timestamp_ms),
+        (5, 5)
+    );
+    assert_eq!(
+        message.state,
+        StoreAgentMessageState::Discarded {
+            reason: MessageDiscardReason::Cancelled,
+            control_seq: 7,
+        }
+    );
     let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
     let withdrawal = controls.last_mut().unwrap();
     assert!(withdrawal.json.contains("\"turn\""));
