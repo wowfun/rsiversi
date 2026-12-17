@@ -377,7 +377,6 @@ pre,
   background: var(--rsi-bg);
   border-radius: 16px 16px 0 0;
 }
-.rsi-window-bar ~ .rsi-drawer-scrim { top: var(--rsi-window-bar-height); }
 .rsi-workbench-panes {
   display: flex;
   flex: 1;
@@ -4079,8 +4078,11 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 .rsi-shortcuts:focus { outline: none; }
 .rsi-shortcuts[open] { display: flex; flex-direction: column; }
-.rsi-modal::backdrop { top: var(--rsi-window-bar-height, 0px); }
-.rsi-modal::backdrop, .rsi-preset-document::backdrop, .rsi-shortcuts::backdrop, .rsi-drawer-scrim { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
+:is(.rsi-modal, .rsi-preset-document, .rsi-shortcuts)::backdrop,
+.rsi-drawer-scrim {
+  top: var(--rsi-window-bar-height, 0px);
+  background: light-dark(rgb(0 0 0 / 24%), #00000080);
+}
 .rsi-shortcuts header {
   position: relative;
   flex: 0 0 46px;

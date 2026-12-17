@@ -1279,7 +1279,8 @@ Linux and Windows Desktop place a 40-pixel application menu row above the workbe
 Its sidebar toggle stays in place when navigation opens or closes. When the
 sidebar closes, its New Session button moves beside the toggle, ahead of the
 menu headings. A viewport change that keeps the button in the row preserves
-its keyboard focus. Settings keeps this row visible but inert. Wide panels leave
+its keyboard focus. Settings, the shortcut reference and preset dialogs keep
+this row visible but inert. Their backdrops start below it. Wide Settings panels leave
 20 pixels of clearance beyond the row and the same total inset below. On
 narrow windows Settings uses the full space below the row.
 Application offers New Session, Settings, Keyboard Shortcuts and Quit.
