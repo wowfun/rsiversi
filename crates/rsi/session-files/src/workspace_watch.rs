@@ -235,8 +235,13 @@ impl Drop for WatchRegistration {
 impl WatchRegistration {
     pub(crate) async fn scan(
         &self,
-        job: tokio::sync::OwnedSemaphorePermit,
+        jobs: &Arc<tokio::sync::Semaphore>,
     ) -> Result<WatchedSnapshot, SessionFilesMutationError> {
+        let job = jobs
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| rsi_api_protocol::ApiError::ShuttingDown)?;
         let target = self.target.clone();
         tokio::task::spawn_blocking(move || {
             let _job = job;
@@ -281,10 +286,7 @@ impl WatchRegistration {
                 }
                 _ = ticks.tick() => {}
             }
-            let Ok(job) = jobs.clone().try_acquire_owned() else {
-                continue;
-            };
-            let next = self.scan(job).await?;
+            let next = self.scan(jobs).await?;
             if let Some(frame) = baseline.update(next, &self.target.request.path) {
                 return Ok(Some(frame));
             }
@@ -721,6 +723,38 @@ mod tests {
         assert!(registration.rx.is_empty());
         hub.notify_local("root", &[LocalChange::Removed("notes")]);
         assert!(registration.rx.try_recv().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_busy_scan_pool_keeps_the_entry_wake_until_a_slot_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Arc::new(WatchHub::default());
+        let path = root.path().to_str().unwrap();
+        let mut watch = hub.subscribe(
+            path,
+            WatchFilesRequest {
+                path: "note".into(),
+                scope: WatchScope::Entry,
+            },
+        );
+        let mut baseline = scan_watched_snapshot(root.path(), "note", WatchScope::Entry).unwrap();
+        let jobs = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = jobs.acquire().await.unwrap();
+        let later = std::time::Duration::from_mins(1);
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + later, later);
+        fs::write(root.path().join("note"), "changed").unwrap();
+        hub.notify_local(path, &[LocalChange::Changed("note", None)]);
+        let mut change = std::pin::pin!(watch.changes(&mut baseline, &jobs, &mut ticks));
+        assert!(futures_util::poll!(&mut change).is_pending());
+        drop(held);
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), change)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(frame, Some(WatchFilesFrame::Changes { events, rescan_required:false })
+            if events.len() == 1 && events[0].path == "note" && events[0].version.is_some())
+        );
     }
 
     #[tokio::test]

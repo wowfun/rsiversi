@@ -489,18 +489,10 @@ impl ApiHandler for WatchHandler {
             .watch_hub
             .subscribe(lease.header().canonical_cwd(), request.input);
         let jobs = self.0.mutation_jobs.clone();
-        let initial = async {
-            let job = jobs
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| ApiError::ShuttingDown)?;
-            watch_result(registration.scan(job).await, &budget, maximum)
-        };
         let mut baseline = tokio::select! {
             biased;
             () = lease.fence().retired() => return Err(ApiError::ShuttingDown),
-            result = initial => result?,
+            result = registration.scan(&jobs) => watch_result(result, &budget, maximum)?,
         };
         let frames = async_stream::try_stream! {
             let _execution = execution;
