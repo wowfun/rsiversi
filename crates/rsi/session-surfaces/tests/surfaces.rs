@@ -130,8 +130,8 @@ impl SessionReads for StubSessionReads {
     }
 }
 
-#[test]
-fn immutable_snapshots_share_unchanged_surfaces_and_preserve_wire_shape() {
+#[tokio::test]
+async fn immutable_snapshots_share_unchanged_surfaces_and_preserve_wire_shape() {
     let owner = Arc::new(SessionSurfaces::default());
     let id = SessionId::new("cards").unwrap();
     let a = sample_declarative("a", "One");
@@ -152,7 +152,7 @@ fn immutable_snapshots_share_unchanged_surfaces_and_preserve_wire_shape() {
         (1, 3)
     );
     let mut sub = owner.subscribe(&id).unwrap();
-    assert!(Arc::ptr_eq(&after, &sub.receiver_mut().borrow_and_update()));
+    assert!(Arc::ptr_eq(&after, &sub.next_snapshot().await.unwrap()));
     let wire = serde_json::to_value(after.as_ref()).unwrap();
     assert_eq!(wire["surfaces"][0]["surface_id"], "a");
     assert_eq!(wire["surfaces"][1]["revision"], 3);
@@ -184,8 +184,8 @@ fn simultaneous_effect_replays_need_room_for_one_publication() {
     assert_eq!(owner.retained_bytes(), size);
 }
 
-#[test]
-fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
+#[tokio::test]
+async fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
     // 0. Verify `serde_json::from_value::<MountSurfaceRequest>` (exact path used by `ui_mount` ToolExecutor!)
     //    accepts flattened `"kind": "declarative"` / `"sandbox_esm"` with defaulted `Button::value`,
     //    while still rejecting unknown top-level fields via `SurfacePayload`'s `deny_unknown_fields`!
@@ -323,7 +323,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
         "R18: revision must stay strictly monotonic across unmount and idle session pruning"
     );
     let mut sub_late = owner.subscribe(&s1).unwrap();
-    let late_initial = sub_late.receiver_mut().borrow_and_update().clone();
+    let late_initial = sub_late.next_snapshot().await.unwrap();
     assert_eq!(
         late_initial.surfaces.len(),
         1,
@@ -425,7 +425,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
 #[tokio::test]
 async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_immediately() {
     let execution = Execution::native(tokio::runtime::Handle::current());
-    let registry = ApiRegistry::new(execution.clone());
+    let registry = ApiRegistry::new(execution);
     let surfaces = Arc::new(SessionSurfaces::default());
     let reads = Arc::new(StubSessionReads::new());
     let s1 = SessionId::new("sess-live").unwrap();
@@ -445,8 +445,7 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
         revoked: CancellationToken::new(),
     });
 
-    let api =
-        SessionSurfacesApi::register(&registry, execution, surfaces.clone(), reads, None).unwrap();
+    let api = SessionSurfacesApi::register(&registry, surfaces.clone(), reads, None, None).unwrap();
 
     let req = SessionSurfacesTargetRequest {
         session_id: s1.as_str().into(),
@@ -527,7 +526,7 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
     let revoked_item = tokio::time::timeout(Duration::from_secs(2), stream2.next())
         .await
         .unwrap();
-    assert!(revoked_item.is_none_or(|r| matches!(r, Err(ApiError::Unauthorized))));
+    assert!(matches!(revoked_item, Some(Err(ApiError::Unauthorized))));
     drop(stream2);
 
     // R23: Tentative `close_many` exits any active observer with `Unavailable` WITHOUT destroying retained surfaces
@@ -545,7 +544,7 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
     let closed_item = tokio::time::timeout(Duration::from_secs(2), stream3.next())
         .await
         .unwrap();
-    assert!(closed_item.is_none_or(|r| matches!(r, Err(ApiError::Unavailable))));
+    assert!(matches!(closed_item, Some(Err(ApiError::Unavailable))));
     drop(stream3);
     tokio::time::sleep(Duration::from_millis(20)).await;
     drop(closing);
@@ -650,11 +649,11 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     .unwrap();
 
     let execution = Execution::native(tokio::runtime::Handle::current());
-    let registry = ApiRegistry::new(execution.clone());
+    let registry = ApiRegistry::new(execution);
     let reads = Arc::new(StubSessionReads::new());
 
     let _gate = reads.insert_session(&s1, ws.path().to_str().unwrap());
-    let api = SessionSurfacesApi::register(&registry, execution, owner, reads, None).unwrap();
+    let api = SessionSurfacesApi::register(&registry, owner, reads, None, None).unwrap();
     let read_spec = read_workspace_text_operation();
 
     // Small file read
@@ -750,4 +749,53 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
 
     api.close().await;
     registry.close().await;
+}
+
+#[tokio::test]
+async fn retirement_invalidates_a_queued_surface_snapshot_before_reattachment() {
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let registry = ApiRegistry::new(execution);
+    let owner = Arc::new(SessionSurfaces::default());
+    let reads = Arc::new(StubSessionReads::new());
+    let session = SessionId::new("unread").unwrap();
+    let gate = reads.insert_session(&session, "/tmp");
+    let api = SessionSurfacesApi::register(&registry, owner.clone(), reads, None, None).unwrap();
+    let effect = EffectId::new("publish").unwrap();
+    let publish = || {
+        owner
+            .mount(&session, Some(&effect), sample_declarative("card", "Live"))
+            .unwrap()
+    };
+    let revision = publish().revision;
+    let spec = observe_operation();
+    let call = registry.admit(&spec.call(), CallOrigin::Local).unwrap();
+    let bytes = call
+        .input_budget()
+        .encode(
+            &SessionSurfacesTargetRequest {
+                session_id: session.as_str().into(),
+            },
+            spec.maximum_request_bytes,
+        )
+        .unwrap();
+    let ApiOutput::Stream(mut stream) = call.invoke(bytes).await.unwrap() else {
+        panic!("expected subscription");
+    };
+    assert_eq!(publish().attached_observers, 1);
+    let closing = SessionLifecycle::close_many(&[gate]).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while publish().attached_observers != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the unread stream retained its observer");
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(ApiError::Unavailable))
+    ));
+    assert!(stream.next().await.is_none());
+    drop(closing);
+    assert_eq!(owner.get(&session).surfaces[0].revision, revision);
+    api.close().await;
 }

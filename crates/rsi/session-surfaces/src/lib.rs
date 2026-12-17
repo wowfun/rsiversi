@@ -24,10 +24,7 @@ pub use rsi_session_surfaces_api::{
 };
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
 
@@ -99,7 +96,6 @@ struct SessionSurfaceState {
     sequence: u64,
     surfaces: BTreeMap<String, StoredSurface>,
     replay: VecDeque<(EffectId, MountSurfaceReceipt)>,
-    observers: Arc<AtomicUsize>,
     watch_tx: watch::Sender<Arc<SessionSurfacesSnapshot>>,
 }
 
@@ -115,7 +111,6 @@ impl SessionSurfaceState {
             sequence: 0,
             surfaces: BTreeMap::new(),
             replay: VecDeque::new(),
-            observers: Arc::new(AtomicUsize::new(0)),
             watch_tx,
         }
     }
@@ -135,7 +130,7 @@ impl SessionSurfaceState {
     }
 
     fn is_idle(&self) -> bool {
-        self.surfaces.is_empty() && self.observers.load(Ordering::Acquire) == 0
+        self.surfaces.is_empty() && self.watch_tx.receiver_count() == 0
     }
 }
 
@@ -150,24 +145,28 @@ struct InnerState {
 /// Active observer lease tracking `attached_observers` for one `SessionId`.
 #[derive(Debug)]
 pub struct SurfaceObserverSubscription {
-    owner: Arc<SessionSurfaces>,
-    session_id: SessionId,
-    observers: Arc<AtomicUsize>,
+    // Drop the receiver before testing whether this Session is now idle.
     rx: watch::Receiver<Arc<SessionSurfacesSnapshot>>,
+    _cleanup: ObserverCleanup,
 }
 
 impl SurfaceObserverSubscription {
-    /// Borrows the underlying `watch::Receiver` for coalesced snapshot delivery.
-    pub fn receiver_mut(&mut self) -> &mut watch::Receiver<Arc<SessionSurfacesSnapshot>> {
-        &mut self.rx
+    /// Returns the initial snapshot, then the newest publication after each change.
+    pub async fn next_snapshot(&mut self) -> Option<Arc<SessionSurfacesSnapshot>> {
+        self.rx.changed().await.ok()?;
+        Some(Arc::clone(&self.rx.borrow_and_update()))
     }
 }
 
-impl Drop for SurfaceObserverSubscription {
+#[derive(Debug)]
+struct ObserverCleanup {
+    owner: Arc<SessionSurfaces>,
+    session_id: SessionId,
+}
+
+impl Drop for ObserverCleanup {
     fn drop(&mut self) {
-        if self.observers.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.owner.prune_idle_session(&self.session_id);
-        }
+        self.owner.prune_idle_session(&self.session_id);
     }
 }
 
@@ -246,7 +245,7 @@ impl SessionSurfaces {
             && let Some((_, cached)) = existing_session.replay.iter().find(|(id, _)| id == eff)
         {
             let mut replay_receipt = cached.clone();
-            replay_receipt.attached_observers = existing_session.observers.load(Ordering::Acquire);
+            replay_receipt.attached_observers = existing_session.watch_tx.receiver_count();
             return Ok(replay_receipt);
         }
 
@@ -301,7 +300,7 @@ impl SessionSurfaces {
         }
         drop(old);
 
-        let attached_observers = session.observers.load(Ordering::Acquire);
+        let attached_observers = session.watch_tx.receiver_count();
         let receipt = MountSurfaceReceipt {
             surface_id: request.surface_id,
             revision: next_revision,
@@ -442,14 +441,14 @@ impl SessionSurfaces {
             .sessions
             .entry(session_id.clone())
             .or_insert_with(|| SessionSurfaceState::new(session_id));
-        session.observers.fetch_add(1, Ordering::AcqRel);
-        let observers = Arc::clone(&session.observers);
-        let rx = session.watch_tx.subscribe();
+        let mut rx = session.watch_tx.subscribe();
+        rx.mark_changed();
         Ok(SurfaceObserverSubscription {
-            owner: Arc::clone(self),
-            session_id: session_id.clone(),
-            observers,
             rx,
+            _cleanup: ObserverCleanup {
+                owner: Arc::clone(self),
+                session_id: session_id.clone(),
+            },
         })
     }
 

@@ -1,15 +1,12 @@
-use crate::{SessionSurfaces, SessionSurfacesContract, SurfaceError};
+use crate::{SessionSurfaces, SessionSurfacesContract};
 use async_trait::async_trait;
-use futures_util::Stream;
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
-    ApiRegistration, ApiResponseCapacity, ApiStream, CallOrigin, Result, RetainedBytes,
+    ApiRegistration, ApiResponseCapacity, ApiStream, Result, RetainedBytes,
 };
 use rsi_execution::{ExecutionLocation, ExecutionResolver, ExecutionResolverContract};
-use rsi_meta::{
-    ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
-};
+use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads};
 use rsi_session_surfaces_api::{
     ReadWorkspaceTextReply, ReadWorkspaceTextRequest, SessionSurfacesTargetRequest,
@@ -19,106 +16,49 @@ use rsi_workspace_protocol::{WorkspaceIngress, WorkspaceIngressContract, Workspa
 use std::{
     io::Read as _,
     path::{Component, Path},
-    pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
 };
-use tokio::sync::{Semaphore, mpsc};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-const MAXIMUM_CONCURRENT_OBSERVERS: usize = 32;
 const MAXIMUM_WORKSPACE_READ_TEXT_BYTES: usize = 64 * 1024;
-
-#[derive(Debug)]
-struct ApiState {
-    surfaces: Arc<SessionSurfaces>,
-    reads: Arc<dyn SessionReads>,
-    resolver: Option<Arc<dyn ExecutionResolver>>,
-    workspaces: Option<Arc<dyn WorkspaceIngress>>,
-    execution: Execution,
-    observer_slots: Arc<Semaphore>,
-    tasks: TaskTracker,
-    stop: CancellationToken,
-}
 
 /// Registered API owner for `rsi-session-surfaces-api` v2.
 #[derive(Debug)]
 pub struct SessionSurfacesApi {
-    registrations: Vec<ApiRegistration>,
-    state: Arc<ApiState>,
+    registrations: [ApiRegistration; 3],
 }
 
 impl SessionSurfacesApi {
-    /// Registers `session-surfaces/get/1`, `observe/1`, and `read-workspace-text/1`.
+    /// Registers the Session surface operations against the Host's available workspace services.
     pub fn register(
         registrar: &dyn ApiRegistrar,
-        execution: Execution,
-        surfaces: Arc<SessionSurfaces>,
-        reads: Arc<dyn SessionReads>,
-        resolver: Option<Arc<dyn ExecutionResolver>>,
-    ) -> Result<Self> {
-        Self::register_with_workspaces(registrar, execution, surfaces, reads, resolver, None)
-    }
-
-    /// Registers `session-surfaces/get/1`, `observe/1`, and `read-workspace-text/1` with optional workspace verification.
-    pub fn register_with_workspaces(
-        registrar: &dyn ApiRegistrar,
-        execution: Execution,
         surfaces: Arc<SessionSurfaces>,
         reads: Arc<dyn SessionReads>,
         resolver: Option<Arc<dyn ExecutionResolver>>,
         workspaces: Option<Arc<dyn WorkspaceIngress>>,
     ) -> Result<Self> {
-        let state = Arc::new(ApiState {
+        let snapshots = Arc::new(Snapshots {
             surfaces,
-            reads,
-            resolver,
-            workspaces,
-            execution,
-            observer_slots: Arc::new(Semaphore::new(MAXIMUM_CONCURRENT_OBSERVERS)),
-            tasks: TaskTracker::new(),
-            stop: CancellationToken::new(),
+            reads: reads.clone(),
         });
-        let registrations = vec![
-            registrar.register(
-                get_operation(),
-                Arc::new(GetHandler {
-                    state: state.clone(),
-                }),
-            )?,
-            registrar.register(
-                observe_operation(),
-                Arc::new(ObserveHandler {
-                    state: state.clone(),
-                }),
-            )?,
+        let registrations = [
+            registrar.register(get_operation(), snapshots.clone())?,
+            registrar.register(observe_operation(), snapshots)?,
             registrar.register(
                 read_workspace_text_operation(),
                 Arc::new(ReadWorkspaceTextHandler {
-                    state: state.clone(),
+                    reads,
+                    resolver,
+                    workspaces,
                 }),
             )?,
         ];
-        Ok(Self {
-            registrations,
-            state,
-        })
+        Ok(Self { registrations })
     }
 
-    /// Cancels active observers and drains background tasks.
-    pub async fn close(mut self) {
-        self.state.stop.cancel();
-        for reg in std::mem::take(&mut self.registrations) {
-            reg.close().await;
-        }
-        self.state.tasks.close();
-        self.state.tasks.wait().await;
-    }
-}
-
-impl Drop for SessionSurfacesApi {
-    fn drop(&mut self) {
-        self.state.stop.cancel();
+    /// Withdraws all three registrations and drains their admitted work.
+    pub async fn close(self) {
+        let [get, observe, read] = self.registrations;
+        tokio::join!(get.close(), observe.close(), read.close());
     }
 }
 
@@ -138,150 +78,63 @@ fn map_session_error(err: SessionError) -> ApiError {
 }
 
 #[derive(Debug)]
-struct GetHandler {
-    state: Arc<ApiState>,
+struct Snapshots {
+    surfaces: Arc<SessionSurfaces>,
+    reads: Arc<dyn SessionReads>,
 }
 
 #[async_trait]
-impl ApiHandler for GetHandler {
+impl ApiHandler for Snapshots {
     async fn invoke(
         &self,
         context: ApiContext,
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
-        let capacity = output.into_finite()?;
-        if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
-            return Err(ApiError::Unauthorized);
-        }
         let req: SessionSurfacesTargetRequest = serde_json::from_slice(input.as_bytes())
-            .map_err(|_| ApiError::Invalid("malformed session-surfaces/get request".into()))?;
+            .map_err(|_| ApiError::Invalid("malformed Session surface target".into()))?;
         let target = parse_session_id(req.session_id)?;
         let lease = self
-            .state
             .reads
             .acquire(context.origin, &target)
             .await
             .map_err(map_session_error)?;
-        // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
-        // Confirmed retirement cleans up via `SessionRetirementCleanup`; read/observe handlers only exit with `Unavailable`.
         if lease.is_retiring() {
             return Err(ApiError::Unavailable);
         }
-        let snap = self.state.surfaces.get(&target);
-        Ok(ApiOutput::Reply(ApiMessage {
-            json: capacity.encode(&snap)?,
-            binary: None,
-        }))
-    }
-}
-
-#[derive(Debug)]
-struct ObserveHandler {
-    state: Arc<ApiState>,
-}
-
-#[async_trait]
-impl ApiHandler for ObserveHandler {
-    async fn invoke(
-        &self,
-        context: ApiContext,
-        input: RetainedBytes,
-        output: ApiResponseCapacity,
-    ) -> Result<ApiOutput> {
-        if !matches!(output, ApiResponseCapacity::Subscription { .. }) {
-            return Err(ApiError::Unavailable);
-        }
-        if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
-            return Err(ApiError::Unauthorized);
-        }
-        let req: SessionSurfacesTargetRequest = serde_json::from_slice(input.as_bytes())
-            .map_err(|_| ApiError::Invalid("malformed session-surfaces/observe request".into()))?;
-        let target = parse_session_id(req.session_id)?;
-        let slot = self
-            .state
-            .observer_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-        let lease = self
-            .state
-            .reads
-            .acquire(context.origin.clone(), &target)
-            .await
-            .map_err(map_session_error)?;
-        // R23: Tentative `Closing` cancels `lease.is_retiring()` before purge is confirmed (and may reopen!).
-        // Confirmed retirement cleans up via `SessionRetirementCleanup`; read/observe handlers only exit with `Unavailable`.
-        if lease.is_retiring() {
-            return Err(ApiError::Unavailable);
-        }
+        let (budget, maximum) = match output {
+            ApiResponseCapacity::Finite(capacity) => {
+                return Ok(ApiOutput::Reply(ApiMessage {
+                    json: capacity.encode(&self.surfaces.get(&target))?,
+                    binary: None,
+                }));
+            }
+            ApiResponseCapacity::Subscription { budget, maximum } => (budget, maximum),
+        };
         let mut sub = self
-            .state
             .surfaces
             .subscribe(&target)
-            .map_err(|e| match e {
-                SurfaceError::Closed => ApiError::ShuttingDown,
-                _ => ApiError::Unavailable,
-            })?;
-
-        let stop = self.state.stop.child_token();
-        let (sender, receiver) = mpsc::channel(1);
-        let stream = ForwardedStream {
-            receiver,
-            stop: stop.clone(),
-        };
-        let token = self.state.tasks.token();
-        self.state.execution.spawn_detached(async move {
-            let (_slot, _token) = (slot, token);
-            let revoked = match context.origin {
-                CallOrigin::Local => CancellationToken::new(),
-                CallOrigin::Device(device) => device.revoked,
-            };
-            let fence = lease.fence().clone();
-            drop(lease);
-            let produce = async {
-                let ApiResponseCapacity::Subscription { budget, maximum } = output else {
-                    return Err::<(), ApiError>(ApiError::Unavailable);
-                };
-                let mut first = true;
-                loop {
-                    if !first {
-                        sub.receiver_mut()
-                            .changed()
-                            .await
-                            .map_err(|_| ApiError::ShuttingDown)?;
-                    }
-                    first = false;
-                    if fence.is_retiring() {
-                        return Err(ApiError::Unavailable);
-                    }
-                    let snap = Arc::clone(&*sub.receiver_mut().borrow_and_update());
-                    let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
-                    let capacity = budget.reserve(maximum)?;
-                    let json = capacity.encode(snap.as_ref())?;
-                    permit.send(Ok(ApiMessage { json, binary: None }));
-                }
-            };
-            let result = tokio::select! {
-                biased;
-                () = stop.cancelled() => Err(ApiError::ShuttingDown),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                () = fence.retired() => Err(ApiError::Unavailable),
-                res = produce => res,
-            };
-            drop(sub);
-            if let Err(err) = result {
-                let _ = sender.try_send(Err(err));
+            .map_err(|_| ApiError::ShuttingDown)?;
+        let fence = lease.fence().clone();
+        let frames = async_stream::try_stream! {
+            while let Some(snapshot) = sub.next_snapshot().await {
+                let json = budget.encode(&snapshot, maximum)?;
+                drop(snapshot);
+                yield ApiMessage { json, binary: None };
             }
-        });
-        Ok(ApiOutput::Stream(ApiStream::new(stream)))
+        };
+        Ok(ApiOutput::Stream(ApiStream::guarded(frames, async move {
+            fence.retired().await;
+            ApiError::Unavailable
+        })))
     }
 }
 
 #[derive(Debug)]
 struct ReadWorkspaceTextHandler {
-    state: Arc<ApiState>,
+    reads: Arc<dyn SessionReads>,
+    resolver: Option<Arc<dyn ExecutionResolver>>,
+    workspaces: Option<Arc<dyn WorkspaceIngress>>,
 }
 
 fn read_confined_workspace_utf8(
@@ -372,15 +225,11 @@ impl ApiHandler for ReadWorkspaceTextHandler {
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
         let capacity = output.into_finite()?;
-        if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
-            return Err(ApiError::Unauthorized);
-        }
         let req: ReadWorkspaceTextRequest = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("malformed read-workspace-text request".into()))?;
         req.validate()?;
         let session_id = parse_session_id(req.session_id)?;
         let lease = self
-            .state
             .reads
             .acquire(context.origin.clone(), &session_id)
             .await
@@ -388,7 +237,7 @@ impl ApiHandler for ReadWorkspaceTextHandler {
         if lease.is_retiring() {
             return Err(ApiError::Unavailable);
         }
-        if let Some(resolver) = &self.state.resolver {
+        if let Some(resolver) = &self.resolver {
             let _exec_lease = resolver
                 .lease(
                     context.origin.clone(),
@@ -399,7 +248,7 @@ impl ApiHandler for ReadWorkspaceTextHandler {
         // R7: If the caller supplies `expected_workspace_id` (e.g. a workspace-scoped plugin),
         // enforce that the target Session's coordinates match that exact registered WorkspaceId!
         if let Some(expected_ws) = &req.expected_workspace_id
-            && let Some(workspaces) = &self.state.workspaces
+            && let Some(workspaces) = &self.workspaces
         {
             let ws_rec = workspaces
                 .scoped(context.origin)
@@ -441,22 +290,6 @@ impl ApiHandler for ReadWorkspaceTextHandler {
     }
 }
 
-struct ForwardedStream {
-    receiver: mpsc::Receiver<Result<ApiMessage>>,
-    stop: CancellationToken,
-}
-impl Stream for ForwardedStream {
-    type Item = Result<ApiMessage>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(cx)
-    }
-}
-impl Drop for ForwardedStream {
-    fn drop(&mut self) {
-        self.stop.cancel();
-    }
-}
-
 /// Service-scope API factory registering `rsi-session-surfaces-api` v2 operations.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SessionSurfacesApiFactory;
@@ -481,15 +314,9 @@ impl PluginFactory for SessionSurfacesApiFactory {
         let reads = plan.local::<SessionReadContract>()?;
         let resolver = plan.context().lookup_local::<ExecutionResolverContract>();
         let workspaces = plan.context().lookup_local::<WorkspaceIngressContract>();
-        let api = SessionSurfacesApi::register_with_workspaces(
-            registrar.as_ref(),
-            plan.context().runtime().execution().clone(),
-            surfaces,
-            reads,
-            resolver,
-            workspaces,
-        )
-        .map_err(|e| MetaError::Activation(e.to_string()))?;
+        let api =
+            SessionSurfacesApi::register(registrar.as_ref(), surfaces, reads, resolver, workspaces)
+                .map_err(|e| MetaError::Activation(e.to_string()))?;
         plan.defer(
             "close Session surfaces API",
             Box::new(move || {

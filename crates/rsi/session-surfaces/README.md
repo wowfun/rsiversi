@@ -17,6 +17,13 @@ a change shares every unchanged surface with the preceding snapshot.
 The budget covers active surfaces. A reader can still hold an earlier
 snapshot while encoding its response.
 
+Each subscription reads the current snapshot and then coalesced changes.
+The watch channel owns the live observer count. Its read guard never escapes
+the snapshot lookup. The [API registry](../../rsi-api/README.md) bounds
+concurrent subscriptions and reserves a delivery slot before encoding an
+item against the shared byte pool. A Session read fence invalidates queued
+snapshots on tentative close without retaining a Session activity lease.
+
 Declarative surfaces reuse [`rsi-ui-protocol`](../ui-protocol/README.md)'s
 closed `UiView` (`<= 128 KiB` complete envelope, `<= 256` elements, `<= 32`
 actions, `<= 64 KiB` action bindings) with closed Host actions (`prefill_prompt`,
