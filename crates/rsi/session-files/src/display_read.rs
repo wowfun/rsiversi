@@ -145,13 +145,7 @@ impl ApiHandler for DisplayHandler {
                 result = work => Ok::<_, SessionFilesError>(result?),
             }
         };
-        let result = tokio::select! {
-            biased;
-            () = crate::server::revoked(&context.origin) => return Err(ApiError::Unauthorized),
-            () = context.retiring.cancelled() => return Err(ApiError::ShuttingDown),
-            result = read => result,
-        };
-        match result {
+        match read.await {
             Ok((mime, body, _guard)) => {
                 // Transfer the already scratch-admitted allocation into the response pool.
                 let binary = capacity.split(body.capacity())?.retain_vec(body)?;

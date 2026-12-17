@@ -111,16 +111,12 @@ fn release(owners: Arc<FileOwners>) -> Arc<dyn ApiHandler> {
     json_handler(move |context, request: Request<wire::Release>| {
         let owners = owners.clone();
         async move {
-            if matches!(&context.origin, CallOrigin::Device(device) if device.revoked.is_cancelled())
-            {
-                return Err(ApiError::Unauthorized);
-            }
             let result = owners.release(&context.origin, &request.target, &request.input.token);
             Ok(result.map(|()| Reply { request, body: () }))
         }
     })
 }
-pub(super) async fn revoked(origin: &CallOrigin) {
+async fn revoked(origin: &CallOrigin) {
     match origin {
         CallOrigin::Device(device) => device.revoked.cancelled().await,
         CallOrigin::Local => std::future::pending().await,
@@ -295,15 +291,10 @@ fn finite<I: FiniteRead>(services: &Arc<Services>) -> Arc<dyn ApiHandler> {
                     _scratch: scratch,
                 })
             };
-            tokio::select! {
-                biased;
-                () = revoked(&context.origin) => Err(ApiError::Unauthorized),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                value = operation => match value {
-                    Ok(value) => Ok(Ok(value)),
-                    Err(SessionFilesError::Files(error)) => Ok(Err(error)),
-                    Err(SessionFilesError::Api(error)) => Err(error),
-                },
+            match operation.await {
+                Ok(value) => Ok(Ok(value)),
+                Err(SessionFilesError::Files(error)) => Ok(Err(error)),
+                Err(SessionFilesError::Api(error)) => Err(error),
             }
         }
     })
@@ -476,9 +467,6 @@ impl ApiHandler for WatchHandler {
                 "Files watch subscription admission required".into(),
             ));
         };
-        if matches!(&context.origin,CallOrigin::Device(device) if device.revoked.is_cancelled()) {
-            return Err(ApiError::Unauthorized);
-        }
         let request: Request<WatchFilesRequest> = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("invalid workspace watch request".into()))?;
         if let Err(err) = validate_watch_request(&request.input) {
@@ -501,8 +489,6 @@ impl ApiHandler for WatchHandler {
             .watch_hub
             .subscribe(lease.header().canonical_cwd(), request.input);
         let jobs = self.0.mutation_jobs.clone();
-        let retiring = context.retiring;
-        let fence = lease.fence().clone();
         let initial = async {
             let job = jobs
                 .clone()
@@ -513,45 +499,38 @@ impl ApiHandler for WatchHandler {
         };
         let mut baseline = tokio::select! {
             biased;
-            () = revoked(&context.origin) => return Err(ApiError::Unauthorized),
-            () = fence.retired() => return Err(ApiError::ShuttingDown),
-            () = retiring.cancelled() => return Err(ApiError::ShuttingDown),
+            () = lease.fence().retired() => return Err(ApiError::ShuttingDown),
             result = initial => result?,
         };
-        Ok(ApiOutput::Stream(ApiStream::new(
-            async_stream::try_stream! {
-                let _lease = lease;
-                let _execution = execution;
-                let first_scan = tokio::time::Instant::now() + WATCH_SCAN_INTERVAL;
-                let mut ticks = tokio::time::interval_at(first_scan, WATCH_SCAN_INTERVAL);
-                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                let mut ready = Some(registration.ready(&baseline));
-                let mut incomplete = baseline.truncated;
-                loop {
-                    let next = async {
-                        if let Some(frame) = ready.take() { return Ok(Some(frame)); }
-                        if std::mem::take(&mut incomplete) { return Ok(Some(WatchFilesFrame::rescan())); }
-                        registration.changes(&mut baseline, &jobs, &mut ticks).await
-                    };
-                    let frame = tokio::select! {
-                        biased;
-                        () = revoked(&context.origin) => break,
-                        () = fence.retired() => break,
-                        () = retiring.cancelled() => break,
-                        frame = next => frame,
-                    };
-                    let Some(frame) = watch_result(frame, &budget, maximum)? else { break };
-                    yield ApiMessage {
-                        json: match budget.encode(&frame, maximum) {
-                            Err(ApiError::Invalid(_)) if matches!(frame, WatchFilesFrame::Changes { .. }) =>
-                                budget.encode(&WatchFilesFrame::rescan(), maximum)?,
-                            result => result?,
-                        },
-                        binary: None,
-                    };
-                }
-            },
-        )))
+        let frames = async_stream::try_stream! {
+            let _execution = execution;
+            let first_scan = tokio::time::Instant::now() + WATCH_SCAN_INTERVAL;
+            let mut ticks = tokio::time::interval_at(first_scan, WATCH_SCAN_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let encode = |frame: &WatchFilesFrame| {
+                let json = match budget.encode(frame, maximum) {
+                    Err(ApiError::Invalid(_)) if matches!(frame, WatchFilesFrame::Changes { .. }) =>
+                        budget.encode(&WatchFilesFrame::rescan(), maximum)?,
+                    result => result?,
+                };
+                Ok::<_, ApiError>(ApiMessage { json, binary: None })
+            };
+            yield encode(&registration.ready(&baseline))?;
+            if baseline.truncated {
+                yield encode(&WatchFilesFrame::rescan())?;
+            }
+            while let Some(frame) = watch_result(
+                registration.changes(&mut baseline, &jobs, &mut ticks).await,
+                &budget,
+                maximum,
+            )? {
+                yield encode(&frame)?;
+            }
+        };
+        Ok(ApiOutput::Stream(ApiStream::guarded(frames, async move {
+            lease.fence().retired().await;
+            ApiError::ShuttingDown
+        })))
     }
 }
 

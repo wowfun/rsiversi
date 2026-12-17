@@ -45,8 +45,11 @@ ingress origin to Session admission and selects a fresh execution lease for the
 Header location; remote paths never enter the Service's native Files reader.
 Session identity and file token are correlation values,
 not secrets or authentication. Draft expiry is an unavailable domain object;
-missing/revoked authentication remains an API authorization failure. API or
-Session retirement and device revocation cancel the finite reader future.
+missing/revoked authentication remains an API authorization failure.
+The [API registry](../../rsi-api/README.md) cancels finite reads and watches
+on endpoint retirement, device revocation or disconnect. The Files owner
+handles Session retirement. Dropping a read requests cancellation of provider
+work, which retains its leases until it settles.
 
 Each endpoint generation supplies a distinct Files caller identity and retains at
 most 64 token resources, including opens in progress. The endpoint mints its own
@@ -248,7 +251,10 @@ changes, so the caller must inspect the tree before retrying.
   publications respect the same snapshot limit as external changes.
   A regular-file watch observes just the target. The baseline and successive
   scans compare opened-file stamps and encode versions only for publication
-  or comparison with a local mutation receipt. A subscriber owns its queue
-  and releases its registration when the stream ends. Queue overflow signals
+  or comparison with a local mutation receipt. A subscriber owns its queue.
+  Session retirement stops the watch with `ShuttingDown` and releases the read
+  lease and registration even if the client never consumes `Ready`. The
+  [API driver](../../rsi-api/README.md) owns cancellation during delivery.
+  Queue overflow signals
   a refresh through the same channel as changes. A change batch that would
   exceed the response bound also reports a required refresh.

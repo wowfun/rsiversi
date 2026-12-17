@@ -787,6 +787,39 @@ async fn drain_workspace_worker(retire_session: bool) {
 }
 
 #[tokio::test]
+async fn retiring_a_session_drains_a_watch_with_an_unread_ready_frame() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (api, source, registry) = service();
+    let session = source.insert(
+        "unread-ready",
+        &canonical_root(&workspace),
+        SandboxMode::ReadOnly,
+        false,
+    );
+    let gate = source.sessions.lock().unwrap()[&session].lifecycle.clone();
+    let mut stream = client(registry, CallOrigin::Local)
+        .watch_files(
+            session,
+            WatchFilesRequest {
+                scope: WatchScope::Subtree,
+                path: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let closing = SessionLifecycle::close_many(&[gate]).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), closing[0].drained())
+        .await
+        .expect("an unread Ready frame pinned the Session read lease");
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(SessionFilesMutationError::Api(ApiError::ShuttingDown)))
+    ));
+    assert!(stream.next().await.is_none());
+    api.close().await;
+}
+
+#[tokio::test]
 async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_overflow() {
     let workspace = tempfile::tempdir().unwrap();
     let root = canonical_root(&workspace);
