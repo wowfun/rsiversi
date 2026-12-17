@@ -735,6 +735,15 @@ to Workspace displays the latest inventory and preserves tab focus.
 Successful approval changes and graduations reach every open workbench through
 that subscription. A disconnected editor reads back its own changes.
 
+Owners can save live Session cards from a Local workspace. A name conflict
+shows the full destination above or beside its actions, wrapping long names.
+Cancel comes before Replace. The Replace button also names the destination
+to assistive technology. Focus follows the action to Cancel and back to Save only while it
+remains in the save controls. Saving cannot repeat while pending. A confirmed
+[save](runtime.md) announces its destination on the card. A new displayed
+revision retires the old confirmation and receipt, including when the frame
+itself stays mounted.
+
 The sidebar reads authorized pins and activity-ordered conversations from
 Navigation. Older conversations load on request. A scan with no visible
 matches can still offer a continuation. Opening a conversation reads its

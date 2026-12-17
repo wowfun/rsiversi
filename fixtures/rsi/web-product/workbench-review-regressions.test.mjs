@@ -284,7 +284,6 @@ const settings = {
     default_reasoning_effort:"high",
   }},
 };
-let graduateCollision = true;
 let exportMode = "valid_33mib";
 
 const existingDeployment = {
@@ -671,7 +670,8 @@ const mockMux = {
     }
     if (path.includes("workspace-plugins/list/1/read")) return workspaceInventory(req.workspace_id);
     if (path.includes("workspace-plugins/graduate/1/mutation")) {
-      if (graduateCollision && !req.overwrite) {
+      if (window.__E2E__.holdSave) await window.__E2E__.holdSave.promise;
+      if (!req.overwrite) {
         throw new MuxCallError("domain", "already_exists", {
           code: "already_exists",
           message: "plugin directory exists",
@@ -2280,11 +2280,16 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.app.dock.syncViewportWidth(1440));
 
     // 2. R4 + R5: Save to .rsi/plugins/ sends expected_revision=3 & overwrite=false, shows inline Replace confirmation on collision!
-    await page.locator('[data-surface-id="mobile_card"] button[data-action="graduate-surface"]').click();
+    const saveSurface = page.locator('[data-surface-id="mobile_card"] button[data-action="graduate-surface"]');
+    const saveStatus = page.locator('[data-surface-id="mobile_card"] .rsi-surface-save-result');
+    const cancelSave = page.locator('[data-action="cancel-replace-surface"]');
+    await saveSurface.press('Enter');
     const confirmBtn = page.locator('[data-surface-id="mobile_card"] button[data-action="confirm-replace-surface"]');
     await confirmBtn.waitFor({ state: 'visible' });
+    assert(await cancelSave.evaluate(el => el === document.activeElement));
+    assert((await saveStatus.innerText()).includes('.rsi/plugins/mobile_card'));
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
-    assert.equal(await confirmBtn.textContent(), `${locale === 'en' ? 'Replace' : '覆盖'} .rsi/plugins/mobile_card`);
+    assert.equal(await confirmBtn.getAttribute('aria-label'), `${locale === 'en' ? 'Replace' : '覆盖'} .rsi/plugins/mobile_card`);
 
     const firstGradRpc = await page.evaluate(() =>
       window.__E2E__.rpcLog.findLast(c => c.path.includes('workspace-plugins/graduate/1')),
@@ -2292,8 +2297,31 @@ window.__E2E__ = {
     assert.equal(firstGradRpc.req.expected_revision, 3);
     assert.equal(firstGradRpc.req.overwrite, false);
 
-    await confirmBtn.click();
-    await page.locator('[data-surface-id="mobile_card"] button[data-action="graduate-surface"]').waitFor({ state: 'visible' });
+    const oldReplace = await confirmBtn.elementHandle();
+    await cancelSave.press('Enter');
+    assert(await saveSurface.evaluate(el => el === document.activeElement));
+    assert.equal(await saveStatus.textContent(), '');
+    await oldReplace.evaluate(el => el.click());
+    await oldReplace.dispose();
+    const saveCount = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('workspace-plugins/graduate/')).length);
+    assert.equal(await saveCount(), 1);
+    await page.evaluate(() => { window.__E2E__.holdSave = Promise.withResolvers(); });
+    await saveSurface.press('Enter');
+    await saveSurface.press('Space');
+    assert.equal(await saveCount(), 2);
+    const closeSurface = page.locator('[data-surface-id="mobile_card"] [data-action="close-surface"]');
+    await closeSurface.focus();
+    await page.evaluate(() => {
+      window.__E2E__.holdSave.resolve();
+      delete window.__E2E__.holdSave;
+    });
+    await confirmBtn.waitFor({state:'visible'});
+    assert(await closeSurface.evaluate(el => el === document.activeElement));
+    await confirmBtn.press('Enter');
+    await saveSurface.waitFor({state:'visible'});
+    assert(await saveSurface.evaluate(el => el === document.activeElement));
+    assert.equal(await saveStatus.textContent(), (locale === 'en' ? 'Saved to ' : '已保存到 ') + '.rsi/plugins/mobile_card');
+    assert.equal(await saveCount(), 3);
     const secondGradRpc = await page.evaluate(() =>
       window.__E2E__.rpcLog.findLast(c => c.path.includes('workspace-plugins/graduate/1')),
     );

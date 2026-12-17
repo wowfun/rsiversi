@@ -3535,6 +3535,7 @@ export function mountWorkbenchApp(
     if (
       sessionChanged ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
+      next.activeWorkspace?.location.kind !== prevModel.activeWorkspace?.location.kind ||
       next.liveSurfaces !== prevModel.liveSurfaces ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins
     ) {

@@ -357,69 +357,63 @@ export function createSessionSurfacesCoordinator(deps: {
     const headerActions = doc.createElement("div");
     headerActions.className = "rsi-composer-group";
 
+    let resetSave: (() => void) | undefined;
     if (opts.source === "session" && opts.canGraduate) {
-      const gradGroup = doc.createElement("span");
-      gradGroup.className = "rsi-composer-group";
+      const controls = doc.createElement("span");
+      controls.className = "rsi-composer-group";
+      const result = doc.createElement("span");
+      result.setAttribute("role", "status");
+      result.className = "rsi-surface-save-result";
 
-      const renderDefaultGradBtn = () => {
-        gradGroup.replaceChildren();
-        const gradBtn = doc.createElement("button");
-        gradBtn.type = "button";
-        gradBtn.className = "rsi-btn";
-        gradBtn.dataset.action = "graduate-surface";
-        gradBtn.textContent = t("surface.graduate");
-        gradBtn.addEventListener("click", () => {
-          if (gradBtn.disabled || !isCurrent()) return;
-          const revToSave = displayedRevision;
-          gradBtn.disabled = true;
-          gradBtn.textContent = t("surface.graduating");
-          void controller
-            .graduateSurfaceToWorkspace(opts.surfaceId, revToSave)
-            .then(outcome => {
-              if (!isCurrent()) return;
-              if (outcome.status === "conflict_exists") {
-                gradGroup.replaceChildren();
-                const confirmBtn = doc.createElement("button");
-                confirmBtn.type = "button";
-                confirmBtn.className = "rsi-btn rsi-btn-danger";
-                confirmBtn.dataset.action = "confirm-replace-surface";
-                confirmBtn.textContent = t("surface.graduateReplace", { id: outcome.pluginId });
+      function show(first: HTMLButtonElement, ...rest: HTMLButtonElement[]) {
+        const focus = controls.contains(doc.activeElement);
+        controls.replaceChildren(first, ...rest);
+        if (focus) first.focus();
+      }
+      function action(name: string, label: string, style: string, run: () => void) {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = style;
+        button.dataset.action = name;
+        button.textContent = label;
+        button.onclick = () => {
+          if (button.parentElement === controls && isCurrent()) run();
+        };
+        return button;
+      }
+      const save = action("graduate-surface", t("surface.graduate"), "rsi-btn", () => void submit());
+      function reset() {
+        save.ariaDisabled = null;
+        save.textContent = t("surface.graduate");
+        result.textContent = "";
+        if (save.parentElement !== controls) show(save);
+      }
+      async function submit(replacePluginId?: string) {
+        if (save.ariaDisabled === "true") return;
+        const revision = displayedRevision;
+        save.ariaDisabled = "true";
+        save.textContent = t("surface.graduating");
+        result.textContent = "";
+        if (replacePluginId) show(save);
+        const outcome = await controller.graduateSurfaceToWorkspace(opts.surfaceId, revision, replacePluginId);
+        if (!isCurrent() || revision !== displayedRevision) return;
+        reset();
+        if (outcome.status === "conflict_exists") {
+          const path = ".rsi/plugins/" + outcome.pluginId;
+          result.textContent = t("surface.exists", {path});
+          const cancel = action("cancel-replace-surface", t("common.cancel"), "rsi-btn", reset);
+          const replace = action("confirm-replace-surface", t("surface.replace"), "rsi-btn rsi-btn-danger",
+            () => void submit(outcome.pluginId));
+          replace.setAttribute("aria-label", replace.textContent + " " + path);
+          show(cancel, replace);
+        } else if (outcome.status === "graduated") {
+          result.textContent = t("surface.saved", {id:outcome.pluginId});
+        }
+      }
 
-                const cancelBtn = doc.createElement("button");
-                cancelBtn.type = "button";
-                cancelBtn.className = "rsi-btn-ghost";
-                cancelBtn.dataset.action = "cancel-replace-surface";
-                cancelBtn.textContent = t("common.cancel");
-                cancelBtn.addEventListener("click", () => {
-                  if (cancelBtn.parentElement === gradGroup && isCurrent()) renderDefaultGradBtn();
-                });
-
-                confirmBtn.addEventListener("click", () => {
-                  if (confirmBtn.disabled || confirmBtn.parentElement !== gradGroup || !isCurrent()) return;
-                  confirmBtn.disabled = true;
-                  cancelBtn.disabled = true;
-                  confirmBtn.textContent = t("surface.graduating");
-                  void controller
-                    .graduateSurfaceToWorkspace(opts.surfaceId, revToSave, outcome.pluginId)
-                    .finally(() => {
-                      if (isCurrent()) {
-                        renderDefaultGradBtn();
-                      }
-                    });
-                });
-
-                gradGroup.append(confirmBtn, cancelBtn);
-                return;
-              }
-              gradBtn.disabled = false;
-              gradBtn.textContent = t("surface.graduate");
-            });
-        });
-        gradGroup.appendChild(gradBtn);
-      };
-
-      renderDefaultGradBtn();
-      headerActions.appendChild(gradGroup);
+      resetSave = reset;
+      controls.append(save);
+      headerActions.append(result, controls);
     }
 
     const closeBtn = doc.createElement("button");
@@ -525,6 +519,7 @@ export function createSessionSurfacesCoordinator(deps: {
         displayedTheme = theme;
         if (displayedRevision !== revision) {
           displayedRevision = revision;
+          resetSave?.();
           card.dataset.surfaceRevision = String(revision);
           revBadge.textContent = `v${revision}`;
         }
@@ -543,7 +538,7 @@ export function createSessionSurfacesCoordinator(deps: {
 
   const sync = () => {
     const state = controller.store.getSnapshot();
-    const canGraduate = controller.setup.store.getSnapshot().allowed;
+    const canGraduate = state.activeWorkspace?.location.kind === "local" && controller.setup.store.getSnapshot().allowed;
     const locale = localeStore.getSnapshot();
     const theme = resolveEffectiveTheme();
     const sessionId = state.activeSessionId;

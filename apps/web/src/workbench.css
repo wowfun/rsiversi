@@ -3690,6 +3690,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 
 
+.rsi-surface-save-result { overflow-wrap: anywhere; color: var(--rsi-text-muted); }
+.rsi-surface-save-result:empty { position: absolute; }
+.rsi-surface-header [aria-disabled="true"] { cursor: progress; }
+
 .rsi-surface-title-group {
   display: flex;
   align-items: center;
