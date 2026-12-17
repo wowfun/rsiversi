@@ -242,7 +242,7 @@ pub struct ConversationHistoryPage {
     pub running: bool,
     /// Last terminal Turn observed within this scanned window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_terminal_turn: Option<String>,
+    pub last_terminal_turn: Option<TurnId>,
     /// Adjacent pages can contain different parts of one Turn.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub turn_usage: BTreeMap<TurnId, ConversationTurnUsage>,
@@ -256,25 +256,25 @@ pub struct ConversationHistoryPage {
     pub entries: Vec<ConversationEntryView>,
 }
 
-fn extract_historical_surface(args: &serde_json::Value) -> Option<serde_json::Value> {
-    let obj = args.as_object()?;
-    let surface_id = obj.get("surface_id")?.as_str()?;
+fn extract_historical_surface(mut args: serde_json::Value) -> Option<serde_json::Value> {
+    let obj = args.as_object_mut()?;
+    let kind = obj.remove_entry("kind")?;
+    let id = obj.remove("surface_id")?;
+    let surface_id = id.as_str()?;
     if surface_id.is_empty() {
         return None;
     }
-    match obj.get("kind").and_then(serde_json::Value::as_str)? {
+    let summary = match kind.1.as_str()? {
         "declarative" => {
-            let raw_view = obj.get("view")?.as_object()?;
-            let title = raw_view.get("title")?.as_str()?;
-            let elements = raw_view.get("elements")?.as_array()?;
-            Some(serde_json::json!({
-                "kind": "declarative",
-                "surfaceId": surface_id,
-                "view": {
-                    "title": title,
-                    "elements": elements,
-                },
-            }))
+            let (key, mut view) = obj.remove_entry("view")?;
+            let fields = view.as_object_mut()?;
+            let title = fields.remove_entry("title")?;
+            let elements = fields.remove_entry("elements")?;
+            title.1.as_str()?;
+            elements.1.as_array()?;
+            fields.clear();
+            fields.extend([title, elements]);
+            (key, view)
         }
         "sandbox_esm" => {
             let title = obj
@@ -283,14 +283,13 @@ fn extract_historical_surface(args: &serde_json::Value) -> Option<serde_json::Va
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .unwrap_or(surface_id);
-            Some(serde_json::json!({
-                "kind": "sandbox_esm",
-                "surfaceId": surface_id,
-                "title": title,
-            }))
+            ("title".into(), title.into())
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    obj.clear();
+    obj.extend([kind, ("surfaceId".into(), id), summary]);
+    Some(args)
 }
 
 /// Projects a filtered Store conversation window into a compact [`ConversationHistoryPage`].
@@ -445,7 +444,7 @@ impl ToolIntent {
     fn new(
         intent_seq: u64,
         name: String,
-        arguments: &serde_json::Value,
+        arguments: serde_json::Value,
         origin: ToolOrigin,
     ) -> Self {
         let subcall = match origin {
@@ -468,6 +467,17 @@ impl ToolIntent {
             name,
             historical_surface,
             subcall,
+        }
+    }
+
+    fn unmatched(self, turn_id: TurnId, effect_id: EffectId) -> ConversationToolIntentView {
+        ConversationToolIntentView {
+            intent_seq: self.intent_seq,
+            turn_id,
+            effect_id,
+            name: self.name,
+            subcall: self.subcall,
+            historical_surface: self.historical_surface,
         }
     }
 
@@ -531,7 +541,51 @@ fn project_facts(
     page
 }
 
+impl ConversationTurnEnd {
+    fn from_outcome(outcome: rsi_agent_session_protocol::TurnOutcome, ms: u64) -> Self {
+        use rsi_agent_session_protocol::TurnOutcome;
+        match outcome {
+            TurnOutcome::Completed => Self::Completed { at_ms: ms },
+            TurnOutcome::Blocked => Self::Blocked,
+            TurnOutcome::Cancelled => Self::Cancelled,
+            TurnOutcome::Failed { code, .. } => Self::Failed { code },
+            TurnOutcome::PartialFailed { code, .. } => Self::PartialFailed { code },
+            TurnOutcome::Interrupted { .. } => Self::Interrupted,
+            TurnOutcome::MaxTokens => Self::MaxTokens,
+        }
+    }
+}
+
 impl ConversationHistoryPage {
+    fn imported(
+        &mut self,
+        seq: u64,
+        ms: u64,
+        asked_at_ms: u64,
+        question: String,
+        reply: ImportedReply,
+    ) {
+        let turn = TurnId::imported(seq);
+        self.entries.push(ConversationEntryView {
+            imported: Some(ImportedRow::Question),
+            ..ConversationEntryView::user(&turn, seq, asked_at_ms, question)
+        });
+        if let Some(source) = ImportedRow::reply(&reply) {
+            let (text, reasoning) = match reply {
+                ImportedReply::Answer { text, reasoning } => (text, reasoning),
+                _ => (source.notice().expect("omitted reply").to_owned(), None),
+            };
+            self.entries.push(ConversationEntryView {
+                imported: Some(source),
+                timestamp_ms: Some(ms),
+                text,
+                reasoning,
+                is_error: source != ImportedRow::Answer,
+                ..ConversationEntryView::at(ConversationEntryRole::Assistant, turn, seq)
+            });
+        }
+    }
+
     fn project(&mut self, facts: Vec<rsi_agent_session_protocol::SessionFact>) {
         let mut tool_intents = HashMap::new();
         for fact in facts {
@@ -544,25 +598,7 @@ impl ConversationHistoryPage {
                     reply,
                     ..
                 } => {
-                    let turn = TurnId::imported(seq);
-                    self.entries.push(ConversationEntryView {
-                        imported: Some(ImportedRow::Question),
-                        ..ConversationEntryView::user(&turn, seq, asked_at_ms, question)
-                    });
-                    if let Some(source) = ImportedRow::reply(&reply) {
-                        let (text, reasoning) = match reply {
-                            ImportedReply::Answer { text, reasoning } => (text, reasoning),
-                            _ => (source.notice().expect("omitted reply").to_owned(), None),
-                        };
-                        self.entries.push(ConversationEntryView {
-                            imported: Some(source),
-                            timestamp_ms: Some(ms),
-                            text,
-                            reasoning,
-                            is_error: source != ImportedRow::Answer,
-                            ..ConversationEntryView::at(ConversationEntryRole::Assistant, turn, seq)
-                        });
-                    }
+                    self.imported(seq, ms, asked_at_ms, question, reply);
                 }
                 SessionFactBody::TurnAccepted { turn_id, text, .. } => {
                     self.running = true;
@@ -617,7 +653,7 @@ impl ConversationHistoryPage {
                 } => {
                     tool_intents.insert(
                         (turn_id, effect_id),
-                        ToolIntent::new(seq, name, &arguments, origin),
+                        ToolIntent::new(seq, name, arguments, origin),
                     );
                 }
                 SessionFactBody::ToolResult {
@@ -634,40 +670,22 @@ impl ConversationHistoryPage {
                 SessionFactBody::TurnTerminal {
                     turn_id, outcome, ..
                 } => {
-                    use ConversationTurnEnd as End;
-                    use rsi_agent_session_protocol::TurnOutcome;
                     self.running = false;
-                    self.last_terminal_turn = Some(turn_id.as_str().to_owned());
-                    self.turn_usage.entry(turn_id).or_default().end = Some(match outcome {
-                        TurnOutcome::Completed => End::Completed { at_ms: ms },
-                        TurnOutcome::Blocked => End::Blocked,
-                        TurnOutcome::Cancelled => End::Cancelled,
-                        TurnOutcome::Failed { code, .. } => End::Failed { code },
-                        TurnOutcome::PartialFailed { code, .. } => End::PartialFailed { code },
-                        TurnOutcome::Interrupted { .. } => End::Interrupted,
-                        TurnOutcome::MaxTokens => End::MaxTokens,
-                    });
+                    self.last_terminal_turn = Some(turn_id.clone());
+                    self.turn_usage.entry(turn_id).or_default().end =
+                        Some(ConversationTurnEnd::from_outcome(outcome, ms));
                 }
                 _ => {}
             }
         }
         self.unmatched_tool_intents = tool_intents
             .into_iter()
-            .filter(|((turn, _), _)| {
+            .filter_map(|((turn, effect), intent)| {
                 self.turn_usage
-                    .get(turn)
+                    .get(&turn)
                     .is_none_or(|part| part.end.is_none())
+                    .then(|| intent.unmatched(turn, effect))
             })
-            .map(
-                |((turn_id, effect_id), intent)| ConversationToolIntentView {
-                    intent_seq: intent.intent_seq,
-                    turn_id,
-                    effect_id,
-                    name: intent.name,
-                    subcall: intent.subcall,
-                    historical_surface: intent.historical_surface,
-                },
-            )
             .collect();
     }
 }
@@ -724,8 +742,7 @@ mod tests {
         assert_eq!(rows.iter().filter(|entry| entry.is_error).count(), 3);
     }
 
-    #[test]
-    fn page_accounts_for_invisible_attempts_and_preserves_unknown_buckets() {
+    fn usage_facts() -> (TurnId, Vec<SessionFact>) {
         use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
         let mut facts = Vec::new();
         let turn_id = TurnId::new("turn").unwrap();
@@ -791,6 +808,12 @@ mod tests {
             outcome: TurnOutcome::Completed,
             result: None,
         });
+        (turn_id, facts)
+    }
+
+    #[test]
+    fn page_accounts_for_invisible_attempts_and_preserves_unknown_buckets() {
+        let (turn_id, mut facts) = usage_facts();
         let tail = facts.split_off(4);
         let first = project_facts(true, 0, 5, 6, None, facts.clone());
         let last = project_facts(true, 0, 7, 6, Some(5), tail.clone());
@@ -798,6 +821,8 @@ mod tests {
         assert!(first.is_root && before.admitted_ms == Some(1) && before.end.is_none());
         assert_eq!((before.started, before.settled), (2, 1));
         let after = &last.turn_usage[&turn_id];
+        assert_eq!(first.last_terminal_turn, None);
+        assert_eq!(last.last_terminal_turn.as_ref(), Some(&turn_id));
         assert_eq!(after.admitted_ms, None);
         assert_eq!(after.end, Some(ConversationTurnEnd::Completed { at_ms: 6 }));
         assert_eq!((after.started, after.settled), (0, 1));
@@ -827,8 +852,8 @@ mod tests {
             row.tokens,
             Some(TokenUsage::new(20, 10, None, None, Some(6)).unwrap())
         );
-        let decoded: ConversationHistoryPage =
-            serde_json::from_value(serde_json::to_value(&page).unwrap()).unwrap();
+        assert_eq!(wire["last_terminal_turn"], turn_id.as_str());
+        let decoded: ConversationHistoryPage = serde_json::from_value(wire).unwrap();
         assert_eq!(decoded, page);
     }
 
@@ -944,6 +969,49 @@ mod tests {
             part.settle(Some(TokenUsage::default()));
             assert_eq!(part.settled, 3);
             assert_eq!(part.tokens, None);
+        }
+    }
+
+    #[test]
+    fn history_moves_view_elements_and_omits_live_bindings() {
+        let origin = || ToolOrigin::Program {
+            parent_effect_id: EffectId::new("coordinator").unwrap(),
+            ordinal: 1,
+        };
+        let project =
+            |args| ToolIntent::new(1, "ui_mount".into(), args, origin()).historical_surface;
+        let args = json!({
+            "kind":"declarative", "surface_id":"report", "actions":{"button":{}},
+            "view":{"elements":[{"kind":"text","text":"ready"}],"unknown":4,"title":"Results"}
+        });
+        let buffer = args["view"]["elements"].as_array().unwrap().as_ptr();
+        let summary = project(args).unwrap();
+        assert_eq!(
+            summary,
+            json!({
+                "kind":"declarative","surfaceId":"report",
+                "view":{"title":"Results","elements":[{"kind":"text","text":"ready"}]}
+            })
+        );
+        assert_eq!(
+            buffer,
+            summary["view"]["elements"].as_array().unwrap().as_ptr()
+        );
+
+        for (title, want) in [("  Panel  ", "Panel"), ("   ", "report")] {
+            let sandbox = json!({"kind":"sandbox_esm","surface_id":"report","title":title,
+                "module_js":"private","props":{"data":14},"capabilities":["copy_text"]});
+            assert_eq!(
+                project(sandbox),
+                Some(json!({"kind":"sandbox_esm","surfaceId":"report","title":want}))
+            );
+        }
+        for invalid in [
+            json!({"kind":"sandbox_esm","surface_id":""}),
+            json!({"kind":"declarative","surface_id":"v","view":{"title":"Broken","elements":null}}),
+            json!({"kind":"declarative","surface_id":"v","view":{"title":0,"elements":[]}}),
+        ] {
+            assert!(project(invalid).is_none());
         }
     }
 
