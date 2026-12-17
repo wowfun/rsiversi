@@ -70,8 +70,9 @@ and enforce the complete client composition contract:
   hiding the conversation or showing a private draft retires those mounts.
 - `conversation.hero.agentPreset` is a single outlet between the workspace
   button and additional actions. It follows the visible empty conversation,
-  including a private draft without a Session. Its fallback is the
-  [preset picker](presentation.md).
+  including a private draft without a Session. Retire the outgoing choices
+  before changing the slot Session. Only a [confirmed empty view](presentation.md)
+  mounts the incoming controls or reads a preset through the built-in picker.
 - `conversation.hero.options` is a Session list for actions after the workspace
   and preset controls in an empty conversation. It mounts only while a
   Session owns that row. Replacing or retiring a contribution releases its

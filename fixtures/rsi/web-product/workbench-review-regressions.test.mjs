@@ -5604,6 +5604,10 @@ async function checkSessionPreset(context, origin, locale) {
     const log = operation => page.evaluate(operation => window.__E2E__.rpcLog
       .filter(c => c.path.includes('/'+operation+'/')).map(c => c.req),operation);
     const catalog = await log('agent-presets/list');
+    const views = await log('preset-view');
+    await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
+    assert.deepEqual(await log('preset-view'), views, 'An existing conversation needs no preset picker read');
+    await privateDraft();
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await picker.waitFor({timeout:4000});
     assert.deepEqual(await log('agent-presets/list'), catalog);
@@ -5650,6 +5654,10 @@ async function checkSessionPreset(context, origin, locale) {
     assert.equal(await retired.evaluate(ctx => ctx.isActionValid()), false);
     assert.equal(await slot.textContent(),'private');
     const before = (await log('preset-view')).length;
+    const lastMount = await page.evaluateHandle(() => window.__binding);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
+    assert(await lastMount.evaluate(ctx => ctx === window.__binding && !ctx.isActionValid()),
+      'The outgoing draft must not mount controls for the incoming history');
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     assert.equal((await log('preset-view')).length,before,'A replaced picker needs no view');
     await page.evaluate(() => window.__E2E__.slots.discardGeneration('preset@1'));

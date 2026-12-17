@@ -999,15 +999,18 @@ export function mountWorkbenchApp(
   const headingText = doc.createElement("span");
   headline.append(headingText);
   let headlineLayers: SlotOutletController | undefined;
+  function showChoices(visible: boolean) {
+    switcher.sync(visible);
+    preset.sync(visible);
+    showHeroOptions(visible ? slots.activeSessionId ?? undefined : undefined);
+  }
   function showHome() {
     const visible = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
     if (visible !== frameHero) {
       frameHero = visible;
       heroFrame?.update({props:{hero:visible}});
     }
-    switcher.sync(visible);
-    preset.sync(visible);
-    showHeroOptions(visible ? slots.activeSessionId ?? undefined : undefined);
+    showChoices(visible);
     heroMark.show(visible);
     if (visible) {
       headlineLayers ??= composition.handles["conversation.hero.headline"]?.mountOutlet(headline, {children: headingText});
@@ -3464,6 +3467,8 @@ export function mountWorkbenchApp(
         modelScope = "session";
       }
       childChat.close();
+      // The slot switch synchronously rebinds visible controls to the new Session.
+      if (frameHero) showChoices(false);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }
