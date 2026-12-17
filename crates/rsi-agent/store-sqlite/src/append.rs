@@ -289,6 +289,7 @@ pub(super) fn apply_atomic_sqlite_append(
     root: &Path,
     transaction: &Transaction<'_>,
     mut append: AtomicSessionAppend,
+    order: &rsi_agent_store_protocol::StoreClaimOrder,
     journal: &mut session_log::LogRollbackJournal,
 ) -> Result<StoreSessionWatermarks> {
     let references = super::reference_index::Writer::new(transaction, &append.session_id)?;
@@ -302,12 +303,10 @@ pub(super) fn apply_atomic_sqlite_append(
     )?;
     let mut controls = session_log::ControlReader::new(root, transaction, &append.session_id);
     let mut header = append.header.take();
-    let suffix = append.fact_suffix()?;
-    let durable_fact_seq = suffix.last().map_or(
-        append.expected_fact_seq,
-        rsi_agent_store_protocol::StoreFactAppend::seq,
-    );
-    let mut domain_facts = if append.has_referenced_claims() {
+    let suffix = order.facts(&append);
+    let durable_fact_seq =
+        append.expected_fact_seq + u64::try_from(suffix.len()).expect("bounded Fact suffix");
+    let mut domain_facts = if order.has_references() {
         rsi_agent_store_protocol::StoreDomainFactCheck::new(&append.controls)
     } else {
         None
@@ -529,7 +528,6 @@ impl ControlIndexer<'_, '_, '_> {
                 }
                 Ok(())
             }
-            AgentControlRecordBody::WorkspaceChangesRecorded { .. } => Ok(()),
             AgentControlRecordBody::MessageFeedbackChanged { change } => {
                 super::feedback::validate_and_insert(
                     self.root,
@@ -580,8 +578,10 @@ impl ControlIndexer<'_, '_, '_> {
                 self.record,
                 commit,
             ),
-            AgentControlRecordBody::InboxPaused | AgentControlRecordBody::InboxResumed => Ok(()),
-            AgentControlRecordBody::TurnBoundaryRecorded { .. } => Ok(()),
+            AgentControlRecordBody::WorkspaceChangesRecorded { .. }
+            | AgentControlRecordBody::InboxPaused
+            | AgentControlRecordBody::InboxResumed
+            | AgentControlRecordBody::TurnBoundaryRecorded { .. } => Ok(()),
             AgentControlRecordBody::MessageAccepted {
                 message,
                 delivery,

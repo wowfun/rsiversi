@@ -4285,6 +4285,7 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
                 facts: vec![test_fact(seq).into()],
                 controls: Vec::new(),
             },
+            &rsi_agent_store_protocol::StoreClaimOrder::default(),
             &mut journal,
         )
         .unwrap();

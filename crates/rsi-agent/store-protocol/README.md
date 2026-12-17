@@ -428,7 +428,11 @@ from the canonical accepted message when the caller does not supply that Fact.
 The Kernel chooses the message, Turn, Step, timestamp and exact Fact sequence;
 Store only reconstructs the body and validates its pending state. Explicit Facts
 and these references must form one contiguous suffix, with a unique claim per
-message and Fact. The batch byte budget counts supplied payloads and references,
+message and Fact. The Store checks the whole commit once before I/O. It
+keeps only the ordered control locations of referenced inputs alongside
+the immutable append, including across a quiescence retry. A suffix with
+only supplied Facts reads directly from the caller's slice.
+The batch byte budget counts supplied payloads and references,
 not already-durable bodies. SQLite resolves and hashes one accepted body at a
 time inside the same transaction; it never collects the expanded claim batch.
 Logical Fact readers retain their existing byte bounds and representation.

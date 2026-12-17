@@ -355,7 +355,7 @@ pub(super) fn correlate_terminal_boundaries(
             break;
         }
     }
-    commit.validate()
+    Ok(())
 }
 
 pub(super) fn terminal_boundary_record(

@@ -53,6 +53,10 @@ locks. Resolve the command callback once from the pinned generation. Recheck
 revocable authority after waiting for admission and before commit. The
 canonical receipt remains authoritative after publication.
 
+Kernel adds terminal boundaries and submits the resulting atomic commit.
+The [Store](../store-protocol/README.md) owns admission of that batch,
+including the complete Fact suffix across supplied and referenced inputs.
+
 Input claiming and model entry are separate. Kernel retains only the Fact
 coordinates and message counts of unprepared claims, including direct Turn text.
 `StepInputsPrepared` resolves every referenced coordinate against that set, clears

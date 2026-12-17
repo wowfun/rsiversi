@@ -799,7 +799,7 @@ impl SessionStore for MemoryStore {
     }
 
     async fn commit_agent(&self, commit: AtomicAgentCommit) -> Result<AtomicAgentCommitResult> {
-        commit.validate()?;
+        let orders = commit.validate()?;
         if self.should_fail_append() {
             return Err(StoreError::Io("injected append failure".into()));
         }
@@ -814,7 +814,7 @@ impl SessionStore for MemoryStore {
             .map(|append| append.session_id.clone())
             .collect();
         let before = state.before_append(&ids);
-        match state.apply_commit(commit) {
+        match state.apply_commit(commit, &orders) {
             Ok(result) => {
                 for id in &ids {
                     let previous = before
@@ -2454,11 +2454,15 @@ impl MemoryState {
         before
     }
 
-    fn apply_commit(&mut self, commit: AtomicAgentCommit) -> Result<AtomicAgentCommitResult> {
+    fn apply_commit(
+        &mut self,
+        commit: AtomicAgentCommit,
+        orders: &[rsi_agent_store_protocol::StoreClaimOrder],
+    ) -> Result<AtomicAgentCommitResult> {
         let graph = rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
         let mut sessions = Vec::with_capacity(commit.sessions.len());
-        for append in commit.sessions {
-            sessions.push(apply_atomic_memory_append(self, append)?);
+        for (append, order) in commit.sessions.into_iter().zip(orders) {
+            sessions.push(apply_atomic_memory_append(self, append, order)?);
         }
         graph.validate(&super::program_graph::Graph(self))?;
         validate_memory_quiescence_guard(self, commit.quiescent_descendants_of.as_ref())?;
@@ -2492,37 +2496,36 @@ impl MemoryState {
 fn apply_atomic_memory_append(
     state: &mut MemoryState,
     mut append: AtomicSessionAppend,
+    order: &rsi_agent_store_protocol::StoreClaimOrder,
 ) -> Result<StoreSessionWatermarks> {
     // The test Store retains logical Facts. Production SQLite resolves this
     // same suffix one body at a time instead of collecting expanded payloads.
-    let mut domain_facts = if append.has_referenced_claims() {
-        rsi_agent_store_protocol::StoreDomainFactCheck::new(&append.controls)
-    } else {
-        None
-    };
-    let facts = append
-        .fact_suffix()?
-        .into_iter()
-        .map(|item| match item {
-            rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => Ok(Arc::clone(fact)),
-            rsi_agent_store_protocol::StoreFactAppend::Claimed(claim) => {
-                let entry = state
-                    .sessions
-                    .get(&append.session_id)
-                    .and_then(|s| s.messages.get(claim.message_id))
-                    .ok_or_else(|| StoreError::Corrupt("claim acceptance is absent".into()))?;
-                entry.validate_claim_turn(claim.turn_id)?;
-                claim.materialize(entry.message.clone()).map(Arc::new)
+    if order.has_references() {
+        let facts = order
+            .facts(&append)
+            .map(|item| match item {
+                rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => Ok(Arc::clone(fact)),
+                rsi_agent_store_protocol::StoreFactAppend::Claimed(claim) => {
+                    let entry = state
+                        .sessions
+                        .get(&append.session_id)
+                        .and_then(|s| s.messages.get(claim.message_id))
+                        .ok_or_else(|| StoreError::Corrupt("claim acceptance is absent".into()))?;
+                    entry.validate_claim_turn(claim.turn_id)?;
+                    claim.materialize(entry.message.clone()).map(Arc::new)
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(mut check) =
+            rsi_agent_store_protocol::StoreDomainFactCheck::new(&append.controls)
+        {
+            for fact in &facts {
+                check.push(fact)?;
             }
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if let Some(mut domain_facts) = domain_facts.take() {
-        for fact in &facts {
-            domain_facts.push(fact)?;
+            check.finish()?;
         }
-        domain_facts.finish()?;
+        append.facts = facts;
     }
-    append.facts = facts;
     validate_cas_references(state, &append.facts, &append.controls)?;
     let activity = rsi_agent_store_protocol::appended_activity(
         append.header.as_ref(),

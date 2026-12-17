@@ -773,7 +773,7 @@ impl SessionStore for SqliteStore {
     }
 
     async fn commit_agent(&self, commit: AtomicAgentCommit) -> Result<AtomicAgentCommitResult> {
-        commit.validate()?;
+        let mut orders = commit.validate()?;
         for append in &commit.sessions {
             if !self.inner.touch_validated_session(&append.session_id)
                 && (append.header.is_none() || self.session_exists(&append.session_id).await?)
@@ -809,7 +809,7 @@ impl SessionStore for SqliteStore {
                             &proofs,
                         )?;
                         if !missing.is_empty() {
-                            return Ok(Err((commit, proofs, missing)));
+                            return Ok(Err((commit, orders, proofs, missing)));
                         }
                     }
                     let candidates = commit.sessions.iter().flat_map(|append| {
@@ -823,11 +823,12 @@ impl SessionStore for SqliteStore {
                     let graph =
                         rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
                     let mut sessions = Vec::with_capacity(commit.sessions.len());
-                    for append in commit.sessions {
+                    for (append, order) in commit.sessions.into_iter().zip(&orders) {
                         sessions.push(apply_atomic_sqlite_append(
                             &owner.root,
                             &transaction,
                             append,
+                            order,
                             &mut journal,
                         )?);
                     }
@@ -862,8 +863,9 @@ impl SessionStore for SqliteStore {
                     }
                     return Ok(result);
                 }
-                Err((original, mut known, missing)) => {
+                Err((original, checked, mut known, missing)) => {
                     commit = original;
+                    orders = checked;
                     let owner = Arc::clone(&self.inner);
                     proofs = self
                         .with_validation(move |transaction| {

@@ -27,20 +27,58 @@ impl StoreFactAppend<'_> {
     }
 }
 
-impl AtomicSessionAppend {
-    /// Whether the suffix contains bodies reconstructed from canonical acceptance.
+/// Locations of referenced inputs in a validated Session append.
+/// Keep this order with its original append until publication.
+#[derive(Debug, Default)]
+pub struct StoreClaimOrder(Vec<(u64, usize)>);
+
+impl StoreClaimOrder {
+    /// Whether the Store must reconstruct any bodies from canonical acceptances.
     #[must_use]
-    pub fn has_referenced_claims(&self) -> bool {
-        self.controls.iter().any(|record| {
-            matches!(record.body(),
-            AgentControlRecordBody::MessageClaimed { claimed_fact_seq, .. }
-            if self.facts.binary_search_by_key(claimed_fact_seq, |fact| fact.seq()).is_err())
+    pub fn has_references(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// Borrows the matching append in Fact order, independent of control order.
+    ///
+    /// # Panics
+    /// The caller must keep the original Fact and control slices with this
+    /// order. Replacing them can invalidate its positions during iteration.
+    pub fn facts<'a>(
+        &'a self,
+        append: &'a AtomicSessionAppend,
+    ) -> impl ExactSizeIterator<Item = StoreFactAppend<'a>> {
+        let mut supplied = append.facts.iter();
+        let mut references = self.0.iter().peekable();
+        let mut seq = append.expected_fact_seq;
+        (0..append.facts.len() + self.0.len()).map(move |_| {
+            seq += 1;
+            let Some(&(_, index)) = references.next_if(|(at, _)| *at == seq) else {
+                return StoreFactAppend::Inline(supplied.next().expect("contiguous Fact suffix"));
+            };
+            let control = &append.controls[index];
+            let AgentControlRecordBody::MessageClaimed {
+                message_id,
+                turn_id,
+                step_id,
+                ..
+            } = control.body()
+            else {
+                unreachable!("validated claim coordinate")
+            };
+            StoreFactAppend::Claimed(StoreInputClaim {
+                message_id,
+                turn_id,
+                step_id,
+                seq,
+                timestamp_ms: control.timestamp_ms(),
+            })
         })
     }
-    /// Merges explicit Facts and canonical input references into one exact suffix.
-    /// Supplied input Facts still have to match their accepted body at commit.
-    pub fn fact_suffix(&self) -> Result<Vec<StoreFactAppend<'_>>> {
-        let mut suffix = Vec::with_capacity(self.facts.len());
+}
+
+impl AtomicSessionAppend {
+    pub(super) fn claim_order(&self) -> Result<StoreClaimOrder> {
         let mut supplied_inputs = BTreeMap::new();
         let mut previous = self.expected_fact_seq;
         for fact in &self.facts {
@@ -52,37 +90,29 @@ impl AtomicSessionAppend {
             previous = fact.seq();
             if let SessionFactBody::InputMessageClaimed { source, .. } = fact.body() {
                 use rsi_agent_session_protocol::InputMessageSource as Source;
-                let id = match source {
-                    Source::Command { message_id, .. }
-                    | Source::Program { message_id, .. }
-                    | Source::Human { message_id, .. }
-                    | Source::Application { message_id, .. }
-                    | Source::Continuation { message_id, .. }
-                    | Source::Agent { message_id, .. }
-                    | Source::Completion { message_id, .. } => Some(message_id),
-                    _ => None,
-                };
-                if let Some(id) = id {
-                    supplied_inputs.insert(id, fact.seq());
+                if let Source::Command { message_id, .. }
+                | Source::Program { message_id, .. }
+                | Source::Human { message_id, .. }
+                | Source::Application { message_id, .. }
+                | Source::Continuation { message_id, .. }
+                | Source::Agent { message_id, .. }
+                | Source::Completion { message_id, .. } = source
+                {
+                    supplied_inputs.insert(message_id, fact.seq());
                 }
             }
-            suffix.push(StoreFactAppend::Inline(fact));
         }
         let mut messages = BTreeSet::new();
-        let mut coordinates = BTreeSet::new();
-        for control in &self.controls {
+        let mut claims = Vec::new();
+        for (index, control) in self.controls.iter().enumerate() {
             if let AgentControlRecordBody::MessageClaimed {
                 message_id,
                 claimed_fact_seq,
-                turn_id,
-                step_id,
                 ..
             } = control.body()
             {
-                if !messages.insert(message_id) || !coordinates.insert(*claimed_fact_seq) {
-                    return Err(StoreError::Invalid(
-                        "atomic claim repeats a message or Fact".into(),
-                    ));
+                if !messages.insert(message_id) {
+                    return Err(StoreError::Invalid("atomic claim repeats a message".into()));
                 }
                 if supplied_inputs
                     .get(message_id)
@@ -92,41 +122,41 @@ impl AtomicSessionAppend {
                         "claim differs from its supplied input coordinate".into(),
                     ));
                 }
-                if self
-                    .facts
-                    .binary_search_by_key(claimed_fact_seq, |fact| fact.seq())
-                    .is_err()
-                {
-                    suffix.push(StoreFactAppend::Claimed(StoreInputClaim {
-                        message_id,
-                        turn_id,
-                        step_id,
-                        seq: *claimed_fact_seq,
-                        timestamp_ms: control.timestamp_ms(),
-                    }));
-                }
+                claims.push((*claimed_fact_seq, index));
             }
         }
-        if suffix.len() > MAXIMUM_STORE_BATCH_FACTS {
+        claims.sort_unstable();
+        if claims.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(StoreError::Invalid("atomic claim repeats a Fact".into()));
+        }
+        claims.retain(|(seq, _)| {
+            self.facts
+                .binary_search_by_key(seq, |fact| fact.seq())
+                .is_err()
+        });
+        let count = self.facts.len() + claims.len();
+        if count > MAXIMUM_STORE_BATCH_FACTS {
             return Err(StoreError::Invalid(
                 "atomic Fact suffix exceeds its record bound".into(),
             ));
         }
-        if suffix.len() != self.facts.len() {
-            suffix.sort_unstable_by_key(StoreFactAppend::seq);
+        // Supplied and referenced coordinates are unique and disjoint. If all N
+        // fit in the next N slots, each slot is filled exactly once.
+        let end = self
+            .expected_fact_seq
+            .checked_add(u64::try_from(count).expect("bounded Fact suffix"))
+            .ok_or_else(|| StoreError::Invalid("Fact sequence exhausted".into()))?;
+        if previous > end
+            || claims
+                .first()
+                .is_some_and(|(seq, _)| *seq <= self.expected_fact_seq)
+            || claims.last().is_some_and(|(seq, _)| *seq > end)
+        {
+            return Err(StoreError::Invalid(
+                "atomic Fact suffix is not contiguous".into(),
+            ));
         }
-        let mut expected = self.expected_fact_seq;
-        for item in &suffix {
-            expected = expected
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Invalid("Fact sequence exhausted".into()))?;
-            if item.seq() != expected {
-                return Err(StoreError::Invalid(
-                    "atomic Fact suffix is not contiguous".into(),
-                ));
-            }
-        }
-        Ok(suffix)
+        Ok(StoreClaimOrder(claims))
     }
 }
 
@@ -254,6 +284,76 @@ mod tests {
     use rsi_agent_session_protocol::*;
 
     #[test]
+    fn claimed_inputs_fill_only_the_gaps_in_supplied_order() {
+        let input = |seq, id: &str, fact| {
+            AgentControlRecord::new(
+                seq,
+                1,
+                AgentControlRecordBody::MessageClaimed {
+                    message_id: MessageId::new(id).unwrap(),
+                    activation_id: ActivationId::new("activation").unwrap(),
+                    turn_id: TurnId::new("turn").unwrap(),
+                    step_id: StepId::new("step").unwrap(),
+                    claimed_fact_seq: fact,
+                },
+            )
+            .unwrap()
+        };
+        let step = |seq| {
+            Arc::new(
+                SessionFact::new(
+                    seq,
+                    1,
+                    SessionFactBody::StepStarted {
+                        turn_id: TurnId::new("turn").unwrap(),
+                        step_id: StepId::new(format!("step-{seq}")).unwrap(),
+                    },
+                )
+                .unwrap(),
+            )
+        };
+        let mut append = AtomicSessionAppend {
+            session_id: SessionId::new("ordered").unwrap(),
+            expected_fact_seq: 10,
+            expected_control_seq: 0,
+            header: None,
+            facts: vec![step(12), step(14)],
+            controls: vec![input(1, "b", 13), input(2, "a", 11)],
+        };
+        let order = append.validate().unwrap().1;
+        let mut facts = order.facts(&append);
+        assert_eq!(facts.len(), 4);
+        for seq in 11..=14 {
+            let fact = facts.next().unwrap();
+            assert_eq!(fact.seq(), seq);
+            match fact {
+                StoreFactAppend::Inline(value) => {
+                    assert!(Arc::ptr_eq(value, &append.facts[usize::from(seq == 14)]));
+                }
+                StoreFactAppend::Claimed(claim) => {
+                    assert_eq!(claim.message_id.as_str(), if seq == 11 { "a" } else { "b" });
+                }
+            }
+        }
+        drop(facts);
+        for bad in [
+            input(2, "a", 10),
+            input(2, "a", 13),
+            input(2, "b", 11),
+            input(2, "a", 15),
+        ] {
+            append.controls[1] = bad;
+            assert!(append.validate().is_err());
+        }
+        append.controls.clear();
+        append.expected_fact_seq = u64::MAX - 1;
+        append.facts = vec![step(u64::MAX)];
+        assert!(append.validate().is_ok());
+        append.controls.push(input(1, "last", u64::MAX - 1));
+        assert!(append.validate().is_err());
+    }
+
+    #[test]
     fn referenced_claims_bind_the_complete_domain_fact_span() {
         let message = AgentMessage {
             message_id: MessageId::new("message").unwrap(),
@@ -285,8 +385,8 @@ mod tests {
             facts: vec![],
             controls: vec![claim],
         };
-        let suffix = append.fact_suffix().unwrap();
-        let StoreFactAppend::Claimed(reference) = &suffix[0] else {
+        let order = append.claim_order().unwrap();
+        let StoreFactAppend::Claimed(reference) = order.facts(&append).next().unwrap() else {
             panic!("missing reference")
         };
         let original = message.content.as_ptr();
@@ -334,7 +434,7 @@ mod tests {
         }
         let duplicate = AgentControlRecord::new(3, 1, append.controls[0].body().clone()).unwrap();
         append.controls.push(duplicate);
-        assert!(append.fact_suffix().is_err());
+        assert!(append.claim_order().is_err());
         append.controls = vec![
             AgentControlRecord::new(
                 1,

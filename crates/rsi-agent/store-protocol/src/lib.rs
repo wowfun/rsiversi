@@ -24,7 +24,8 @@ pub use activation::apply_activation_control;
 mod activity;
 mod claim;
 pub use claim::{
-    MailboxSelection, StoreFactAppend, StoreInputClaim, StoreMailboxSelection, StoreSelectedMessage,
+    MailboxSelection, StoreClaimOrder, StoreFactAppend, StoreInputClaim, StoreMailboxSelection,
+    StoreSelectedMessage,
 };
 mod inherited;
 pub use inherited::{InheritedInterval, InheritedReadError, capture_inherited_intervals};
@@ -376,7 +377,7 @@ pub struct AtomicSessionAppend {
 }
 
 impl AtomicSessionAppend {
-    fn validate(&self) -> Result<usize> {
+    fn validate(&self) -> Result<(usize, StoreClaimOrder)> {
         if self.facts.is_empty() && self.controls.is_empty() {
             return Err(StoreError::Invalid(
                 "atomic Agent session append must contain Facts or control records".into(),
@@ -398,13 +399,22 @@ impl AtomicSessionAppend {
                 "new Agent session Header must match zero Fact/control cursors".into(),
             ));
         }
-        self.fact_suffix()?;
+        let order = self.claim_order()?;
         validate_control_sequence(self.expected_control_seq, &self.controls)
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
         self.validate_terminal_boundary()?;
+        if !order.has_references()
+            && let Some(mut check) = StoreDomainFactCheck::new(&self.controls)
+        {
+            for fact in &self.facts {
+                check.push(fact)?;
+            }
+            check.finish()?;
+        }
         self.validate_domain_commits()?;
         validate_queue_suffix(&self.controls)?;
-        self.facts
+        let bytes = self
+            .facts
             .iter()
             .map(|fact| fact.encoded_len())
             .chain(self.controls.iter().map(AgentControlRecord::encoded_len))
@@ -412,7 +422,8 @@ impl AtomicSessionAppend {
                 total
                     .checked_add(bytes)
                     .ok_or_else(|| StoreError::Invalid("atomic Agent commit size overflow".into()))
-            })
+            })?;
+        Ok((bytes, order))
     }
 
     fn validate_import(&self) -> Result<()> {
@@ -500,14 +511,6 @@ impl AtomicSessionAppend {
 
     fn validate_domain_commits(&self) -> Result<()> {
         use rsi_agent_session_protocol::AgentControlRecordBody;
-        if !self.has_referenced_claims()
-            && let Some(mut check) = StoreDomainFactCheck::new(&self.controls)
-        {
-            for fact in &self.facts {
-                check.push(fact)?;
-            }
-            check.finish()?;
-        }
         let mut requests = BTreeSet::new();
         let mut command_messages = BTreeSet::new();
         for (index, record) in self.controls.iter().enumerate() {
@@ -619,9 +622,11 @@ impl AgentQuiescenceGuard {
 }
 
 impl AtomicAgentCommit {
-    /// Revalidates shape, cursor, uniqueness, and aggregate-byte bounds.
-    pub fn validate(&self) -> Result<()> {
-        if self.sessions.is_empty() || self.sessions.len() > 3 {
+    /// Checks the complete batch. Zip the returned claim orders with the original
+    /// sessions. Unused slots are empty and require no allocation.
+    pub fn validate(&self) -> Result<[StoreClaimOrder; 3]> {
+        let mut orders: [StoreClaimOrder; 3] = Default::default();
+        if self.sessions.is_empty() || self.sessions.len() > orders.len() {
             return Err(StoreError::Invalid(
                 "atomic Agent commit must touch 1..=3 sessions".into(),
             ));
@@ -639,18 +644,22 @@ impl AtomicAgentCommit {
                 ));
             }
         }
-        let mut identities = BTreeSet::new();
         let mut headers = 0_usize;
         let mut bytes = 0_usize;
-        for session in &self.sessions {
-            if !identities.insert(&session.session_id) {
+        for (index, session) in self.sessions.iter().enumerate() {
+            if self.sessions[..index]
+                .iter()
+                .any(|prior| prior.session_id == session.session_id)
+            {
                 return Err(StoreError::Invalid(
                     "atomic Agent commit repeats a session".into(),
                 ));
             }
             headers += usize::from(session.header.is_some());
+            let (size, order) = session.validate()?;
+            orders[index] = order;
             bytes = bytes
-                .checked_add(session.validate()?)
+                .checked_add(size)
                 .ok_or_else(|| StoreError::Invalid("atomic Agent commit size overflow".into()))?;
         }
         if headers > 1 {
@@ -663,7 +672,7 @@ impl AtomicAgentCommit {
                 "atomic Agent commit exceeds {MAXIMUM_STORE_BATCH_BYTES} encoded bytes"
             )));
         }
-        Ok(())
+        Ok(orders)
     }
 }
 
