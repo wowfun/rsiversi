@@ -432,11 +432,7 @@ export function sameCommandRevision(a: CommandRevisionWire | null, b: CommandRev
   return a?.kind === "durable" && b?.kind === "durable" && a.control_seq === b.control_seq;
 }
 
-export interface BrowserExportWritable {
-  write(data: Uint8Array): Promise<void>;
-  close(): Promise<void>;
-  abort(reason?: unknown): Promise<void>;
-}
+type BrowserExportWritable = Pick<FileSystemWritableFileStream, "write" | "close" | "abort">;
 
 export type SandboxMode = "" | PermissionMode;
 

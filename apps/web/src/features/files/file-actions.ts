@@ -127,58 +127,60 @@ export function createFileContextMenu(doc: Document): FileContextMenuHandle {
   };
 }
 
-export async function saveBytesToDisk(
-  doc: Document,
-  name: string,
-  mime: string,
-  bytes: Uint8Array,
-  useSavePicker: boolean,
-): Promise<boolean> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: mime || "application/octet-stream" });
-  const win = doc.defaultView as
-    | (Window & {
-        showSaveFilePicker?: (opts?: { suggestedName?: string }) => Promise<{
-          createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }>;
-        }>;
-      })
-    | null;
-  if (useSavePicker && typeof win?.showSaveFilePicker === "function") {
-    try {
-      const handle = await win.showSaveFilePicker({ suggestedName: name });
-      const writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return true;
-    } catch (error) {
-      if ((error as { name?: string } | null)?.name === "AbortError") return false;
-      throw error;
-    }
-  }
-  const url = URL.createObjectURL(blob);
+/** Both Session export and Files open the picker on the activating gesture. */
+export function saveFilePicker(doc: Document) {
+  const win = doc.defaultView as (Window & {
+    showSaveFilePicker?: (options: Record<string, unknown>) => Promise<FileSystemFileHandle>;
+  }) | null;
+  const picker = win?.showSaveFilePicker;
+  if (typeof picker !== "function") return;
+  return (options: Record<string, unknown>) => picker.call(win, options).catch((error: unknown) => {
+    if (error instanceof DOMException && error.name === "AbortError") return null;
+    throw error;
+  });
+}
+
+export function fileBlob(bytes: Uint8Array<ArrayBuffer>, mime: string): Blob {
+  return new Blob([bytes], {type: mime || "application/octet-stream"});
+}
+
+export async function saveFile(
+  handle: FileSystemFileHandle,
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<void> {
+  const writable = await handle.createWritable();
   try {
-    const a = doc.createElement("a");
-    a.href = url;
-    a.download = name;
-    a.hidden = true;
-    doc.body.append(a);
-    a.click();
-    a.remove();
-    return true;
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await writable.write(bytes);
+    await writable.close();
+  } catch (error) {
+    await writable.abort(error).catch(() => {});
+    throw error;
   }
 }
 
-export async function copyImageBytes(mime: string, bytes: Uint8Array): Promise<void> {
-  if (typeof navigator === "undefined" || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-    throw new Error("Image clipboard write is unavailable in this browser.");
+async function clipboardPng(blob: Blob, signal: AbortSignal): Promise<Blob> {
+  signal.throwIfAborted();
+  if (blob.type === "image/png") return blob;
+  if (blob.type === "image/svg+xml") throw new Error("Raster image required");
+  const bitmap = await createImageBitmap(blob);
+  try {
+    signal.throwIfAborted();
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Image conversion unavailable");
+    context.drawImage(bitmap, 0, 0);
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => {
+      if (value) resolve(value);
+      else reject(new Error("Image conversion failed"));
+    }, "image/png"));
+  } finally {
+    bitmap.close();
   }
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const normalizedMime = mime === "image/png" ? "image/png" : mime;
-  await navigator.clipboard.write([
-    new ClipboardItem({ [normalizedMime]: new Blob([copy], { type: normalizedMime }) }),
-  ]);
+}
+
+export async function copyImage(blob: Promise<Blob>, signal: AbortSignal): Promise<void> {
+  const png = blob.then(source => clipboardPng(source, signal));
+  return navigator.clipboard.write([new ClipboardItem({"image/png": png})]);
 }

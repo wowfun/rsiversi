@@ -41,8 +41,10 @@ export interface DecodedMuxFrame {
   muxId: number;
   jsonText?: string;
   jsonBytes: Uint8Array;
-  binaryBytes: Uint8Array;
+  binaryBytes: Uint8Array<ArrayBuffer>;
 }
+
+type MuxPayload = Pick<DecodedMuxFrame, "jsonText" | "jsonBytes" | "binaryBytes">;
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -96,7 +98,7 @@ export function encodeMuxFrame(
   return out;
 }
 
-export function decodeMuxFrame(raw: ArrayBuffer | Uint8Array): DecodedMuxFrame {
+export function decodeMuxFrame(raw: ArrayBuffer | Uint8Array<ArrayBuffer>): DecodedMuxFrame {
   const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
   if (bytes.byteLength < MUX_HEADER_BYTES) {
     throw new Error("Truncated /api/v2/mux frame header");
@@ -174,7 +176,7 @@ interface PendingReply {
 interface PendingCall extends PendingReply {
   detachAbort?: () => void;
   isMutation: boolean;
-  resolve: (res: { jsonText?: string; jsonBytes: Uint8Array; binaryBytes: Uint8Array }) => void;
+  resolve: (res: MuxPayload) => void;
   reject: (err: MuxCallError) => void;
 }
 
@@ -641,7 +643,7 @@ export class MuxClient {
     path: string,
     payload: unknown = {},
     signal?: AbortSignal,
-  ): Promise<{ jsonText?: string; jsonBytes: Uint8Array; binaryBytes: Uint8Array }> {
+  ): Promise<MuxPayload> {
     if (signal?.aborted) throw new MuxCallError("api", "Call aborted");
     const isMutation = path.endsWith("/mutation");
     if (!this.connected) {

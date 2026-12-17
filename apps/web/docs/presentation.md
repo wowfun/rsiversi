@@ -83,9 +83,13 @@ No split position is written to storage.
 The Workspace Files navigator keeps search and two labelled, single-line
 icon buttons for creating a file or folder in one row. Its toolbar and
 row actions have 44 pixel touch targets. It exposes right-click and visible-button `file-actions`
-context menus (`New File`, `New Folder`, `Rename`, single-shot `Delete`, `Download`,
-`Save As`, and `Copy Image` for raster previews, disabling write actions on read-only
-or SSH sessions), gesture-bound cross-pane `file-drag`, live `files/watch/2` tree and
+context menus. Files offer original-byte Download, Save As when the
+browser can choose a destination, and Copy Image for raster files when
+the clipboard accepts image items. Save As asks for the destination
+before reading. Cancellation is silent. Errors appear in the Files pane,
+including when the navigator is closed. The menu disables New File,
+New Folder, Rename and Delete for read-only or SSH sessions.
+The pane supports gesture-bound cross-pane `file-drag`, live `files/watch/2` tree and
 preview invalidation, and multi-format
 previews inside opaque-origin `/preview-local.html`: PDF (canvas + selectable text
 layer, `0°/90°/180°/270°` rotation, `ZoomControls`), `.xlsx`/`.xls`/`.csv`/`.tsv`

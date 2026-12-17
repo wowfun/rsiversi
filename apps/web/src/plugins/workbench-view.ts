@@ -50,6 +50,7 @@ import { clearReviewHighlights } from "../primitives/syntax-highlight.ts";
 import { renderReviewLines, type ReviewView } from "./review-lines.ts";
 import { mountWorkspaceFiles, syncPreviewTheme, type WorkspaceFileSelection } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
+import { saveFilePicker } from "../features/files/file-actions.ts";
 import {
   isSidebarBrowserEnabled,
   SIDEBAR_BROWSER_SHORTCUT_DEFAULTS,
@@ -97,7 +98,6 @@ import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
   WorkbenchController,
   referencesReady,
-  type BrowserExportWritable,
   type ConversationEntry,
   type WorkbenchModelState,
 } from "../models/session-store.ts";
@@ -1644,22 +1644,14 @@ export function mountWorkbenchApp(
         }
         return;
       }
-      const win = doc.defaultView as (Window & {
-        showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<{
-          createWritable(): Promise<BrowserExportWritable>;
-        }>;
-      }) | null;
-      const picker = win?.showSaveFilePicker;
+      const picker = saveFilePicker(doc);
       void controller.exportActiveSession(fmt, {
-        openWritable: typeof picker === "function" ? async suggestedName => {
-          const handle = await picker.call(win, {
+        openWritable: picker ? async suggestedName => {
+          const handle = await picker({
             suggestedName,
             types: [fmt === "json"
               ? {description:"JSON Document", accept:{"application/json":[".json"]}}
               : {description:"Markdown Document", accept:{"text/markdown":[".md"]}}],
-          }).catch((error: unknown) => {
-            if ((error as {name?: string} | null)?.name === "AbortError") return null;
-            throw error;
           });
           return handle ? handle.createWritable() : null;
         } : undefined,

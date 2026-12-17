@@ -9,8 +9,47 @@ import {
   DOCK_SPLIT_MAX_FRACTION,
   DOCK_SPLIT_MIN_FRACTION,
 } from "../src/kernel/dockkit.ts";
+import { fileBlob, saveFile } from "../src/features/files/file-actions.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
 import { createInspectorDrag } from "../src/primitives/inspector-divider.ts";
+
+test("file saves write just the requested view and abort after a failed write or close", async () => {
+  const frame = Uint8Array.of(11,12,13,14);
+  const part = frame.subarray(1,3);
+  const blob = fileBlob(part, "image/png");
+  assert.equal(blob.type, "image/png");
+  assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), part);
+  for (const [failure, expected] of [
+    ["write", ["write", "abort"]],
+    ["close", ["write", "close", "abort"]],
+    [null, ["write", "close"]],
+  ]) {
+    const order = [];
+    const failed = new Error("failed");
+    const handle = {
+      async createWritable() {
+        return {
+          async write(bytes) {
+            order.push("write");
+            assert.equal(bytes,part);
+            if (failure === "write") throw failed;
+          },
+          async close() {
+            order.push("close");
+            if (failure === "close") throw failed;
+          },
+          async abort(reason) {
+            assert.equal(reason,failed);
+            order.push("abort");
+          },
+        };
+      },
+    };
+    if (failure) await assert.rejects(saveFile(handle,part), failed);
+    else await saveFile(handle,part);
+    assert.deepEqual(order, expected);
+  }
+});
 
 test("inspector handles share a gesture through early capture loss and release all listeners on exit", () => {
   const view = new EventTarget();

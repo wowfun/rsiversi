@@ -464,6 +464,19 @@ follow-up. Collapsing or unmounting a directory releases its subtree.
 Reconnecting the same Session restores ended observations and refreshes
 the affected views. Closing the panel or switching Session stops all reads
 and streams.
+A file action uses still-observed bytes or a fresh authorized read.
+The Mux binary view uses an ordinary `ArrayBuffer` and can start after
+a frame header. The Files pane hands that view directly to the browser
+writer or `Blob` constructor. Download requests the original file. One temporary
+URL belongs to the pane until replacement or disposal. Save As shares
+the browser picker with Session export. A picker cancellation reads
+nothing. An admitted write uses the original byte range and aborts the
+writer on failure. The pane requests a clipboard write during activation,
+supplying a promised PNG. It reads uncached images through the workspace
+image endpoint with its byte, pixel and type checks. Existing PNG data
+passes through. Other supported raster images are decoded and converted
+only for copying. A lost pane cancels outstanding reads and releases
+temporary resources.
 Cross-pane `file-drag` tokens bind strictly to the active drag gesture and revoke
 all temporary `Blob` URLs on drop, cancel, Session switch, tab close, or `pagehide`.
 The right-dock Browser validates [saved addresses](persistence.md) when

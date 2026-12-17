@@ -10,9 +10,11 @@ import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { createVirtualList } from "../primitives/virtual-list.ts";
 import {
-  copyImageBytes,
+  copyImage,
+  fileBlob,
   createFileContextMenu,
-  saveBytesToDisk,
+  saveFile,
+  saveFilePicker,
   type FileActionItem,
 } from "../features/files/file-actions.ts";
 import { localFileTarget, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
@@ -29,7 +31,7 @@ export interface WorkspaceFileSelection {
 
 interface CachedPreview extends WorkspaceFileSelection {
   mime: string;
-  bytes?: Uint8Array;
+  bytes?: Uint8Array<ArrayBuffer>;
   format?: string;
   parser?: Blob;
 }
@@ -128,7 +130,7 @@ export function mountWorkspaceFiles(
   matches.className = "rsi-file-list";
   const searchStatus = doc.createElement("p");
   searchStatus.setAttribute("role", "status");
-  tree.append(navTop, actionStatus, browse, matches, searchStatus);
+  tree.append(navTop, browse, matches, searchStatus);
 
   const preview = doc.createElement("section");
   preview.className = "rsi-file-preview";
@@ -177,14 +179,11 @@ export function mountWorkspaceFiles(
     return watch?.ready;
   }
 
-  function showActionStatus(message: string) {
-    if (!message) {
-      actionStatus.hidden = true;
-      actionStatus.textContent = "";
-    } else {
-      actionStatus.textContent = message;
-      actionStatus.hidden = false;
-    }
+  let pendingTransfer: Promise<void> | undefined;
+  function showActionStatus(message: string | null) {
+    pendingTransfer = undefined;
+    actionStatus.textContent = message;
+    actionStatus.hidden = !message;
   }
 
   function ensureFrame() {
@@ -253,19 +252,13 @@ export function mountWorkspaceFiles(
   const toggle = button(t("files.navigator"), "folder");
   toggle.setAttribute("aria-controls", tree.id);
   toggle.setAttribute("aria-expanded", "false");
-  const notice = doc.createElement("p");
-  notice.setAttribute("role", "status");
-  notice.hidden = true;
   const openInApp = launcher.button({
     getTargetPath() {
       const root = controller.localSessionWorkspace;
       if (!root || !selected || (!selected.button && displayed !== selected.path)) return null;
       return localFileTarget(root, workspacePathText(selected.path));
     },
-    onStatus(message) {
-      notice.textContent = message ?? "";
-      notice.hidden = !message;
-    },
+    onStatus: showActionStatus,
   });
   toolbar.append(heading, previewActionsBtn, openInApp.element, toggle, back);
   toolbar.hidden = true;
@@ -279,7 +272,7 @@ export function mountWorkspaceFiles(
   previewStatus.hidden = true;
   viewer.append(previewStatus);
   layout.append(viewer, tree);
-  preview.append(toolbar, notice, layout);
+  preview.append(toolbar, actionStatus, layout);
 
   function showNavigator(show: boolean) {
     if (show && !directories.has(browse)) directory(browse, "");
@@ -412,18 +405,50 @@ export function mountWorkspaceFiles(
     focusSelection();
     selected = undefined;
     openInApp.refresh();
-    notice.hidden = true;
+    showActionStatus("");
   }
 
-  async function fetchRawBytes(relPath: string): Promise<{ mime: string; bytes: Uint8Array }> {
-    const cached = viewerPool.get(relPath);
-    if (cached?.bytes) return { mime: cached.mime, bytes: cached.bytes };
+  let downloadUrl: string | undefined;
+
+  async function fileBytes(path: string, image = false) {
+    const cached = viewerPool.get(path);
+    if (cached?.bytes) return {mime: cached.mime, bytes: cached.bytes};
+    const endpoint = image ? "workspace-image" : "workspace-body";
     const reply = await mux.callRaw(
-      `/api/v2/${FILES_API}/files/workspace-body/1/read`,
-      { target, input: relPath },
+      `/api/v2/${FILES_API}/files/${endpoint}/1/read`,
+      {target, input: path},
       lifetime.signal,
     );
-    return { mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes };
+    return {mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes};
+  }
+
+  function releaseDownload() {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = undefined;
+  }
+
+  async function download(entry: TreeEntry) {
+    const {mime, bytes} = await fileBytes(entry.path);
+    lifetime.signal.throwIfAborted();
+    releaseDownload();
+    downloadUrl = URL.createObjectURL(fileBlob(bytes, mime));
+    const link = doc.createElement("a");
+    link.href = downloadUrl;
+    link.download = entry.name;
+    doc.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  async function transfer(task: Promise<void>, copy = false) {
+    showActionStatus("");
+    pendingTransfer = task;
+    try {
+      await task;
+      if (pendingTransfer === task) showActionStatus(copy ? t("files.copyImageDone") : "");
+    } catch {
+      if (pendingTransfer === task) showActionStatus(t(copy ? "files.copyImageFailed" : "files.saveFailed"));
+    }
   }
 
   function buildActionsForEntry(entry: TreeEntry): FileActionItem[] {
@@ -434,28 +459,32 @@ export function mountWorkspaceFiles(
       items.push({
         id: "download",
         label: t("files.download"),
-        onSelect: async () => {
-          const { mime, bytes } = await fetchRawBytes(entry.path);
-          await saveBytesToDisk(doc, entry.name, mime, bytes, false);
-        },
+        onSelect: () => transfer(download(entry)),
       });
-      items.push({
-        id: "save-as",
-        label: t("files.saveAs"),
-        onSelect: async () => {
-          const { mime, bytes } = await fetchRawBytes(entry.path);
-          await saveBytesToDisk(doc, entry.name, mime, bytes, true);
-        },
-      });
-      if (/\.(?:png|jpe?g|gif|webp|bmp)$/i.test(entry.name)) {
+      const pick = saveFilePicker(doc);
+      if (pick) {
+        const save = async () => {
+          const handle = await pick({suggestedName: entry.name});
+          if (!handle || lifetime.signal.aborted) return;
+          const {bytes} = await fileBytes(entry.path);
+          lifetime.signal.throwIfAborted();
+          await saveFile(handle, bytes);
+        };
+        items.push({
+          id: "save-as",
+          label: t("files.saveAs"),
+          onSelect: () => transfer(save()),
+        });
+      }
+      if (/\.(?:png|jpe?g|gif|webp|bmp|ico)$/i.test(entry.name)
+        && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
         items.push({
           id: "copy-image",
           label: t("files.copyImage"),
-          onSelect: async () => {
-            const { mime, bytes } = await fetchRawBytes(entry.path);
-            await copyImageBytes(mime, bytes);
-            showActionStatus(t("files.copyImageDone"));
-          },
+          onSelect: () => transfer(copyImage(
+            fileBytes(entry.path, true).then(({bytes, mime}) => fileBlob(bytes, mime)),
+            lifetime.signal,
+          ), true),
         });
       }
     }
@@ -979,6 +1008,8 @@ export function mountWorkspaceFiles(
       lookup?.abort();
       contextMenu.dispose();
       inlinePrompt = undefined;
+      pendingTransfer = undefined;
+      releaseDownload();
       transfers.cancel();
       stopPermission();
       stopReveal();

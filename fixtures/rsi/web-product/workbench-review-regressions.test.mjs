@@ -18,12 +18,47 @@ for (const locale of ['en', 'zh-CN']) {
   test(`Chromium workbench interactions (${locale})`, () => checkWorkbench(locale));
 }
 
+async function checkImageTransfer(page, menu) {
+  await page.evaluate(() => {
+    const mock = window.__E2E__;
+    mock.order = [];
+    window.showSaveFilePicker = async () => {
+      mock.order.push("pick");
+      throw new DOMException("canceled", "AbortError");
+    };
+    mock.controller.mux.callRaw = async route => {
+      mock.order.push(route.split("/").at(-3));
+      await new Promise(resolve => { mock.finishImage = resolve; });
+      const canvas = document.createElement("canvas");
+      canvas.width = 3;
+      canvas.height = 2;
+      const blob = await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg"));
+      return {binaryBytes:new Uint8Array(await blob.arrayBuffer()),jsonText:JSON.stringify(blob.type)};
+    };
+    Object.defineProperty(navigator,"clipboard",{value:{
+      async write([item]) {
+        mock.order.push("clipboard");
+        const png = await item.getType("image/png");
+        const bitmap = await createImageBitmap(png);
+        mock.result = [png.type, bitmap.width, bitmap.height];
+        bitmap.close();
+      },
+    }});
+  });
+  await menu('save-as');
+  await menu('copy-image');
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.order),['pick','workspace-image','clipboard']);
+  await page.evaluate(() => window.__E2E__.finishImage());
+  await page.waitForFunction(() => window.__E2E__.result);
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.result),['image/png',3,2]);
+}
+
 async function checkFilePrompts(browser, origin, locale) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:320,height:844}});
   try {
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
-    const path = 'docs/$&' + 'x'.repeat(131) + '.txt';
+    const path = 'docs/$&' + 'x'.repeat(131) + '.jpg';
     await page.evaluate(path => {
       const mock = window.__E2E__;
       const mux = mock.controller.mux;
@@ -45,7 +80,7 @@ async function checkFilePrompts(browser, origin, locale) {
     }, path);
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     await page.locator('.rsi-file-list summary').filter({hasText:'docs'}).click();
-    const opener = page.locator('[data-file-menu-name$=".txt"]');
+    const opener = page.locator('[data-file-menu-name$=".jpg"]');
     const form = page.locator('.rsi-file-inline-form');
     const create = page.locator('[data-file-toolbar-action="new-file"]');
     const field = form.getByRole('textbox');
@@ -54,6 +89,7 @@ async function checkFilePrompts(browser, origin, locale) {
       await opener.click();
       await page.locator('[data-file-action="' + action + '"]').click();
     };
+    await checkImageTransfer(page, menu);
     await menu('delete');
     assert((await form.textContent()).includes(path));
     const retired = await form.elementHandle();
