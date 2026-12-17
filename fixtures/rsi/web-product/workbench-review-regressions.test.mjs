@@ -1697,6 +1697,8 @@ window.__E2E__ = {
       }));
       await blankTools.tap();
       await touchPage.locator('.rsi-inspector-choices:popover-open button').first().waitFor();
+      await touchPage.keyboard.press('Escape');
+      await checkModelCatalogRefresh(touchPage);
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -9298,6 +9300,51 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkModelCatalogRefresh(page) {
+  await page.evaluate(() => {
+    const {controller} = window.__E2E__;
+    const configuredModels = Array.from({length:18}, (_,i) => ({deployment:'lab-' + i, model:'aurora'}));
+    controller.setup.cachedDescription = () => ({profile:{
+      context_window_tokens:150000, image_tool_result:'image', tool_dialect:'json',
+      reasoning_efforts:{default:'high', supported:['low','high']},
+    }});
+    controller.setup.store.setState(s => ({...s, allowed:true, configuredModels, defaultModel:configuredModels[12]}));
+  });
+  const prompt = page.locator('textarea[name=prompt]');
+  await prompt.fill('unsent draft');
+  await page.locator('[data-action=model-options]').click();
+  const menu = page.locator('.rsi-model-menu:popover-open');
+  const search = menu.locator('[data-action=search-models]');
+  await search.focus();
+  const active = () => search.evaluate(input => {
+    const option = document.getElementById(input.getAttribute('aria-activedescendant'));
+    const {x,y,width,height} = option.getBoundingClientRect();
+    return {
+      deployment:option.dataset.deployment,
+      hit:option.contains(document.elementFromPoint(x+width/2,y+height/2)),
+      focused:document.activeElement === input,
+    };
+  });
+  assert.deepEqual(await active(), {deployment:'lab-12',hit:true,focused:true});
+  assert(await menu.evaluate(element => element.scrollHeight === element.clientHeight &&
+    [...element.querySelectorAll('.rsi-model-candidate')].every(button => {
+      const {top,bottom} = button.getBoundingClientRect();
+      return [...button.children].every(child => {
+        const rect = child.getBoundingClientRect();
+        return rect.top >= top && rect.bottom <= bottom;
+      });
+    })));
+  await search.press('ArrowDown');
+  await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s =>
+    ({...s, configuredModels:[...s.configuredModels].reverse()})));
+  assert.deepEqual(await active(), {deployment:'lab-13',hit:true,focused:true});
+  await search.fill('no such model');
+  await search.press('Enter');
+  assert.equal(await prompt.inputValue(), 'unsent draft');
+  await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsB, 'blank'));
+  await menu.waitFor({state:'hidden'});
 }
 
 async function checkModelMenuPlacement(page, locale, mode) {

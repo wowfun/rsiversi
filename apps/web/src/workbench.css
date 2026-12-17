@@ -2242,7 +2242,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   --menu-top: calc(12px + var(--rsi-window-bar-height, 0px));
   inset: var(--menu-top) 12px 12px;
   margin: auto;
-  --menu-height: min(360px, 100dvh - var(--menu-top) - 12px);
+  --menu-height: min(var(--menu-limit, 360px), 100dvh - var(--menu-top) - 12px);
   max-height: var(--menu-height);
 }
 /* One block inset lets WebKit size the readings grid to its contents. */
@@ -2267,7 +2267,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
       inset: auto;
       align-self: safe end;
       min-height: min(152px, 100dvh - var(--menu-top) - 12px);
-      max-height: min(360px, 100% - var(--menu-top) - 8px);
+      max-height: min(var(--menu-limit, 360px), 100% - var(--menu-top) - 8px);
       position-try-fallbacks: flip-inline, --composer-window, flip-block, --composer-window flip-block, --composer-viewport;
     }
     .rsi-model-menu {
@@ -2349,6 +2349,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   }
   .rsi-workspace-choices { max-height: 264px; }
 }
+/* The model list already has its own scroll limit. */
+.rsi-model-menu { --menu-limit: 100dvh; }
 .rsi-model-menu label { display: grid; gap: 2px; }
 .rsi-model-menu label + label { margin-top: 8px; }
 .rsi-model-menu label:has([hidden]) { display: none; }
@@ -5897,6 +5899,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow-y: auto;
 }
 .rsi-model-candidate {
+  flex: none;
   display: flex;
   flex-direction: column;
   justify-content: center;

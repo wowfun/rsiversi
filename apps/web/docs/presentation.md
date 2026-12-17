@@ -1448,7 +1448,17 @@ its selection unavailable, the trigger invites the user to choose a model.
 Opening it explains the Host's reason and offers the current catalog choices.
 The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
-the model menu is open. Model choices are at least 34 CSS pixels high.
+the model menu is open. Switching composers closes the menu. Retired choices
+cannot change a model. In search, the current matching deployment and model
+start highlighted. Otherwise the first match does. Arrow navigation stays
+with that exact pair across catalog updates. If it leaves the results the
+highlight returns to the current selection or the first match. Keep the
+active option in view and its badges inside its hit area. Enter in model
+search selects the highlighted route or does nothing with no match. It
+never sends the draft. IME composition keeps its own confirmation keys.
+Model choices are at least 34 CSS pixels high. The choice list scrolls
+independently. When the menu fits above the trigger, its effort and scope
+settings remain fully visible without scrolling the surrounding menu.
 On touchscreens the search field uses at least 16 px type, and both the
 field and each choice offer a 44 px minimum target height.
 

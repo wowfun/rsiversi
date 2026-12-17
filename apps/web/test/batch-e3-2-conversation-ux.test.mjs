@@ -2201,6 +2201,42 @@ test("blank permissions do not span composers or allow submission during prepara
   picker.dispose();
 });
 
+test("model search follows the selected and navigated routes through catalog changes", () => {
+  const {doc} = createFakeDoc();
+  const picked = [];
+  const picker = createSearchableModelPicker({doc, onSelect: model => picked.push(model)});
+  const a = {deployment:"a", model:"a/b"};
+  const b = {deployment:"a/a", model:"b"};
+  const c = {deployment:"c", model:"b"};
+  const update = models => picker.update(models, {...b}, () => undefined);
+  const press = key => picker.searchInput.dispatchEvent({type:"keydown",key});
+  const active = () => picker.searchInput.getAttribute("aria-activedescendant");
+  update([a,b,c]);
+  const retired = picker.listbox.children[1];
+  assert.equal(active(), retired.id);
+  press("ArrowDown");
+  update([{...c},a,b]);
+  assert.equal(active(), picker.listbox.children[0].id);
+  press("Enter");
+  assert.deepEqual(picked, [c]);
+  update([a,b]);
+  assert.equal(active(), picker.listbox.children[1].id);
+  picker.searchInput.value = "missing";
+  picker.searchInput.dispatchEvent({type:"input"});
+  assert.equal(active(), null);
+  assert(press("Enter").defaultPrevented);
+  assert(!picker.searchInput.dispatchEvent({type:"keydown",key:"Enter",isComposing:true}).defaultPrevented);
+  picker.searchInput.value = "";
+  picker.searchInput.dispatchEvent({type:"input"});
+  assert.equal(active(), picker.listbox.children[1].id);
+  retired.click();
+  const closed = picker.listbox.children[0];
+  picker.close();
+  closed.click();
+  assert.deepEqual(picked, [c]);
+  picker.dispose();
+});
+
 test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets risk dialog", async () => {
   setLocale("en");
   const serialized = serializePromptWithQuotes(["Line 1\nLine 2", "Second quote"], "Explain this");

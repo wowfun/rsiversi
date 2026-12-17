@@ -1965,6 +1965,10 @@ export function mountWorkbenchApp(
     }
   });
 
+  modelMenu.addEventListener("toggle", event => {
+    if (event.newState === "open") searchableModelPicker.reveal();
+  });
+
   let listedFiles: PublishedFileRef[] = [];
   const renderAttachments = () => {
     const { files, uploading } = controller.store.getSnapshot().draft.media.getSnapshot();
@@ -3422,8 +3426,10 @@ export function mountWorkbenchApp(
       indexedHunks = next.reviewHunks;
       reviewView = {mode:reviewView.mode, page:1};
     }
-    if (next.activeSessionId !== prevModel.activeSessionId) {
-      fileTransfers.cancel();
+    const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (sessionChanged) fileTransfers.cancel();
+    if ((sessionChanged || next.draft !== prevModel.draft) && modelMenu.matches(":popover-open")) {
+      modelMenu.hidePopover();
     }
     if (next.draft !== prevModel.draft) {
       unsubMedia();
@@ -3435,7 +3441,6 @@ export function mountWorkbenchApp(
       setDraft(next.draft.text);
       renderAttachments();
     }
-    const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId) renderPromptHint(next);
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
     if (!sessionChanged && next.draft !== prevModel.draft) preset.sync();
