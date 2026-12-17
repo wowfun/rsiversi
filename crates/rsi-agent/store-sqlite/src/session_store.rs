@@ -6,7 +6,8 @@ use super::session_index_pages::{
 use super::session_log;
 use super::*;
 use rsi_agent_session_protocol::{
-    AgentMessageSourceKind, MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery,
+    AgentMessageSource, AgentMessageSourceKind, MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery,
+    QueueSlot,
 };
 use rsi_agent_store_protocol::{
     MailboxRead, MailboxSelection, StoreMailboxSelection, StoreSelectedMessage, admit_page_record,
@@ -17,35 +18,49 @@ fn with_lookahead(limit: usize) -> i64 {
     i64::try_from(limit + 1).expect("validated page limit fits SQLite")
 }
 
-pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
-    "SELECT json_extract(r.payload, '$.s'),
-            json_extract(r.payload, '$.m'),
-            json_extract(r.payload, '$.rc'),
-            json_extract(r.payload, '$.rt'),
-            CASE WHEN octet_length(json_extract(r.payload, '$.src')) <= 12
-                 THEN json_extract(r.payload, '$.src') ELSE '' END
-     FROM store_records AS r
-     WHERE substr(r.record_key, 1, 3) = 'pm:'
-       AND json_extract(r.payload, '$.rc') IS NOT NULL
-       AND json_extract(r.payload, '$.r') = ?1
-       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
-       AND (printf('%016x', json_extract(r.payload, '$.rt')) || char(1) || json_extract(r.payload, '$.s') || char(1) || printf('%016x', json_extract(r.payload, '$.rc')))
-           > (printf('%016x', ?2) || char(1) || ?3 || char(1) || printf('%016x', ?4))
-     ORDER BY printf('%016x', json_extract(r.payload, '$.rt')) || char(1) || json_extract(r.payload, '$.s') || char(1) || printf('%016x', json_extract(r.payload, '$.rc')) LIMIT ?5";
+macro_rules! visible_ready_messages {
+    () => {
+        concat!(
+            " FROM store_records
+              WHERE substr(record_key, 1, 3) = 'pm:'
+                AND json_extract(payload, '$.rc') IS NOT NULL
+                AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions
+                              WHERE session_id = ",
+            pending_session!(),
+            "), 0) = 0"
+        )
+    };
+}
+
+macro_rules! ready_messages {
+    () => {
+        concat!(
+            "SELECT ",
+            pending_session!(),
+            ", ",
+            pending_id!(),
+            ", json_extract(payload, '$.rc'),
+               json_extract(payload, '$.rt'),
+               CASE WHEN octet_length(json_extract(payload, '$.src')) <= 12
+                    THEN json_extract(payload, '$.src') ELSE '' END",
+            visible_ready_messages!(),
+            " AND json_extract(payload, '$.r') = ?1"
+        )
+    };
+}
+
+pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str = concat!(
+    ready_messages!(),
+    " AND ",
+    ready_order!(),
+    " > (printf('%016x', ?2) || char(1) || ?3 || char(1) || printf('%016x', ?4))
+      ORDER BY ",
+    ready_order!(),
+    " LIMIT ?5"
+);
 
 const LIST_READY_MESSAGES_FIRST_SQL: &str =
-    "SELECT json_extract(r.payload, '$.s'),
-            json_extract(r.payload, '$.m'),
-            json_extract(r.payload, '$.rc'),
-            json_extract(r.payload, '$.rt'),
-            CASE WHEN octet_length(json_extract(r.payload, '$.src')) <= 12
-                 THEN json_extract(r.payload, '$.src') ELSE '' END
-     FROM store_records AS r
-     WHERE substr(r.record_key, 1, 3) = 'pm:'
-       AND json_extract(r.payload, '$.rc') IS NOT NULL
-       AND json_extract(r.payload, '$.r') = ?1
-       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
-     ORDER BY printf('%016x', json_extract(r.payload, '$.rt')) || char(1) || json_extract(r.payload, '$.s') || char(1) || printf('%016x', json_extract(r.payload, '$.rc')) LIMIT ?5";
+    concat!(ready_messages!(), " ORDER BY ", ready_order!(), " LIMIT ?5");
 
 pub(super) const LIST_AGENT_CHILDREN_SQL: &str = concat!(
     "SELECT substr(record_key, 4),
@@ -69,34 +84,33 @@ pub(super) const LIST_PROGRAM_NOTICES_SQL: &str = concat!(
      ORDER BY record_key LIMIT ?2"
 );
 
-pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str =
-    "SELECT json_extract(r.payload, '$.r') FROM store_records AS r
-     WHERE substr(r.record_key, 1, 3) = 'pm:'
-       AND json_extract(r.payload, '$.rc') IS NOT NULL
-       AND json_extract(r.payload, '$.r') > ?1
-       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
-     ORDER BY json_extract(r.payload, '$.r') LIMIT ?2";
+pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str = concat!(
+    "SELECT json_extract(payload, '$.r')",
+    visible_ready_messages!(),
+    " AND json_extract(payload, '$.r') > ?1 ORDER BY json_extract(payload, '$.r') LIMIT ?2"
+);
 
-pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str =
-    "SELECT json_extract(r.payload, '$.r') FROM store_records AS r
-     WHERE substr(r.record_key, 1, 3) = 'pm:'
-       AND json_extract(r.payload, '$.rc') IS NOT NULL
-       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
-     ORDER BY json_extract(r.payload, '$.r') LIMIT ?2";
+pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str = concat!(
+    "SELECT json_extract(payload, '$.r')",
+    visible_ready_messages!(),
+    " ORDER BY json_extract(payload, '$.r') LIMIT ?2"
+);
 
 fn visit_pending(
     connection: &Connection,
     session_id: &SessionId,
-    mut visit: impl FnMut(catalog_records::PendingMessageRecord<'_>) -> Result<()>,
+    mut visit: impl FnMut(&str, catalog_records::PendingMessageRecord<'_>) -> Result<()>,
 ) -> Result<usize> {
     let mut statement = connection
-        .prepare_cached(
-            "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END
-             FROM store_records
-             WHERE substr(record_key, 1, 3) = 'pm:'
-               AND json_extract(payload, '$.s') = ?1
-             ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
-        )
+        .prepare_cached(concat!(
+            "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END, record_key
+                 FROM store_records
+                 WHERE substr(record_key, 1, 3) = 'pm:'
+                   AND ",
+            pending_session!(),
+            " = ?1
+                 ORDER BY json_extract(payload, '$.ac') LIMIT ?2"
+        ))
         .map_err(sql_error)?;
     let mut rows = statement
         .query(params![
@@ -110,7 +124,8 @@ fn visit_pending(
         if count == MAXIMUM_PENDING_AGENT_MESSAGES {
             return Err(StoreError::Corrupt("pending message limit exceeded".into()));
         }
-        visit(append::read_pending_row_from_sql(row)?)?;
+        let (id, record) = append::read_pending_entry(row)?;
+        visit(id, record)?;
         count += 1;
     }
     Ok(count)
@@ -122,21 +137,20 @@ fn read_pending_metadata(
 ) -> Result<Vec<rsi_agent_store_protocol::StorePendingMessage>> {
     use rsi_agent_store_protocol::StorePendingMessage;
     let mut pending = Vec::new();
-    visit_pending(connection, session_id, |rec| {
+    visit_pending(connection, session_id, |message, rec| {
         let permits_promotion = rec.permits_promotion();
+        let delivery = rec.delivery();
+        let message_id =
+            MessageId::new(message).map_err(|error| StoreError::Corrupt(error.to_string()))?;
         pending.push(StorePendingMessage {
-            queue_slot: rsi_agent_session_protocol::QueueSlot {
-                id: rsi_agent_session_protocol::QueueSlotId::new(rec.qs)
-                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                timestamp_ms: rec.qt,
-                control_seq: rec.qc,
-            },
+            queue_slot: rec
+                .slot
+                .unwrap_or_else(|| QueueSlot::initial(&message_id, rec.at, rec.ac)),
             source_kind: rec.src,
             has_turn_options: rec.o,
             permits_promotion,
-            message_id: MessageId::new(rec.m)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-            delivery: rec.d,
+            message_id,
+            delivery,
             target: super::append::mailbox_target(rec.rc.is_some()),
             bound_turn_id: rec.bt,
             accepted_control_seq: rec.ac,
@@ -1076,7 +1090,7 @@ impl SessionStore for SqliteStore {
             let state = session_log::load_live_session_log_state(db, session)?;
             let mut controls = session_log::ControlReader::new(&root, db, session);
             let pending = append::pending_for_slot(db, session, slot.as_str())?;
-            let after = pending.as_ref().map_or(0, |row| row.ac);
+            let after = pending.as_ref().map_or(0, |(_, row)| row.ac);
             if let Some(settled) =
                 latest_settled_for_slot(db, session, &state.index, slot.as_str(), after)?
             {
@@ -1084,7 +1098,7 @@ impl SessionStore for SqliteStore {
             }
             pending
                 .as_ref()
-                .map(|row| controls.pending_message(&state, &[], row))
+                .map(|(id, row)| controls.pending_message(&state, &[], id, row))
                 .transpose()
         })
         .await
@@ -2108,14 +2122,18 @@ impl SessionStore for SqliteStore {
             let mut statement = validation::live_headers(&transaction)?;
             let result = sessions
                 .iter()
-                .map(|id| match validation::read_selected_header(&mut statement, id) {
-                    Ok(row) if !row.is_blank() => Ok(rsi_agent_store_protocol::StoreHistorySource {
-                        header: row.header,
-                        durable_fact_seq: row.durable_fact_seq,
-                    }),
-                    Ok(_) => Err(StoreError::NotFound(id.to_string())),
-                    Err(error) => Err(error),
-                })
+                .map(
+                    |id| match validation::read_selected_header(&mut statement, id) {
+                        Ok(row) if !row.is_blank() => {
+                            Ok(rsi_agent_store_protocol::StoreHistorySource {
+                                header: row.header,
+                                durable_fact_seq: row.durable_fact_seq,
+                            })
+                        }
+                        Ok(_) => Err(StoreError::NotFound(id.to_string())),
+                        Err(error) => Err(error),
+                    },
+                )
                 .collect();
             drop(statement);
             transaction.commit().map_err(sql_error)?;
@@ -2443,13 +2461,13 @@ impl SessionStore for SqliteStore {
                 .map_err(sql_error)?;
             let (meta_raw, has_open_turn, has_active_activation, has_ready_message) = transaction
                 .query_row(
-                    "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
+                    concat!("SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
                        EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2)),
                        EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1),
-                       EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.rc') IS NOT NULL AND json_extract(payload, '$.s') = ?1)
+                       EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.rc') IS NOT NULL AND ", pending_session!(), " = ?1)
                      FROM sessions
                      WHERE session_id = ?1
-                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
+                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)"),
                     params![
                         id.as_str(),
                         i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
@@ -2474,10 +2492,10 @@ impl SessionStore for SqliteStore {
             if include_pending {
                 let mut statement = transaction
                     .prepare_cached(
-                        "SELECT json_extract(payload, '$.m') FROM store_records
+                        concat!("SELECT ", pending_id!(), " FROM store_records
                          WHERE substr(record_key, 1, 3) = 'pm:'
-                           AND json_extract(payload, '$.s') = ?1
-                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
+                           AND ", pending_session!(), " = ?1
+                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2"),
                     )
                     .map_err(sql_error)?;
                 let mut rows = statement
@@ -2625,26 +2643,32 @@ impl SessionStore for SqliteStore {
                     MailboxSelection::Wake(id) => Some(id.as_str()),
                     _ => None,
                 };
-                let command = match (&selection, &result.selected) {
-                    (MailboxSelection::Wake(_), Some(entry)) => {
-                        catalog_records::PendingMessageRecord::command_key(&entry.message.source)
+                let command = match (
+                    &selection,
+                    result.selected.as_ref().map(|entry| &entry.message.source),
+                ) {
+                    (MailboxSelection::Wake(_), Some(AgentMessageSource::Command { source })) => {
+                        Some(source)
                     }
                     _ => None,
                 };
-                visit_pending(db, session, |rec| {
+                visit_pending(db, session, |message, rec| {
                     let ready = rec.rc.is_some();
                     if ready && !matches!(selection, MailboxSelection::Submit(_)) {
                         result.has_ordinary_pending_turn |=
                             rec.src != AgentMessageSourceKind::Continuation;
-                        let sibling = rec.src == AgentMessageSourceKind::Command
-                            && command.is_some()
-                            && command == rec.cmd;
-                        if waking != Some(rec.m.as_ref()) && !sibling {
+                        let sibling =
+                            command
+                                .zip(rec.cmd.as_ref())
+                                .is_some_and(|(source, request)| {
+                                    source.includes_input(request, message)
+                                });
+                        if waking != Some(message) && !sibling {
                             return Ok(());
                         }
                     }
                     result.pending.push(StoreSelectedMessage {
-                        message_id: MessageId::new(rec.m)
+                        message_id: MessageId::new(message)
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                         target: append::mailbox_target(ready),
                         accepted_control_seq: rec.ac,
@@ -2675,13 +2699,13 @@ impl SessionStore for SqliteStore {
             };
             let mut remaining = MAXIMUM_STORE_MAILBOX_PAGE_BYTES;
             let mut controls = session_log::ControlReader::new(&root, db, session);
-            mailbox.pending_count = visit_pending(db, session, |rec| {
+            mailbox.pending_count = visit_pending(db, session, |message, rec| {
                 let requested =
-                    matches!(&query, MailboxRead::WithMessage(id) if id.as_str() == rec.m);
+                    matches!(&query, MailboxRead::WithMessage(id) if id.as_str() == message);
                 if remaining == 0 && !requested {
                     return Ok(());
                 }
-                let entry = controls.pending_message(&state, &[], &rec)?;
+                let entry = controls.pending_message(&state, &[], message, &rec)?;
                 if entry.encoded_message_bytes <= remaining {
                     remaining -= entry.encoded_message_bytes;
                     if requested {
@@ -2719,11 +2743,11 @@ impl SessionStore for SqliteStore {
                 durable_fact_seq: meta.fs,
                 ..Default::default()
             };
-            summary.pending_count = visit_pending(db, session, |rec| {
+            summary.pending_count = visit_pending(db, session, |message, rec| {
                 if rec.rc.is_none() {
                     summary.first_pending_step_source.get_or_insert(rec.src);
                     if rec.src == AgentMessageSourceKind::Command
-                        && rec.d == MessageDelivery::NextStep
+                        && rec.delivery() == MessageDelivery::NextStep
                     {
                         summary.injected_commands += 1;
                     }
@@ -2736,7 +2760,7 @@ impl SessionStore for SqliteStore {
                     return Ok(());
                 };
                 ids.push(
-                    MessageId::new(rec.m)
+                    MessageId::new(message)
                         .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                 );
                 Ok(())
@@ -3420,7 +3444,7 @@ pub(super) fn subtree_session_ids(
 }
 
 macro_rules! subtree_query {
-    ($projection:literal) => {
+    ($projection:expr) => {
         concat!(
             "WITH RECURSIVE subtree(session_id) AS (
                SELECT session_id FROM sessions
@@ -3490,14 +3514,14 @@ pub(super) fn read_agent_subtree(
 ) -> Result<StoreAgentSubtreeSnapshot> {
     let mut statement = connection
         .prepare_cached(
-            subtree_query!("SELECT session.session_id,
+            subtree_query!(concat!("SELECT session.session_id,
                CASE WHEN length(CAST(json_extract(node.payload, '$.p') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.p') END,
                CASE WHEN length(CAST(json_extract(node.payload, '$.path') AS BLOB)) <= ?3 THEN json_extract(node.payload, '$.path') END,
                CASE WHEN length(CAST(json_extract(node.payload, '$.t') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.t') END,
                CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.cs'), 0) END,
                EXISTS(SELECT 1 FROM store_records ot WHERE ot.record_key >= 'ot:' || subtree.session_id || char(1) AND ot.record_key < 'ot:' || subtree.session_id || char(2)),
                EXISTS(SELECT 1 FROM store_records aa WHERE aa.record_key = 'aa:' || subtree.session_id),
-               COALESCE(json_extract(session.meta_json, '$.p'), 0) = 0 AND EXISTS(SELECT 1 FROM store_records pm WHERE substr(pm.record_key, 1, 3) = 'pm:' AND json_extract(pm.payload, '$.rc') IS NOT NULL AND json_extract(pm.payload, '$.s') = subtree.session_id),
+               COALESCE(json_extract(session.meta_json, '$.p'), 0) = 0 AND EXISTS(SELECT 1 FROM store_records pm WHERE substr(pm.record_key, 1, 3) = 'pm:' AND json_extract(pm.payload, '$.rc') IS NOT NULL AND ", pending_session!(), " = subtree.session_id),
                CASE WHEN subtree.session_id = ?1 THEN
                  EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = json_extract(node.payload, '$.p'))
                  ELSE 0 END,
@@ -3507,7 +3531,7 @@ pub(super) fn read_agent_subtree(
                CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.p'), 0) != 0 END
              FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
              LEFT JOIN store_records node ON node.record_key = 'an:' || subtree.session_id
-             ORDER BY subtree.session_id"),
+             ORDER BY subtree.session_id")),
         )
         .map_err(sql_error)?;
     let mut rows = statement

@@ -683,6 +683,16 @@ probe establish that no settled entry remains pending. Each comparison
 uses the replayed acceptance and transitions. They do not reload the canonical acceptance
 body to reconstruct a second message. The acceptance coordinates, source,
 options presence, route, queue slot, and final state must all agree.
+The pending key holds the Session and message IDs, separated by the same
+reserved byte used in other Session keys. Indexes and row reads project
+both IDs from that key. The payload omits next-Turn delivery and a false
+options flag by default. It keeps the source kind explicit. Only successors
+need an inherited queue slot. Otherwise the message ID, acceptance time
+and sequence are the original slot. The slot index uses the same rule.
+Pending command inputs store the full Session request identity. Waking
+a command selects its siblings by both request and invocation. The request
+limit applies to that identity alone. The invocation digest is already part
+of each canonical command message ID.
 Completed pending payloads
 are released during that pass. All projections borrow the same immutable Header
 already decoded in that validation transaction; control history length does not
@@ -819,7 +829,7 @@ cursor tuple in the index seek. Validating the Fact or Session page limit
 also bounds the single lookahead row and its SQLite integer representation.
 Ready-root pages seek one distinct root at a time inside one deferred reader
 transaction, reusing prepared statements for at most the page limit plus lookahead.
-Each continuation seeks the partial `ready_messages_by_root` index on
+Each continuation seeks the partial `ready_by_root` index on
 `store_records` (`pm:` pending messages) with `root_session_id > cursor`. A next-Step row has no
 ready cursor. A next-Turn row stores the ready timestamp and control sequence.
 Initial delivery and promoted steering keep the original queue slot order.

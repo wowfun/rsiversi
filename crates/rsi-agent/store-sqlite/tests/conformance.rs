@@ -102,7 +102,10 @@ async fn first_human_label_survives_reopen_and_verification_rejects_an_invented_
     drop(store);
     Connection::open(root.path().join("sessions.sqlite3"))
         .unwrap()
-        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.t', 'invented')", [])
+        .execute(
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.t', 'invented')",
+            [],
+        )
         .unwrap();
     assert!(
         matches!(SqliteStore::verify(root.path()), Err(StoreError::Corrupt(message)) if message.contains("prompt title"))
@@ -175,7 +178,10 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                         Vec::new(),
                     );
                     connection
-                        .execute("UPDATE sessions SET meta_json = json_remove(meta_json, '$.cs')", [])
+                        .execute(
+                            "UPDATE sessions SET meta_json = json_remove(meta_json, '$.cs')",
+                            [],
+                        )
                         .unwrap();
                 }
                 "marker-turn-wrong" => {
@@ -1346,7 +1352,7 @@ fn mailbox_read_rejects_an_oversized_acceptance_before_loading_its_json() {
     connection
         .execute(
             "UPDATE store_records
-             SET payload = json_set(payload, '$.qs', printf('%.*c', ?1, 'x'))
+             SET payload = json_set(payload, '$.slot.id', printf('%.*c', ?1, 'x'))
              WHERE record_key = ?2",
             rusqlite::params![
                 i64::try_from(MAXIMUM_STORE_MAILBOX_PAGE_BYTES + 1).unwrap(),
@@ -1393,7 +1399,7 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
             "PRAGMA ignore_check_constraints = ON;
              UPDATE store_records
              SET payload = json_remove(json_set(payload, '$.src', 'completion'), '$.rc', '$.rt')
-             WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.s') = '{session}';
+             WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, 4, instr(record_key, char(1)) - 4) = '{session}';
 
              WITH RECURSIVE counter(value) AS (
                  SELECT 2 UNION ALL SELECT value + 1 FROM counter WHERE value < {corrupt_count}
@@ -1404,19 +1410,11 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
                          THEN printf('%.*c', 257, 'x')
                          ELSE printf('completion-%03d', value) END,
                     json_object(
-                        's', '{session}',
-                        'm', CASE WHEN value = {corrupt_count}
-                                  THEN printf('%.*c', 257, 'x')
-                                  ELSE printf('completion-%03d', value) END,
                         'ac', value,
                         'r', '{session}',
                         'src', 'completion',
                         'd', 'next_step',
-                        'at', 1,
-                        'qs', printf('completion-slot-%03d', value),
-                        'qt', 1,
-                        'qc', value,
-                        'o', json('false')
+                        'at', 1
                     )
              FROM counter;",
             session = session.as_str(),
@@ -1618,7 +1616,10 @@ fn verify_checks_derived_positions_and_titles_after_a_same_length_fact_edit() {
     SqliteStore::verify(root.path()).unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
-        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.t', 'stale')", [])
+        .execute(
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.t', 'stale')",
+            [],
+        )
         .unwrap();
     drop(connection);
     assert!(matches!(
@@ -2608,7 +2609,7 @@ async fn pending_option_projection_avoids_payload_reads_and_detects_index_drift_
     );
     connection
         .execute(
-            "UPDATE store_records SET payload = json_set(payload, '$.o', json('true')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-1'",
+            "UPDATE store_records SET payload = json_set(payload, '$.o', json('true')) WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-1'",
             [],
         )
         .unwrap();

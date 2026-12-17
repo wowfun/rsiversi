@@ -102,6 +102,39 @@ const EXPECTED_TABLES: [(&str, &str); 5] = [
     ),
 ];
 
+// Keep expression indexes and queries identical. Identifiers cannot contain char(1).
+macro_rules! pending_session {
+    () => {
+        "substr(record_key,4,instr(record_key,char(1))-4)"
+    };
+}
+
+macro_rules! pending_id {
+    () => {
+        "substr(record_key,instr(record_key,char(1))+1)"
+    };
+}
+
+macro_rules! pending_slot {
+    () => {
+        concat!(
+            "coalesce(json_extract(payload,'$.slot.id'),",
+            pending_id!(),
+            ")"
+        )
+    };
+}
+
+macro_rules! ready_order {
+    () => {
+        concat!(
+            "printf('%016x',json_extract(payload,'$.rt'))||char(1)||",
+            pending_session!(),
+            "||char(1)||printf('%016x',json_extract(payload,'$.rc'))"
+        )
+    };
+}
+
 // SQLite matches partial indexes by predicate syntax. CASE guards raw non-JSON payloads.
 macro_rules! pending_record {
     () => {
@@ -171,20 +204,38 @@ const EXPECTED_INDEXES: [(&str, &str); 17] = [
         "CREATE UNIQUE INDEX open_turns_by_turn_id ON store_records(substr(record_key,4,instr(substr(record_key,4),char(1))-1),payload)WHERE substr(record_key,1,3)='ot:'",
     ),
     (
-        "pending_messages_by_accepted",
-        "CREATE UNIQUE INDEX pending_messages_by_accepted ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.ac'))WHERE substr(record_key,1,3)='pm:'",
+        "inbox_by_seq",
+        concat!(
+            "CREATE UNIQUE INDEX inbox_by_seq ON store_records(",
+            pending_session!(),
+            ",json_extract(payload,'$.ac'))WHERE substr(record_key,1,3)='pm:'"
+        ),
     ),
     (
-        "pending_messages_by_slot",
-        "CREATE INDEX pending_messages_by_slot ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.qs'),json_extract(payload,'$.ac')DESC)WHERE substr(record_key,1,3)='pm:'",
+        "inbox_by_slot",
+        concat!(
+            "CREATE INDEX inbox_by_slot ON store_records(",
+            pending_session!(),
+            ",",
+            pending_slot!(),
+            ",json_extract(payload,'$.ac')DESC)WHERE substr(record_key,1,3)='pm:'"
+        ),
     ),
     (
-        "ready_messages_by_sequence",
-        "CREATE UNIQUE INDEX ready_messages_by_sequence ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.rc'))WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.rc')IS NOT NULL",
+        "ready_by_seq",
+        concat!(
+            "CREATE UNIQUE INDEX ready_by_seq ON store_records(",
+            pending_session!(),
+            ",json_extract(payload,'$.rc'))WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.rc')IS NOT NULL"
+        ),
     ),
     (
-        "ready_messages_by_root",
-        "CREATE INDEX ready_messages_by_root ON store_records(json_extract(payload,'$.r'),printf('%016x',json_extract(payload,'$.rt'))||char(1)||json_extract(payload,'$.s')||char(1)||printf('%016x',json_extract(payload,'$.rc')))WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.rc')IS NOT NULL",
+        "ready_by_root",
+        concat!(
+            "CREATE INDEX ready_by_root ON store_records(json_extract(payload,'$.r'),",
+            ready_order!(),
+            ")WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.rc')IS NOT NULL"
+        ),
     ),
     (
         "agent_nodes_by_parent_task",
@@ -1117,13 +1168,13 @@ use filesystem::{
     acquire_writer_lock, configure_reader, configure_writer, prepare_cas_staging_directory,
     prepare_owned_directory, prepare_root, reject_symlink_if_present,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+use validation::validate_session;
 use validation::{
     initialize_or_validate_schema, pragma_user_version, read_session_header_row, validate_database,
     validate_schema_shape,
 };
-#[cfg(test)]
-#[allow(unused_imports)]
-use validation::validate_session;
 
 /// Ordinary factory for one exact-root `SQLite` Agent Store.
 #[derive(Clone, Debug, Default)]
@@ -1219,29 +1270,30 @@ impl PluginFactory for SqliteStoreFactory {
         } else {
             blanks::BlankStore::disabled()
         };
-        let (store, needs_prune) =
-            tokio::task::spawn_blocking(move || SqliteStore::open_internal(&open_root, blank_store))
-                .await
-                .unwrap_or_else(|_| Err(StoreError::Io("SQLite Store worker stopped".into())))
-                .map_err(|error| {
-                    let kind = match &error {
-                        StoreError::SchemaMismatch { expected, actual } => {
-                            SqliteStoreStartupFailureKind::SchemaMismatch {
-                                expected: *expected,
-                                actual: *actual,
-                            }
-                        }
-                        StoreError::WriterLocked => SqliteStoreStartupFailureKind::WriterLocked,
-                        StoreError::Unsupported(_) => SqliteStoreStartupFailureKind::Unsupported,
-                        StoreError::Corrupt(_) => SqliteStoreStartupFailureKind::Corrupt,
-                        StoreError::Io(_) => SqliteStoreStartupFailureKind::Io,
-                        _ => SqliteStoreStartupFailureKind::Invalid,
-                    };
-                    if let Ok(mut diagnostic) = self.startup_failure.lock() {
-                        *diagnostic = Some(SqliteStoreStartupFailure { root, kind });
+        let (store, needs_prune) = tokio::task::spawn_blocking(move || {
+            SqliteStore::open_internal(&open_root, blank_store)
+        })
+        .await
+        .unwrap_or_else(|_| Err(StoreError::Io("SQLite Store worker stopped".into())))
+        .map_err(|error| {
+            let kind = match &error {
+                StoreError::SchemaMismatch { expected, actual } => {
+                    SqliteStoreStartupFailureKind::SchemaMismatch {
+                        expected: *expected,
+                        actual: *actual,
                     }
-                    MetaError::Activation(error.to_string())
-                })?;
+                }
+                StoreError::WriterLocked => SqliteStoreStartupFailureKind::WriterLocked,
+                StoreError::Unsupported(_) => SqliteStoreStartupFailureKind::Unsupported,
+                StoreError::Corrupt(_) => SqliteStoreStartupFailureKind::Corrupt,
+                StoreError::Io(_) => SqliteStoreStartupFailureKind::Io,
+                _ => SqliteStoreStartupFailureKind::Invalid,
+            };
+            if let Ok(mut diagnostic) = self.startup_failure.lock() {
+                *diagnostic = Some(SqliteStoreStartupFailure { root, kind });
+            }
+            MetaError::Activation(error.to_string())
+        })?;
         if needs_prune {
             store.inner.blanks.flush_prunes().await;
         }

@@ -6,7 +6,7 @@ use super::{
     StoreActivationPhase, StoreActiveActivation, StoreError, params, sql_error,
 };
 use rsi_agent_session_protocol::{
-    AgentMessageSource, AgentMessageSourceKind, MessageDelivery, TurnId,
+    AgentMessageSource, AgentMessageSourceKind, DomainRequestId, MessageDelivery, QueueSlot, TurnId,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -183,8 +183,9 @@ impl SessionCatalogMeta {
                 "session metadata exceeds byte bound".into(),
             ));
         };
-        let meta: Self = serde_json::from_str(raw)
-            .map_err(|error| StoreError::Corrupt(format!("invalid session metadata JSON: {error}")))?;
+        let meta: Self = serde_json::from_str(raw).map_err(|error| {
+            StoreError::Corrupt(format!("invalid session metadata JSON: {error}"))
+        })?;
         meta.validate()?;
         Ok(meta)
     }
@@ -412,72 +413,71 @@ pub(super) fn parse_ref_target(target_key: &str) -> Result<(&'static str, &str)>
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PendingMessageRecord<'a> {
-    #[serde(borrow)]
-    pub s: Cow<'a, str>,
-    #[serde(borrow)]
-    pub m: Cow<'a, str>,
     pub ac: u64,
     #[serde(borrow)]
     pub r: Cow<'a, str>,
     pub src: AgentMessageSourceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cmd: Option<String>,
+    pub cmd: Option<DomainRequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rc: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rt: Option<u64>,
-    pub d: MessageDelivery,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d: Option<MessageDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bt: Option<TurnId>,
     pub at: u64,
-    #[serde(borrow)]
-    pub qs: Cow<'a, str>,
-    pub qt: u64,
-    pub qc: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<QueueSlot>,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub o: bool,
 }
 
 impl<'a> PendingMessageRecord<'a> {
     pub(super) fn into_owned(self) -> PendingMessageRecord<'static> {
         PendingMessageRecord {
-            s: Cow::Owned(self.s.into_owned()),
-            m: Cow::Owned(self.m.into_owned()),
             r: Cow::Owned(self.r.into_owned()),
-            qs: Cow::Owned(self.qs.into_owned()),
             ..self
         }
     }
 
-    pub(super) fn command_key(source: &AgentMessageSource) -> Option<String> {
+    pub(super) fn command_request(source: &AgentMessageSource) -> Option<&DomainRequestId> {
         match source {
-            AgentMessageSource::Command { source } => Some(format!(
-                "{}:{}",
-                source.request_id.as_str(),
-                source.invocation_sha256
-            )),
+            AgentMessageSource::Command { source } => Some(&source.request_id),
             _ => None,
         }
     }
 
+    pub(super) fn queue_slot<'s>(&'s self, id: &'s str) -> (&'s str, u64, u64) {
+        match &self.slot {
+            Some(slot) => (slot.id.as_str(), slot.timestamp_ms, slot.control_seq),
+            None => (id, self.at, self.ac),
+        }
+    }
+
+    pub(super) fn delivery(&self) -> MessageDelivery {
+        self.d.unwrap_or(MessageDelivery::NextTurn)
+    }
+
     pub(super) fn permits_promotion(&self) -> bool {
-        rsi_agent_store_protocol::message_permits_promotion(self.src, self.d, self.bt.as_ref())
+        rsi_agent_store_protocol::message_permits_promotion(
+            self.src,
+            self.delivery(),
+            self.bt.as_ref(),
+        )
     }
 
     pub(super) fn validate(&self) -> Result<()> {
-        if self.s.is_empty()
-            || self.s.len() > 256
-            || self.m.is_empty()
-            || self.m.len() > 256
-            || self.r.is_empty()
+        if self.r.is_empty()
             || self.r.len() > 256
-            || self.cmd.as_ref().is_some_and(|v| v.len() > 256)
-            || self.qs.is_empty()
-            || self.qs.len() > 256
+            || self.cmd.is_some() != (self.src == AgentMessageSourceKind::Command)
             || self.ac == 0
             || self.at == 0
-            || self.qt == 0
-            || self.qc == 0
-            || self.qc > self.ac
+            || self
+                .slot
+                .as_ref()
+                .is_some_and(|slot| slot.validate(self.ac).is_err())
             || self.rc.is_some() != self.rt.is_some()
             || self.rc == Some(0)
             || self.rt == Some(0)
@@ -490,7 +490,6 @@ impl<'a> PendingMessageRecord<'a> {
     }
 
     pub(super) fn encode(&self) -> Result<String> {
-        self.validate()?;
         let encoded = serde_json::to_string(self)
             .map_err(|error| StoreError::Invalid(format!("encoding pending message: {error}")))?;
         if encoded.len() > MAXIMUM_RECORD_PAYLOAD_BYTES {

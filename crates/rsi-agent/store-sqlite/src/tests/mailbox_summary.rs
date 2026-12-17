@@ -141,17 +141,16 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         "json_set(payload, '$.d', 'next_step')",
         "json_set(payload, '$.bt', 'other-turn')",
         "json_set(payload, '$.at', 9)",
-        "json_set(payload, '$.qs', 'different')",
-        "json_set(payload, '$.qt', 9)",
-        "json_set(payload, '$.qc', 2)",
+        "json_set(payload, '$.slot', json_object('id', 'different', 'timestamp_ms', 1, 'control_seq', 1))",
+        "json_set(payload, '$.slot', json_object('id', 'pending', 'timestamp_ms', 9, 'control_seq', 1))",
+        "json_set(payload, '$.slot', json_object('id', 'pending', 'timestamp_ms', 1, 'control_seq', 2))",
+        "json_set(payload, '$.cmd', 'unexpected')",
         "json_set(payload, '$.o', json('true'))",
     ] {
         let transaction = writer.transaction().unwrap();
         transaction
             .execute(
-                &format!(
-                    "UPDATE store_records SET payload = {change} WHERE record_key = ?1"
-                ),
+                &format!("UPDATE store_records SET payload = {change} WHERE record_key = ?1"),
                 [format!("pm:{}\x01pending", id.as_str())],
             )
             .unwrap();
@@ -755,5 +754,103 @@ async fn settled_messages_keep_unique_identities_and_canonical_order() {
             matches!(result, Err(StoreError::Corrupt(_))),
             "duplicate={duplicate}: {result:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn command_wake_preserves_full_request_identity_across_reopen() {
+    use rsi_agent_session_protocol::{
+        CommandArguments, CommandMessage, CommandMessageSource, CommandRevision, ContributionId,
+        DomainMutationSource, DomainRequestId, DomainStateCommit, MAXIMUM_AGENT_IDENTIFIER_BYTES,
+        SessionCommandInvocation,
+    };
+    use rsi_agent_store_protocol::MailboxSelection;
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = test_header("command-wake");
+    let id = header.session_id().clone();
+    let invocation = SessionCommandInvocation {
+        command: ContributionId::new("command").unwrap(),
+        request_id: DomainRequestId::new("r".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap(),
+        arguments: CommandArguments::new(true.into()).unwrap(),
+        expected_revision: CommandRevision::Durable { control_seq: 0 },
+    };
+    let inputs: Vec<_> = (0..2)
+        .map(|ordinal| {
+            let source = CommandMessageSource {
+                command: invocation.command.clone(),
+                request_id: invocation.request_id.clone(),
+                invocation_sha256: invocation.digest().unwrap(),
+                ordinal,
+                attribution: None,
+            };
+            CommandMessage {
+                delivery: MessageDelivery::NextTurn,
+                message: AgentMessage {
+                    message_id: source.message_id().unwrap(),
+                    source: AgentMessageSource::Command { source },
+                    content: vec![AgentMessageContent::Text {
+                        text: "task".into(),
+                    }],
+                    options: MessageOptions::default(),
+                },
+            }
+        })
+        .collect();
+    let commit = DomainStateCommit::new_with_command_inputs(
+        Some(invocation.request_id.clone()),
+        DomainMutationSource::Command { invocation },
+        vec![],
+        inputs.clone(),
+    )
+    .unwrap();
+    let mut controls = vec![
+        AgentControlRecord::new(
+            1,
+            1,
+            AgentControlRecordBody::DomainStateCommitted { commit },
+        )
+        .unwrap(),
+    ];
+    for (seq, input) in (2..).zip(&inputs) {
+        controls.push(
+            AgentControlRecord::new(
+                seq,
+                1,
+                AgentControlRecordBody::MessageAccepted {
+                    message: input.message.clone(),
+                    root_session_id: id.clone(),
+                    delivery: input.delivery,
+                    bound_turn_id: None,
+                    target: MessageTarget::NextTurn,
+                    wake_required: true,
+                },
+            )
+            .unwrap(),
+        );
+    }
+    store
+        .commit_agent(AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: id.clone(),
+                header: Some(header),
+                expected_fact_seq: 0,
+                expected_control_seq: 0,
+                facts: vec![],
+                controls,
+            }],
+            required_active_activations: vec![],
+            quiescent_descendants_of: None,
+        })
+        .await
+        .unwrap();
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    let wake = MailboxSelection::Wake(inputs[1].message.message_id.clone());
+    let selection = store.read_mailbox_selection(&id, wake).await.unwrap();
+    assert_eq!(selection.selected.unwrap().message, inputs[1].message);
+    assert_eq!(selection.pending.len(), 2);
+    for (row, input) in selection.pending.iter().zip(&inputs) {
+        assert_eq!(row.message_id, input.message.message_id);
     }
 }

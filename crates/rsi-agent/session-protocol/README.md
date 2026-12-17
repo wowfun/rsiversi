@@ -245,7 +245,9 @@ of typed requests follows the same ordering as the invocation digest.
 
 Command-produced mailbox input carries `Command` provenance: its registered
 contribution identity, exact request identity, invocation digest and output
-ordinal. It is never classified as direct Human input. This serialized provenance
+ordinal. Its message ID contains the invocation digest and ordinal. A
+mailbox groups already admitted inputs by request ID and invocation digest,
+including initial draft inputs. It is never classified as direct Human input. This serialized provenance
 grants no dispatch authority; only the command owner may admit it, atomically with
 its state change (or with the first baseline for an unpublished draft). Text is
 bounded like other non-human Agent messages and cannot carry execution overrides.

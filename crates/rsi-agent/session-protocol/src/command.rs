@@ -113,6 +113,8 @@ pub struct CommandMessageSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<MessageAttribution>,
 }
+const COMMAND_MESSAGE_PREFIX: &str = "command-";
+
 impl CommandMessageSource {
     /// Checks digest and ordinal at the durable boundary.
     pub fn validate(&self) -> Result<()> {
@@ -131,9 +133,18 @@ impl CommandMessageSource {
     pub fn message_id(&self) -> Result<crate::MessageId> {
         self.validate()?;
         crate::MessageId::new(format!(
-            "command-{}-{}",
+            "{COMMAND_MESSAGE_PREFIX}{}-{}",
             self.invocation_sha256, self.ordinal
         ))
+    }
+
+    /// Groups already validated command inputs, independent of their output ordinals.
+    pub fn includes_input(&self, request: &DomainRequestId, message_id: &str) -> bool {
+        request == &self.request_id
+            && message_id
+                .strip_prefix(COMMAND_MESSAGE_PREFIX)
+                .and_then(|id| id.rsplit_once('-'))
+                .is_some_and(|(digest, _)| digest == self.invocation_sha256)
     }
 }
 

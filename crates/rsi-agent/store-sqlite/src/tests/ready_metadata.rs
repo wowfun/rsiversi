@@ -171,9 +171,9 @@ async fn inspection_reads_only_present_details_in_the_subtree_snapshot() {
 #[tokio::test]
 async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messages() {
     for corruption in [
-        "UPDATE store_records SET payload = json_set(payload, '$.m', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
-        "UPDATE store_records SET payload = json_set(payload, '$.d', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
-        "UPDATE store_records SET payload = json_set(payload, '$.bt', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET record_key = substr(record_key, 1, instr(record_key, char(1))) || printf('%1000000s', '') WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.d', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.bt', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -204,10 +204,10 @@ async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messag
 #[tokio::test]
 async fn replay_rejects_missing_misrouted_or_reordered_mailbox_entries() {
     for corruption in [
-        "DELETE FROM store_records WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
-        "UPDATE store_records SET payload = json_set(payload, '$.r', 'other-root') WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
-        "UPDATE store_records SET payload = json_remove(payload, '$.rt', '$.rc') WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
-        "UPDATE store_records SET payload = json_set(payload, '$.rt', 99) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "DELETE FROM store_records WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.r', 'other-root') WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
+        "UPDATE store_records SET payload = json_remove(payload, '$.rt', '$.rc') WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.rt', 99) WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -230,9 +230,9 @@ async fn replay_rejects_missing_misrouted_or_reordered_mailbox_entries() {
 #[tokio::test]
 async fn ready_projection_bounds_source_and_rejects_corrupt_lookahead_without_filtering() {
     for corruption in [
-        "UPDATE store_records SET payload = json_set(payload, '$.src', 'unknown') WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
-        "UPDATE store_records SET payload = json_set(payload, '$.src', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
-        "UPDATE store_records SET payload = json_set(payload, '$.rc', -1) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.src', 'unknown') WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.src', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.rc', -1) WHERE substr(record_key, 1, 3) = 'pm:' AND substr(record_key, instr(record_key, char(1)) + 1) = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();

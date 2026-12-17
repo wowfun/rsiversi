@@ -315,19 +315,12 @@ async fn excessive_ready_rows_do_not_grow_aggregate_peak() {
                  INSERT INTO store_records (record_key, payload)
                  SELECT 'pm:' || ?1 || char(1) || printf('excess-%04d', seq),
                         json_object(
-                            's', ?1,
-                            'm', printf('excess-%04d', seq),
                             'ac', seq,
                             'r', ?1,
                             'src', 'human',
                             'rc', seq,
                             'rt', seq,
-                            'd', 'next_turn',
-                            'at', seq,
-                            'qs', printf('slot-%d', seq),
-                            'qt', seq,
-                            'qc', seq,
-                            'o', json('false')
+                            'at', seq
                         )
                  FROM cnt LIMIT ?2",
                 rusqlite::params![id.as_str(), count],

@@ -4,6 +4,26 @@ use rsi_agent_session_protocol::{
     DomainStateValue, MAXIMUM_COMMAND_ARGUMENT_BYTES, SessionCommandInvocation,
 };
 
+#[test]
+fn command_inputs_share_a_batch_only_with_the_same_request_and_invocation() {
+    use rsi_agent_session_protocol::CommandMessageSource;
+    let invocation = invocation();
+    let mut source = CommandMessageSource {
+        invocation_sha256: invocation.digest().unwrap(),
+        command: invocation.command,
+        request_id: invocation.request_id,
+        ordinal: 0,
+        attribution: None,
+    };
+    let id = source.message_id().unwrap();
+    source.ordinal = 1;
+    assert!(source.includes_input(&source.request_id, id.as_str()));
+    let other = DomainRequestId::new("another").unwrap();
+    assert!(!source.includes_input(&other, id.as_str()));
+    source.invocation_sha256 = "1".repeat(64);
+    assert!(!source.includes_input(&source.request_id, id.as_str()));
+}
+
 fn invocation() -> SessionCommandInvocation {
     SessionCommandInvocation {
         command: ContributionId::new("plan.command").unwrap(),

@@ -676,33 +676,27 @@ impl ControlIndexer<'_, '_, '_> {
             self.session_id,
             "mailbox exceeds its pending-message bound",
         )?;
-        let (slot_id, timestamp, seq) =
-            match self.control_staged.last().map(AgentControlRecord::body) {
-                Some(AgentControlRecordBody::MessageSuccessor { slot, .. }) => {
-                    (slot.id.as_str(), slot.timestamp_ms, slot.control_seq)
-                }
-                _ => (
-                    message.message_id.as_str(),
-                    self.record.timestamp_ms(),
-                    self.record.seq(),
-                ),
-            };
+        let slot = match self.control_staged.last().map(AgentControlRecord::body) {
+            Some(AgentControlRecordBody::MessageSuccessor { slot, .. }) => Some(slot.clone()),
+            _ => None,
+        };
+        let (timestamp, seq) = slot
+            .as_ref()
+            .map_or((self.record.timestamp_ms(), self.record.seq()), |slot| {
+                (slot.timestamp_ms, slot.control_seq)
+            });
         let ready = target == MessageTarget::NextTurn;
         let record = PendingMessageRecord {
-            s: Cow::Borrowed(self.session_id.as_str()),
-            m: Cow::Borrowed(message.message_id.as_str()),
             ac: self.record.seq(),
             r: Cow::Borrowed(root_session_id.as_str()),
             src: message.source.kind(),
-            cmd: PendingMessageRecord::command_key(&message.source),
+            cmd: PendingMessageRecord::command_request(&message.source).cloned(),
             rc: ready.then_some(seq),
             rt: ready.then_some(timestamp),
-            d: delivery,
+            d: (delivery != MessageDelivery::NextTurn).then_some(delivery),
             bt: bound_turn_id.cloned(),
             at: self.record.timestamp_ms(),
-            qs: Cow::Borrowed(slot_id),
-            qt: timestamp,
-            qc: seq,
+            slot,
             o: message.options != rsi_agent_session_protocol::MessageOptions::default(),
         };
         self.transaction
@@ -788,9 +782,12 @@ impl ControlIndexer<'_, '_, '_> {
             .expect("bounded Fact suffix");
         let pending = &mut self.pending_facts[index];
         if let StagedFactBody::Inline(fact) = pending.body {
-            let entry =
-                self.controls
-                    .pending_message(self.state, self.control_staged, &pending_row)?;
+            let entry = self.controls.pending_message(
+                self.state,
+                self.control_staged,
+                message_id.as_str(),
+                &pending_row,
+            )?;
             entry.validate_claim_turn(turn_id)?;
             validate_message_claim_fact(
                 &entry.message,
@@ -812,7 +809,7 @@ impl ControlIndexer<'_, '_, '_> {
         self.state
             .index
             .settled_messages
-            .push(pending_row.into_settled(self.record.seq(), None));
+            .push(pending_row.into_settled(message_id, self.record.seq(), None));
         let mut active =
             read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
                 StoreError::Corrupt("message claim disagrees with its active activation".into())
@@ -846,7 +843,7 @@ impl ControlIndexer<'_, '_, '_> {
         self.state
             .index
             .settled_messages
-            .push(pending_row.into_settled(self.record.seq(), Some(reason)));
+            .push(pending_row.into_settled(message_id, self.record.seq(), Some(reason)));
         Ok(())
     }
 
@@ -1004,18 +1001,23 @@ impl ControlIndexer<'_, '_, '_> {
 impl PendingMessageRecord<'_> {
     fn into_settled(
         self,
+        message_id: &MessageId,
         settled_control_seq: u64,
         discarded_reason: Option<MessageDiscardReason>,
     ) -> SettledMessageEntry {
         SettledMessageEntry {
-            queue_slot_id: (self.qs != self.m).then(|| self.qs.into_owned()),
-            message_id: self.m.into_owned(),
+            queue_slot_id: self.slot.as_ref().map(|slot| slot.id.to_string()),
+            message_id: message_id.to_string(),
             accepted_control_seq: self.ac,
             accepted_timestamp_ms: self.at,
-            delivery: (self.d != MessageDelivery::NextTurn).then_some(self.d),
+            delivery: self.d,
             bound_turn_id: self.bt,
-            queue_timestamp_ms: (self.qt != self.at).then_some(self.qt),
-            queue_control_seq: (self.qc != self.ac).then_some(self.qc),
+            queue_timestamp_ms: self
+                .slot
+                .as_ref()
+                .map(|slot| slot.timestamp_ms)
+                .filter(|ts| *ts != self.at),
+            queue_control_seq: self.slot.map(|slot| slot.control_seq),
             root_session_id: self.r.into_owned(),
             message_source: (self.src != AgentMessageSourceKind::Human).then_some(self.src),
             has_turn_options: self.o,
@@ -1026,9 +1028,23 @@ impl PendingMessageRecord<'_> {
     }
 }
 
-pub(super) fn read_pending_row_from_sql<'a>(
+pub(super) fn read_pending_entry<'a>(
     row: &'a rusqlite::Row<'_>,
-) -> Result<PendingMessageRecord<'a>> {
+) -> Result<(&'a str, PendingMessageRecord<'a>)> {
+    use super::catalog_records::{PM_PREFIX, split_session_suffix};
+    use rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
+
+    let key = super::text::borrowed_text(
+        row,
+        1,
+        PM_PREFIX.len() + 2 * MAXIMUM_AGENT_IDENTIFIER_BYTES + 1,
+    )
+    .map_err(sql_error)?;
+    let (_, id) = split_session_suffix(key, PM_PREFIX)?;
+    Ok((id, read_pending_row_from_sql(row)?))
+}
+
+fn read_pending_row_from_sql<'a>(row: &'a rusqlite::Row<'_>) -> Result<PendingMessageRecord<'a>> {
     let raw = super::text::optional_borrowed_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES)
         .map_err(sql_error)?;
     PendingMessageRecord::decode(raw)
@@ -1038,16 +1054,20 @@ pub(super) fn pending_for_slot(
     connection: &Connection,
     session_id: &SessionId,
     slot: &str,
-) -> Result<Option<PendingMessageRecord<'static>>> {
+) -> Result<Option<(String, PendingMessageRecord<'static>)>> {
     let mut stmt = connection
-        .prepare_cached(
-            "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END
-         FROM store_records
-         WHERE substr(record_key, 1, 3) = 'pm:'
-           AND json_extract(payload, '$.s') = ?1
-           AND json_extract(payload, '$.qs') = ?2
-         ORDER BY json_extract(payload, '$.ac') DESC LIMIT 1",
-        )
+        .prepare_cached(concat!(
+            "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END, record_key
+                 FROM store_records
+                 WHERE substr(record_key, 1, 3) = 'pm:'
+                   AND ",
+            pending_session!(),
+            " = ?1
+                   AND ",
+            pending_slot!(),
+            " = ?2
+                 ORDER BY json_extract(payload, '$.ac') DESC LIMIT 1"
+        ))
         .map_err(sql_error)?;
     let mut rows = stmt
         .query(params![
@@ -1058,7 +1078,10 @@ pub(super) fn pending_for_slot(
         .map_err(sql_error)?;
     rows.next()
         .map_err(sql_error)?
-        .map(|row| read_pending_row_from_sql(row).map(PendingMessageRecord::into_owned))
+        .map(|row| {
+            let (id, record) = read_pending_entry(row)?;
+            Ok((id.to_owned(), record.into_owned()))
+        })
         .transpose()
 }
 
@@ -1137,17 +1160,19 @@ impl session_log::ControlReader<'_> {
         &mut self,
         state: &SessionLogState,
         staged: &[AgentControlRecord],
+        id: &str,
         row: &PendingMessageRecord<'_>,
     ) -> Result<StoreAgentMessage> {
         let acceptance = self.read_or_staged(state, staged, row.ac, MAXIMUM_SESSION_FACT_BYTES)?;
+        let (slot_id, timestamp, seq) = row.queue_slot(id);
         build_store_agent_message(
             acceptance.into_owned(),
-            &row.m,
+            id,
             row.ac,
             row.at,
-            &row.qs,
-            row.qt,
-            row.qc,
+            slot_id,
+            timestamp,
+            seq,
             row.src,
             row.o,
             mailbox_target(row.rc.is_some()),
@@ -1227,7 +1252,8 @@ impl session_log::ControlReader<'_> {
         let Some(row) = read_pending_row(self.connection, self.session_id, message_id)? else {
             return Ok(None);
         };
-        self.pending_message(state, staged, &row).map(Some)
+        self.pending_message(state, staged, message_id.as_str(), &row)
+            .map(Some)
     }
 
     pub(super) fn read_message(

@@ -357,12 +357,18 @@ async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
                 }
                 6 => {
                     connection
-                        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 2)", [])
+                        .execute(
+                            "UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 2)",
+                            [],
+                        )
                         .unwrap();
                 }
                 7 => {
                     connection
-                        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 4)", [])
+                        .execute(
+                            "UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 4)",
+                            [],
+                        )
                         .unwrap();
                 }
                 _ => {
@@ -1279,7 +1285,7 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
         )
         .unwrap();
     assert!(
-        ready_messages.contains("INDEX ready_messages_by_root (<expr>=? AND <expr>>?)"),
+        ready_messages.contains("INDEX ready_by_root (<expr>=? AND <expr>>?)"),
         "{ready_messages}"
     );
     assert!(!ready_messages.contains("TEMP B-TREE"), "{ready_messages}");
@@ -1316,7 +1322,7 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
         )
         .unwrap();
     assert!(
-        ready_roots.contains("INDEX ready_messages_by_root (<expr>>?)"),
+        ready_roots.contains("INDEX ready_by_root (<expr>>?)"),
         "{ready_roots}"
     );
 }
@@ -2589,19 +2595,12 @@ async fn cold_control_replay_decodes_each_record_once() {
                  INSERT INTO store_records (record_key, payload)
                  SELECT 'pm:' || ?1 || char(1) || printf('excess-%04d', seq),
                         json_object(
-                            's', ?1,
-                            'm', printf('excess-%04d', seq),
                             'ac', seq,
                             'r', ?1,
                             'src', 'human',
                             'rc', seq,
                             'rt', seq,
-                            'd', 'next_turn',
-                            'at', seq,
-                            'qs', printf('slot-%d', seq),
-                            'qt', seq,
-                            'qc', seq,
-                            'o', json('false')
+                            'at', seq
                         )
                  FROM cnt LIMIT ?2",
                 params![id.as_str(), count],
@@ -3964,7 +3963,11 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
         writer
             .execute(
                 sql,
-                params![i64::from(encoded_len), uncompressed_len.map(i64::from), selected.as_str()],
+                params![
+                    i64::from(encoded_len),
+                    uncompressed_len.map(i64::from),
+                    selected.as_str()
+                ],
             )
             .unwrap();
         reading.reserve(length)
@@ -4247,7 +4250,8 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
                 let mut reads = READS.get();
                 reads[0] += usize::from(
                     sql.contains("record_key = 'st:'")
-                        || (sql.contains("FROM store_records") && sql.contains("WHERE record_key=?1")),
+                        || (sql.contains("FROM store_records")
+                            && sql.contains("WHERE record_key=?1")),
                 );
                 reads[1] += usize::from(sql.contains("FROM sessions"));
                 reads[2] += usize::from(sql.contains("header_json"));

@@ -65,6 +65,15 @@ pending message lets SQLite maintain the ready subset as part of the same row
 write. A second table duplicated the root, session and message keys and required
 a join to recover the message source.
 
+A 512-byte index page can spill a short mailbox record to an overflow page.
+In the retained writer cases, suppressing delivery and options defaults alone
+left the repeated keys and original slot above that threshold. SQLite can
+index the two parts of the primary key directly. A successor needs its
+inherited slot because the replacement has a new identity. Ordinary messages
+already identify their slot. Command inputs likewise carry the invocation
+digest in their canonical message ID. Keeping the request separate preserves
+its full identifier range and still distinguishes invocations of that request.
+
 In `rsi-workspace-review` and `rsi-agent-executor`, probe local workspace
 ancestors for `.git` before spawning `git` and start turn-baseline capture
 asynchronously in the background without blocking model dispatch, awaiting

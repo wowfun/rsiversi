@@ -614,14 +614,13 @@ impl AgentMessage {
         {
             attribution.validate()?;
         }
-        if let AgentMessageSource::Command { source } = &self.source {
-            source.validate()?;
-            if source.message_id()? != self.message_id || self.options != MessageOptions::default()
-            {
-                return Err(SessionError::Invalid(
-                    "command input requires its exact identity and no overrides".into(),
-                ));
-            }
+        if let AgentMessageSource::Command { source } = &self.source
+            && (source.message_id()? != self.message_id
+                || self.options != MessageOptions::default())
+        {
+            return Err(SessionError::Invalid(
+                "command input requires its exact identity and no overrides".into(),
+            ));
         }
         if let AgentMessageSource::Program { source } = &self.source {
             source.validate()?;

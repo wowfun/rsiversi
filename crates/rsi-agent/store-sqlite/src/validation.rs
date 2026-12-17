@@ -214,8 +214,10 @@ fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> 
         (Some(origin), Some(node))
             if node.r == origin.root_session_id.as_str()
                 && node.p == origin.parent.session_id().as_str()
-                && decode_json::<rsi_agent_session_protocol::AgentPath>("Agent path", &node.path)?
-                    == origin.path
+                && decode_json::<rsi_agent_session_protocol::AgentPath>(
+                    "Agent path",
+                    &node.path,
+                )? == origin.path
                 && node.t == origin.task_name
                 && Some(&decode_json::<rsi_agent_session_protocol::ExecutionOwner>(
                     "execution owner",
@@ -633,16 +635,17 @@ pub(super) fn validate_database_observed(
             )
             .map_err(sql_error)?;
         let mut rows = stmt
-            .query(
-                [i64::try_from(catalog_records::MAXIMUM_LOG_BLOB_BYTES)
-                    .expect("bounded log_blob")],
-            )
+            .query([
+                i64::try_from(catalog_records::MAXIMUM_LOG_BLOB_BYTES).expect("bounded log_blob")
+            ])
             .map_err(sql_error)?;
         while let Some(row) = rows.next().map_err(sql_error)? {
             let blob = row
                 .get::<_, Option<Vec<u8>>>(0)
                 .map_err(sql_error)?
-                .ok_or_else(|| StoreError::Corrupt("sessions.log_blob exceeds byte bound".into()))?;
+                .ok_or_else(|| {
+                    StoreError::Corrupt("sessions.log_blob exceeds byte bound".into())
+                })?;
             let (_, index_blob) = catalog_records::decode_log_blob(&blob)?;
             let idx = session_log::decode_session_index(index_blob)?;
             expected_total_pages = expected_total_pages
@@ -714,7 +717,9 @@ fn validate_store_records_integrity(
         }
         Ok(())
     };
-    let mut rows = stmt.query(params![max_purge, max_record]).map_err(sql_error)?;
+    let mut rows = stmt
+        .query(params![max_purge, max_record])
+        .map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         observer.checkpoint()?;
         let key = optional_text(row, 0, 520)
@@ -730,14 +735,12 @@ fn validate_store_records_integrity(
             }
             check_session(&mut session_exists, sid)?;
         } else if key.starts_with(catalog_records::PM_PREFIX) {
-            let (sid, mid) = catalog_records::split_session_suffix(&key, catalog_records::PM_PREFIX)?;
+            let (sid, mid) =
+                catalog_records::split_session_suffix(&key, catalog_records::PM_PREFIX)?;
             let rec = catalog_records::PendingMessageRecord::decode(Some(&payload))?;
-            if rec.s != sid || rec.m != mid {
-                return Err(StoreError::Corrupt(
-                    "pending_message record key disagrees with payload".into(),
-                ));
-            }
-            check_session(&mut session_exists, &rec.s)?;
+            rsi_agent_session_protocol::validate_identifier("message", mid)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+            check_session(&mut session_exists, sid)?;
             check_session(&mut session_exists, &rec.r)?;
         } else if key.starts_with(catalog_records::AN_PREFIX) {
             let sid = catalog_records::strip_record_prefix(&key, catalog_records::AN_PREFIX)?;
@@ -897,8 +900,7 @@ impl MailboxProjection<'_> {
         let [link, acceptance, receipt] = self.edit.as_slice() else {
             return Ok(());
         };
-        let AgentControlRecordBody::QueueMutationRecorded { receipt: operation } =
-            receipt.body()
+        let AgentControlRecordBody::QueueMutationRecorded { receipt: operation } = receipt.body()
         else {
             return Err(StoreError::Corrupt("queue edit has no receipt".into()));
         };
@@ -1154,21 +1156,23 @@ pub(super) fn validate_pending_message(
                     "mailbox pending index projection differs from canonical controls".into(),
                 )
             })?;
-    let matches = rec.s == session_id.as_str()
-        && rec.m == expected.message.message_id.as_str()
-        && rec.src == expected.message.source.kind()
+    let matches = rec.src == expected.message.source.kind()
         && rec.r == expected.root_session_id.as_str()
         && rec.rc == seq
         && rec.rt == timestamp
         && rec.ac == expected.accepted_control_seq
-        && rec.d == expected.delivery
+        && rec.delivery() == expected.delivery
         && rec.bt == expected.bound_turn_id
         && rec.at == expected.accepted_timestamp_ms
-        && rec.qs == expected.queue_slot.id.as_str()
-        && rec.qt == expected.queue_slot.timestamp_ms
-        && rec.qc == expected.queue_slot.control_seq
+        && rec.queue_slot(expected.message.message_id.as_str())
+            == (
+                expected.queue_slot.id.as_str(),
+                expected.queue_slot.timestamp_ms,
+                expected.queue_slot.control_seq,
+            )
         && rec.o == expected_has_options
-        && rec.cmd == catalog_records::PendingMessageRecord::command_key(&expected.message.source);
+        && rec.cmd.as_ref()
+            == catalog_records::PendingMessageRecord::command_request(&expected.message.source);
     if !matches {
         return Err(StoreError::Corrupt(
             "mailbox pending index projection differs from canonical controls".into(),

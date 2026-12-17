@@ -61,7 +61,11 @@ fn sparse_record_reads_do_not_scan_a_busy_family_after_analyze() {
         )
         .unwrap();
         db.execute_batch("ANALYZE").unwrap();
-        let notices = empty_page(&db, session_store::LIST_PROGRAM_NOTICES_SQL, params!["pm:", 4]);
+        let notices = empty_page(
+            &db,
+            session_store::LIST_PROGRAM_NOTICES_SQL,
+            params!["pm:", 4],
+        );
         [children, notices]
     });
     eprintln!("empty child and Program notice pages vm={samples:?}");
@@ -789,7 +793,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                 .unwrap()
                 .join("; ");
             assert!(
-                plan.contains("INDEX ready_messages_by_root") && plan.contains("<expr>>?"),
+                plan.contains("INDEX ready_by_root") && plan.contains("<expr>>?"),
                 "{plan}"
             );
             eprintln!("ready roots statistics={statistics} duplicates={duplicates} plan={plan}");
@@ -855,7 +859,7 @@ static READY_READ_GATE: std::sync::Mutex<
 > = std::sync::Mutex::new(None);
 fn pause_ready_read(event: TraceEvent<'_>) {
     if let TraceEvent::Profile(statement, _) = event
-        && statement.sql().contains("SELECT json_extract(r.payload, '$.r')")
+        && statement.sql() == session_store::LIST_READY_ROOTS_FIRST_SQL
         && let Some((entered, release)) = READY_READ_GATE.lock().unwrap().take()
     {
         entered.notify_one();
@@ -885,7 +889,9 @@ async fn ready_root_page_keeps_one_snapshot_while_wal_writer_commits() {
         let store = store.clone();
         async move { store.list_ready_roots(None, 2).await }
     });
-    entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+        .await
+        .expect("reader must reach the first ready root");
     let committed = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         store.commit_agent(settlement::commit(vec![ready_append(&b, 1)])),
