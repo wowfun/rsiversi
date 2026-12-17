@@ -84,7 +84,7 @@ impl PreparedDraftCommand {
     /// # Errors
     /// Propagates callback failure or rejects an empty or oversized proposal batch.
     pub async fn execute(
-        self,
+        mut self,
         cancellation: CancellationToken,
     ) -> DraftCommandResult<DraftCommandMutation> {
         let mut output = self
@@ -92,11 +92,12 @@ impl PreparedDraftCommand {
             .callback()
             .execute(&self.context, &self.invocation.arguments, cancellation)
             .await?;
+        drop(self.context);
         if (output.domains.is_empty() && output.inputs.is_empty())
             || output.domains.len() > rsi_agent_session_protocol::MAXIMUM_SESSION_DOMAINS
             || output.publications.len() > crate::MAXIMUM_AGENT_CONTRIBUTIONS
         {
-            // No state was swapped. Notification is outside the draft owner's admission.
+            self.outcome.rejected();
             for publication in &mut output.publications {
                 if publication.rejected().await.is_err() {
                     break;

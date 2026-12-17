@@ -177,11 +177,14 @@ impl Observer {
         *fixture.callback.observer.lock().unwrap() = Some(observer.clone());
         observer
     }
-    async fn finish(&self) -> ContributionResult<()> {
+    async fn enter(&self) {
         self.entered.add_permits(1);
         if self.blocked {
             self.release.acquire().await.unwrap().forget();
         }
+    }
+    async fn finish(&self) -> ContributionResult<()> {
+        self.enter().await;
         if self.fail {
             return Err(ContributionError::Invalid("lost acknowledgement".into()));
         }
@@ -223,11 +226,54 @@ impl PublicationObserver for Observer {
         self.finish().await
     }
     async fn rejected(&self) -> ContributionResult<()> {
+        self.enter().await;
         self.rejected.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
     fn unconfirmed(&self) {
         self.uncertain.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn refusal_and_context_release_precede_a_blocked_observer() {
+    use rsi_agent_composition_protocol::CommandOutcomeEvidence;
+    for fresh in [false, true] {
+        let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
+        let observer = Observer::new(&fixture, true, false);
+        let mut input = fixture.invocation("empty-output", true).await;
+        input.arguments = CommandArguments::new(serde_json::Value::Null).unwrap();
+        let task = if fresh {
+            let draft =
+                AgentSessionDraft::new(header("rejected-draft"), fixture.composition.clone())
+                    .await
+                    .unwrap();
+            input.expected_revision = draft.revision();
+            let DraftCommandPreparation::Run(prepared) = draft.prepare_command(input).unwrap()
+            else {
+                panic!("new command")
+            };
+            tokio::spawn(async move { prepared.execute(CancellationToken::new()).await.is_err() })
+        } else {
+            let kernel = fixture.kernel.clone();
+            let session = kernel.prepare_resume(&fixture.session_id).await.unwrap();
+            tokio::spawn(async move { kernel.execute(session, input).await.is_err() })
+        };
+        observer.entered.acquire().await.unwrap().forget();
+        let context = fixture.callback.contexts.lock().unwrap().pop().unwrap();
+        let domains = Arc::downgrade(&context.domains);
+        let reader = context.outcome.unwrap();
+        drop(context.domains);
+        assert!(matches!(
+            reader.evidence().as_deref(),
+            Some(CommandOutcomeEvidence::Rejected)
+        ));
+        assert!(domains.upgrade().is_none());
+        observer.release.add_permits(1);
+        assert!(task.await.unwrap());
+        assert_eq!(observer.rejected.load(Ordering::SeqCst), 1);
+        assert_eq!(observer.uncertain.load(Ordering::SeqCst), 0);
+        fixture.stop().await;
     }
 }
 

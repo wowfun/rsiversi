@@ -121,12 +121,10 @@ impl AgentKernel {
             provenance: ContinuationProvenance::Baseline { snapshot_sha256 },
             text_sha256: input.text_sha256(),
         };
-        self.inner
+        let reservation = self
+            .inner
             .continuation_issuer
-            .set_revision(lease, DomainRevision::new(1))?;
-        self.inner
-            .continuation_issuer
-            .guard_source(lease, source.clone())?;
+            .prepare_reservation(lease, source.clone())?;
         let receipt = self
             .submit_message_admitted(
                 SubmitMessage {
@@ -143,9 +141,7 @@ impl AgentKernel {
                 admission,
             )
             .await?;
-        self.inner
-            .continuation_issuer
-            .admitted_round(lease, receipt.accepted_control_seq)?;
+        reservation.committed(receipt.accepted_control_seq);
         self.inner.session_changes.committed(lease.session_id());
         Ok(receipt)
     }

@@ -187,6 +187,13 @@ leases need no live target. A pending continuation input receives the retained
 execution lease only after durable acceptance. Neither restart nor a later caller
 reconstructs or replaces an armed controller's target authority.
 
+The issuer binds a reservation to its exact live lease and message source
+before publication. For a resumed command, confirming the durable reservation
+updates revision, guarded source and scheduling demand together. The private
+first message installs its source before submission can expose the message.
+Its scheduling demand clears only on acceptance. Neither operation can rearm
+a revoked lease.
+
 A new queue successor carries the editing caller's execution lease. Withdrawal
 and exact receipt lookup need no target connection; a committed retry never
 rebinds the successor. Invalid edits do not publish authority. Acceptance reserves

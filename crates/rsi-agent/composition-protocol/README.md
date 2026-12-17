@@ -404,8 +404,9 @@ Each ordinary command receives a read-only publication outcome handle. Its
 move-only owner transfers through callback preparation and admission. Dropping
 it before Store admission proves rejection; entering a potentially durable write
 first marks the outcome unresolved under exclusive ownership. Only exact canonical evidence resolves that
-state. Before notification the owner records the canonical control or the
-applied draft receipt, baseline and held inputs. A retained outcome reader
+state. Before notification the owner records the canonical control, the
+applied draft receipt with its baseline and held inputs, or definite refusal.
+A rejection observer can read the refusal even while its callback is blocked. A retained outcome reader
 or a publication observer can require that evidence independently. With
 neither, applying a draft keeps only its ordinary state and retry receipt.
 Draft notifications borrow one immutable outcome throughout delivery. Independent readers can observe the

@@ -70,7 +70,10 @@ fn generated_continuation_sequences_never_rearm_or_regress() {
                     ));
                 }
                 _ => {
-                    issuer.admitted_round(&lease, value.into()).unwrap();
+                    let source = command_source(&lease, maximum);
+                    let reservation = issuer.prepare_reservation(&lease, source.clone()).unwrap();
+                    reservation.committed(value.into());
+                    assert_eq!(lease.guards(&source, lease.revision()), live);
                     assert!(lease.demand().is_none());
                 }
             }
@@ -82,4 +85,72 @@ fn generated_continuation_sequences_never_rearm_or_regress() {
         assert!(weak.upgrade().is_none());
         assert!(cancelled.is_cancelled());
     }
+}
+
+fn command_source(
+    lease: &rsi_agent_turn_protocol::ContinuationLease,
+    revision: u64,
+) -> rsi_agent_session_protocol::ContinuationSource {
+    rsi_agent_session_protocol::ContinuationSource {
+        domain: lease.binding().domain.clone(),
+        owner: lease.binding().owner.clone(),
+        round: 1,
+        reserved_revision: DomainRevision::new(revision),
+        provenance: rsi_agent_session_protocol::ContinuationProvenance::Command {
+            request_id: DomainRequestId::new("request").unwrap(),
+        },
+        text_sha256: "b".repeat(64),
+    }
+}
+
+#[test]
+fn only_canonical_acceptance_publishes_a_command_source_or_clears_demand() {
+    let issuer = ContinuationIssuer::default();
+    let header = header("continuation-admission");
+    let pin = test_pin(header.agent_preset_id());
+    let lease = issuer.issue(
+        header,
+        pin,
+        ContinuationBinding {
+            domain: DomainIdentity::new("property", 1).unwrap(),
+            owner: DomainRequestId::new("owner").unwrap(),
+            revision: DomainRevision::new(0),
+            snapshot_sha256: "a".repeat(64),
+        },
+        None,
+    );
+    issuer.request_round(&lease).unwrap();
+    let source = command_source(&lease, 1);
+    assert!(
+        ContinuationIssuer::default()
+            .prepare_reservation(&lease, source.clone())
+            .is_err()
+    );
+    drop(issuer.prepare_reservation(&lease, source.clone()).unwrap());
+    assert_eq!(lease.revision().get(), 0);
+    assert_eq!(lease.demand(), Some(0));
+    let first = issuer.prepare_reservation(&lease, source.clone()).unwrap();
+    let late = issuer.prepare_reservation(&lease, source.clone()).unwrap();
+    assert!(!lease.guards(&source, source.reserved_revision));
+    first.committed(3);
+    assert!(lease.guards(&source, source.reserved_revision));
+    assert!(lease.demand().is_none());
+    let next = command_source(&lease, 2);
+    issuer.request_round(&lease).unwrap();
+    assert_eq!(lease.demand(), Some(3));
+    issuer
+        .prepare_reservation(&lease, next.clone())
+        .unwrap()
+        .committed(5);
+    late.committed(3);
+    assert!(lease.guards(&next, next.reserved_revision));
+    issuer.request_round(&lease).unwrap();
+    assert_eq!(lease.demand(), Some(5));
+    let final_round = issuer
+        .prepare_reservation(&lease, command_source(&lease, 3))
+        .unwrap();
+    lease.revoke();
+    final_round.committed(7);
+    assert_eq!(lease.revision().get(), 3);
+    assert!(!lease.is_armed());
 }

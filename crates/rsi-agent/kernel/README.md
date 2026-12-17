@@ -143,9 +143,10 @@ Last windows select local parent Turns and never broaden into ancestor messages.
 
 Command callbacks may retain publication observers with their typed replacements.
 The Kernel releases Session mutation admission before notifying them with the
-exact canonical control. Definite precommit refusal sends rejection; uncertain
-Store outcomes retain the observer's uncertainty. Notification has one five-second
-budget for the complete batch. A failed acknowledgement does not revoke a stored
+exact canonical control. It releases the callback context before staging the
+result. A definite precommit refusal records rejection before notifying any
+observer. Uncertain Store outcomes retain the observer's uncertainty. A
+nonempty notification batch shares one five-second deadline. A failed acknowledgement does not revoke a stored
 receipt or allow the callback to run again on an identical request.
 Initial automatic continuation reservations accept one bound-domain proposal and
 no publication observers; their existing first-message admission owns the receipt.
@@ -329,6 +330,9 @@ one Session must retain the same Header and composition generation. This allows
 independent Goal and Schedule owners without granting concurrent Session Turns. Internal command receipts freeze exact reservation data and
 domain revision. Durable reservation commands atomically commit their domain
 update and matching NextTurn message while the complete Session subtree is idle.
+The staged reservation retains that exact message source through the Store
+write. Canonical confirmation publishes its guard without rechecking the
+immutable issuer or recomputing the text digest.
 On an unpaused inbox, held command context can enter the first Step of an
 independently admitted continuation. It cannot wake the Session or grant human
 authority. Other pending messages retain priority, as does a paused inbox

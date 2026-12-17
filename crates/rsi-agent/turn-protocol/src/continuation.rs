@@ -51,6 +51,39 @@ struct LeaseState {
     last_admitted: u64,
 }
 
+impl LeaseState {
+    fn guard(&mut self, source: ContinuationSource) {
+        if source.reserved_revision.get() >= self.revision.get() {
+            self.revision = source.reserved_revision;
+            self.source = Some(source);
+        }
+    }
+}
+
+/// Sealed publication authority for a single automatic input.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ContinuationReservation {
+    lease: ContinuationLease,
+    source: Option<ContinuationSource>,
+}
+impl ContinuationReservation {
+    /// Records service only after canonical acceptance, even if revocation overlapped.
+    pub fn committed(self, control_seq: u64) {
+        let mut state = self
+            .lease
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(source) = self.source {
+            state.guard(source);
+        }
+        state.requested = false;
+        state.last_admitted = state.last_admitted.max(control_seq);
+    }
+}
+
 impl Drop for LiveContinuation {
     fn drop(&mut self) {
         self.revoked.cancel();
@@ -224,33 +257,30 @@ impl ContinuationIssuer {
             .requested = true;
         Ok(())
     }
-    /// Records service only after canonical acceptance; no busy attempt consumes a turn.
-    pub fn admitted_round(&self, lease: &ContinuationLease, control_seq: u64) -> Result<()> {
-        self.inspect(lease)?;
-        let mut state = lease
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.requested = false;
-        state.last_admitted = state.last_admitted.max(control_seq);
-        Ok(())
-    }
-    /// Records an admitted reservation, including settlement after overlapping revocation.
-    /// Recording never rearms a revoked lease; `guards` still requires live authority.
-    pub fn guard_source(
+    /// Binds the exact source before Store admission. A private baseline must
+    /// already guard its first message when that message becomes visible.
+    pub fn prepare_reservation(
         &self,
         lease: &ContinuationLease,
         source: ContinuationSource,
-    ) -> Result<()> {
+    ) -> Result<ContinuationReservation> {
         self.inspect(lease)?;
-        lease
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .source = Some(source);
-        Ok(())
+        let source = match source.provenance {
+            rsi_agent_session_protocol::ContinuationProvenance::Baseline { .. } => {
+                lease
+                    .0
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .guard(source);
+                None
+            }
+            rsi_agent_session_protocol::ContinuationProvenance::Command { .. } => Some(source),
+        };
+        Ok(ContinuationReservation {
+            lease: lease.clone(),
+            source,
+        })
     }
 }
 

@@ -273,8 +273,8 @@ struct PreparedCommandCommit {
     _admission: SubmissionAdmissionLease,
     append: AtomicSessionAppend,
     receipt: DomainMutationReceipt,
-    execution: Option<execution_admission::Reservation>,
-    command_execution: Vec<Option<execution_admission::Reservation>>,
+    continuation: Option<rsi_agent_turn_protocol::ContinuationReservation>,
+    command_execution: Vec<execution_admission::Reservation>,
     publications: Vec<Publication>,
 }
 
@@ -493,6 +493,7 @@ impl AgentKernel {
                 };
                 TurnError::Invalid(bounded_diagnostic(&message))
             })?;
+        drop(context);
         self.stage_command_output(session, request, revision, output, outcome)
             .await
     }
@@ -514,7 +515,7 @@ impl AgentKernel {
             {
                 Ok(inputs) => inputs,
                 Err(error) => {
-                    let _ = notify_publications(&mut output.publications, None).await;
+                    reject_publications(outcome, &mut output.publications).await;
                     return Err(TurnError::Invalid(error.to_string()));
                 }
             };
@@ -535,12 +536,13 @@ impl AgentKernel {
                 Ok(Err(prepared))
             }
             Ok(Ok(receipt)) => {
-                record_outcome(outcome, &receipt);
-                notify_publications(&mut output.publications, Some(&receipt)).await?;
+                let publication = command_publication(&receipt);
+                outcome.committed(&publication);
+                notify_publications(&mut output.publications, Some(publication)).await?;
                 Ok(Ok(receipt))
             }
             Err(error) => {
-                let _ = notify_publications(&mut output.publications, None).await;
+                reject_publications(outcome, &mut output.publications).await;
                 Err(error)
             }
         }
@@ -643,11 +645,10 @@ impl AgentKernel {
         )
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let receipt = DomainMutationReceipt::new(session_id.clone(), control.clone())?;
-        let mut execution = None;
         let inputs = receipt.commit().command_inputs();
         let mut controls = Vec::with_capacity(1 + inputs.len());
         controls.push(control);
-        let mut command_execution = Vec::with_capacity(inputs.len());
+        let mut command_execution = Vec::new();
         if !inputs.is_empty() {
             let mailbox = self
                 .inner
@@ -701,11 +702,13 @@ impl AgentKernel {
                     } else {
                         MessageTarget::NextTurn
                     };
-                command_execution.push(self.inner.execution_messages.reserve(
+                if let Some(execution) = self.inner.execution_messages.reserve(
                     &session_id,
                     &input.message.message_id,
                     candidate.session.execution(),
-                )?);
+                )? {
+                    command_execution.push(execution);
+                }
                 controls.push(
                     AgentControlRecord::new(
                         seq.checked_add(controls.len() as u64)
@@ -745,17 +748,19 @@ impl AgentKernel {
                 );
             }
         }
-        if let CommandAuthorization::Continuation {
+        let continuation = if let CommandAuthorization::Continuation {
             lease,
             reservation: Some(input),
             ..
         } = &candidate.request.authorization
         {
-            execution = self.inner.execution_messages.reserve(
+            if let Some(execution) = self.inner.execution_messages.reserve(
                 &session_id,
                 &input.message_id,
                 lease.execution(),
-            )?;
+            )? {
+                command_execution.push(execution);
+            }
             let source = rsi_agent_session_protocol::ContinuationSource {
                 domain: lease.binding().domain.clone(),
                 owner: input.owner.clone(),
@@ -766,6 +771,10 @@ impl AgentKernel {
                 },
                 text_sha256: input.text_sha256(),
             };
+            let reservation = self
+                .inner
+                .continuation_issuer
+                .prepare_reservation(lease, source.clone())?;
             controls.push(
                 AgentControlRecord::new(
                     seq.checked_add(1)
@@ -790,7 +799,10 @@ impl AgentKernel {
                 .map_err(|error| TurnError::Invalid(error.to_string()))?,
             );
             inbox::append_resume(&mut controls, self.inner.clock.now_ms().max(1))?;
-        }
+            Some(reservation)
+        } else {
+            None
+        };
         Ok(Err(PreparedCommandCommit {
             publications: vec![],
             candidate,
@@ -804,7 +816,7 @@ impl AgentKernel {
                 controls,
             },
             receipt,
-            execution,
+            continuation,
             command_execution,
         }))
     }
@@ -815,23 +827,13 @@ impl AgentKernel {
         outcome: &mut CommandOutcomeOwner,
     ) -> CommandResult {
         let mut publications = std::mem::take(&mut prepared.publications);
-        let canonical_candidate = prepared.receipt.clone();
         let result = self.commit_session_command_inner(prepared, outcome).await;
         match &result {
-            Ok(receipt) => notify_publications(&mut publications, Some(receipt)).await?,
+            Ok(receipt) => {
+                notify_publications(&mut publications, Some(command_publication(receipt))).await?;
+            }
             Err(TurnError::DomainOutcomeUnknown { .. }) => {}
-            Err(_)
-                if matches!(
-                    outcome.view().evidence().as_deref(),
-                    Some(rsi_agent_composition_protocol::CommandOutcomeEvidence::Durable { .. })
-                ) =>
-            {
-                let _ = notify_publications(&mut publications, Some(&canonical_candidate)).await;
-            }
-            Err(_) => {
-                outcome.rejected();
-                let _ = notify_publications(&mut publications, None).await;
-            }
+            Err(_) => reject_publications(outcome, &mut publications).await,
         }
         result
     }
@@ -846,7 +848,7 @@ impl AgentKernel {
             _admission,
             append,
             receipt,
-            execution,
+            continuation,
             command_execution,
             publications: _,
         } = prepared;
@@ -871,13 +873,7 @@ impl AgentKernel {
             )?,
             _ => None,
         };
-        let reserves_round = matches!(
-            candidate.request.authorization,
-            CommandAuthorization::Continuation {
-                reservation: Some(_),
-                ..
-            }
-        );
+        let reserves_round = continuation.is_some();
         outcome.begin_publication();
         let result = self
             .commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
@@ -918,12 +914,14 @@ impl AgentKernel {
                 }
             }
         }
-        record_outcome(outcome, &receipt);
-        self.complete_command_continuation(&candidate, &receipt, execution)?;
+        outcome.committed(&command_publication(&receipt));
         for reservation in command_execution {
-            self.inner.execution_messages.publish(reservation);
+            self.inner.execution_messages.publish(Some(reservation));
         }
-        if publishes_inputs {
+        if let Some(reservation) = continuation {
+            reservation.committed(receipt.control_seq() + 1);
+        }
+        if reserves_round || publishes_inputs {
             self.request_ready_scan();
         }
         if notify_after_publication {
@@ -931,64 +929,24 @@ impl AgentKernel {
         }
         Ok(receipt)
     }
-    fn complete_command_continuation(
-        &self,
-        candidate: &CommandCandidate,
-        receipt: &DomainMutationReceipt,
-        execution: Option<execution_admission::Reservation>,
-    ) -> TurnResult<()> {
-        if let CommandAuthorization::Continuation {
-            lease,
-            reservation: Some(input),
-            ..
-        } = &candidate.request.authorization
-        {
-            self.inner.execution_messages.publish(execution);
-            let revision = receipt.commit().updates()[0].revision();
-            self.inner
-                .continuation_issuer
-                .set_revision(lease, revision)?;
-            self.inner.continuation_issuer.guard_source(
-                lease,
-                rsi_agent_session_protocol::ContinuationSource {
-                    domain: lease.binding().domain.clone(),
-                    owner: input.owner.clone(),
-                    round: input.round,
-                    reserved_revision: revision,
-                    provenance: rsi_agent_session_protocol::ContinuationProvenance::Command {
-                        request_id: candidate.request.request_id.clone(),
-                    },
-                    text_sha256: input.text_sha256(),
-                },
-            )?;
-            self.inner
-                .continuation_issuer
-                .admitted_round(lease, receipt.control_seq() + 1)?;
-            self.request_ready_scan();
-        }
-        Ok(())
-    }
+}
+
+async fn reject_publications(outcome: &mut CommandOutcomeOwner, publications: &mut [Publication]) {
+    outcome.rejected();
+    let _ = notify_publications(publications, None).await;
 }
 
 async fn notify_publications(
     publications: &mut [Publication],
-    receipt: Option<&DomainMutationReceipt>,
+    receipt: Option<PublicationReceipt<'_>>,
 ) -> TurnResult<()> {
-    if publications.len() > rsi_agent_composition_protocol::MAXIMUM_AGENT_CONTRIBUTIONS {
-        return Err(TurnError::Invalid("command publication capacity".into()));
+    if publications.is_empty() {
+        return Ok(());
     }
     tokio::time::timeout(Duration::from_secs(5), async {
         for publication in publications {
-            match receipt {
-                Some(receipt) => {
-                    publication
-                        .committed(&PublicationReceipt {
-                            session_id: receipt.session_id(),
-                            facts: &[],
-                            domain_commit: Some((receipt.control_seq(), receipt.commit())),
-                        })
-                        .await
-                }
+            match &receipt {
+                Some(receipt) => publication.committed(receipt).await,
                 None => publication.rejected().await,
             }
             .map_err(|error| {
@@ -1006,12 +964,12 @@ async fn notify_publications(
     })?
 }
 
-fn record_outcome(outcome: &mut CommandOutcomeOwner, receipt: &DomainMutationReceipt) {
-    outcome.committed(&PublicationReceipt {
+fn command_publication(receipt: &DomainMutationReceipt) -> PublicationReceipt<'_> {
+    PublicationReceipt {
         session_id: receipt.session_id(),
         facts: &[],
         domain_commit: Some((receipt.control_seq(), receipt.commit())),
-    });
+    }
 }
 
 fn request_conflict(id: &DomainRequestId) -> TurnError {
