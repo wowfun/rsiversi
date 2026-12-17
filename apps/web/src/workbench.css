@@ -571,6 +571,11 @@ pre,
   overflow-y: auto;
 }
 
+.rsi-session-scroll > [role="status"] {
+  margin: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
 .rsi-session-list,
 .rsi-file-list {
   list-style: none;

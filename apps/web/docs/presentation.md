@@ -730,9 +730,16 @@ and unregistered conversations remain accessible in their own group. Folding
 and paging a group are local to the open document. Showing more titles retains
 the existing rows and their actions, inserts newly exposed sessions in directory
 order and moves keyboard focus to the first newly exposed title. Group expansion
-names its workspace. The separate
-directory action loads older sessions from the Host. In flat view the heading
-reads Sessions. On fine pointers unpinned row actions appear on hover or
+names its workspace. The separate directory action loads older sessions
+from the Host. Both groupings keep loaded rows on failure, announce the
+error and offer Refresh from the first page. A successful refresh restores
+the older-sessions action when another page exists. A keyboard request
+moves focus to the first newly available row. Refresh focuses the first
+displayed conversation in the current grouping. Long errors wrap inside the sidebar.
+In flat view the heading reads Sessions. Scrolling near the end can request
+another page. Automatic paging continues as new pages arrive. A skipped
+read never retries itself while another request is pending.
+On fine pointers unpinned row actions appear on hover or
 keyboard focus. Touch users always have access to those actions.
 
 Search opens in place of the directory in the left sidebar. Its launcher and

@@ -65,10 +65,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let groupBy: "workspace" | "flat" = loadPersistedGroupBy(doc);
   let lastSelected: string | null = null;
   let revealedSession: string | undefined;
-  let reveal = (_session: string): HTMLElement | undefined => undefined;
+  let revealPage: (offset: number) => HTMLElement | null | undefined;
   let flatVirtual: VirtualListController<SessionSummaryItem, "flat"> | null = null;
   let flatContainer: HTMLDivElement | null = null;
-  let autoPaging = false;
   let catalog: WorkspaceItem[] | undefined;
   let defaultName: string;
   let names: Map<string, WorkspaceLabel>;
@@ -113,31 +112,54 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     flatRowPool.length = 0;
   }
 
-  function triggerAutoPageIfNeeded(): void {
-    if (autoPaging || groupBy !== "flat" || !root.isConnected) return;
-    const snap = controller.store.getSnapshot();
-    if (!snap.recentNext || snap.recentError) return;
-    const remaining = root.scrollHeight - (root.scrollTop + root.clientHeight);
-    if (remaining <= FLAT_ROW_PITCH_PX * 10) {
-      autoPaging = true;
-      void controller.refreshRecentSessions("next", 256).finally(() => {
-        autoPaging = false;
-        if (!root.isConnected || groupBy !== "flat") return;
-        const nextSnap = controller.store.getSnapshot();
-        if (!nextSnap.recentNext || nextSnap.recentError) return;
-        const nextRemaining = root.scrollHeight - (root.scrollTop + root.clientHeight);
-        if (nextRemaining <= FLAT_ROW_PITCH_PX * 10) {
-          queueMicrotask(() => triggerAutoPageIfNeeded());
-        }
-      });
+  function fillFlatList(): void {
+    if (groupBy !== "flat" || !root.isConnected) return;
+    const {recentNext, recentError} = controller.store.getSnapshot();
+    if (recentNext && !recentError && root.scrollHeight - root.scrollTop - root.clientHeight <= FLAT_ROW_PITCH_PX * 10) {
+      void controller.refreshRecentSessions("next", 256);
     }
   }
 
-  root.addEventListener("scroll", () => {
-    if (groupBy === "flat" || flatVirtual !== null) {
-      triggerAutoPageIfNeeded();
+  root.addEventListener("scroll", fillFlatList, {passive:true});
+
+  let pageAction: HTMLButtonElement | undefined;
+  let pageError: HTMLParagraphElement | undefined;
+
+  function renderPaging(hasNext: boolean, error: string | null) {
+    if (!error) pageError?.remove();
+    if (!hasNext && !error) {
+      pageAction?.remove();
+      return;
     }
-  }, { passive: true });
+    if (!pageAction) {
+      const more = button("page-sessions", "");
+      more.className = "rsi-btn-ghost rsi-full";
+      more.onclick = async () => {
+        if (more.getAttribute("aria-busy") === "true") return;
+        const {recentError, sessions} = controller.store.getSnapshot();
+        more.setAttribute("aria-busy", "true");
+        await controller.refreshRecentSessions(recentError ? "first" : "next", groupBy === "flat" ? 256 : undefined);
+        more.removeAttribute("aria-busy");
+        const view = controller.store.getSnapshot();
+        if (view.recentError || !root.isConnected || (doc.activeElement !== more && doc.activeElement !== doc.body)) return;
+        const target = revealPage(recentError ? 0 : sessions.length)
+          ?? (more.isConnected ? more : root.parentElement?.querySelector<HTMLElement>('[data-action="search-history"]'));
+        target?.focus();
+      };
+      pageAction = more;
+    }
+    const label = t(error ? "tasks.refresh" : "nav.loadOlder");
+    if (pageAction.textContent !== label) pageAction.textContent = label;
+    if (!pageAction.parentNode) root.append(pageAction);
+    if (error) {
+      if (!pageError) {
+        pageError = doc.createElement("p");
+        pageError.setAttribute("role", "status");
+      }
+      if (!pageError.parentNode) root.insertBefore(pageError, pageAction);
+      if (pageError.textContent !== error) pageError.textContent = error;
+    }
+  }
 
   function button(action: string, label: string) {
     const el = doc.createElement("button");
@@ -383,30 +405,13 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         });
       }
       flatVirtual.update(sorted, "flat");
-      reveal = session => {
-        const mounted = flatVirtual?.scrollToKey(session);
-        return mounted?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(session)}"]`)
-          ?? root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(session)}"]`)
-          ?? undefined;
+      revealPage = offset => {
+        const item = offset === 0 ? sorted[0] : sessions[offset];
+        return item && flatVirtual?.scrollToKey(item.sessionId)?.querySelector<HTMLElement>(".rsi-session-item");
       };
-      const existingMore = root.querySelector<HTMLElement>('[data-action="page-sessions"]');
-      if (recentNext || recentError) {
-        if (!existingMore) {
-          const more = button("page-sessions", t(recentError ? "tasks.refresh" : "nav.loadOlder"));
-          more.className = "rsi-btn-ghost rsi-full";
-          more.onclick = async () => {
-            more.setAttribute("aria-busy", "true");
-            await controller.refreshRecentSessions(recentError ? "first" : "next", 256);
-            more.removeAttribute("aria-busy");
-          };
-          root.append(more);
-        }
-      } else {
-        existingMore?.remove();
-      }
-      if (recentNext && !recentError) {
-        triggerAutoPageIfNeeded();
-      }
+      renderPaging(!!recentNext, recentError);
+      // A store update can render synchronously before the current directory read releases its slot.
+      if (recentNext && !recentError) queueMicrotask(fillFlatList);
       return;
     }
 
@@ -651,7 +656,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       group.draw = draw;
       draw();
     }
-    reveal = session => {
+    revealPage = offset => {
+      if (!offset) return root.querySelector<HTMLElement>(".rsi-session-item");
+      const session = sessions[offset]?.sessionId;
+      if (!session) return;
       revealedSession = session;
       const selector = `[data-session-id="${CSS.escape(session)}"]`;
       const visible = root.querySelector<HTMLElement>(selector);
@@ -666,31 +674,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           else if (group.required[at] !== index) group.required.splice(at, 0, index);
         }
         group.draw?.();
-        return root.querySelector<HTMLElement>(selector) ?? undefined;
+        return root.querySelector<HTMLElement>(selector);
       }
     };
-    if (recentError) {
-      const error = doc.createElement("p");
-      error.setAttribute("role", "status");
-      error.textContent = recentError;
-      root.append(error);
-    }
-    if (recentNext || recentError) {
-      const more = button("page-sessions", t(recentError ? "tasks.refresh" : "nav.loadOlder"));
-      more.className = "rsi-btn-ghost rsi-full";
-      more.onclick = async () => {
-        more.setAttribute("aria-busy", "true");
-        await controller.refreshRecentSessions(recentError ? "first" : "next");
-        more.removeAttribute("aria-busy");
-        const view = controller.store.getSnapshot();
-        if (view.recentError || !root.isConnected) return;
-        const opener = root.querySelector<HTMLElement>('[data-action="page-sessions"]');
-        if (doc.activeElement !== opener && doc.activeElement !== doc.body) return;
-        const next = view.sessions[recentError ? 0 : sessions.length];
-        (next && reveal(next.sessionId) || opener || root.parentElement?.querySelector<HTMLElement>('[data-action="search-history"]'))?.focus();
-      };
-      root.append(more);
-    }
+    renderPaging(!!recentNext, recentError);
   }
   return {
     root,

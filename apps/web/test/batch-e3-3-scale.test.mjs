@@ -7,7 +7,7 @@ import { createHistorySearch } from "../src/plugins/history-search.ts";
 import { mountWorkbenchApp } from "../src/plugins/workbench-view.ts";
 import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
-import { setLocale } from "../src/kernel/i18n.ts";
+import { setLocale, t } from "../src/kernel/i18n.ts";
 import { createSessionPanel } from "../src/features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
@@ -450,6 +450,62 @@ function createFakeEnv() {
   doc.documentElement.appendChild(doc.body);
   return { doc, win, localStorage };
 }
+
+function flatDirectory(read) {
+  const { doc } = createFakeEnv();
+  const store = createStore({
+    sessions: [
+      { sessionId: "saved", title: "Existing", cwd: "/ws", attention: false },
+      { sessionId: "recent", title: "Latest", cwd: "/ws", lastActivityMs: 50, attention: false },
+    ],
+    workspaces: [], activeSessionId: null, recentNext: { token: "page" }, recentError: null,
+  });
+  const controller = { store, refreshRecentSessions: direction => read(direction, store) };
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  doc.body.append(browser.root);
+  store.subscribe(browser.render);
+  return { browser, store };
+}
+
+test("flat paging waits for a page update when another read owns the directory", async () => {
+  const calls = [];
+  const { browser, store } = flatDirectory(async (direction, state) => {
+    calls.push(direction);
+    // The first read is skipped. End the listing on the next read so a retry loop cannot starve the test.
+    if (calls.length === 2) state.setState(s => ({ ...s, recentNext: null }));
+  });
+  browser.setGroupBy("flat");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["next"]);
+  store.setState(s => ({ ...s, recentNext: { token: "new page" } }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["next", "next"]);
+  browser.dispose();
+});
+
+test("flat paging recovers from an expired cursor with a first-page refresh and current labels", async () => {
+  const calls = [];
+  const { browser } = flatDirectory(async (direction, state) => {
+    calls.push(direction);
+    state.setState(s => ({ ...s, recentError: direction === "next" ? "Cursor expired" : null }));
+  });
+  const { root } = browser;
+  root.scrollHeight = 2000;
+  browser.setGroupBy("flat");
+  const page = () => root.querySelector('[data-action="page-sessions"]');
+  assert.equal(page().textContent, t("nav.loadOlder"));
+  await page().onclick();
+  page().focus();
+  assert.equal(page().textContent, t("tasks.refresh"));
+  assert.equal(root.querySelector('[role="status"]').textContent, "Cursor expired");
+  assert.equal(root.querySelector('[data-session-id="saved"]').textContent, "Existing");
+  await page().onclick();
+  assert.deepEqual(calls, ["next", "first"]);
+  assert.equal(root.ownerDocument.activeElement.dataset.sessionId, "recent");
+  assert.equal(page().textContent, t("nav.loadOlder"));
+  assert.equal(root.querySelector('[role="status"]'), null);
+  browser.dispose();
+});
 
 test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-pages 256-session batches continuously", async () => {
   const { doc, localStorage } = createFakeEnv();
