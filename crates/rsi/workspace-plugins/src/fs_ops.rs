@@ -14,7 +14,8 @@ use rsi_workspace_plugins_api::{
     WorkspacePluginKind, WorkspacePluginManifest, compute_closure_sha256, plugin_id_valid,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    borrow::Cow,
+    collections::{BTreeSet, VecDeque},
     ffi::OsStr,
     io::{Read as _, Write as _},
     path::Path,
@@ -225,7 +226,7 @@ fn read_manifest(
     plugin_dir: &Directory,
     plugin_id: &str,
     scan_budget_remaining: &mut usize,
-) -> Result<(WorkspacePluginManifest, Vec<u8>), WorkspacePluginDomainError> {
+) -> Result<(WorkspacePluginManifest<'static>, Vec<u8>), WorkspacePluginDomainError> {
     let mut observed_files = BTreeSet::new();
     for entry_res in plugin_dir
         .entries()
@@ -301,7 +302,7 @@ fn read_manifest(
         MAXIMUM_PLUGIN_JSON_BYTES,
         scan_budget_remaining,
     )?;
-    let manifest: WorkspacePluginManifest =
+    let manifest: WorkspacePluginManifest<'_> =
         serde_json::from_slice(&raw_plugin_json).map_err(|e| {
             domain_err(
                 "invalid_manifest",
@@ -388,7 +389,7 @@ fn read_plugin_from_dir_handle(
                         None,
                     )
                 })?,
-                actions: manifest.actions,
+                actions: manifest.actions.into_owned(),
             },
             WorkspacePluginKind::SandboxEsm => SurfacePayload::SandboxEsm {
                 title: manifest.title.clone(),
@@ -398,7 +399,7 @@ fn read_plugin_from_dir_handle(
                 style_css: style.map(String::from_utf8).transpose().map_err(|_| {
                     domain_err("invalid_utf8", "style.css must be valid UTF-8", None)
                 })?,
-                props: manifest.props,
+                props: manifest.props.into_owned(),
                 capabilities: manifest.capabilities.clone(),
             },
         };
@@ -632,7 +633,7 @@ fn rename_directory_in_parent(
 fn write_surface(
     stage_dir: &Directory,
     plugin_id: &str,
-    surface: PublishedSurface,
+    surface: &PublishedSurface,
 ) -> Result<(), WorkspacePluginDomainError> {
     let write = |name: &str, bytes: &[u8]| {
         let mut f = create_relative_private_file_no_follow(stage_dir, Path::new(name))
@@ -642,11 +643,11 @@ fn write_surface(
             .map_err(|e| domain_err("io_error", format!("write `{name}`: {e}"), None))
     };
     let serialize_error = |e: serde_json::Error| domain_err("serialize_error", e.to_string(), None);
-    let manifest = match surface.payload {
+    let manifest = match &surface.payload {
         SurfacePayload::Declarative { view, actions } => {
             write(
                 "view.json",
-                &serde_json::to_vec(&view).map_err(serialize_error)?,
+                &serde_json::to_vec(view).map_err(serialize_error)?,
             )?;
             WorkspacePluginManifest {
                 format_version: 1,
@@ -654,13 +655,13 @@ fn write_surface(
                 title: if view.title.trim().is_empty() {
                     plugin_id.to_owned()
                 } else {
-                    view.title
+                    view.title.clone()
                 },
                 slot: surface.slot,
                 kind: WorkspacePluginKind::Declarative,
-                actions,
+                actions: Cow::Borrowed(actions),
                 style: None,
-                props: serde_json::Value::Null,
+                props: Cow::default(),
                 capabilities: Vec::new(),
             }
         }
@@ -672,7 +673,7 @@ fn write_surface(
             capabilities,
         } => {
             write("index.js", module_js.as_bytes())?;
-            let style = if let Some(css) = style_css.filter(|s| !s.is_empty()) {
+            let style = if let Some(css) = style_css.as_ref().filter(|s| !s.is_empty()) {
                 write("style.css", css.as_bytes())?;
                 Some("style.css".into())
             } else {
@@ -681,13 +682,13 @@ fn write_surface(
             WorkspacePluginManifest {
                 format_version: 1,
                 id: plugin_id.to_owned(),
-                title,
+                title: title.clone(),
                 slot: surface.slot,
                 kind: WorkspacePluginKind::SandboxEsm,
-                actions: BTreeMap::new(),
+                actions: Cow::default(),
                 style,
-                props,
-                capabilities,
+                props: Cow::Borrowed(props),
+                capabilities: capabilities.clone(),
             }
         }
     };
@@ -701,13 +702,10 @@ fn write_surface(
 pub(crate) fn stage_and_publish_graduated_plugin(
     workspace_root: &Path,
     plugin_id: &str,
-    surface: PublishedSurface,
+    surface: &PublishedSurface,
     overwrite: bool,
     cache: &VerifiedClosureCache,
 ) -> Result<(String, Vec<SandboxCapability>), WorkspacePluginDomainError> {
-    if !plugin_id_valid(plugin_id) {
-        return Err(domain_err("invalid_plugin_id", "invalid plugin_id", None));
-    }
     let root = open_absolute_directory_no_follow(workspace_root).map_err(|e| {
         domain_err(
             "workspace_unavailable",

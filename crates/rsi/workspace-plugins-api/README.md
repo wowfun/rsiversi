@@ -31,4 +31,6 @@ graduation of live [`rsi-session-surfaces`](../session-surfaces/README.md) surfa
   owner-only two-phase graduation (`expected_revision` fence, `.tmp-stage-<nonce>`
   pre-validated directory staging, crash-recoverable `.backup-<plugin_id>`
   replacement, `sync_all` durability, + Settings CAS) of a live Session surface
-  into `.rsi/plugins/<plugin_id>/`.
+  into `.rsi/plugins/<plugin_id>/`. Admission validates the destination ID
+  before Session access. The manifest borrows actions and props for output
+  and owns both when decoding untrusted files.

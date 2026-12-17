@@ -573,7 +573,16 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     .await;
     assert!(matches!(res_unauth_app, Err(ApiError::Unauthorized)));
 
-    // R5: Stale `expected_revision` fails closed with `stale_surface_revision` before touching disk!
+    let outside = GraduateSurfaceRequest {
+        plugin_id: "../outside".into(),
+        ..grad_req.clone()
+    };
+    assert!(matches!(
+        invoke_op(&registry1, &grad_spec, CallOrigin::Local, &outside).await,
+        Err(ApiError::Invalid(_))
+    ));
+
+    // A stale revision must fail before staging.
     let Err(ApiError::Domain(stale_grad_bytes)) = invoke_op(
         &registry1,
         &grad_spec,

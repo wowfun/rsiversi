@@ -514,12 +514,12 @@ impl WorkspacePlugins {
     }
 
     /// Performs serialized two-phase graduation (`.tmp-stage-<nonce>` atomic publish + Settings CAS).
-    pub async fn graduate_surface(
+    async fn graduate_surface(
         &self,
         workspace_id: &WorkspaceId,
         workspace_root: &Path,
         plugin_id: &str,
-        surface: PublishedSurface,
+        surface: Arc<PublishedSurface>,
         overwrite: bool,
     ) -> Result<GraduateSurfaceReceipt, WorkspacePluginDomainError> {
         let ws_lock = self.workspace_graduation_lock(workspace_id);
@@ -530,7 +530,7 @@ impl WorkspacePlugins {
         let slot = surface.slot;
         let cache = self.verified_cache.clone();
         let (content_sha256, capabilities) = tokio::task::spawn_blocking(move || {
-            fs_ops::stage_and_publish_graduated_plugin(&root_buf, &pid, surface, overwrite, &cache)
+            fs_ops::stage_and_publish_graduated_plugin(&root_buf, &pid, &surface, overwrite, &cache)
         })
         .await
         .map_err(|e| WorkspacePluginDomainError {

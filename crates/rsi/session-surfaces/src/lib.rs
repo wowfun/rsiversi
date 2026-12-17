@@ -377,13 +377,13 @@ impl SessionSurfaces {
         })
     }
 
-    /// Reads one specific live surface in `session_id` without cloning sibling surfaces.
+    /// Shares the selected live revision, even if a later mount replaces it.
     #[must_use]
     pub fn get_surface(
         &self,
         session_id: &SessionId,
         surface_id: &str,
-    ) -> Option<PublishedSurface> {
+    ) -> Option<Arc<PublishedSurface>> {
         let guard = self
             .state
             .lock()
@@ -392,7 +392,7 @@ impl SessionSurfaces {
             .sessions
             .get(session_id)
             .and_then(|s| s.surfaces.get(surface_id))
-            .map(|entry| (*entry.published).clone())
+            .map(|entry| Arc::clone(&entry.published))
     }
 
     /// Reads the current live snapshot for `session_id` (empty if none are mounted).

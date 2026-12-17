@@ -14,8 +14,9 @@ revision belong to one publication. The lock covers the replay lookup,
 reservation and state update. A replay takes no second reservation.
 Readers and late observers share the latest immutable snapshot. Publishing
 a change shares every unchanged surface with the preceding snapshot.
-The budget covers active surfaces. A reader can still hold an earlier
-snapshot while encoding its response.
+A single-surface lookup shares that same immutable revision. The budget
+covers active surfaces. A reader can still hold a prior revision while
+encoding a response or graduating the selected surface.
 
 Each subscription reads the current snapshot and then coalesced changes.
 The watch channel owns the live observer count. Its read guard never escapes

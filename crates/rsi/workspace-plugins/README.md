@@ -56,8 +56,10 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
      the revision untouched. Forgetting the final approval clears the user
      section. Enabling still checks the current files before deciding whether
      an edit is necessary.
-   - Graduation enforces `expected_revision` against the live surface, serializes
-     per-workspace writes, recovers any interrupted `.backup-<id>` directories and
+   - Graduation pins the live revision matching `expected_revision`. The writer
+     borrows its payload through staging, including declarative actions and
+     sandbox props. It serializes per-workspace writes, recovers any interrupted
+     `.backup-<id>` directories and
      reclaims stale `.tmp-stage-*` trees and writes private files inside
      `.rsi/plugins/.tmp-stage-<nonce>`. Generated manifest and view JSON use
      the same compact encoding as the surface limits. Module and stylesheet

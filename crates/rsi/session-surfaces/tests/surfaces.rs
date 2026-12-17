@@ -208,15 +208,18 @@ async fn immutable_snapshots_share_unchanged_surfaces_and_preserve_wire_shape() 
     let before = owner.get(&id);
     assert_eq!(owner.retained_bytes(), bytes);
     assert!(Arc::ptr_eq(&before, &owner.get(&id)));
+    let held = owner.get_surface(&id, "b").unwrap();
+    assert!(Arc::ptr_eq(&held, &before.surfaces[1]));
     owner
         .mount(&id, None, sample_declarative("b", "New"))
         .unwrap();
     let after = owner.get(&id);
     assert!(Arc::ptr_eq(&before.surfaces[0], &after.surfaces[0]));
-    assert_eq!(
-        (before.surfaces[1].revision, after.surfaces[1].revision),
-        (1, 3)
-    );
+    assert!(Arc::ptr_eq(
+        &owner.get_surface(&id, "b").unwrap(),
+        &after.surfaces[1]
+    ));
+    assert_eq!((held.revision, after.surfaces[1].revision), (1, 3));
     let mut sub = owner.subscribe(&id).unwrap();
     assert!(Arc::ptr_eq(&after, &sub.next_snapshot().await.unwrap()));
     let wire = serde_json::to_value(after.as_ref()).unwrap();

@@ -16,10 +16,7 @@ use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 /// Maximum discovered plugins per `.rsi/plugins/` directory scan.
 pub const MAXIMUM_DISCOVERED_PLUGINS: usize = 32;
@@ -77,7 +74,7 @@ pub enum WorkspacePluginKind {
 /// On-disk `plugin.json` manifest (`format_version == 1`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WorkspacePluginManifest {
+pub struct WorkspacePluginManifest<'a> {
     /// Schema format version (`1`).
     pub format_version: u32,
     /// Exact directory name (`plugin_id`).
@@ -91,19 +88,19 @@ pub struct WorkspacePluginManifest {
     pub kind: WorkspacePluginKind,
     /// Closed Host actions for `declarative` plugins.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub actions: BTreeMap<String, SurfaceActionSpec>,
+    pub actions: Cow<'a, BTreeMap<String, SurfaceActionSpec>>,
     /// Optional stylesheet filename (`"style.css"`) for `sandbox_esm` plugins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
     /// Optional bounded JSON props (`<= 64 KiB`) for `sandbox_esm` plugins.
     #[serde(default)]
-    pub props: Value,
+    pub props: Cow<'a, Value>,
     /// Declared Host RPC capabilities for `sandbox_esm` plugins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<SandboxCapability>,
 }
 
-impl WorkspacePluginManifest {
+impl WorkspacePluginManifest<'_> {
     /// Validates manifest fields and bounds before reading payload files.
     pub fn validate(&self, expected_dir_id: &str) -> Result<(), ValidationError> {
         if self.format_version != 1 {
@@ -151,9 +148,8 @@ impl WorkspacePluginManifest {
                 }
                 bounded(&self.props, MAXIMUM_SANDBOX_PROPS_BYTES)
                     .map_err(|e| ValidationError(format!("props exceed 64 KiB: {e}")))?;
-                let mut seen = BTreeSet::new();
-                for cap in &self.capabilities {
-                    if !seen.insert(*cap) {
+                for (i, cap) in self.capabilities.iter().enumerate() {
+                    if self.capabilities[..i].contains(cap) {
                         return Err(ValidationError(
                             "duplicate capability in plugin.json".into(),
                         ));
