@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use futures_util::Stream;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistration,
-    ApiResponseCapacity, CallOrigin, Result, RetainedBytes,
+    ApiResponseCapacity, ApiStream, CallOrigin, Result, RetainedBytes,
 };
 use rsi_meta::Execution;
 use rsi_web_assets::{AssetError, BundleLease, ModuleGraphLease, WebAssetControl, WebModuleGraph};
@@ -298,7 +298,7 @@ impl State {
                 let _ = sender.try_send(Err(error));
             }
         });
-        Ok(ApiOutput::Stream(Box::pin(stream)))
+        Ok(ApiOutput::Stream(ApiStream::new(stream)))
     }
 
     async fn produce_bundle(
@@ -465,7 +465,7 @@ impl State {
                 let _ = sender.try_send(Err(error));
             }
         });
-        Ok(ApiOutput::Stream(Box::pin(stream)))
+        Ok(ApiOutput::Stream(ApiStream::new(stream)))
     }
 
     async fn produce_modules(

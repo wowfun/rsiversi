@@ -236,10 +236,12 @@ async fn response_driver_probe(execution: Execution) {
     assert_eq!(budget.used(), 0);
 }
 
+const DEVICE_DATA_CALLS: usize = 8;
+
 async fn delivery_probe(execution: Execution) {
     let registry = ApiRegistry::new(execution);
     let gate = gate();
-    gate.release.add_permits(4);
+    gate.release.add_permits(DEVICE_DATA_CALLS);
     let operation = spec(OperationEffect::Read);
     let registration = registry.register(operation.clone(), gate.clone()).unwrap();
     let origin = CallOrigin::Device(AuthenticatedDevice {
@@ -247,7 +249,7 @@ async fn delivery_probe(execution: Execution) {
         revoked: tokio_util::sync::CancellationToken::new(),
     });
     let mut leases = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..DEVICE_DATA_CALLS {
         let call = registry.admit(&operation.call(), origin.clone()).unwrap();
         leases.push(call.retain_admission());
         let input = call.input_budget().copy(b"null").unwrap();
@@ -275,21 +277,25 @@ async fn mutation_probe(execution: Execution) {
         id: DeviceId::parse("a".repeat(32)).unwrap(),
         revoked: tokio_util::sync::CancellationToken::new(),
     });
-    for _ in 0..4 {
+    for _ in 0..DEVICE_DATA_CALLS {
         let call = registry.admit(&operation.call(), origin.clone()).unwrap();
         let input = call.input_budget().copy(b"null").unwrap();
         drop(call.invoke(input));
     }
-    gate.entered.acquire_many(4).await.unwrap().forget();
+    gate.entered
+        .acquire_many(DEVICE_DATA_CALLS as u32)
+        .await
+        .unwrap()
+        .forget();
     assert!(matches!(
         registry.admit(&operation.call(), origin),
         Err(ApiError::Capacity)
     ));
     let mut closing = Box::pin(registration.close());
     assert!(closing.as_mut().now_or_never().is_none());
-    gate.release.add_permits(4);
+    gate.release.add_permits(DEVICE_DATA_CALLS);
     closing.await;
-    assert_eq!(gate.completed.load(Ordering::SeqCst), 4);
+    assert_eq!(gate.completed.load(Ordering::SeqCst), DEVICE_DATA_CALLS);
     registry.close().await;
 }
 

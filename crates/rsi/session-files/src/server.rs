@@ -18,7 +18,7 @@ use crate::{
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistration,
-    ApiResponseCapacity, CallOrigin, RetainedBytes, json_handler,
+    ApiResponseCapacity, ApiStream, CallOrigin, RetainedBytes, json_handler,
 };
 use rsi_execution::{ExecutionLocation, ExecutionResolver};
 use rsi_files_protocol::{FilesBinding, FilesCaller, FilesError, Result as FilesResult};
@@ -518,38 +518,40 @@ impl ApiHandler for WatchHandler {
             () = retiring.cancelled() => return Err(ApiError::ShuttingDown),
             result = initial => result?,
         };
-        Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
-            let _lease = lease;
-            let _execution = execution;
-            let first_scan = tokio::time::Instant::now() + WATCH_SCAN_INTERVAL;
-            let mut ticks = tokio::time::interval_at(first_scan, WATCH_SCAN_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut ready = Some(registration.ready(&baseline));
-            let mut incomplete = baseline.truncated;
-            loop {
-                let next = async {
-                    if let Some(frame) = ready.take() { return Ok(Some(frame)); }
-                    if std::mem::take(&mut incomplete) { return Ok(Some(WatchFilesFrame::rescan())); }
-                    registration.changes(&mut baseline, &jobs, &mut ticks).await
-                };
-                let frame = tokio::select! {
-                    biased;
-                    () = revoked(&context.origin) => break,
-                    () = fence.retired() => break,
-                    () = retiring.cancelled() => break,
-                    frame = next => frame,
-                };
-                let Some(frame) = watch_result(frame, &budget, maximum)? else { break };
-                yield ApiMessage {
-                    json: match budget.encode(&frame, maximum) {
-                        Err(ApiError::Invalid(_)) if matches!(frame, WatchFilesFrame::Changes { .. }) =>
-                            budget.encode(&WatchFilesFrame::rescan(), maximum)?,
-                        result => result?,
-                    },
-                    binary: None,
-                };
-            }
-        })))
+        Ok(ApiOutput::Stream(ApiStream::new(
+            async_stream::try_stream! {
+                let _lease = lease;
+                let _execution = execution;
+                let first_scan = tokio::time::Instant::now() + WATCH_SCAN_INTERVAL;
+                let mut ticks = tokio::time::interval_at(first_scan, WATCH_SCAN_INTERVAL);
+                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut ready = Some(registration.ready(&baseline));
+                let mut incomplete = baseline.truncated;
+                loop {
+                    let next = async {
+                        if let Some(frame) = ready.take() { return Ok(Some(frame)); }
+                        if std::mem::take(&mut incomplete) { return Ok(Some(WatchFilesFrame::rescan())); }
+                        registration.changes(&mut baseline, &jobs, &mut ticks).await
+                    };
+                    let frame = tokio::select! {
+                        biased;
+                        () = revoked(&context.origin) => break,
+                        () = fence.retired() => break,
+                        () = retiring.cancelled() => break,
+                        frame = next => frame,
+                    };
+                    let Some(frame) = watch_result(frame, &budget, maximum)? else { break };
+                    yield ApiMessage {
+                        json: match budget.encode(&frame, maximum) {
+                            Err(ApiError::Invalid(_)) if matches!(frame, WatchFilesFrame::Changes { .. }) =>
+                                budget.encode(&WatchFilesFrame::rescan(), maximum)?,
+                            result => result?,
+                        },
+                        binary: None,
+                    };
+                }
+            },
+        )))
     }
 }
 

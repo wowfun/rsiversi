@@ -1096,7 +1096,7 @@ mod group_tests {
                 let first = ApiMessage {
                     json: ByteBudget::default().encode(&json!({"host_epoch":self.description.host_epoch,"entries":[],"truncated":false}), 65536)?, binary: None,
                 };
-                return Ok(ApiOutput::Stream(Box::pin(
+                return Ok(ApiOutput::Stream(ApiStream::new(
                     futures_util::stream::once(async { Ok(first) })
                         .chain(futures_util::stream::pending()),
                 )));

@@ -1,12 +1,12 @@
 use crate::{
-    ApiError, AuthenticatedDevice, ByteBudget, ByteReservation, MAXIMUM_API_BYTES, OperationClass,
-    OperationEffect, OperationId, Result, RetainedBytes,
+    ApiError, ApiStream, AuthenticatedDevice, ByteBudget, ByteReservation, MAXIMUM_API_BYTES,
+    OperationClass, OperationEffect, OperationId, Result, RetainedBytes,
 };
 use async_trait::async_trait;
-use futures_util::{Stream, future::BoxFuture};
+use futures_util::future::BoxFuture;
 use rsi_meta_contract::LocalContract;
 use serde::{Deserialize, Serialize};
-use std::{fmt, pin::Pin, sync::Arc};
+use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 /// Request body representation selected by the operation owner.
@@ -229,9 +229,6 @@ impl ApiMessage {
             .saturating_add(self.binary.as_ref().map_or(0, RetainedBytes::len))
     }
 }
-
-/// Reconnectable stream of bounded domain items; a transport must send an explicit end.
-pub type ApiStream = Pin<Box<dyn Stream<Item = Result<ApiMessage>> + Send + 'static>>;
 
 /// One finite reply or one owned subscription.
 pub enum ApiOutput {

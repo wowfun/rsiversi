@@ -3,7 +3,7 @@ use futures_util::FutureExt;
 use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
     ApiContext, ApiDispatch, ApiDispatchContract, ApiError, ApiHandler, ApiMessage, ApiOutput,
-    ApiRegistrar, ApiRegistrarContract, ApiResponseCapacity, CallOrigin, DeviceId,
+    ApiRegistrar, ApiRegistrarContract, ApiResponseCapacity, ApiStream, CallOrigin, DeviceId,
     MAXIMUM_API_BYTES, OperationClass, OperationEffect, OperationId, OperationSpec,
     RequestEncoding, Result, RetainedBytes,
 };
@@ -815,33 +815,35 @@ impl ApiHandler for Source {
             maximum,
             self.panic_on_poll,
         );
-        Ok(ApiOutput::Stream(Box::pin(futures_util::stream::unfold(
-            source,
-            |(index, limit, produced, lifetime, budget, maximum, panic_on_poll)| async move {
-                assert!(!panic_on_poll, "native stream fixture panic");
-                if index == limit {
-                    return None;
-                }
-                let reservation = budget.reserve(maximum).unwrap();
-                let message = ApiMessage {
-                    json: reservation.encode(&index).unwrap(),
-                    binary: None,
-                };
-                produced.add_permits(1);
-                Some((
-                    Ok(message),
-                    (
-                        index + 1,
-                        limit,
-                        produced,
-                        lifetime,
-                        budget,
-                        maximum,
-                        panic_on_poll,
-                    ),
-                ))
-            },
-        ))))
+        Ok(ApiOutput::Stream(ApiStream::new(
+            futures_util::stream::unfold(
+                source,
+                |(index, limit, produced, lifetime, budget, maximum, panic_on_poll)| async move {
+                    assert!(!panic_on_poll, "native stream fixture panic");
+                    if index == limit {
+                        return None;
+                    }
+                    let reservation = budget.reserve(maximum).unwrap();
+                    let message = ApiMessage {
+                        json: reservation.encode(&index).unwrap(),
+                        binary: None,
+                    };
+                    produced.add_permits(1);
+                    Some((
+                        Ok(message),
+                        (
+                            index + 1,
+                            limit,
+                            produced,
+                            lifetime,
+                            budget,
+                            maximum,
+                            panic_on_poll,
+                        ),
+                    ))
+                },
+            ),
+        )))
     }
 }
 

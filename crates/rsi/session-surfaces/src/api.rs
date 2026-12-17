@@ -4,7 +4,7 @@ use futures_util::Stream;
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
-    ApiRegistration, ApiResponseCapacity, CallOrigin, Result, RetainedBytes,
+    ApiRegistration, ApiResponseCapacity, ApiStream, CallOrigin, Result, RetainedBytes,
 };
 use rsi_execution::{ExecutionLocation, ExecutionResolver, ExecutionResolverContract};
 use rsi_meta::{
@@ -275,7 +275,7 @@ impl ApiHandler for ObserveHandler {
                 let _ = sender.try_send(Err(err));
             }
         });
-        Ok(ApiOutput::Stream(Box::pin(stream)))
+        Ok(ApiOutput::Stream(ApiStream::new(stream)))
     }
 }
 

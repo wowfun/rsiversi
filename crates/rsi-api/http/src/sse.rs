@@ -58,7 +58,7 @@ mod tests {
     #[tokio::test]
     async fn idle_subscription_writes_opening_without_waiting_for_a_domain_item() {
         let response = response(
-            Box::pin(futures_util::stream::pending()),
+            ApiStream::new(futures_util::stream::pending()),
             CancellationToken::new(),
         );
         let mut body = response.into_body();

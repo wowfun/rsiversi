@@ -52,7 +52,7 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_turn_protocol::{MessageState, SessionObservation};
 use rsi_api_protocol::{
-    ApiMessage, ApiOutput, ByteBudget, ConnectionDescription, EndpointId, HostEpoch,
+    ApiMessage, ApiOutput, ApiStream, ByteBudget, ConnectionDescription, EndpointId, HostEpoch,
     OperationClass, OperationSpec, RetainedBytes,
 };
 use rsi_session_protocol::SessionInput;
@@ -91,7 +91,9 @@ fn stream_frames(remote: &Remote, frames: Vec<(Value, Vec<u8>)>) {
         .replies
         .lock()
         .unwrap()
-        .push_back(Ok(ApiOutput::Stream(Box::pin(stream::iter(messages)))));
+        .push_back(Ok(ApiOutput::Stream(ApiStream::new(stream::iter(
+            messages,
+        )))));
 }
 
 #[derive(Debug)]
@@ -145,7 +147,7 @@ impl Remote {
         self.replies
             .lock()
             .unwrap()
-            .push_back(Ok(ApiOutput::Stream(Box::pin(stream::iter(
+            .push_back(Ok(ApiOutput::Stream(ApiStream::new(stream::iter(
                 values
                     .iter()
                     .map(|value| Ok(self.message(value)))
@@ -220,7 +222,8 @@ async fn recorded_tool_is_a_single_attached_read() {
     let request = serde_json::from_value(json!({
         "intent":{"seq":"3","field":{"kind":"tool_arguments"}},
         "result":{"seq":"5","field":{"kind":"tool_value"}}
-    })).unwrap();
+    }))
+    .unwrap();
     remote.reply(&envelope(json!({
         "contract":{"kind":"opaque"},
         "raw":{"text":"42","start":0,"end":2,"more":false}
@@ -484,7 +487,9 @@ async fn opened_observation_preserves_api_and_domain_failures() {
             .replies
             .lock()
             .unwrap()
-            .push_back(Ok(ApiOutput::Stream(Box::pin(stream::iter([Err(error)])))));
+            .push_back(Ok(ApiOutput::Stream(ApiStream::new(stream::iter([Err(
+                error,
+            )])))));
         let mut source = handle.observe(ObservationCursor::default()).await.unwrap();
         assert_eq!(source.next().await.unwrap().unwrap_err(), expected);
         drop(source);

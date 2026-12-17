@@ -99,8 +99,14 @@ callers and the same-user, compatibility-checked local transport supply Local
 origin. HTTP headers and request JSON cannot grant it.
 Authenticated origins carry the verifier's revocation signal into registry-owned
 work. Read and stream cancellation therefore does not depend on the HTTP consumer
-polling another body item; mutation ownership remains independent of that signal
-after execution starts.
+polling another body item. A subscription may also supply a domain cancellation
+future with its source. The same driver watches all cancellation signals both
+while waiting for delivery space and while polling the source. It obtains the
+single delivery slot before asking for another item, drops the source on
+cancellation and reports the terminal error separately from queued data.
+Domain cancellation can therefore invalidate unread items without a second
+forwarding task. Mutation ownership remains independent of revocation after
+execution starts.
 
 An explicitly supplied API client can be exported through the ordinary
 [Portable adapter](portable/README.md). Its closed wire vocabulary lives in this

@@ -2,8 +2,9 @@ use crate::{error, wire};
 use async_trait::async_trait;
 use rsi_api_client::{ClientConnection, ClientResponseCapacity, ConnectionTransport};
 use rsi_api_protocol::{
-    ApiClient, ApiError, ApiOutput, ApiResponseCapacity, ByteBudget, ConnectionDescription,
-    EndpointId, HostEpoch, OperationClass, OperationEffect, OperationSpec, Result, RetainedBytes,
+    ApiClient, ApiError, ApiOutput, ApiResponseCapacity, ApiStream, ByteBudget,
+    ConnectionDescription, EndpointId, HostEpoch, OperationClass, OperationEffect, OperationSpec,
+    Result, RetainedBytes,
     portable::{Description, Header, MAXIMUM_DESCRIPTION_BYTES},
 };
 use rsi_meta::{Capability, Execution};
@@ -196,19 +197,21 @@ async fn exchange(
         }
         (Header::Stream {}, ApiResponseCapacity::Subscription { budget, maximum }) => {
             let retained = output.retained;
-            Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
-                loop {
-                    // Admission precedes polling the next item/header, even for an
-                    // unbounded source; the shared client supervises this source.
-                    let reservation = budget.reserve(maximum)?;
-                    match wire::header(&mut call).await? {
-                        Header::Item { json, binary } => yield wire::message(&mut call, reservation, &retained, json, binary, maximum).await?,
-                        Header::End {} => { wire::eof(&mut call).await?; break; },
-                        Header::Error { code, domain } => { let error = error::receive(&mut call, code, domain, reservation, &retained, maximum).await?; wire::eof(&mut call).await?; Err(error)?; },
-                        _ => Err(wire::invalid())?,
+            Ok(ApiOutput::Stream(ApiStream::new(
+                async_stream::try_stream! {
+                    loop {
+                        // Admission precedes polling the next item/header, even for an
+                        // unbounded source; the shared client supervises this source.
+                        let reservation = budget.reserve(maximum)?;
+                        match wire::header(&mut call).await? {
+                            Header::Item { json, binary } => yield wire::message(&mut call, reservation, &retained, json, binary, maximum).await?,
+                            Header::End {} => { wire::eof(&mut call).await?; break; },
+                            Header::Error { code, domain } => { let error = error::receive(&mut call, code, domain, reservation, &retained, maximum).await?; wire::eof(&mut call).await?; Err(error)?; },
+                            _ => Err(wire::invalid())?,
+                        }
                     }
-                }
-            })))
+                },
+            )))
         }
         _ => Err(ApiError::after_dispatch(wire::invalid(), mutation)),
     }

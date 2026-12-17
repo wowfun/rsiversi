@@ -6,7 +6,7 @@ use crate::{
 use futures_util::StreamExt;
 use rsi_agent_session_protocol::SessionId;
 use rsi_agent_turn_protocol::SessionObservation;
-use rsi_api_protocol::{ApiError, ApiMessage, ApiOutput, ByteBudget, RetainedBytes};
+use rsi_api_protocol::{ApiError, ApiMessage, ApiOutput, ApiStream, ByteBudget, RetainedBytes};
 use rsi_session_protocol::{
     SessionService, SurfaceSource, SurfaceStream, SurfaceUpdate, SurfaceView,
 };
@@ -104,51 +104,53 @@ pub(super) async fn serve(
         Err(error) => return Err(ApiError::Domain(budget.encode(&error, 8192)?)),
     };
     let target = request.target;
-    Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
-        let mut model = rsi_agent_turn_protocol::ModelLiveEncoder::default();
-        while let Some(update) = source.next().await {
-            let update = match wire::domain(update)? {
-                Ok(update) => update,
-                Err(error) => Err(ApiError::Domain(budget.encode(&error, 8192)?))?,
-            };
-            let message = match update {
-                SurfaceUpdate::History(record) => frame(
-                    &budget,
-                    &target,
-                    SurfaceSource::History,
-                    false,
-                    history_body(&record),
-                )?,
-                SurfaceUpdate::Interactions(value) => {
-                    frame(&budget, &target, SurfaceSource::Interactions, false, value)?
-                }
-                SurfaceUpdate::Projections(value) => {
-                    if value.snapshot().session_id() != &target
-                    {
-                        Err(ApiError::Backend(
-                            "Session projection binding changed".into(),
-                        ))?;
+    Ok(ApiOutput::Stream(ApiStream::new(
+        async_stream::try_stream! {
+            let mut model = rsi_agent_turn_protocol::ModelLiveEncoder::default();
+            while let Some(update) = source.next().await {
+                let update = match wire::domain(update)? {
+                    Ok(update) => update,
+                    Err(error) => Err(ApiError::Domain(budget.encode(&error, 8192)?))?,
+                };
+                let message = match update {
+                    SurfaceUpdate::History(record) => frame(
+                        &budget,
+                        &target,
+                        SurfaceSource::History,
+                        false,
+                        history_body(&record),
+                    )?,
+                    SurfaceUpdate::Interactions(value) => {
+                        frame(&budget, &target, SurfaceSource::Interactions, false, value)?
                     }
-                    frame(&budget, &target, SurfaceSource::Projections, false, value)?
-                }
-                SurfaceUpdate::BackgroundJobs(rows) => frame(&budget, &target, SurfaceSource::BackgroundJobs, false, rows)?,
-                SurfaceUpdate::Goal(value) => {
-                    frame(&budget, &target, SurfaceSource::Goal, false, value)?
-                }
-                SurfaceUpdate::Model(snapshot) => {
-                    for page in model.pages(&snapshot) {
-                        yield frame(&budget, &target, SurfaceSource::Model, false, page)?;
+                    SurfaceUpdate::Projections(value) => {
+                        if value.snapshot().session_id() != &target
+                        {
+                            Err(ApiError::Backend(
+                                "Session projection binding changed".into(),
+                            ))?;
+                        }
+                        frame(&budget, &target, SurfaceSource::Projections, false, value)?
                     }
-                    continue;
-                }
-                SurfaceUpdate::Stopped(kind, reason) => {
-                    let failure = source_failure(reason)?;
-                    frame(&budget, &target, kind, true, failure)?
-                }
-            };
-            yield message;
-        }
-    })))
+                    SurfaceUpdate::BackgroundJobs(rows) => frame(&budget, &target, SurfaceSource::BackgroundJobs, false, rows)?,
+                    SurfaceUpdate::Goal(value) => {
+                        frame(&budget, &target, SurfaceSource::Goal, false, value)?
+                    }
+                    SurfaceUpdate::Model(snapshot) => {
+                        for page in model.pages(&snapshot) {
+                            yield frame(&budget, &target, SurfaceSource::Model, false, page)?;
+                        }
+                        continue;
+                    }
+                    SurfaceUpdate::Stopped(kind, reason) => {
+                        let failure = source_failure(reason)?;
+                        frame(&budget, &target, kind, true, failure)?
+                    }
+                };
+                yield message;
+            }
+        },
+    )))
 }
 
 pub(super) fn history_body(

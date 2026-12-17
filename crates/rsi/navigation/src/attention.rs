@@ -358,7 +358,7 @@ impl rsi_api_protocol::ApiHandler for Follow {
         input: rsi_api_protocol::RetainedBytes,
         output: rsi_api_protocol::ApiResponseCapacity,
     ) -> Result<rsi_api_protocol::ApiOutput> {
-        use rsi_api_protocol::{ApiMessage, ApiOutput, ApiResponseCapacity};
+        use rsi_api_protocol::{ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream};
         serde_json::from_slice::<()>(input.as_bytes())
             .map_err(|_| ApiError::Invalid("invalid attention subscription".into()))?;
         let ApiResponseCapacity::Subscription { budget, maximum } = output else {
@@ -369,28 +369,30 @@ impl rsi_api_protocol::ApiHandler for Follow {
         let owner = self.owner.clone();
         let execution = self.execution.clone();
         let mut changes = owner.records.changes.subscribe();
-        Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
-            let mut last = None;
-            let mut seconds = 1;
-            loop {
-                let page = owner.read(&context.origin).await?;
-                let changed = last.as_ref() != Some(&page);
-                if changed {
-                    let json = budget.encode(&page, maximum)?;
-                    last = Some(page);
-                    yield ApiMessage { json, binary: None };
-                    seconds = 1;
+        Ok(ApiOutput::Stream(ApiStream::new(
+            async_stream::try_stream! {
+                let mut last = None;
+                let mut seconds = 1;
+                loop {
+                    let page = owner.read(&context.origin).await?;
+                    let changed = last.as_ref() != Some(&page);
+                    if changed {
+                        let json = budget.encode(&page, maximum)?;
+                        last = Some(page);
+                        yield ApiMessage { json, binary: None };
+                        seconds = 1;
+                    }
+                    // Other activity owners expose current state without a change signal.
+                    tokio::select! {
+                        () = context.retiring.cancelled() => break,
+                        result = changes.changed() => { if result.is_err() { break; } },
+                        () = execution.sleep(std::time::Duration::from_secs(seconds)) => {
+                            seconds = (seconds * 2).min(8);
+                        },
+                    }
                 }
-                // Other activity owners expose current state without a change signal.
-                tokio::select! {
-                    () = context.retiring.cancelled() => break,
-                    result = changes.changed() => { if result.is_err() { break; } },
-                    () = execution.sleep(std::time::Duration::from_secs(seconds)) => {
-                        seconds = (seconds * 2).min(8);
-                    },
-                }
-            }
-        })))
+            },
+        )))
     }
 }
 

@@ -2,9 +2,9 @@
 use crate::{DeviceApi, Never, Revoke};
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiResponseCapacity,
-    CallOrigin, DeviceAdministration, DeviceId, DeviceRecord, OperationAccess, OperationClass,
-    OperationEffect, OperationId, OperationSpec, RegisteredDevice, RequestEncoding, Result,
-    RetainedBytes, json_handler,
+    ApiStream, CallOrigin, DeviceAdministration, DeviceId, DeviceRecord, OperationAccess,
+    OperationClass, OperationEffect, OperationId, OperationSpec, RegisteredDevice, RequestEncoding,
+    Result, RetainedBytes, json_handler,
 };
 use rsi_credentials_protocol::SecretValue;
 use serde::{Deserialize, Serialize};
@@ -730,21 +730,23 @@ impl ApiHandler for Observe {
         };
         let service = self.0.clone();
         let mut updates = service.changes.subscribe();
-        Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
-            loop {
-                updates.borrow_and_update();
-                let snapshot = service.snapshot()?;
-                let expires = snapshot.expires;
-                let json = budget.encode(&snapshot, maximum)?;
-                drop(snapshot);
-                yield ApiMessage { json, binary: None };
-                if let Some(at) = expires {
-                    let _ = tokio::time::timeout_at(at.into(), updates.changed()).await;
-                } else {
-                    let _ = updates.changed().await;
+        Ok(ApiOutput::Stream(ApiStream::new(
+            async_stream::try_stream! {
+                loop {
+                    updates.borrow_and_update();
+                    let snapshot = service.snapshot()?;
+                    let expires = snapshot.expires;
+                    let json = budget.encode(&snapshot, maximum)?;
+                    drop(snapshot);
+                    yield ApiMessage { json, binary: None };
+                    if let Some(at) = expires {
+                        let _ = tokio::time::timeout_at(at.into(), updates.changed()).await;
+                    } else {
+                        let _ = updates.changed().await;
+                    }
                 }
-            }
-        })))
+            },
+        )))
     }
 }
 

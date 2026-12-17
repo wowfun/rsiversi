@@ -23,7 +23,7 @@ mod tests {
     use super::*;
     use http::StatusCode;
     use http_body_util::BodyExt as _;
-    use rsi_api_protocol::ByteBudget;
+    use rsi_api_protocol::{ApiStream, ByteBudget};
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
@@ -94,7 +94,7 @@ mod tests {
             assert_eq!(body, expected.as_bytes());
 
             let response = crate::sse::response(
-                Box::pin(futures_util::stream::iter([Err(error)])),
+                ApiStream::new(futures_util::stream::iter([Err(error)])),
                 CancellationToken::new(),
             );
             assert_eq!(response.status(), StatusCode::OK);
@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(budget.used(), 0);
 
         let mut body = crate::sse::response(
-            Box::pin(futures_util::stream::iter([Err(error())])),
+            ApiStream::new(futures_util::stream::iter([Err(error())])),
             CancellationToken::new(),
         )
         .into_body();

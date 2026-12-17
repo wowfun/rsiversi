@@ -28,7 +28,7 @@ pub use identity::{DeviceId, EndpointId, HostEpoch, LocalCompatibilityKey};
 pub use json::{call_json, json_handler, parse_decimal_u64};
 pub use schema::{ProtocolDescriptor, connection_protocol};
 pub use service::*;
-pub use stream::supervised_stream;
+pub use stream::{ApiStream, supervised_stream};
 pub use upload::*;
 
 use serde::{Deserialize, Serialize};

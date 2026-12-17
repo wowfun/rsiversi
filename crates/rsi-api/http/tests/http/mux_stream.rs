@@ -166,19 +166,21 @@ impl ApiHandler for FastFirehose {
             panic!("subscription");
         };
         let dropped = FirehoseDrop(self.0.clone());
-        Ok(ApiOutput::Stream(Box::pin(futures_util::stream::unfold(
-            (0_u64, budget, dropped),
-            |(seq, budget, dropped)| async move {
-                let json_str = format!(
-                    r#"{{"seq":{seq},"u64_max":18446744073709551615,"dec":0.10000000000000000001}}"#
-                );
-                let json = budget.copy(json_str.as_bytes()).unwrap();
-                Some((
-                    Ok(ApiMessage { json, binary: None }),
-                    (seq + 1, budget, dropped),
-                ))
-            },
-        ))))
+        Ok(ApiOutput::Stream(ApiStream::new(
+            futures_util::stream::unfold(
+                (0_u64, budget, dropped),
+                |(seq, budget, dropped)| async move {
+                    let json_str = format!(
+                        r#"{{"seq":{seq},"u64_max":18446744073709551615,"dec":0.10000000000000000001}}"#
+                    );
+                    let json = budget.copy(json_str.as_bytes()).unwrap();
+                    Some((
+                        Ok(ApiMessage { json, binary: None }),
+                        (seq + 1, budget, dropped),
+                    ))
+                },
+            ),
+        )))
     }
 }
 
@@ -414,8 +416,16 @@ async fn verify_mux_latency_and_semantics<S>(
         match frame.kind {
             MuxFrameKind::StreamReady => ready_seen = true,
             MuxFrameKind::StreamItem => {
-                assert!(frame.json.contains("18446744073709551615"), "{}", frame.json);
-                assert!(frame.json.contains("0.10000000000000000001"), "{}", frame.json);
+                assert!(
+                    frame.json.contains("18446744073709551615"),
+                    "{}",
+                    frame.json
+                );
+                assert!(
+                    frame.json.contains("0.10000000000000000001"),
+                    "{}",
+                    frame.json
+                );
                 items_received += 1;
             }
             other => panic!("unexpected frame {other:?}"),
@@ -441,7 +451,9 @@ async fn verify_mux_latency_and_semantics<S>(
         for d in 0..4_u32 {
             let data_id = 1000 + round * 10 + d;
             socket
-                .feed(Message::Text(format!("01:{data_id}:{data_path}\n{{}}").into()))
+                .feed(Message::Text(
+                    format!("01:{data_id}:{data_path}\n{{}}").into(),
+                ))
                 .await
                 .unwrap();
         }
@@ -502,7 +514,9 @@ async fn verify_mux_latency_and_semantics<S>(
 
     // 4. Post-dispatch AbortPending on Mutation detaches waiter while mutation runs exactly once.
     socket
-        .send(Message::Text(format!("01:70002:{mutate_path}\n{{}}").into()))
+        .send(Message::Text(
+            format!("01:70002:{mutate_path}\n{{}}").into(),
+        ))
         .await
         .unwrap();
     mut_entered.acquire().await.unwrap().forget();
@@ -1316,11 +1330,19 @@ async fn mux_v2_rejects_v1_and_interleaves_control_with_stalled_export_live_stre
     };
     let export_spec = OperationSpec {
         maximum_response_bytes: 4096,
-        ..spec("stalled_export", OperationClass::Subscription, OperationEffect::Read)
+        ..spec(
+            "stalled_export",
+            OperationClass::Subscription,
+            OperationEffect::Read,
+        )
     };
     let live_spec = OperationSpec {
         maximum_response_bytes: 4096,
-        ..spec("live_events", OperationClass::Subscription, OperationEffect::Read)
+        ..spec(
+            "live_events",
+            OperationClass::Subscription,
+            OperationEffect::Read,
+        )
     };
 
     let export_dropped = Arc::new(AtomicUsize::new(0));
@@ -1329,7 +1351,10 @@ async fn mux_v2_rejects_v1_and_interleaves_control_with_stalled_export_live_stre
         .register(ctrl_spec.clone(), Arc::new(ExactControlEcho))
         .unwrap();
     let r_big = registry
-        .register(big_json_spec.clone(), Arc::new(LargeJsonHandler(512 * 1024)))
+        .register(
+            big_json_spec.clone(),
+            Arc::new(LargeJsonHandler(512 * 1024)),
+        )
         .unwrap();
     let r_export = registry
         .register(
@@ -1338,7 +1363,10 @@ async fn mux_v2_rejects_v1_and_interleaves_control_with_stalled_export_live_stre
         )
         .unwrap();
     let r_live = registry
-        .register(live_spec.clone(), Arc::new(FastFirehose(live_dropped.clone())))
+        .register(
+            live_spec.clone(),
+            Arc::new(FastFirehose(live_dropped.clone())),
+        )
         .unwrap();
 
     let server = HttpServer::from_listener(
@@ -1372,11 +1400,9 @@ async fn mux_v2_rejects_v1_and_interleaves_control_with_stalled_export_live_stre
     legacy_req
         .headers_mut()
         .insert("sec-websocket-protocol", legacy_proto.parse().unwrap());
-    let legacy_err = tokio_tungstenite::client_async(
-        legacy_req,
-        TcpStream::connect(address).await.unwrap(),
-    )
-    .await;
+    let legacy_err =
+        tokio_tungstenite::client_async(legacy_req, TcpStream::connect(address).await.unwrap())
+            .await;
     assert!(legacy_err.is_err(), "legacy rsi-mux-v1 must be rejected");
 
     // 2. Open rsi-mux-v2 socket with stalled export (mux_id=1) + live stream (mux_id=2)
@@ -1467,7 +1493,8 @@ async fn mux_v2_rejects_v1_and_interleaves_control_with_stalled_export_live_stre
     ws.send(Message::Text("07:1\n".into())).await.unwrap();
     close_live.await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while export_dropped.load(Ordering::SeqCst) == 0 || live_dropped.load(Ordering::SeqCst) == 0 {
+        while export_dropped.load(Ordering::SeqCst) == 0 || live_dropped.load(Ordering::SeqCst) == 0
+        {
             tokio::task::yield_now().await;
         }
     })

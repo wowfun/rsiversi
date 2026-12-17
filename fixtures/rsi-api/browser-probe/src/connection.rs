@@ -64,7 +64,7 @@ impl ConnectionTransport for Transport {
             self.streams.fetch_add(1, Ordering::AcqRel);
             return Ok((
                 current,
-                ApiOutput::Stream(Box::pin(LiveStream(self.streams.clone()))),
+                ApiOutput::Stream(ApiStream::new(LiveStream(self.streams.clone()))),
             ));
         }
         let ApiResponseCapacity::Finite(capacity) = output else {

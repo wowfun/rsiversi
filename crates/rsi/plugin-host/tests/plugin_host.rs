@@ -25,7 +25,7 @@ use rsi_ai_protocol::{
 use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
     ApiContext, ApiDispatch, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar as _,
-    ApiResponseCapacity, AuthenticatedDevice, CallOrigin, DeviceId, OperationAccess,
+    ApiResponseCapacity, ApiStream, AuthenticatedDevice, CallOrigin, DeviceId, OperationAccess,
     OperationClass, OperationEffect, OperationId, OperationSpec, ProtocolDescriptor,
     RequestEncoding, RetainedBytes,
 };
@@ -111,7 +111,7 @@ impl ApiHandler for EndlessStreamHandler {
             })
         })
         .chain(stream::pending());
-        Ok(ApiOutput::Stream(Box::pin(item_stream)))
+        Ok(ApiOutput::Stream(ApiStream::new(item_stream)))
     }
 }
 

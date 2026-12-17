@@ -3,9 +3,9 @@ use async_trait::async_trait;
 use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
     ApiClient, ApiClientContract, ApiContext, ApiDispatch, ApiError, ApiHandler, ApiMessage,
-    ApiOutput, ApiRegistrar, ApiRegistration, ApiResponseCapacity, ByteBudget, CallOrigin,
-    ConnectionDescription, EndpointId, HostEpoch, OperationAccess, OperationClass, OperationEffect,
-    OperationId, OperationSpec, RequestEncoding, Result, RetainedBytes,
+    ApiOutput, ApiRegistrar, ApiRegistration, ApiResponseCapacity, ApiStream, ByteBudget,
+    CallOrigin, ConnectionDescription, EndpointId, HostEpoch, OperationAccess, OperationClass,
+    OperationEffect, OperationId, OperationSpec, RequestEncoding, Result, RetainedBytes,
 };
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, FiberHandle, PluginFactory, PreparedActivation,
@@ -63,10 +63,12 @@ impl ApiHandler for Handler {
             let ApiResponseCapacity::Subscription { budget, maximum } = output else {
                 panic!("stream budget")
             };
-            return Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
-                for index in 0..3 { let reservation = budget.reserve(maximum)?; yield ApiMessage { json: reservation.encode(&index)?, binary: None }; }
-                futures_util::future::pending::<()>().await;
-            })));
+            return Ok(ApiOutput::Stream(ApiStream::new(
+                async_stream::try_stream! {
+                    for index in 0..3 { let reservation = budget.reserve(maximum)?; yield ApiMessage { json: reservation.encode(&index)?, binary: None }; }
+                    futures_util::future::pending::<()>().await;
+                },
+            )));
         }
         if self.name == "mutate" {
             self.behavior.mutations.fetch_add(1, Ordering::SeqCst);

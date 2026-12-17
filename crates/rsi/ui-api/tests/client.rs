@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use rsi_api_protocol::{
-    ApiClient, ApiError, ApiMessage, ApiOutput, ByteBudget, ConnectionDescription, EndpointId,
-    HostEpoch, OperationClass, OperationSpec, Result, RetainedBytes,
+    ApiClient, ApiError, ApiMessage, ApiOutput, ApiStream, ByteBudget, ConnectionDescription,
+    EndpointId, HostEpoch, OperationClass, OperationSpec, Result, RetainedBytes,
 };
 use rsi_ui::{
     ActionInput, ModelSnapshot, PresentationAction, PresentationIdentity, UiModel, UiReference,
@@ -106,7 +106,7 @@ async fn changed_identity_backwards_revision_and_foreign_selection_close_the_str
             Ok(message(&invalid)),
             Ok(message(&item(3))),
         ]);
-        let client = UiClient::new(remote(vec![Ok(ApiOutput::Stream(Box::pin(stream)))]));
+        let client = UiClient::new(remote(vec![Ok(ApiOutput::Stream(ApiStream::new(stream)))]));
         let mut observation = client.observe(&request()).await.unwrap();
         assert_eq!(
             observation.next().await.unwrap().unwrap().snapshot.revision,
@@ -191,7 +191,7 @@ async fn displaying_an_item_releases_the_transport_json() {
     };
     assert!(budget.used() >= 64 * 1024);
     let stream = futures_util::stream::iter([Ok(reply)]);
-    let client = UiClient::new(remote(vec![Ok(ApiOutput::Stream(Box::pin(stream)))]));
+    let client = UiClient::new(remote(vec![Ok(ApiOutput::Stream(ApiStream::new(stream)))]));
     let mut observation = client.observe(&request()).await.unwrap();
     let received = observation.next().await.unwrap().unwrap();
     assert_eq!(budget.used(), 0);

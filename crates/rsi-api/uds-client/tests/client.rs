@@ -82,12 +82,14 @@ impl ApiHandler for Handler {
             let ApiResponseCapacity::Subscription { budget, .. } = output else {
                 panic!("stream budget")
             };
-            return Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
-                let _lifetime = lifetime;
-                state.entered.add_permits(1);
-                yield ApiMessage { json: budget.copy(b"true")?, binary: None };
-                futures_util::future::pending::<()>().await;
-            })));
+            return Ok(ApiOutput::Stream(ApiStream::new(
+                async_stream::try_stream! {
+                    let _lifetime = lifetime;
+                    state.entered.add_permits(1);
+                    yield ApiMessage { json: budget.copy(b"true")?, binary: None };
+                    futures_util::future::pending::<()>().await;
+                },
+            )));
         }
         let ApiResponseCapacity::Finite(mut capacity) = output else {
             panic!("finite budget")

@@ -1,7 +1,8 @@
-use crate::{ApiError, ApiMessage, ApiStream, Result};
+use crate::{ApiError, ApiMessage, Result};
 use futures_util::{
     Stream, StreamExt,
     future::{BoxFuture, OptionFuture},
+    stream::{self, BoxStream},
 };
 use std::{
     pin::Pin,
@@ -10,13 +11,62 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+/// Bounded domain messages with optional cancellation independent of item demand.
+pub struct ApiStream {
+    items: BoxStream<'static, Result<ApiMessage>>,
+    cancelled: Option<BoxFuture<'static, ApiError>>,
+}
+
+impl std::fmt::Debug for ApiStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiStream")
+            .field("guarded", &self.cancelled.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ApiStream {
+    /// A source whose lifetime follows the consumer and its registration.
+    pub fn new(items: impl Stream<Item = Result<ApiMessage>> + Send + 'static) -> Self {
+        Self {
+            items: items.boxed(),
+            cancelled: None,
+        }
+    }
+
+    /// A source that must also release its owner on domain cancellation, even when backpressured.
+    pub fn guarded(
+        items: impl Stream<Item = Result<ApiMessage>> + Send + 'static,
+        cancelled: impl Future<Output = ApiError> + Send + 'static,
+    ) -> Self {
+        Self {
+            items: items.boxed(),
+            cancelled: Some(Box::pin(cancelled)),
+        }
+    }
+}
+
+impl Stream for ApiStream {
+    type Item = Result<ApiMessage>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(cancelled) = &mut self.cancelled
+            && let Poll::Ready(error) = cancelled.as_mut().poll(context)
+        {
+            *self = Self::new(stream::empty());
+            return Poll::Ready(Some(Err(error)));
+        }
+        self.items.as_mut().poll_next(context)
+    }
+}
+
 /// Creates a one-item stream handoff and its separately owned forwarding driver.
 ///
 /// The owner must drive the returned future until settlement. Dropping the consumer
 /// releases its producer; retirement and revocation release an unpolled producer.
 /// Reserve precedes polling the source, and failure cannot become a clean EOF.
 pub fn supervised_stream(
-    mut source: ApiStream,
+    source: ApiStream,
     maximum_response_bytes: usize,
     retiring: CancellationToken,
     revoked: Option<CancellationToken>,
@@ -25,14 +75,19 @@ pub fn supervised_stream(
     let (terminal, end) = oneshot::channel();
     let output = Forwarded {
         receiver: Some(receiver),
-        terminal: Some(end),
+        terminal: end,
     };
     let driver = Box::pin(async move {
+        let ApiStream {
+            mut items,
+            cancelled,
+        } = source;
         let stopped = async {
             tokio::select! {
                 biased;
                 () = retiring.cancelled() => Err(ApiError::ShuttingDown),
                 Some(()) = OptionFuture::from(revoked.as_ref().map(CancellationToken::cancelled)) => Err(ApiError::Unauthorized),
+                Some(error) = OptionFuture::from(cancelled) => Err(error),
                 () = sender.closed() => Ok(()),
             }
         };
@@ -48,7 +103,7 @@ pub fn supervised_stream(
             let item = tokio::select! {
                 biased;
                 end = &mut stopped => break end,
-                item = source.next() => item,
+                item = items.next() => item,
             };
             match item {
                 None => break Ok(()),
@@ -63,48 +118,38 @@ pub fn supervised_stream(
                 }
             }
         };
-        drop(source);
+        drop(items);
         let _ = terminal.send(end);
     });
-    (Box::pin(output), driver)
+    (ApiStream::new(output), driver)
 }
 
 struct Forwarded {
     receiver: Option<mpsc::Receiver<ApiMessage>>,
-    terminal: Option<oneshot::Receiver<Result<()>>>,
+    terminal: oneshot::Receiver<Result<()>>,
 }
 impl Stream for Forwarded {
     type Item = Result<ApiMessage>;
-    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.receiver.is_none() {
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let Self { receiver, terminal } = self.get_mut();
+        let Some(messages) = receiver else {
             return Poll::Ready(None);
-        }
-        if let Some(terminal) = &mut self.terminal
-            && let Poll::Ready(result) = Pin::new(terminal).poll(context)
-        {
-            self.terminal = None;
-            let end = result.unwrap_or_else(|_| {
-                Err(ApiError::Backend(
+        };
+        // Normal EOF requires a free slot. An error invalidates any undelivered item.
+        if let Poll::Ready(result) = Pin::new(terminal).poll(context) {
+            *receiver = None;
+            return Poll::Ready(match result {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(Err(error)),
+                Err(_) => Some(Err(ApiError::Backend(
                     "subscription task stopped without an end".into(),
-                ))
+                ))),
             });
-            if let Err(error) = end {
-                self.receiver = None;
-                return Poll::Ready(Some(Err(error)));
-            }
         }
-        match self
-            .receiver
-            .as_mut()
-            .expect("checked above")
-            .poll_recv(context)
-        {
-            Poll::Ready(None) if self.terminal.is_some() => Poll::Pending,
-            Poll::Ready(None) => {
-                self.receiver = None;
-                Poll::Ready(None)
-            }
-            item => item.map(|item| item.map(Ok)),
+        match messages.poll_recv(context) {
+            Poll::Ready(Some(item)) => Poll::Ready(Some(Ok(item))),
+            // The terminal signal alone distinguishes completion from driver loss.
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
         }
     }
 }

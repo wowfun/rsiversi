@@ -1,8 +1,8 @@
 use super::*;
 use futures_util::StreamExt as _;
 use rsi_api_protocol::{
-    ApiClient, ApiError, ApiMessage, ApiOutput, ByteBudget, ConnectionDescription, EndpointId,
-    HostEpoch, OperationClass, OperationSpec, RetainedBytes,
+    ApiClient, ApiError, ApiMessage, ApiOutput, ApiStream, ByteBudget, ConnectionDescription,
+    EndpointId, HostEpoch, OperationClass, OperationSpec, RetainedBytes,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -127,7 +127,7 @@ fn responses(invoked: Arc<tokio::sync::Notify>) -> Vec<rsi_api_protocol::Result<
         Ok(ApiOutput::Reply(message(
             &serde_json::json!({"entries":[{"bundle":"language","surface":"query","title":"Code intelligence"}],"next":null}),
         ))),
-        Ok(ApiOutput::Stream(Box::pin(
+        Ok(ApiOutput::Stream(ApiStream::new(
             futures_util::stream::once(async { Ok(message(&item(1))) })
                 .chain(futures_util::stream::once(async move {
                     invoked.notified().await;
@@ -288,7 +288,7 @@ async fn unlisted_target_does_not_open_remote_observation() {
 async fn queued_model_change_is_shown_before_an_old_form_can_invoke() {
     let invoked = Arc::new(tokio::sync::Notify::new());
     let mut replies = responses(invoked.clone());
-    replies[1] = Ok(ApiOutput::Stream(Box::pin(
+    replies[1] = Ok(ApiOutput::Stream(ApiStream::new(
         futures_util::stream::iter(vec![Ok(message(&item(1))), Ok(message(&item(2)))])
             .chain(futures_util::stream::pending()),
     )));
@@ -324,7 +324,7 @@ async fn an_oversized_proxy_model_releases_remote_state_and_publishes_a_recovery
     large.snapshot.model.data =
         serde_json::Value::String("x".repeat(rsi_ui::MAXIMUM_VIEW_BYTES - envelope - 128));
     large.snapshot.validate().unwrap();
-    replies[1] = Ok(ApiOutput::Stream(Box::pin(
+    replies[1] = Ok(ApiOutput::Stream(ApiStream::new(
         futures_util::stream::iter(vec![Ok(message(&item(1))), Ok(message(&large))])
             .chain(futures_util::stream::pending()),
     )));
@@ -382,7 +382,7 @@ async fn standard_model_sources_keep_the_exact_remote_revision_and_close_boundar
         title: "Screenshot".into(),
         media_type: "image/png".into(),
     });
-    replies[1] = Ok(ApiOutput::Stream(Box::pin(
+    replies[1] = Ok(ApiOutput::Stream(ApiStream::new(
         futures_util::stream::once(async move { Ok(message(&shown)) })
             .chain(futures_util::stream::pending()),
     )));
@@ -483,7 +483,7 @@ async fn a_ticket_refresh_cannot_replace_the_displayed_payload_or_inflate_it_pas
     *value = payload.clone();
     first.snapshot.validate().unwrap();
     let signal = invoked.clone();
-    replies[1] = Ok(ApiOutput::Stream(Box::pin(
+    replies[1] = Ok(ApiOutput::Stream(ApiStream::new(
         futures_util::stream::iter([Ok(message(&first)), Ok(message(&refreshed))]).chain(
             futures_util::stream::once(async move {
                 signal.notified().await;

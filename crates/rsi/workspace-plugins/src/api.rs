@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
-    ApiRegistration, ApiResponseCapacity, CallOrigin, Result, RetainedBytes,
+    ApiRegistration, ApiResponseCapacity, ApiStream, CallOrigin, Result, RetainedBytes,
 };
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
 use rsi_execution::ExecutionLocation;
@@ -254,7 +254,7 @@ impl ApiHandler for ObserveHandler {
                 yield ApiMessage { json, binary: None };
             }
         };
-        Ok(ApiOutput::Stream(Box::pin(stream)))
+        Ok(ApiOutput::Stream(ApiStream::new(stream)))
     }
 }
 

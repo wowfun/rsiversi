@@ -93,7 +93,7 @@ pub fn decode_event_stream(
     maximum: usize,
     execution: Execution,
 ) -> ApiStream {
-    Box::pin(async_stream::try_stream! {
+    ApiStream::new(async_stream::try_stream! {
         let mut decoder = SseDecoder::new(budget, retained, maximum)?;
         let mut terminal = None;
         let mut ending = None;

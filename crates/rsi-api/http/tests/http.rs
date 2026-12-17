@@ -3,9 +3,9 @@ use rsi_api::ApiRegistry;
 use rsi_api_http::{HttpConfig, HttpServer, HttpServices};
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistration,
-    ApiResponseCapacity, AuthenticatedDevice, DeviceAuthentication, DeviceId, EndpointId,
-    HostEpoch, OperationClass, OperationEffect, OperationId, OperationSpec, RequestEncoding,
-    Result, RetainedBytes,
+    ApiResponseCapacity, ApiStream, AuthenticatedDevice, DeviceAuthentication, DeviceId,
+    EndpointId, HostEpoch, OperationClass, OperationEffect, OperationId, OperationSpec,
+    RequestEncoding, Result, RetainedBytes,
 };
 use rsi_credentials_protocol::SecretValue;
 use rsi_meta::Execution;
@@ -682,7 +682,7 @@ impl ApiHandler for Payloads {
                         (index + 1, budget),
                     ))
                 });
-            Ok(ApiOutput::Stream(Box::pin(source)))
+            Ok(ApiOutput::Stream(ApiStream::new(source)))
         } else {
             let ApiResponseCapacity::Finite(mut reservation) = output else {
                 panic!("finite")
@@ -1594,7 +1594,7 @@ impl ApiHandler for PendingEvents {
             json: budget.reserve(maximum)?.encode(&true)?,
             binary: None,
         };
-        Ok(ApiOutput::Stream(Box::pin(PendingStream {
+        Ok(ApiOutput::Stream(ApiStream::new(PendingStream {
             first: Some(first),
             _lifetime: OnDrop(self.0.clone()),
         })))

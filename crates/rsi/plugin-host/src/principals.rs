@@ -3,8 +3,8 @@
 use futures_util::{StreamExt as _, stream};
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
-    ApiDispatch, ApiError, ApiMessage, ApiOutput, AuthenticatedDevice, CallOrigin, CallShape,
-    DeviceId, OperationAccess, OperationCall, Result, RetainedBytes,
+    ApiDispatch, ApiError, ApiMessage, ApiOutput, ApiStream, AuthenticatedDevice, CallOrigin,
+    CallShape, DeviceId, OperationAccess, OperationCall, Result, RetainedBytes,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt, sync::Arc};
@@ -292,7 +292,7 @@ impl ScopedReaderHandle {
                         }
                     },
                 );
-                ApiOutput::Stream(Box::pin(gated))
+                ApiOutput::Stream(ApiStream::new(gated))
             }
         })
     }

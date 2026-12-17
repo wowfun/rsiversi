@@ -201,14 +201,12 @@ impl ApiHandler for Echo {
                 json: capacity.split(20)?.copy(b"18446744073709551615")?,
                 binary: Some(capacity.copy(&[0, 128, 255])?),
             })),
-            ApiResponseCapacity::Subscription { budget, maximum } => {
-                Ok(ApiOutput::Stream(Box::pin(futures_util::stream::iter([
-                    Ok(ApiMessage {
-                        json: budget.reserve(maximum)?.copy(b"18446744073709551615")?,
-                        binary: None,
-                    }),
-                ]))))
-            }
+            ApiResponseCapacity::Subscription { budget, maximum } => Ok(ApiOutput::Stream(
+                ApiStream::new(futures_util::stream::iter([Ok(ApiMessage {
+                    json: budget.reserve(maximum)?.copy(b"18446744073709551615")?,
+                    binary: None,
+                })])),
+            )),
         }
     }
 }
@@ -423,7 +421,7 @@ impl ApiHandler for Gate {
             ApiResponseCapacity::Subscription { .. } => {
                 let lifetime = Dropped(self.dropped.clone());
                 self.entered.add_permits(1);
-                Ok(ApiOutput::Stream(Box::pin(async_stream::stream! {
+                Ok(ApiOutput::Stream(ApiStream::new(async_stream::stream! {
                     let _lifetime = lifetime;
                     std::future::pending::<()>().await;
                     yield Err(ApiError::Unavailable);

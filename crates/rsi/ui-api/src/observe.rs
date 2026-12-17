@@ -5,7 +5,7 @@ use crate::{
 };
 use futures_util::{FutureExt as _, Stream, StreamExt as _, stream::FuturesUnordered};
 use rsi_api_protocol::{
-    ApiContext, ApiError, ApiMessage, ApiOutput, ApiResponseCapacity, CallOrigin, Result,
+    ApiContext, ApiError, ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream, CallOrigin, Result,
 };
 use std::{
     collections::BTreeSet,
@@ -88,7 +88,7 @@ impl State {
             drop(sender);
             let _ = terminal.send(result);
         });
-        Ok(ApiOutput::Stream(Box::pin(stream)))
+        Ok(ApiOutput::Stream(ApiStream::new(stream)))
     }
     async fn bind_selections(
         &self,

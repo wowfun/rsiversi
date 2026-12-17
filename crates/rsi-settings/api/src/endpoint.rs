@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
-    ApiRegistration, ApiResponseCapacity, RetainedBytes, json_handler,
+    ApiRegistration, ApiResponseCapacity, ApiStream, RetainedBytes, json_handler,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{SettingsAccess, SettingsAccessContract};
@@ -159,7 +159,7 @@ impl ApiHandler for Observe {
             };
             Ok(ApiMessage { json, binary: None })
         });
-        Ok(ApiOutput::Stream(Box::pin(items)))
+        Ok(ApiOutput::Stream(ApiStream::new(items)))
     }
 }
 

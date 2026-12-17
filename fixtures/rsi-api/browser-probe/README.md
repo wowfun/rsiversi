@@ -2,10 +2,11 @@
 
 This standalone fixture exercises public API registry and Meta plugin ownership
 inside real Dedicated Workers. It checks exact JSON and last-clone byte admission,
-mutation waiter drop, device quotas, delivery leases, finite/SSE decoding, read
-retirement, plugin withdrawal, and the shared negotiated client owner over a
-scripted transport using
-the browser Execution backend. Two Workers execute independently in Chromium and
+mutation waiter drop, delivery leases, finite/SSE decoding, read retirement,
+plugin withdrawal and the shared negotiated client over a scripted transport
+using the browser Execution backend. The [registry](../../../crates/rsi-api/README.md)
+admits eight data calls per device. The connection probe independently fills
+the client's four data slots. Two Workers execute independently in Chromium and
 Firefox. This is API foundation evidence; it does not claim an HTTP connection,
 application rendering, or live provider behavior.
 
