@@ -421,6 +421,44 @@ fn pin_rejects_non_sha256_source_identity() {
 }
 
 #[tokio::test]
+async fn clones_share_the_generation_and_keep_each_session_binding_independent() {
+    let source = FakeComposition {
+        failures: Mutex::default(),
+        domains: rsi_agent_composition_protocol::DomainCatalog::default(),
+    };
+    let preset = AgentPresetId::new("standard").unwrap();
+    let pin = source.pin(&preset, None).await.unwrap();
+    assert_eq!(pin.selection().sha256(), pin.source_digest());
+    let selected = pin.clone().with_selection(
+        rsi_agent_session_protocol::GenerationSelection::new("b".repeat(64)).unwrap(),
+    );
+    let original = AgentPresetId::new("first").unwrap();
+    let bound = selected.clone().for_session_preset(&original);
+    let rebound = bound.clone().for_session_preset(&original);
+    let reset = rebound.clone().for_session_preset(&preset);
+
+    for current in [&selected, &bound, &rebound, &reset] {
+        assert!(current.same_generation(&pin));
+        assert_eq!(current.preset_id(), &preset);
+        assert_eq!(
+            current.source_digest().as_ptr(),
+            pin.source_digest().as_ptr()
+        );
+        assert_eq!(current.selection().sha256(), "b".repeat(64));
+    }
+    assert_eq!(pin.selection().sha256(), pin.source_digest());
+    assert!(selected.selection().preset().is_none());
+    assert_eq!(bound.selection().preset(), Some(&preset));
+    assert_eq!(
+        bound.selection().sha256().as_ptr(),
+        rebound.selection().sha256().as_ptr()
+    );
+    assert!(reset.selection().preset().is_none());
+    let other = source.pin(&preset, None).await.unwrap();
+    assert!(!pin.same_generation(&other));
+}
+
+#[tokio::test]
 async fn default_session_resolution_uses_current_preset_with_saved_state() {
     let composition = FakeComposition {
         failures: Mutex::default(),

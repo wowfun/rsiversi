@@ -1380,21 +1380,21 @@ impl AgentControlRecord {
 /// preset provider's separately validated root.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
-pub struct AgentPresetId(String);
+pub struct AgentPresetId(#[schemars(with = "String")] SmolStr);
 
 impl<'de> Deserialize<'de> for AgentPresetId {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        let value = String::deserialize(deserializer)?;
+        let value = SmolStr::deserialize(deserializer)?;
         Self::new(value).map_err(serde::de::Error::custom)
     }
 }
 
 impl AgentPresetId {
     /// Creates one bounded preset identity matching `[a-z0-9][a-z0-9-]*`.
-    pub fn new(value: impl Into<String>) -> Result<Self> {
+    pub fn new(value: impl Into<SmolStr>) -> Result<Self> {
         let value = value.into();
         let mut bytes = value.bytes();
         let valid_first = bytes

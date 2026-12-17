@@ -15,6 +15,13 @@ baseline must belong to the exact pinned catalog and the Header must match
 the pin's preset. The submission retains the source owners through the
 write. Only a new Session without a prepared baseline freezes defaults.
 
+A pin shares the immutable generation across drafts, callbacks, projections
+and running requests. The generation's validated source digest is also the
+default executable selection. An explicit selection can differ without
+changing the source or the generation owner. A Session's creation preset and
+Tool restrictions stay local to its binding. Only the opaque owner determines
+whether two pins retain the same live generation.
+
 Session resource readers receive the immutable Session identity and the working
 coordinates at the Host's last committed move. After a pre-Turn preset change,
 projections and resources use the selected generation and validate the Header

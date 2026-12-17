@@ -194,7 +194,7 @@ pub(crate) struct GenerationIdentity {
     seed_sha256: [u8; 32],
     restoring: bool,
     pub(crate) catalog: Arc<AgentContributionCatalog>,
-    pub(crate) effective_digest: String,
+    pub(crate) effective_digest: Arc<str>,
 }
 
 impl GenerationIdentity {
@@ -238,7 +238,7 @@ impl GenerationIdentity {
             restoring: inputs.restoring,
             program_digest: program_digest.to_owned(),
             catalog,
-            effective_digest: format!("{:x}", digest.finalize()),
+            effective_digest: format!("{:x}", digest.finalize()).into(),
         }
     }
 

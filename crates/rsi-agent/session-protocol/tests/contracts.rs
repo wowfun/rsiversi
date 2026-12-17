@@ -674,7 +674,13 @@ fn agent_preset_id_round_trips_only_the_safe_directory_grammar() {
         serde_json::from_value::<AgentPresetId>(serde_json::to_value(&preset).unwrap()).unwrap(),
         preset
     );
-    assert!(AgentPresetId::new("a".repeat(MAXIMUM_AGENT_PRESET_ID_BYTES)).is_ok());
+    let longest = AgentPresetId::new("a".repeat(MAXIMUM_AGENT_PRESET_ID_BYTES)).unwrap();
+    let copy = longest.clone();
+    assert_eq!(longest.as_str().as_ptr(), copy.as_str().as_ptr());
+    assert_eq!(
+        serde_json::from_slice::<AgentPresetId>(&serde_json::to_vec(&copy).unwrap()).unwrap(),
+        longest
+    );
 
     for invalid in [
         "",
@@ -688,6 +694,29 @@ fn agent_preset_id_round_trips_only_the_safe_directory_grammar() {
     }
     assert!(AgentPresetId::new("a".repeat(MAXIMUM_AGENT_PRESET_ID_BYTES + 1)).is_err());
     assert!(serde_json::from_str::<AgentPresetId>(r#""../escape""#).is_err());
+}
+
+#[test]
+fn generation_copies_keep_the_validated_digest_across_preset_changes() {
+    use rsi_agent_session_protocol::GenerationSelection;
+    let wire = format!(r#"{{"sha256":"{}"}}"#, "a".repeat(64));
+    let selection: GenerationSelection = serde_json::from_str(&wire).unwrap();
+    let changed = selection
+        .clone()
+        .with_preset(Some(AgentPresetId::new("chat").unwrap()));
+    assert_eq!(changed.sha256().as_ptr(), selection.sha256().as_ptr());
+    assert_eq!(serde_json::to_string(&selection).unwrap(), wire);
+    let decoded =
+        serde_json::from_value::<GenerationSelection>(serde_json::to_value(&changed).unwrap())
+            .unwrap();
+    assert_eq!(decoded, changed);
+    let escaped = wire.replacen("aaaa", r"\u0061aaa", 1);
+    assert_eq!(
+        serde_json::from_str::<GenerationSelection>(&escaped).unwrap(),
+        selection
+    );
+    assert!(serde_json::from_str::<GenerationSelection>(&wire.replace("aaaa", "AAAA")).is_err());
+    assert!(serde_json::from_str::<GenerationSelection>(&wire.replace("aaaa", "a")).is_err());
 }
 
 #[test]

@@ -18,6 +18,9 @@ explicit native preset is required. This leaves the Host default intact.
 SSH lookup checks the native roots and returns before contacting the application.
 
 Published pins retain current executable owners and a diagnostic selection digest.
+The standing generation and its pin share the effective source digest. The
+[pin](../composition-protocol/README.md) keeps it distinct from the selection
+when those inputs differ.
 Cold preparation resolves current preset sources and code, validates retained state
 for current Domains, and initializes new Domains. It never loads historical
 executable recipes. See the [generation contract](../docs/subsystems/composition-generations.md).

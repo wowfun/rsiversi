@@ -68,6 +68,15 @@ preparation. Its contents do not need encoding or hashing to name the call.
 The executable generation records a selected preset when it differs from the
 preset in the immutable creation Header. Cold attachment resolves that preset
 through the current composition owner. The first Turn locks this choice.
+A generation selection shares its validated digest across retained copies
+and preset bindings. The source digest and an executable selection can
+diverge without revalidating either one.
+
+Preset IDs use the same inline or shared string storage as other Session
+identifiers. Short names like `standard` fit inline. Cloning a longer
+validated name shares its storage. The wire value and segment grammar stay
+the same.
+
 A typed preset replacement can grow the encoded Header only when its ASCII
 identifier grows. Only that case needs a new framing-size check.
 A Session is before its first Turn while its local Fact watermark is zero and

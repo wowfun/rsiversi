@@ -75,8 +75,8 @@ impl<T> AgentGenerationOwner for T where T: fmt::Debug + Send + Sync + 'static {
 #[derive(Clone)]
 pub struct AgentCompositionPin {
     preset_id: AgentPresetId,
-    creation_preset: Option<Arc<AgentPresetId>>,
-    source_digest: String,
+    creation_preset: Option<AgentPresetId>,
+    source_digest: Arc<str>,
     selection: rsi_agent_session_protocol::GenerationSelection,
     tools: Arc<dyn ToolRuntime>,
     application: Option<Arc<request_tools::RequestPreparation>>,
@@ -102,7 +102,7 @@ impl AgentCompositionPin {
     /// not lowercase SHA-256 hexadecimal.
     pub fn new(
         preset_id: AgentPresetId,
-        source_digest: impl Into<String>,
+        source_digest: impl Into<Arc<str>>,
         tools: Arc<dyn ToolRuntime>,
         context_builder: Arc<dyn ModelContextBuilder>,
         domains: DomainCatalog,
@@ -110,20 +110,13 @@ impl AgentCompositionPin {
         owner: Arc<dyn AgentGenerationOwner>,
     ) -> Result<Self> {
         let source_digest = source_digest.into();
-        if source_digest.len() != 64
-            || !source_digest
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        {
-            return Err(AgentCompositionError::InvalidInput(
-                "Agent composition source digest must be lowercase SHA-256 hex".into(),
-            ));
-        }
         Ok(Self {
             preset_id,
             creation_preset: None,
-            selection: rsi_agent_session_protocol::GenerationSelection::new(source_digest.clone())
-                .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?,
+            selection: rsi_agent_session_protocol::GenerationSelection::new(Arc::clone(
+                &source_digest,
+            ))
+            .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?,
             source_digest,
             tools,
             application: None,
@@ -147,7 +140,7 @@ impl AgentCompositionPin {
     }
 
     fn header_preset_id(&self) -> &AgentPresetId {
-        self.creation_preset.as_deref().unwrap_or(&self.preset_id)
+        self.creation_preset.as_ref().unwrap_or(&self.preset_id)
     }
 
     /// Selects the Host-local application as the required model input owner.
@@ -175,16 +168,11 @@ impl AgentCompositionPin {
     /// Binds the selected logical preset to this Session's creation identity.
     #[must_use]
     pub fn for_session_preset(mut self, initial: &AgentPresetId) -> Self {
-        let (creation, selected) = if &self.preset_id == initial {
-            (None, None)
-        } else {
-            (
-                Some(Arc::new(initial.clone())),
-                Some(self.preset_id.clone()),
-            )
-        };
-        self.creation_preset = creation;
-        self.selection = self.selection.with_preset(selected);
+        let changed = &self.preset_id != initial;
+        self.creation_preset = changed.then(|| initial.clone());
+        self.selection = self
+            .selection
+            .with_preset(changed.then(|| self.preset_id.clone()));
         self
     }
 

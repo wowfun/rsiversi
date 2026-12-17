@@ -1,18 +1,19 @@
 //! Diagnostic identity of current executable inputs, independent of code retention.
 use crate::{AgentPresetId, Result, validate_sha256};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Digest of the evaluated configuration and executable catalog. This is not a CAS address.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GenerationSelection {
-    sha256: String,
+    sha256: Arc<str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preset: Option<AgentPresetId>,
 }
 impl GenerationSelection {
     /// Validates the diagnostic digest at its owning boundary.
-    pub fn new(sha256: impl Into<String>) -> Result<Self> {
+    pub fn new(sha256: impl Into<Arc<str>>) -> Result<Self> {
         let sha256 = sha256.into();
         validate_sha256("generation selection", &sha256)?;
         Ok(Self {
@@ -42,8 +43,9 @@ impl<'de> Deserialize<'de> for GenerationSelection {
     ) -> std::result::Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Wire {
-            sha256: String,
+        struct Wire<'a> {
+            #[serde(borrow)]
+            sha256: std::borrow::Cow<'a, str>,
             preset: Option<AgentPresetId>,
         }
         let wire = Wire::deserialize(deserializer)?;
