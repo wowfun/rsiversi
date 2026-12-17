@@ -175,7 +175,10 @@ raw, and level `12` with `session_log_dict.txt` for cold sealed `.log.zst` frame
 protocol keys while isolating large records (`>= 36 KiB`) into dedicated frames. Sealed log
 extensions and newly created checkpoints sync file data and newly created shard
 directory entries before their byte offsets or checkpoint generations commit in
-SQLite. Under the writer lease, intent publication writes and syncs a private
+SQLite. On Unix, creation and update both use the retained shard directory.
+A writable open rejects links without following the name. Before any
+write, the opened regular file must still match the current shard path.
+Under the writer lease, intent publication writes and syncs a private
 `intent.tmp`, atomically renames it to its final name and syncs the staging directory
 before any log extension. Recovery discards an unpublished temporary file and
 reconciles every published intent. Single-session log extensions stage `<sha256>.intent`, while multi-session
@@ -622,9 +625,13 @@ failures after the move retain and report that same backup. Existing backups are
 never overwritten or deleted. Root symlinks are rejected, including paths ending
 in separators or `.`; root checks normalize this syntax without resolving links
 or collapsing `..`. Ordinary open and offline verification use the same rule.
-Lock-file identity is
-checked after acquisition on every platform, so a waiter holding a moved lock
-cannot open the replacement root under the old lease. Reset is a deliberate root
+The writer opens the lock file without following links. On Unix the
+lock file open is nonblocking, creates new locks with owner-only access
+and leaves an existing file intact. Offline verification can open an
+existing lock read-only on Unix and never creates one. A successful nonblocking lock is
+followed by one comparison of the open file with the current name on every
+platform. A waiter holding a moved lock cannot open the replacement root
+under the old lease. Reset is a deliberate root
 replacement; ordinary open and verification never move or remove the writer lock.
 The factory only opens the configured Store; activation and configuration cannot
 request a reset. Standalone reset callers receive the receipt with the result,
@@ -911,8 +918,9 @@ application catalog and publishes its schema and version in one transaction.
 On Unix, the Store root, CAS and staging must be real directories with
 mode `0700` before use. Preparation creates missing directories and repairs
 different modes, including special permission bits. Reopening an already
-private directory leaves its mode alone. Every SQLite connection opens the
-database with `SQLITE_OPEN_NOFOLLOW`, closing the
+private directory leaves its mode alone. A single no-follow metadata read
+establishes the type and size of an existing database before deciding
+whether to initialize it. Every SQLite connection opens the database with `SQLITE_OPEN_NOFOLLOW`, closing the
 final-component symlink window after the path precheck.
 
 The exact current schema stores immutable queue successors and a lifetime-retained queue operation index with individually bounded receipts. The format admits version 3 selected-reference envelopes and the current mandatory Agent-preset

@@ -62,8 +62,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
-#[cfg(not(windows))]
-use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -401,12 +399,8 @@ impl StoreInner {
         let database_path = root.join("sessions.sqlite3");
         #[cfg(windows)]
         let database = filesystem::private_file(&database_path, true).map_err(io_error)?;
-        reject_symlink_if_present(&database_path, "SQLite database")?;
-        let may_initialize = match fs::metadata(&database_path) {
-            Ok(metadata) => metadata.len() == 0,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(error) => return Err(io_error(error)),
-        };
+        let may_initialize = filesystem::sqlite_file_metadata(&database_path, "SQLite database")?
+            .is_none_or(|file| file.len() == 0);
         let validated_reader = if may_initialize {
             None
         } else {
@@ -1166,7 +1160,7 @@ use cas::{
 };
 use filesystem::{
     acquire_writer_lock, configure_reader, configure_writer, prepare_cas_staging_directory,
-    prepare_owned_directory, prepare_root, reject_symlink_if_present,
+    prepare_owned_directory, prepare_root,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

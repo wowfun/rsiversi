@@ -67,20 +67,11 @@ pub(super) fn open_offline_catalog(path: &Path) -> Result<Option<OfflineStore>> 
         Err(error) => return Err(error),
     };
     let database_path = root.join("sessions.sqlite3");
-    let metadata = match fs::symlink_metadata(&database_path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if writer_lock.is_some() && empty_store_root(&root)? {
-                return Ok(None);
-            }
-            return Err(StoreError::NotFound(database_path.display().to_string()));
+    if sqlite_file_metadata(&database_path, "SQLite database")?.is_none() {
+        if writer_lock.is_some() && empty_store_root(&root)? {
+            return Ok(None);
         }
-        Err(error) => return Err(io_error(error)),
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(StoreError::Corrupt(
-            "SQLite database is not a regular file".into(),
-        ));
+        return Err(StoreError::NotFound(database_path.display().to_string()));
     }
     #[cfg(windows)]
     let namespace = if writer_lock.is_some() {
@@ -263,29 +254,22 @@ pub(super) fn require_native_platform() -> Result<()> {
     }
 }
 
-pub(super) fn reject_symlink_if_present(path: &Path, label: &str) -> Result<()> {
+pub(super) fn sqlite_file_metadata(path: &Path, label: &str) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(StoreError::Invalid(format!(
-            "{label} must not be a symbolic link"
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Ok(_) => Err(StoreError::Corrupt(format!(
+            "{label} is not a regular file"
         ))),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io_error(error)),
     }
 }
 
 pub(super) fn reject_uncheckpointed_wal(root: &Path) -> Result<()> {
-    let wal_path = root.join("sessions.sqlite3-wal");
-    let metadata = match fs::symlink_metadata(&wal_path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(io_error(error)),
+    let Some(metadata) = sqlite_file_metadata(&root.join("sessions.sqlite3-wal"), "SQLite WAL")?
+    else {
+        return Ok(());
     };
-    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-        return Err(StoreError::Corrupt(
-            "SQLite WAL is not a regular file".into(),
-        ));
-    }
     if metadata.len() != 0 {
         return Err(StoreError::Invalid(
             "verification requires a cleanly closed Store or SQLite backup; found a nonempty WAL"
@@ -303,32 +287,39 @@ pub(super) fn acquire_existing_writer_lock(root: &Path) -> Result<WriterLease> {
     open_writer_lock(root, false)
 }
 
-pub(super) fn open_writer_lock(root: &Path, create: bool) -> Result<WriterLease> {
+fn open_writer_lock(root: &Path, create: bool) -> Result<WriterLease> {
     let path = root.join(WRITER_LOCK);
-    reject_symlink_if_present(&path, "Store writer lock")?;
-    #[cfg(not(windows))]
-    let file = OpenOptions::new()
-        .create(create)
-        .truncate(false)
-        .read(true)
-        .write(create)
-        .open(&path)
-        .map_err(|error| {
-            if !create && error.kind() == std::io::ErrorKind::NotFound {
-                StoreError::NotFound(path.display().to_string())
-            } else {
-                io_error(error)
-            }
-        })?;
-    #[cfg(windows)]
-    let file = private_file(&path, create).map_err(|error| {
-        if !create && error.kind() == std::io::ErrorKind::NotFound {
-            StoreError::NotFound(path.display().to_string())
+    #[cfg(unix)]
+    let opened = {
+        use rustix::fs::{Mode, OFlags, open};
+
+        let access = if create {
+            OFlags::RDWR | OFlags::CREATE
         } else {
-            io_error(error)
+            OFlags::RDONLY
+        };
+        open(
+            &path,
+            access | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map(File::from)
+        .map_err(std::io::Error::from)
+    };
+    #[cfg(windows)]
+    let opened = private_file(&path, create);
+    #[cfg(not(any(unix, windows)))]
+    let opened: std::io::Result<File> = Err(std::io::ErrorKind::Unsupported.into());
+    let file = opened.map_err(|error| {
+        #[cfg(any(unix, windows))]
+        if rsi_files_native_fs::is_link_rejection(&error) {
+            return StoreError::Invalid("Store writer lock must not be a symbolic link".into());
         }
+        if !create && error.kind() == std::io::ErrorKind::NotFound {
+            return StoreError::NotFound(path.display().to_string());
+        }
+        io_error(error)
     })?;
-    validate_open_file(&path, &file, "Store writer lock")?;
     if let Err(error) = file.try_lock() {
         let error: std::io::Error = error.into();
         if error.kind() == std::io::ErrorKind::WouldBlock {

@@ -1707,9 +1707,49 @@ fn reopen_removes_only_orphaned_files_from_the_owned_cas_staging_directory() {
 }
 
 #[test]
+fn a_non_file_database_is_rejected_before_staging_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let staging = root.path().join("cas/staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    let orphan = staging.join("keep");
+    std::fs::write(&orphan, b"untouched").unwrap();
+    let _socket =
+        std::os::unix::net::UnixListener::bind(root.path().join("sessions.sqlite3")).unwrap();
+
+    assert!(matches!(
+        SqliteStore::open(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(std::fs::read(orphan).unwrap(), b"untouched");
+}
+
+#[test]
+fn writer_and_verifier_reject_a_linked_lock_without_touching_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(outside.path(), b"untouched").unwrap();
+    let lock = root.path().join(".writer.lock");
+    std::os::unix::fs::symlink(outside.path(), &lock).unwrap();
+    assert!(matches!(
+        SqliteStore::open(root.path()),
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Invalid(_))
+    ));
+    assert_eq!(std::fs::read(outside.path()).unwrap(), b"untouched");
+    assert!(lock.is_symlink());
+}
+
+#[test]
 fn writer_lease_is_held_from_open_until_last_clone_drops() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
+    let lock = std::fs::metadata(root.path().join(".writer.lock")).unwrap();
+    assert_eq!(lock.permissions().mode() & 0o077, 0);
     let clone = store.clone();
     assert!(matches!(
         SqliteStore::open(root.path()),
@@ -1746,8 +1786,10 @@ fn verify_accepts_a_clean_read_only_store_copy() {
 
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::set_permissions(&writer_lock, std::fs::Permissions::from_mode(0o600)).unwrap();
     result.unwrap();
+    std::fs::remove_file(&writer_lock).unwrap();
+    SqliteStore::verify(&root).unwrap();
+    assert!(!writer_lock.exists());
 }
 
 #[test]

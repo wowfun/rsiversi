@@ -31,6 +31,9 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "proce
 tokio-util = { workspace = true, features = ["rt"] }
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 schemars.workspace = true
 jsonschema.workspace = true

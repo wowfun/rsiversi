@@ -110,7 +110,7 @@ fn a_moved_lock_handle_cannot_authorize_the_replacement_store() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("agent");
     drop(SqliteStore::initialize(&root).unwrap());
-    let old = OpenOptions::new()
+    let old = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(root.join(".writer.lock"))

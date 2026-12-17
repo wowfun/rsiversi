@@ -909,16 +909,23 @@ fn open_writable_private_file(
     name: &str,
     create: bool,
 ) -> Result<(File, bool)> {
+    #[cfg(any(unix, windows))]
+    let rel = Path::new(name);
+    #[cfg(any(unix, windows))]
+    let created = if create {
+        match rsi_files_native_fs::create_relative_private_file_no_follow(directory, rel) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(error) => return Err(io_error(error)),
+        }
+    } else {
+        None
+    };
     #[cfg(windows)]
     {
         let _ = dir_path;
-        let rel = Path::new(name);
-        if create {
-            match rsi_files_native_fs::create_relative_private_file_no_follow(directory, rel) {
-                Ok(file) => return Ok((file, true)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(io_error(error)),
-            }
+        if let Some(file) = created {
+            return Ok((file, true));
         }
         match directory.child_kind(rel) {
             Ok(EntryKind::Link) => {
@@ -942,30 +949,26 @@ fn open_writable_private_file(
     }
     #[cfg(unix)]
     {
-        let full = dir_path.join(name);
-        filesystem::reject_symlink_if_present(&full, "Session durable file")?;
-        let rel = Path::new(name);
-        let created = if create {
-            match rsi_files_native_fs::create_relative_private_file_no_follow(directory, rel) {
-                Ok(file) => Some(file),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(error) => return Err(io_error(error)),
-            }
+        use rustix::fs::{Mode, OFlags, openat};
+
+        let (file, created_new) = if let Some(file) = created {
+            (file, true)
         } else {
-            None
+            let file = openat(
+                directory,
+                rel,
+                OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+                Mode::empty(),
+            )
+            .map_err(|error| match error {
+                rustix::io::Errno::LOOP => {
+                    StoreError::Invalid("Session durable file must not be a symbolic link".into())
+                }
+                other => io_error(other.into()),
+            })?;
+            (File::from(file), false)
         };
-        let (file, created_new) = match created {
-            Some(file) => (file, true),
-            None => (
-                std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&full)
-                    .map_err(io_error)?,
-                false,
-            ),
-        };
-        filesystem::validate_open_file(&full, &file, "Session durable file")?;
+        filesystem::validate_open_file(&dir_path.join(name), &file, "Session durable file")?;
         Ok((file, created_new))
     }
     #[cfg(not(any(unix, windows)))]
@@ -3251,6 +3254,44 @@ pub(super) fn drain_null_operation_reclamations(
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_log_update_cannot_switch_to_a_replacement_shard() {
+        let root = tempfile::tempdir().unwrap();
+        let shard = root.path().join("shard");
+        std::fs::create_dir(&shard).unwrap();
+        let retained =
+            rsi_files_native_fs::open_absolute_directory_no_follow(&shard.canonicalize().unwrap())
+                .unwrap();
+        let name = "session.log.zst";
+        let (file, created) = open_writable_private_file(&retained, &shard, name, true).unwrap();
+        assert!(created);
+        drop(file);
+        assert!(
+            !open_writable_private_file(&retained, &shard, name, true)
+                .unwrap()
+                .1
+        );
+
+        std::os::unix::fs::symlink(name, shard.join("link")).unwrap();
+        for create in [true, false] {
+            assert!(matches!(
+                open_writable_private_file(&retained, &shard, "link", create),
+                Err(StoreError::Invalid(_))
+            ));
+        }
+
+        std::fs::rename(&shard, root.path().join("old")).unwrap();
+        std::fs::create_dir(&shard).unwrap();
+        std::fs::write(shard.join(name), b"replacement").unwrap();
+        for create in [true, false] {
+            assert!(matches!(
+                open_writable_private_file(&retained, &shard, name, create),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
 
     #[test]
     fn catalog_frames_match_standalone_encoding_across_the_dictionary_threshold() {
