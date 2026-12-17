@@ -268,17 +268,18 @@ async fn wrong_attempts_expiry_and_cancellation_never_register_or_extend_an_invi
         endpoint.exchange("claim", SECRET_B, Some(&code)).unwrap(),
         PairingReply::Pending { .. }
     ));
-    let mut state = hub.state();
-    let offer = state
-        .listeners
-        .get_mut(&endpoint.id)
-        .unwrap()
-        .invitation
-        .as_mut()
-        .unwrap();
-    assert_ne!(second, offer.id);
-    offer.expires = Instant::now();
-    drop(state);
+    {
+        let mut state = hub.state();
+        let offer = state
+            .listeners
+            .get_mut(&endpoint.id)
+            .unwrap()
+            .invitation
+            .as_mut()
+            .unwrap();
+        assert_ne!(second, offer.id);
+        offer.expires = Instant::now();
+    }
     assert!(matches!(
         endpoint.exchange("status", SECRET_B, None).unwrap(),
         PairingReply::Expired

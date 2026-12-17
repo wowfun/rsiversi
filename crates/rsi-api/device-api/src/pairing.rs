@@ -315,6 +315,10 @@ impl PairingEndpoint {
     }
 
     /// Processes one anonymous exchange on this listener. No incoming authority is persisted.
+    ///
+    /// # Panics
+    /// A live endpoint owns its listener entry. Removing it before endpoint drop
+    /// would violate this invariant and panic at lookup.
     pub fn exchange(&self, action: &str, key: &str, code: Option<&str>) -> Result<PairingReply> {
         if key.len() != 64
             || !key

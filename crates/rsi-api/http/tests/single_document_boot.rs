@@ -47,9 +47,7 @@ struct FakeTickets {
 }
 impl BrowserBootstrap for FakeTickets {
     fn redeem(&self, ticket: &SecretValue) -> Result<SecretValue> {
-        if ticket.expose_secret() == TICKET_OK
-            && !self.consumed.swap(true, Ordering::AcqRel)
-        {
+        if ticket.expose_secret() == TICKET_OK && !self.consumed.swap(true, Ordering::AcqRel) {
             return SecretValue::new(TOKEN_A).map_err(|_| ApiError::Unauthorized);
         }
         Err(ApiError::Unauthorized)
@@ -102,8 +100,77 @@ impl BrowserSessionBootstrap for FakeSessionBootstrap {
     }
 }
 
+async fn document(
+    client: &reqwest::Client,
+    origin: &str,
+    cookie: Option<&str>,
+    cache: &str,
+) -> String {
+    let mut request = client
+        .get(format!("{origin}/"))
+        .header("sec-fetch-site", "none")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document");
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], cache);
+    assert_eq!(response.headers()["vary"], "Cookie");
+    let html = response.text().await.unwrap();
+    assert!(!html.contains("data-rsi-preferences"));
+    html
+}
+
+async fn check_login(
+    request: reqwest::RequestBuilder,
+    endpoint: &EndpointId,
+    epoch: &HostEpoch,
+    device: &DeviceId,
+) -> (String, serde_json::Value) {
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let header = response.headers()["set-cookie"].to_str().unwrap();
+    assert!(header.contains("HttpOnly") && header.contains("SameSite=Strict"));
+    let cookie = header.split_once(';').unwrap().0.to_owned();
+    let data: serde_json::Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(data["endpoint_id"], endpoint.as_str());
+    assert_eq!(data["device_id"], device.as_str());
+    assert_eq!(data["host_epoch"], epoch.as_str());
+    assert_eq!(data["profile_preferences"]["revision"], 7);
+    assert_eq!(
+        data["boot_manifest"],
+        FakeSessionBootstrap
+            .bootstrap_data()
+            .await
+            .boot_manifest
+            .unwrap()
+    );
+    (cookie, data)
+}
+
+fn assert_private_html(html: &str, data: &serde_json::Value) {
+    assert!(html.contains("data-theme=\"dark\""));
+    assert_eq!(html.matches("O'Brien").count(), 1);
+    let embedded = html
+        .split_once(r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    assert_eq!(
+        &serde_json::from_str::<serde_json::Value>(embedded).unwrap(),
+        data
+    );
+    assert!(html.contains(r"\u003c/script>"));
+    assert!(!html.contains("</script>alert"));
+}
+
 #[tokio::test]
-async fn single_document_boot_enforces_all_auth_modes_headers_escaping_and_cross_tab_logout_fence() {
+async fn single_document_boot_enforces_all_auth_modes_headers_escaping_and_cross_tab_logout_fence()
+{
     let execution = Execution::native(tokio::runtime::Handle::current());
     let registry = Arc::new(ApiRegistry::new(execution.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -147,177 +214,59 @@ async fn single_document_boot_enforces_all_auth_modes_headers_escaping_and_cross
     let task = tokio::spawn(async move { server.serve(stop_task).await });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // 1. Unauthenticated GET / returns public shell with no-store, Vary: Cookie, and zero private state.
-    let unauth = client
-        .get(format!("{origin}/"))
-        .header("sec-fetch-site", "none")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-dest", "document")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unauth.status(), 200);
-    assert_eq!(unauth.headers().get("cache-control").unwrap(), "no-store");
-    assert_eq!(unauth.headers().get("vary").unwrap(), "Cookie");
-    let unauth_body = unauth.text().await.unwrap();
-    assert!(!unauth_body.contains("rsi-authenticated-bootstrap"));
-    assert!(!unauth_body.contains("data-rsi-preferences"));
-    assert!(!unauth_body.contains(epoch.as_str()));
-
-    // 2. First one-use ticket exchange sets HttpOnly cookie and returns enriched bootstrap payload.
-    let ticket_res = client
-        .post(format!("{origin}/api/v2/browser-bootstrap"))
-        .header("origin", &origin)
-        .header("x-rsi-csrf", "1")
-        .header("x-rsi-launch-ticket", TICKET_OK)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(ticket_res.status(), 200);
-    let set_cookie_a = ticket_res
-        .headers()
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert!(set_cookie_a.contains("HttpOnly") && set_cookie_a.contains("SameSite=Strict"));
-    let cookie_a = set_cookie_a.split(';').next().unwrap().to_owned();
-    let ticket_json: serde_json::Value =
-        serde_json::from_slice(&ticket_res.bytes().await.unwrap()).unwrap();
-    assert_eq!(ticket_json["endpoint_id"], endpoint.as_str());
-    assert_eq!(
-        ticket_json["device_id"],
-        DeviceId::from_bytes([1; 16]).as_str()
-    );
-    assert_eq!(ticket_json["host_epoch"], epoch.as_str());
-    assert_eq!(ticket_json["profile_preferences"]["revision"], 7);
-    let manifest = FakeSessionBootstrap
-        .bootstrap_data()
-        .await
-        .boot_manifest
-        .unwrap();
-    assert_eq!(ticket_json["boot_manifest"], manifest);
-
-    // 3. Consumed ticket and expired ticket both return 401 even when a valid cookie is sent.
-    for bad_ticket in [TICKET_OK, TICKET_EXPIRED] {
-        let rejected = client
-            .post(format!("{origin}/api/v2/browser-bootstrap"))
+    let post = |route: &str| {
+        client
+            .post(format!("{origin}/api/v2/{route}"))
             .header("origin", &origin)
             .header("x-rsi-csrf", "1")
-            .header("cookie", &cookie_a)
-            .header("x-rsi-launch-ticket", bad_ticket)
+    };
+    let bootstrap = || post("browser-bootstrap");
+    let public = document(&client, &origin, None, "no-store").await;
+    assert!(!public.contains("rsi-authenticated-bootstrap"));
+    assert!(!public.contains(epoch.as_str()));
+
+    let a = DeviceId::from_bytes([1; 16]);
+    let b = DeviceId::from_bytes([2; 16]);
+    let (first, data) = check_login(
+        bootstrap().header("x-rsi-launch-ticket", TICKET_OK),
+        &endpoint,
+        &epoch,
+        &a,
+    )
+    .await;
+    for ticket in [TICKET_OK, TICKET_EXPIRED] {
+        let rejected = bootstrap()
+            .header("cookie", &first)
+            .header("x-rsi-launch-ticket", ticket)
             .send()
             .await
             .unwrap();
         assert_eq!(rejected.status(), 401);
     }
+    let html = document(&client, &origin, Some(&first), "private, no-store").await;
+    assert_private_html(&html, &data);
 
-    // 4. Authenticated GET / returns private, no-store, Vary: Cookie, data-theme, and escaped bootstrap script.
-    let auth_doc = client
-        .get(format!("{origin}/"))
-        .header("cookie", &cookie_a)
-        .header("sec-fetch-site", "none")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-dest", "document")
+    let login = post("login")
+        .header("x-rsi-expected-device", b.as_str())
+        .bearer_auth(TOKEN_B);
+    let (second, _) = check_login(login, &endpoint, &epoch, &b).await;
+    // An older tab must never clear the replacement device's cookie.
+    let stale = post("logout")
+        .header("cookie", &second)
+        .header("x-rsi-expected-device", a.as_str())
         .send()
         .await
         .unwrap();
-    assert_eq!(auth_doc.status(), 200);
-    assert_eq!(
-        auth_doc.headers().get("cache-control").unwrap(),
-        "private, no-store"
-    );
-    assert_eq!(auth_doc.headers().get("vary").unwrap(), "Cookie");
-    let auth_html = auth_doc.text().await.unwrap();
-    assert!(auth_html.contains("data-theme=\"dark\""));
-    assert!(!auth_html.contains("data-rsi-preferences"));
-    assert_eq!(auth_html.matches("O'Brien").count(), 1);
-    let embedded = auth_html
-        .split_once(r#"id="rsi-authenticated-bootstrap" type="application/json">"#)
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(embedded).unwrap(),
-        ticket_json
-    );
-    assert!(
-        auth_html.contains(r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#)
-    );
-    assert!(auth_html.contains(r"\u003c/script>"));
-    assert!(!auth_html.contains("</script>alert"));
+    assert_eq!(stale.status(), 401);
+    assert!(stale.headers().get("set-cookie").is_none());
 
-    // 5. Device receipt login (Tab A switches to Device B) returns enriched bootstrap JSON + new cookie.
-    let login_res = client
-        .post(format!("{origin}/api/v2/login"))
-        .header("origin", &origin)
-        .header("x-rsi-csrf", "1")
-        .header("x-rsi-expected-device", DeviceId::from_bytes([2; 16]).as_str())
-        .bearer_auth(TOKEN_B)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(login_res.status(), 200);
-    let cookie_b = login_res
-        .headers()
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let login_json: serde_json::Value =
-        serde_json::from_slice(&login_res.bytes().await.unwrap()).unwrap();
-    assert_eq!(
-        login_json["device_id"],
-        DeviceId::from_bytes([2; 16]).as_str()
-    );
-    assert_eq!(login_json["host_epoch"], epoch.as_str());
-    assert_eq!(login_json["boot_manifest"], manifest);
-
-    // 6. Cross-tab logout fence: stale Tab B (Device A) cannot clear Tab A's Device B cookie.
-    let stale_logout = client
-        .post(format!("{origin}/api/v2/logout"))
-        .header("origin", &origin)
-        .header("x-rsi-csrf", "1")
-        .header("cookie", &cookie_b)
-        .header("x-rsi-expected-device", DeviceId::from_bytes([1; 16]).as_str())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stale_logout.status(), 401);
-    assert!(stale_logout.headers().get("set-cookie").is_none());
-
-    // 7. Revoked device gets 401 on bootstrap and falls back to public unauthenticated shell on GET /.
     auth.revoked_b.cancel();
-    let revoked_boot = client
-        .post(format!("{origin}/api/v2/browser-bootstrap"))
-        .header("origin", &origin)
-        .header("x-rsi-csrf", "1")
-        .header("cookie", &cookie_b)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(revoked_boot.status(), 401);
-
-    let revoked_root = client
-        .get(format!("{origin}/"))
-        .header("cookie", &cookie_b)
-        .header("sec-fetch-site", "none")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-dest", "document")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(revoked_root.status(), 200);
-    assert_eq!(revoked_root.headers().get("cache-control").unwrap(), "no-store");
-    let revoked_html = revoked_root.text().await.unwrap();
-    assert!(!revoked_html.contains("rsi-authenticated-bootstrap"));
+    let revoked = bootstrap().header("cookie", &second).send().await.unwrap();
+    assert_eq!(revoked.status(), 401);
+    assert_eq!(
+        document(&client, &origin, Some(&second), "no-store").await,
+        public
+    );
 
     stop.cancel();
     task.await.unwrap().unwrap();
