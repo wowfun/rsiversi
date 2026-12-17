@@ -108,6 +108,12 @@ canonical references at the owning boundary. There is no automatic migration,
 reset, or fallback to historical code. Missing mandatory history projections fail
 explicitly. Framework history and committed outcomes remain authoritative.
 
+Adoption merges the Store cut and the sealed baseline in Domain name order.
+Matching states keep their value after codec admission. Only the sealed Tool output
+catalog replaces a matching value when its declarations changed. Built-in plugin
+records with their exact codec keep their position even when no plugin declares
+that Domain. Other absent owners leave the active set.
+
 A Kernel generation commit records selection metadata, changed Domain snapshots
 and explicit removals atomically. Unchanged state retains its revision and canonical
 position without another payload/version row. Changed state advances its revision

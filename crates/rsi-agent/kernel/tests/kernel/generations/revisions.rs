@@ -100,6 +100,89 @@ async fn adopt(run: &Run, source: &Source, selected: AgentCompositionPin) {
 }
 
 #[tokio::test]
+async fn adoption_keeps_builtin_records_between_new_domains_and_replaces_only_changed_outputs() {
+    use rsi_agent_composition_protocol::{ToolOutputCatalog, plugin_records_domain};
+    use rsi_agent_session_protocol::PLUGIN_RECORDS_DOMAIN;
+    use rsi_tools_protocol::ToolOutputDeclaration;
+
+    let flag = |id| {
+        DomainDefinition::new(
+            DomainIdentity::new(id, 1).unwrap(),
+            &false,
+            accept_state,
+            DomainReferencePolicy::None,
+        )
+        .unwrap()
+        .registration()
+    };
+    let outputs = |version| {
+        let spec = ToolOutputDeclaration::new(
+            "fixture.echo",
+            version,
+            serde_json::json!({"type":"string"}),
+        )
+        .unwrap();
+        let catalog = ToolOutputCatalog::new([("echo".into(), spec)].into()).unwrap();
+        DomainDefinition::new(
+            ToolOutputCatalog::identity(),
+            &catalog,
+            ToolOutputCatalog::validate,
+            DomainReferencePolicy::None,
+        )
+        .unwrap()
+        .registration()
+    };
+    let original = DomainCatalog::new([
+        flag("b.withdrawn"),
+        plugin_records_domain().unwrap().registration(),
+        outputs(1),
+        flag("y.withdrawn"),
+    ])
+    .unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let source = Arc::new(Source::new(catalog_pin('a', original)));
+    let run = Run::start(store.clone(), source.clone()).await;
+    let session = run.claim.session_id();
+    let before = store.read_domain_states(session, None, None).await.unwrap();
+    let replacement = DomainCatalog::new([flag("a.first"), outputs(2), flag("z.last")]).unwrap();
+    let expected = replacement.baseline()[1].clone();
+
+    adopt(&run, &source, catalog_pin('b', replacement.clone())).await;
+    let after = store.read_domain_states(session, None, None).await.unwrap();
+    let names = after
+        .states
+        .iter()
+        .map(|state| state.head.identity.id())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "a.first",
+            PLUGIN_RECORDS_DOMAIN,
+            ToolOutputCatalog::identity().id(),
+            "z.last"
+        ]
+    );
+    assert_eq!(after.states[1], before.states[1]);
+    assert_eq!(after.states[2].snapshot, expected);
+    assert_eq!(
+        after.states[2].head.revision,
+        before.states[2].head.revision.next().unwrap()
+    );
+    for i in [0, 3] {
+        assert_eq!(
+            after.states[i].head.revision.get(),
+            after.domain_control_seq
+        );
+    }
+
+    adopt(&run, &source, catalog_pin('c', replacement)).await;
+    let unchanged = store.read_domain_states(session, None, None).await.unwrap();
+    assert_eq!(unchanged.states, after.states);
+    run.stop().await;
+}
+
+#[tokio::test]
 async fn unchanged_generation_keeps_domain_revision_and_existing_read_guard() {
     let store = Arc::new(MemoryStore::new());
     let (old, _) = pin('a', 1, false, false);
