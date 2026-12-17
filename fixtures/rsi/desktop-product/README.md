@@ -95,10 +95,12 @@ the same disk. The [fixture home](../product_home.py) keeps the path seen by
 the product ordinary and gives Windows cleanup an extended path so deep spill
 and WebView files remain reachable. After stopping the owned processes the
 drivers remove the whole home, including the Session database and browser
-profile, even on a failed run. A Windows browser can briefly retain an open
-cache file after the window exits. Home removal retries only sharing
-violations. It waits 100 ms before the first retry and adds 100 ms per retry,
-up to ten retries. A remaining failure still fails teardown.
+profile, even on a failed run. WebView2 can briefly retain a cache handle
+or write a final profile file after its window exits. Home removal retries
+Windows sharing violations and directories that become nonempty during
+removal. It waits 100 ms before the first retry and adds 100 ms per retry,
+up to ten retries. Other errors fail immediately. A remaining failure still
+fails teardown.
 The WebKit runtime uses a private directory under the system temporary root.
 If the driver exits before readiness, startup reports its exit immediately
 and cleans up the companion Host.

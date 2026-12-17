@@ -52,17 +52,19 @@ class DiagnosticsTest(unittest.TestCase):
                 "if(Compare-Object @($user,'S-1-5-18','S-1-5-32-544') $ids){exit 1}",
             ], env=dict(os.environ, RSI_FIXTURE_WORKSPACE=str(workspace), RSI_FIXTURE_CONFIG=str(config)), check=True)
 
-    def test_home_cleanup_retries_only_transient_sharing_violations(self):
+    def test_home_cleanup_retries_only_transient_windows_profile_errors(self):
         with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]), *sys.path]):
             from product_home import create_product_home
 
         locked = PermissionError('file in use')
         locked.winerror = 32
+        late_write = OSError('directory no longer empty')
+        late_write.winerror = 145
         owner, _ = create_product_home(tempfile.gettempdir())
         with owner, patch('time.sleep') as sleep:
-            with patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=[locked, None]):
+            with patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=[locked, late_write, None]):
                 owner.cleanup()
-                sleep.assert_called_once()
+                self.assertEqual(sleep.call_count, 2)
             sleep.reset_mock()
             with patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=PermissionError):
                 with self.assertRaises(PermissionError):

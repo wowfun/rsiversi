@@ -15,12 +15,12 @@ def disk_path(path):
 
 class _ProductHome(tempfile.TemporaryDirectory):
     def cleanup(self):
-        # WebView2 can release a cache handle just after the window exits.
+        # WebView2 may finish a profile write or release a handle after window exit.
         for attempt in range(1, 11):
             try:
                 return super().cleanup()
-            except PermissionError as error:
-                if getattr(error, 'winerror', None) != 32:
+            except OSError as error:
+                if getattr(error, 'winerror', None) not in (32, 145):
                     raise
                 time.sleep(attempt * 0.1)
         super().cleanup()
