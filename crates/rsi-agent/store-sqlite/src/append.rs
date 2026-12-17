@@ -331,6 +331,21 @@ pub(super) fn apply_atomic_sqlite_append(
     for (index, record) in append.controls.iter().enumerate() {
         let staged = &append.controls[..index];
         match record.body() {
+            AgentControlRecordBody::MessageAccepted {
+                root_session_id, ..
+            } if !matches!(
+                staged.last().map(AgentControlRecord::body),
+                Some(AgentControlRecordBody::MessageAccepted { .. })
+            ) =>
+            {
+                admit_messages(
+                    transaction,
+                    &append.session_id,
+                    root_session_id,
+                    &state.index,
+                    &append.controls[index..],
+                )?;
+            }
             AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
                 directory_change = Some((record.seq(), cwd.as_str()));
             }
@@ -631,7 +646,6 @@ impl ControlIndexer<'_, '_, '_> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn insert_message_accepted(
         &self,
         message: &AgentMessage,
@@ -640,7 +654,6 @@ impl ControlIndexer<'_, '_, '_> {
         delivery: rsi_agent_session_protocol::MessageDelivery,
         bound_turn_id: Option<&TurnId>,
     ) -> Result<()> {
-        let expected_root = derived_session_root(self.transaction, self.session_id)?;
         if let Some(bound) = bound_turn_id {
             let active =
                 read_active_activation(self.transaction, self.session_id)?.is_some_and(|rec| {
@@ -656,26 +669,6 @@ impl ControlIndexer<'_, '_, '_> {
                 ));
             }
         }
-        if root_session_id != &expected_root {
-            return Err(StoreError::Invalid(
-                "Agent message root differs from its target Session root".into(),
-            ));
-        }
-        if message_exists_in_state(
-            self.transaction,
-            self.session_id,
-            &self.state.index,
-            &message.message_id,
-        )? {
-            return Err(StoreError::Corrupt(
-                "mailbox index repeats a message identity".into(),
-            ));
-        }
-        require_mailbox_slot(
-            self.transaction,
-            self.session_id,
-            "mailbox exceeds its pending-message bound",
-        )?;
         let slot = match self.control_staged.last().map(AgentControlRecord::body) {
             Some(AgentControlRecordBody::MessageSuccessor { slot, .. }) => Some(slot.clone()),
             _ => None,
@@ -699,16 +692,20 @@ impl ControlIndexer<'_, '_, '_> {
             slot,
             o: message.options != rsi_agent_session_protocol::MessageOptions::default(),
         };
-        self.transaction
-            .execute(
-                "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)",
-                params![
-                    pm_key(self.session_id.as_str(), message.message_id.as_str()),
-                    record.encode()?,
-                ],
+        let mut insert = self
+            .transaction
+            .prepare_cached(
+                "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)
+                 ON CONFLICT(record_key) DO NOTHING",
             )
             .map_err(sql_error)?;
-        Ok(())
+        let changed = insert
+            .execute(params![
+                pm_key(self.session_id.as_str(), message.message_id.as_str()),
+                record.encode()?,
+            ])
+            .map_err(sql_error)?;
+        ensure_changed(changed, DUPLICATE_MESSAGE)
     }
 
     fn insert_message_promoted(&self, message_id: &MessageId) -> Result<()> {
@@ -1093,13 +1090,12 @@ pub(super) fn message_exists_in_state(
     if pending {
         return Ok(true);
     }
-    Ok(super::session_index_pages::find_settled_message(
-        connection,
-        session_id,
-        index,
-        message_id.as_str(),
-    )?
-    .is_some())
+    Ok(
+        super::session_index_pages::find_settled_message(connection, session_id, index, |id| {
+            id == message_id.as_str()
+        })?
+        .is_some(),
+    )
 }
 
 impl session_log::ControlReader<'_> {
@@ -1247,7 +1243,7 @@ impl session_log::ControlReader<'_> {
             self.connection,
             self.session_id,
             &state.index,
-            message_id.as_str(),
+            |id| id == message_id.as_str(),
         )?
         .map(|settled| self.settled_message(state, staged, &settled))
         .transpose()
@@ -1462,15 +1458,56 @@ pub(super) fn insert_session(
     }))
 }
 
-pub(super) fn derived_session_root(
+const DUPLICATE_MESSAGE: &str = "mailbox index repeats a message identity";
+
+/// Nothing between adjacent acceptances can change the settled set or reservations.
+fn admit_messages(
     connection: &Connection,
-    session_id: &SessionId,
-) -> Result<SessionId> {
-    let (header, _) = read_session_header_row(connection, session_id)?;
-    Ok(header.fork_origin().map_or_else(
-        || session_id.clone(),
-        |origin| origin.root_session_id.clone(),
-    ))
+    session: &SessionId,
+    root: &SessionId,
+    index: &SessionIndex,
+    controls: &[AgentControlRecord],
+) -> Result<()> {
+    const WRONG_ROOT: &str = "Agent message root differs from its target Session root";
+    let correct_root: bool = connection
+        .prepare_cached(
+            "SELECT COALESCE((SELECT json_extract(payload, '$.r') FROM store_records
+                              WHERE record_key = 'an:' || ?1), ?1) = ?2",
+        )
+        .and_then(|mut statement| {
+            statement.query_row(params![session.as_str(), root.as_str()], |row| row.get(0))
+        })
+        .map_err(sql_error)?;
+    if !correct_root {
+        return Err(StoreError::Invalid(WRONG_ROOT.into()));
+    }
+    let occupied = mailbox_slots(connection, session, true)?;
+    let batch = controls.iter().map_while(|record| match record.body() {
+        AgentControlRecordBody::MessageAccepted {
+            root_session_id,
+            message,
+            ..
+        } => Some((root_session_id, message.message_id.as_str())),
+        _ => None,
+    });
+    for (offset, (target, _)) in batch.clone().enumerate() {
+        if target != root {
+            return Err(StoreError::Invalid(WRONG_ROOT.into()));
+        }
+        if occupied + offset >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES {
+            return Err(StoreError::Invalid(
+                "mailbox exceeds its pending-message bound".into(),
+            ));
+        }
+    }
+    if super::session_index_pages::find_settled_message(connection, session, index, |id| {
+        batch.clone().any(|(_, candidate)| id == candidate)
+    })?
+    .is_some()
+    {
+        return Err(StoreError::Corrupt(DUPLICATE_MESSAGE.into()));
+    }
+    Ok(())
 }
 
 fn index_fact(

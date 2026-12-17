@@ -711,31 +711,31 @@ async fn seed_ready_root(store: &SqliteStore, name: &str, count: u64) -> Session
     id
 }
 
+fn ready_control(id: &SessionId, seq: u64, number: u64) -> AgentControlRecord {
+    AgentControlRecord::new(
+        seq,
+        seq,
+        AgentControlRecordBody::MessageAccepted {
+            message: AgentMessage {
+                message_id: MessageId::new(format!("message-{number}")).unwrap(),
+                source: AgentMessageSource::Human { attribution: None },
+                content: vec![rsi_agent_session_protocol::AgentMessageContent::Text {
+                    text: "work".into(),
+                }],
+                options: rsi_agent_session_protocol::MessageOptions::default(),
+            },
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            bound_turn_id: None,
+            root_session_id: id.clone(),
+            target: MessageTarget::NextTurn,
+            wake_required: true,
+        },
+    )
+    .unwrap()
+}
+
 fn ready_append(id: &SessionId, count: u64) -> AtomicSessionAppend {
-    let controls = (1..=count)
-        .map(|seq| {
-            AgentControlRecord::new(
-                seq,
-                seq,
-                AgentControlRecordBody::MessageAccepted {
-                    message: AgentMessage {
-                        message_id: MessageId::new(format!("message-{seq}")).unwrap(),
-                        source: AgentMessageSource::Human { attribution: None },
-                        content: vec![rsi_agent_session_protocol::AgentMessageContent::Text {
-                            text: "work".into(),
-                        }],
-                        options: rsi_agent_session_protocol::MessageOptions::default(),
-                    },
-                    delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
-                    bound_turn_id: None,
-                    root_session_id: id.clone(),
-                    target: MessageTarget::NextTurn,
-                    wake_required: true,
-                },
-            )
-            .unwrap()
-        })
-        .collect();
+    let controls = (1..=count).map(|seq| ready_control(id, seq, seq)).collect();
     AtomicSessionAppend {
         session_id: id.clone(),
         expected_fact_seq: 1,
@@ -744,6 +744,154 @@ fn ready_append(id: &SessionId, count: u64) -> AtomicSessionAppend {
         facts: vec![],
         controls,
     }
+}
+
+fn discard(seq: u64, name: u64) -> AgentControlRecord {
+    AgentControlRecord::new(
+        seq,
+        seq,
+        AgentControlRecordBody::MessageDiscarded {
+            message_id: MessageId::new(format!("message-{name}")).unwrap(),
+            reason: MessageDiscardReason::Cancelled,
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn acceptance_runs_share_capacity_and_root_without_per_message_reads() {
+    static HISTORY: AtomicU64 = AtomicU64::new(0);
+    static HEADERS: AtomicU64 = AtomicU64::new(0);
+    static CAPACITY: AtomicU64 = AtomicU64::new(0);
+    static PENDING: AtomicU64 = AtomicU64::new(0);
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event {
+            let sql = statement.sql();
+            if sql.starts_with("SELECT") {
+                if sql.contains("FROM session_index_pages") {
+                    HISTORY.fetch_add(1, Ordering::Relaxed);
+                }
+                if sql.contains("header_json") {
+                    HEADERS.fetch_add(1, Ordering::Relaxed);
+                }
+                if sql.contains("COUNT(*)") && sql.contains("child_records") {
+                    CAPACITY.fetch_add(1, Ordering::Relaxed);
+                }
+                if sql.contains("WHERE record_key = ?1")
+                    && statement
+                        .expanded_sql()
+                        .is_some_and(|text| text.contains("'pm:"))
+                {
+                    PENDING.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "capacity").await;
+    // Settle enough messages to reach immutable history with the production threshold.
+    for run in 0..14 {
+        let mut batch = ready_append(&id, 0);
+        let base = run * 128;
+        batch.expected_control_seq = base;
+        batch
+            .controls
+            .extend((1..=64).map(|n| ready_control(&id, base + n, base + n)));
+        batch
+            .controls
+            .extend((1..=64).map(|n| discard(base + 64 + n, base + n)));
+        store
+            .commit_agent(settlement::commit(vec![batch]))
+            .await
+            .unwrap();
+    }
+    store.validate_session(&id).await.unwrap();
+    let path = root.path().to_owned();
+    assert_eq!(
+        store
+            .with_writer(move |db| crate::session_log::seal_all_open_tails(db, &path))
+            .await
+            .unwrap(),
+        1
+    );
+    store
+        .test_catalog()
+        .writer
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
+        .unwrap();
+    let mut batch = ready_append(&id, 0);
+    let base = 14 * 128;
+    batch.expected_control_seq = base;
+    batch
+        .controls
+        .extend((1..=63).map(|n| ready_control(&id, base + n, base + n)));
+    batch.controls.push(ready_control(&id, base + 64, 1));
+    assert!(matches!(
+        store
+            .commit_agent(settlement::commit(vec![batch.clone()]))
+            .await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(HISTORY.swap(0, Ordering::Relaxed), 1);
+    HEADERS.store(0, Ordering::Relaxed);
+    CAPACITY.store(0, Ordering::Relaxed);
+    PENDING.store(0, Ordering::Relaxed);
+    batch.controls[63] = ready_control(&id, base + 64, base + 64);
+    store
+        .commit_agent(settlement::commit(vec![batch]))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            HISTORY.load(Ordering::Relaxed),
+            HEADERS.load(Ordering::Relaxed),
+            CAPACITY.load(Ordering::Relaxed),
+            PENDING.load(Ordering::Relaxed)
+        ),
+        (1, 0, 1, 0)
+    );
+}
+
+#[tokio::test]
+async fn admission_observes_released_slots_and_rolls_back_late_conflicts() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "runs").await;
+    let mut batch = ready_append(&id, 64);
+    batch.controls.push(discard(65, 1));
+    batch.controls.push(ready_control(&id, 66, 65));
+    store
+        .commit_agent(settlement::commit(vec![batch]))
+        .await
+        .unwrap();
+    let other = SessionId::new("other").unwrap();
+    for (root_id, number) in [(&id, 3), (&id, 1), (&id, 66), (&other, 67)] {
+        let mut retry = ready_append(&id, 0);
+        retry.expected_control_seq = 66;
+        retry.controls = vec![
+            discard(67, 2),
+            discard(68, 4),
+            ready_control(&id, 69, 66),
+            ready_control(root_id, 70, number),
+        ];
+        let result = store.commit_agent(settlement::commit(vec![retry])).await;
+        if root_id == &other {
+            assert!(matches!(result, Err(StoreError::Invalid(_))));
+        } else {
+            assert!(matches!(result, Err(StoreError::Corrupt(_))));
+        }
+    }
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    let page = store.list_ready_messages(&id, None, 64).await.unwrap();
+    assert_eq!(page.messages.len(), 64);
+    assert_eq!(page.messages[0].message_id.as_str(), "message-2");
+    assert_eq!(page.messages[63].message_id.as_str(), "message-65");
 }
 
 #[tokio::test]

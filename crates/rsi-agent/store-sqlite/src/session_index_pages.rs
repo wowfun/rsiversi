@@ -423,12 +423,7 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
         message_feedback: spilled_feedback,
         command_facts: spilled_commands,
     };
-    let page_bounds = (
-        first_fact_col,
-        end_fact_col,
-        first_ctrl_col,
-        end_ctrl_col,
-    );
+    let page_bounds = (first_fact_col, end_fact_col, first_ctrl_col, end_ctrl_col);
     let page_blob = encode_index_page(page_bounds, &page)?;
     let page_seq = index.page_count;
     tx.execute(
@@ -1175,12 +1170,12 @@ pub(super) fn find_settled_message<'a>(
     connection: &Connection,
     session_id: &SessionId,
     index: &'a SessionIndex,
-    message_id: &str,
+    matches: impl Fn(&str) -> bool,
 ) -> Result<Option<Cow<'a, SettledMessageEntry>>> {
     if let Some(entry) = index
         .settled_messages
         .iter()
-        .find(|entry| entry.message_id == message_id)
+        .find(|entry| matches(&entry.message_id))
     {
         return Ok(Some(Cow::Borrowed(entry)));
     }
@@ -1194,7 +1189,7 @@ pub(super) fn find_settled_message<'a>(
             if let Some(entry) = page
                 .settled_messages
                 .into_iter()
-                .find(|entry| entry.message_id == message_id)
+                .find(|entry| matches(&entry.message_id))
             {
                 found = Some(Cow::Owned(entry));
                 return Ok(ControlFlow::Break(()));
@@ -1422,12 +1417,8 @@ pub(super) fn read_domain_version_at(
         }
     }
     if best_ver.is_none() && index.page_count > 0 {
-        best_ver = query_pages_through_control_desc(
-            connection,
-            session_id,
-            index,
-            horizon,
-            |page| {
+        best_ver =
+            query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
                 if let Some(versions) = page.domain_versions.get(id) {
                     let pos = versions.partition_point(|entry| entry.control_seq <= horizon);
                     if pos > 0 {
@@ -1435,8 +1426,7 @@ pub(super) fn read_domain_version_at(
                     }
                 }
                 Ok(ControlFlow::Continue(()))
-            },
-        )?;
+            })?;
     }
     let Some(selected) = best_ver else {
         return Ok(None);
@@ -1451,12 +1441,8 @@ pub(super) fn read_domain_version_at(
     }
     if latest_rem_seq == 0 && index.page_count > 0 && selected.control_seq <= index.base_control_seq
     {
-        if let Some(rseq) = query_pages_through_control_desc(
-            connection,
-            session_id,
-            index,
-            horizon,
-            |page| {
+        if let Some(rseq) =
+            query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
                 if let Some(removals) = page.domain_removals.get(id) {
                     let rpos = removals.partition_point(|&(seq, _)| seq <= horizon);
                     if rpos > 0 {
@@ -1464,8 +1450,8 @@ pub(super) fn read_domain_version_at(
                     }
                 }
                 Ok(ControlFlow::Continue(()))
-            },
-        )? {
+            })?
+        {
             latest_rem_seq = rseq;
         }
     }
@@ -1502,21 +1488,15 @@ pub(super) fn read_domain_membership_at(
     let candidate = if pos > 0 {
         Some(index.domain_memberships[pos - 1].clone())
     } else if index.page_count > 0 {
-        query_pages_through_control_desc(
-            connection,
-            session_id,
-            index,
-            horizon,
-            |page| {
-                let p = page
-                    .domain_memberships
-                    .partition_point(|(seq, _)| *seq <= horizon);
-                if p > 0 {
-                    return Ok(ControlFlow::Break(page.domain_memberships[p - 1].clone()));
-                }
-                Ok(ControlFlow::Continue(()))
-            },
-        )?
+        query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
+            let p = page
+                .domain_memberships
+                .partition_point(|(seq, _)| *seq <= horizon);
+            if p > 0 {
+                return Ok(ControlFlow::Break(page.domain_memberships[p - 1].clone()));
+            }
+            Ok(ControlFlow::Continue(()))
+        })?
     } else {
         None
     };
@@ -1582,32 +1562,26 @@ pub(super) fn max_domain_seq_at(
         }
     }
     if best <= index.base_control_seq && index.page_count > 0 && cap > 0 {
-        let _ = query_pages_through_control_desc(
-            connection,
-            session_id,
-            index,
-            cap,
-            |page| {
-                let mut page_best = 0_u64;
-                for versions in page.domain_versions.values() {
-                    let pos = versions.partition_point(|entry| entry.control_seq <= cap);
-                    if pos > 0 {
-                        page_best = page_best.max(versions[pos - 1].control_seq);
-                    }
+        let _ = query_pages_through_control_desc(connection, session_id, index, cap, |page| {
+            let mut page_best = 0_u64;
+            for versions in page.domain_versions.values() {
+                let pos = versions.partition_point(|entry| entry.control_seq <= cap);
+                if pos > 0 {
+                    page_best = page_best.max(versions[pos - 1].control_seq);
                 }
-                for removals in page.domain_removals.values() {
-                    let pos = removals.partition_point(|&(seq, _)| seq <= cap);
-                    if pos > 0 {
-                        page_best = page_best.max(removals[pos - 1].0);
-                    }
+            }
+            for removals in page.domain_removals.values() {
+                let pos = removals.partition_point(|&(seq, _)| seq <= cap);
+                if pos > 0 {
+                    page_best = page_best.max(removals[pos - 1].0);
                 }
-                if page_best > 0 {
-                    best = best.max(page_best);
-                    return Ok(ControlFlow::Break(()));
-                }
-                Ok(ControlFlow::Continue(()))
-            },
-        )?;
+            }
+            if page_best > 0 {
+                best = best.max(page_best);
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
     }
     Ok(best)
 }

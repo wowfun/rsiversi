@@ -279,6 +279,13 @@ index in the same read transaction as the tail. Only completed Turns can
 spill to earlier index pages. The loaded tail index therefore also answers
 whether a Turn is still open, without a second inspection. Older pages
 skip both the queue query and this activity check.
+A contiguous run of message acceptances shares one check of the validated
+Agent root and mailbox occupancy, including reservations. A different
+control ends the run. Subsequent inputs observe its effects. The writer
+checks settled identities together across the tail and spilled pages, then
+relies on the pending primary key for live duplicates. Any conflict rolls
+back the append. Each bound steer still requires the current activation.
+
 Within an atomic append, earlier controls in the same batch are available by
 sequence as typed input. Reading a control from an earlier commit uses the
 indexed frame in the transaction's SQLite snapshot. Both paths apply the
