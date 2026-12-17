@@ -168,7 +168,17 @@ no live controls. Stream end, failure and disconnect retire its controls.
 A new finite inventory can restore workspace plugins when observation is
 unavailable. An unavailable or obsolete read cannot restore the previous
 approval. A workspace identity supplied for a text read travels unchanged
-to the Host.
+to the Host. Approval failures belong to the initiating workspace. A save
+failure belongs to the Session that supplied the live surface.
+
+Saving a live surface uses its lowercase name, replacing a leading run
+of punctuation with `p_`, then truncating to 64 ASCII bytes and stripping
+trailing dots. A confirmed replacement names the exact plugin shown to the
+operator. Both requests use the displayed surface revision. The direct
+[save receipt](../../../crates/rsi/workspace-plugins-api/README.md)
+must identify that plugin and its resolved workspace. A missing or mismatched
+receipt leaves the outcome unconfirmed. Check the workspace inventory before
+retrying.
 
 Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale

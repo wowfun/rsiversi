@@ -1291,10 +1291,8 @@ export class WorkbenchController {
       if (!this.#workspacePluginWatch) await this.refreshWorkspacePlugins(wsId);
       return true;
     } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
+      if (this.store.getSnapshot().activeWorkspaceId !== wsId) return false;
+      this.store.setState(s => ({...s, lastError: sessionErrorMessage(err)}));
       await this.refreshWorkspacePlugins(wsId);
       return false;
     }
@@ -1303,61 +1301,35 @@ export class WorkbenchController {
   async graduateSurfaceToWorkspace(
     surfaceId: string,
     expectedRevision: number,
-    options?: { pluginId?: string; overwrite?: boolean },
+    replacePluginId?: string,
   ): Promise<GraduateSurfaceOutcome> {
-    const overwrite = Boolean(options?.overwrite ?? false);
-    const normalizedId =
-      options?.pluginId ??
-      (surfaceId
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]/g, "_")
-        .replace(/^[^a-z0-9]+/, "p_")
-        .replace(/\.+$/, "")
-        .slice(0, 64) ||
-        "surface");
-    const { activeSessionId, activeWorkspaceId } = this.store.getSnapshot();
+    const pluginId = replacePluginId ?? surfaceId.toLowerCase().replace(/^[._-]+/, "p_").slice(0, 64).replace(/\.+$/, "");
+    const {activeSessionId, activeWorkspaceId} = this.store.getSnapshot();
     if (!activeSessionId) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: "Select an active Session before saving a surface to .rsi/plugins/.",
-      }));
-      return { status: "error", pluginId: normalizedId };
+      this.store.setState(s => ({...s, lastError: t("surface.noActiveSession")}));
+      return {status:"error", pluginId};
     }
+    const overwrite = replacePluginId !== undefined;
     try {
-      const res = await this.mux.call<{ workspace_id?: string; plugin_id?: string }>(
+      const receipt = await this.mux.call<{workspace_id: string; plugin_id: string}>(
         `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/graduate/1/mutation`,
-        {
-          session_id: activeSessionId,
-            surface_id: surfaceId,
-          expected_revision: expectedRevision,
-          plugin_id: normalizedId,
-          overwrite,
-        },
+        {session_id:activeSessionId, surface_id:surfaceId, expected_revision:expectedRevision, plugin_id:pluginId, overwrite},
       );
-      const unwrapped =
-        ((res as unknown as { body?: { workspace_id?: string; plugin_id?: string } })?.body ??
-          res) ??
-        {};
-      const resolvedPluginId =
-        typeof unwrapped.plugin_id === "string" ? unwrapped.plugin_id : normalizedId;
-      const targetWs =
-        typeof unwrapped.workspace_id === "string" ? unwrapped.workspace_id : activeWorkspaceId;
-      if (targetWs && !this.#workspacePluginWatch) {
-        await this.refreshWorkspacePlugins(targetWs);
+      if (receipt?.plugin_id !== pluginId || typeof receipt.workspace_id !== "string" || !receipt.workspace_id ||
+          (activeWorkspaceId && receipt.workspace_id !== activeWorkspaceId)) {
+        throw new Error(t("surface.saveUnconfirmed"));
       }
-      return { status: "graduated", pluginId: resolvedPluginId };
+      if (!this.#workspacePluginWatch) await this.refreshWorkspacePlugins(receipt.workspace_id);
+      return {status:"graduated", pluginId};
     } catch (err) {
-      if (err instanceof MuxCallError && err.kind === "domain") {
-        const detail = (err.detail ?? {}) as { code?: string };
-        if (detail.code === "already_exists" && !overwrite) {
-          return { status: "conflict_exists", pluginId: normalizedId };
-        }
+      if (!overwrite && err instanceof MuxCallError && err.kind === "domain" &&
+          (err.detail as {code?: string} | null)?.code === "already_exists") {
+        return {status:"conflict_exists", pluginId};
       }
-      this.store.setState(s => ({
-        ...s,
-        lastError: String(err instanceof Error ? err.message : err),
-      }));
-      return { status: "error", pluginId: normalizedId };
+      if (this.store.getSnapshot().activeSessionId === activeSessionId) {
+        this.store.setState(s => ({...s, lastError:sessionErrorMessage(err)}));
+      }
+      return {status:"error", pluginId};
     }
   }
 

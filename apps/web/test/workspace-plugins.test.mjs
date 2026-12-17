@@ -302,6 +302,62 @@ test("a retired observation clears workspace approvals before fallback or reconn
   } finally { controller.dispose(); }
 });
 
+test("saving uses a valid destination and only accepts a matching direct workspace receipt", async () => {
+  const id = "a".repeat(64);
+  const plugin = "a".repeat(63);
+  const surface = plugin.toUpperCase() + ".x";
+  const direct = {workspace_id:id, plugin_id:plugin, content_sha256:"b".repeat(64), slot:"transcript_card"};
+  const writes = [];
+  let receipt = direct, reads = 0;
+  const controller = new WorkbenchController({
+    onStatusChange() {}, close() {},
+    async call(path, req) {
+      if (path.includes("/workspace-plugins/list/")) {
+        reads++;
+        return {workspace_id:id, supported_location:true, plugins:[]};
+      }
+      writes.push(req);
+      return receipt;
+    },
+  });
+  try {
+    controller.store.setState(s => ({...s, activeSessionId:"current", activeWorkspaceId:id, workspacePluginsSupported:true}));
+    assert.deepEqual(await controller.graduateSurfaceToWorkspace(surface, 9), {status:"graduated", pluginId:plugin});
+    assert.deepEqual(writes[0], {session_id:"current", surface_id:surface, expected_revision:9, plugin_id:plugin, overwrite:false});
+    for (const invalid of [null, {body:direct}, {...direct, plugin_id:"other"}, {...direct, workspace_id:"c".repeat(64)}]) {
+      receipt = invalid;
+      assert.equal((await controller.graduateSurfaceToWorkspace(surface, 9)).status, "error");
+      assert.equal(controller.store.getSnapshot().lastError, t("surface.saveUnconfirmed"));
+    }
+    controller.store.setState(s => ({...s, activeWorkspaceId:null}));
+    receipt = {...direct, workspace_id:42};
+    assert.equal((await controller.graduateSurfaceToWorkspace(surface, 9)).status, "error");
+    receipt = direct;
+    assert.equal((await controller.graduateSurfaceToWorkspace(surface, 9)).status, "graduated");
+    assert.equal(reads, 1);
+  } finally { controller.dispose(); }
+});
+
+test("failed plugin writes leave the next workspace and its conversation alone", async () => {
+  const approval = Promise.withResolvers(), save = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    onStatusChange() {}, close() {},
+    call(path) { return path.includes("/set-approval/") ? approval.promise : save.promise; },
+  });
+  try {
+    controller.store.setState(s => ({...s, activeSessionId:"first", activeWorkspaceId:"a"}));
+    const removing = controller.forgetWorkspacePlugin("missing");
+    const saving = controller.graduateSurfaceToWorkspace("card", 2);
+    controller.store.setState(s => ({...s, activeSessionId:"second", activeWorkspaceId:"b", lastError:"current"}));
+    approval.reject(Error("old workspace"));
+    assert.equal(await removing, false);
+    assert.equal(controller.store.getSnapshot().lastError, "current");
+    save.reject(Error("old session"));
+    assert.equal((await saving).status, "error");
+    assert.equal(controller.store.getSnapshot().lastError, "current");
+  } finally { controller.dispose(); }
+});
+
 test("an unavailable plugin observer falls back once and reconnects to the selected workspace", async () => {
   const id = "a".repeat(64);
   const remote = "b".repeat(64);
@@ -560,10 +616,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
   assert.equal(gradCalls[0].req.expected_revision, 7);
   assert.equal(gradCalls[0].req.overwrite, false);
 
-  const confirmedGrad = await controller.graduateSurfaceToWorkspace("Agent-Card.1", 7, {
-    pluginId: firstGrad.pluginId,
-    overwrite: true,
-  });
+  const confirmedGrad = await controller.graduateSurfaceToWorkspace("Agent-Card.1", 7, firstGrad.pluginId);
   assert.deepEqual(confirmedGrad, { status: "graduated", pluginId: "agent-card.1" });
   assert.equal(
     calls.filter(

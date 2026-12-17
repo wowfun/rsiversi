@@ -374,7 +374,7 @@ export function createSessionSurfacesCoordinator(deps: {
           gradBtn.disabled = true;
           gradBtn.textContent = t("surface.graduating");
           void controller
-            .graduateSurfaceToWorkspace(opts.surfaceId, revToSave, { overwrite: false })
+            .graduateSurfaceToWorkspace(opts.surfaceId, revToSave)
             .then(outcome => {
               if (!isCurrent()) return;
               if (outcome.status === "conflict_exists") {
@@ -400,10 +400,7 @@ export function createSessionSurfacesCoordinator(deps: {
                   cancelBtn.disabled = true;
                   confirmBtn.textContent = t("surface.graduating");
                   void controller
-                    .graduateSurfaceToWorkspace(opts.surfaceId, revToSave, {
-                      pluginId: outcome.pluginId,
-                      overwrite: true,
-                    })
+                    .graduateSurfaceToWorkspace(opts.surfaceId, revToSave, outcome.pluginId)
                     .finally(() => {
                       if (isCurrent()) {
                         renderDefaultGradBtn();
