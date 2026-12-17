@@ -155,13 +155,14 @@ and enforce the complete client composition contract:
     It reconciles synchronously on `scroll` with an unchanged-window fast-path,
     compares pinned row positions directly, and releases a replaced row when
     the renderer changes its element even below the virtualization threshold.
-    caches `hostTopOffset` between layout updates so scrolling does not force a
-    pre-reconcile layout read, and supports `fixedHeights: true` to skip
-    `ResizeObserver` registration and recycle connected item slots in-place
-    without detaching/re-inserting DOM nodes on unpinned window shifts (paired
-    with `contain: layout style paint` on `.rsi-session-flat-row`, `68 px`
-    (`2 × 34 px`) flat-list overscan, and a bounded `<= 96` pool in
-    `workspace-browser.ts`).
+    Scrolling reuses the host offset read during layout. Uniform lists supply
+    one positive row height per update. They derive positions and spacer
+    heights from that height and the gap, with no per-row measurements or
+    observer. When no rows are pinned, a window shift can rebind connected
+    elements in place. The [flat Session list](presentation.md) keeps two
+    rows of overscan on each side and pools up to 96 detached rows. It uses
+    the original directory array when all entries already match the display
+    order and visibility rules. Grouped rows retain directory order.
     Trajectory passes durable messages directly to the virtual list, keeping
     the original array when unfiltered and only references to matching
     entries when filtered. Chat folds and the mutable live tail stay

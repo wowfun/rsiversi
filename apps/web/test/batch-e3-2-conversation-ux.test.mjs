@@ -1514,6 +1514,12 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
   ];
   const ordered = sortSessionsForFlatList(sample, "s_blank").map(s => s.sessionId);
   assert.deepEqual(ordered, ["s_blank", "s_pin_a", "s_pin_b", "s_ord_new", "s_ord_old"]);
+  const visible = Object.freeze(ordered.map(id => sample.find(item => item.sessionId === id)));
+  assert.equal(sortSessionsForFlatList(visible, "s_blank"), visible);
+  const archiveLast = Object.freeze([...visible, sample[3]]);
+  assert.deepEqual(sortSessionsForFlatList(archiveLast, "s_blank"), visible);
+  assert.deepEqual(sortSessionsForFlatList(visible, null).map(row => row.sessionId),
+    ["s_pin_a", "s_pin_b", "s_ord_new", "s_ord_old", "s_blank"]);
 
   const pageCalls = [];
   const fakeMux = {

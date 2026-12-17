@@ -94,34 +94,22 @@ export interface SessionSummaryItem {
   archived?: boolean;
 }
 
-export function compareSessionsByRecency(a: SessionSummaryItem, b: SessionSummaryItem): number {
-  const delta = (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0);
-  if (delta !== 0) return delta;
-  if (a.sessionId < b.sessionId) return -1;
-  if (a.sessionId > b.sessionId) return 1;
-  return 0;
-}
-
 export function sortSessionsForFlatList(
   sessions: readonly SessionSummaryItem[],
   activeSessionId: string | null,
-): SessionSummaryItem[] {
-  const activeBlanks: SessionSummaryItem[] = [];
-  const pinned: SessionSummaryItem[] = [];
-  const ordinary: SessionSummaryItem[] = [];
-  for (const item of sessions) {
-    if (item.archived) continue;
-    if (item.sessionId === activeSessionId && item.draftKind) {
-      activeBlanks.push(item);
-    } else if (item.pinned) {
-      pinned.push(item);
-    } else {
-      ordinary.push(item);
+): readonly SessionSummaryItem[] {
+  const group = (item: SessionSummaryItem) =>
+    item.draftKind && item.sessionId === activeSessionId ? 0 : item.pinned ? 1 : 2;
+  const compare = (a: SessionSummaryItem, b: SessionSummaryItem) =>
+    group(a) - group(b) || (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0) ||
+    (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0);
+  for (let i = 0; i < sessions.length; i++) {
+    const item = sessions[i]!;
+    if (item.archived || (i > 0 && compare(sessions[i - 1]!, item) > 0)) {
+      return sessions.filter(row => !row.archived).sort(compare);
     }
   }
-  pinned.sort(compareSessionsByRecency);
-  ordinary.sort(compareSessionsByRecency);
-  return [...activeBlanks, ...pinned, ...ordinary];
+  return sessions;
 }
 
 interface CapturedReference {

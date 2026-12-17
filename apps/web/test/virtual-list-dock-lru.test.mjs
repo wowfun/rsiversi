@@ -5,7 +5,7 @@ import {
   createBoundedPreviewTask,
   createViewerLruPool,
 } from "../src/kernel/dockkit.ts";
-import { createVirtualList, spacerHeightForRange } from "../src/primitives/virtual-list.ts";
+import { createVirtualList } from "../src/primitives/virtual-list.ts";
 
 class FakeNode {
   constructor(tag, doc) {
@@ -144,7 +144,25 @@ function makeFakeDoc() {
   return doc;
 }
 
-test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items with exact flex-gap spacer math", () => {
+function capturedMeasurements(t) {
+  const previous = globalThis.ResizeObserver;
+  let notify;
+  const watched = new Set();
+  globalThis.ResizeObserver = class {
+    constructor(callback) { notify = callback; }
+    observe(el) { watched.add(el); }
+    unobserve(el) { watched.delete(el); }
+    disconnect() { watched.clear(); }
+  };
+  t.after(() => { globalThis.ResizeObserver = previous; });
+  return (target, height) => {
+    assert.ok(watched.has(target));
+    notify([{target, borderBoxSize:[{blockSize:height}]}]);
+  };
+}
+
+test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items with exact flex-gap spacer math", t => {
+  const measure = capturedMeasurements(t);
   const doc = makeFakeDoc();
   const scrollPort = doc.createElement("section");
   scrollPort.clientHeight = 600;
@@ -196,36 +214,28 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   scrollPort.scrollTop = end - 25;
   scrollPort.dispatch("scroll");
   assert.equal(vlist.isPinnedToEnd(), true, "returning to the end resumes following");
-  vlist.measureKey("row-479", 2100);
+  measure(vlist.getMountedElement("row-479"), 2100);
   assert.equal(scrollPort.scrollTop, scrollPort.scrollHeight);
-  vlist.measureKey("row-479", 100);
-
-  // Spacer helper boundary check: empty range => 0, single item => h, k items => sum(h) + (k - 1) * gap.
-  const h = new Float64Array([50, 70, 90]);
-  const off = new Float64Array([0, 66, 152, 242]);
-  assert.equal(spacerHeightForRange(off, h, 1, 1), 0);
-  assert.equal(spacerHeightForRange(off, h, 1, 2), 70);
-  assert.equal(spacerHeightForRange(off, h, 0, 3), 50 + 70 + 90 + 2 * 16);
+  measure(vlist.getMountedElement("row-479"), 100);
 
   // A long reply above a jump may grow by more than the entire overscan.
   const jumped = vlist.scrollToKey("row-200", "start");
   assert.ok(jumped);
   assert.equal(scrollPort.scrollTop, 200 * 116);
   assert.equal(vlist.isPinnedToEnd(), false);
-  vlist.measureKey("row-199", 1800);
+  measure(vlist.getMountedElement("row-199"), 1800);
   assert.equal(scrollPort.scrollTop, 200 * 116 + 1700);
   assert.equal(vlist.itemAtViewportOffset(24), items480[200]);
   assert.equal(vlist.itemAtViewportOffset(116), items480[201]);
   assert.equal(vlist.getMountedElement("row-200"), jumped);
-  vlist.measureKey("row-199", 100);
+  measure(vlist.getMountedElement("row-199"), 100);
   assert.equal(vlist.getMountedElement("row-200"), jumped);
 
   // Dynamic height update above viewport compensates scrollTop cleanly.
   scrollPort.scrollTop = 20_000;
   scrollPort.dispatch("scroll");
   const prevScroll = scrollPort.scrollTop;
-  // Measure row-0 (above viewport) from 100px -> 160px (+60px).
-  vlist.measureKey("row-0", 160);
+  measure(vlist.getMountedElement("row-171"), 160);
   assert.equal(scrollPort.scrollTop, prevScroll + 60);
   assert.equal(vlist.getTotalHeight(), expectedTotal + 60);
 
@@ -243,8 +253,53 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   assert.equal(host.children.length, 0);
 });
 
-test("scroll and measurement reuse mounted bindings until the list updates", () => {
-  for (const fixedHeights of [false, true]) {
+test("uniform rows use one height per update and exact spacers across gaps and changes of pitch", () => {
+  const doc = makeFakeDoc();
+  const scrollPort = doc.createElement("section");
+  scrollPort.clientHeight = 40;
+  scrollPort._gap = 6;
+  const host = doc.createElement("div");
+  host.className = "rsi-transcript-rows";
+  scrollPort.append(host);
+  doc.root.append(scrollPort);
+  const items = Array.from({length:3_000}, (_, i) => i);
+  let reads = 0;
+  const list = createVirtualList({
+    doc, host, scrollPort, getKey:String, getGap:() => 6, overscanPx:0,
+    fixedHeight(mode) { reads++; return mode === "small" ? 34 : 44; },
+    renderItem(id, existing, mode) {
+      const row = existing ?? doc.createElement("article");
+      row._measuredHeight = mode === "small" ? 34 : 44;
+      return row;
+    },
+  });
+  list.update(items, "small");
+  assert.equal(list.itemAtViewportOffset(33), 0);
+  assert.equal(list.itemAtViewportOffset(34), 1);
+  assert.equal(list.itemAtViewportOffset(40), 1);
+  assert.equal(scrollPort.scrollHeight, 3_000 * 40 - 6);
+  list.scrollToKey("1", "start");
+  assert.equal(host.firstChild.style.height, "34px");
+  list.scrollToKey("900", "start");
+  assert.equal(scrollPort.scrollTop, 36_000);
+  assert.equal(host.firstChild.style.height, "35994px");
+  const anchor = list.captureAnchor();
+  assert.equal(anchor.key, "900");
+  list.update(items, "touch", {anchor});
+  assert.equal(scrollPort.scrollTop, 45_000);
+  assert.equal(scrollPort.scrollHeight, 3_000 * 50 - 6);
+  list.update(items, "touch", {anchorToEnd:true});
+  assert.ok(list.getMountedElement("2999"));
+  assert.equal(reads, 3);
+  list.update([], "small");
+  assert.equal(list.getTotalHeight(), 0);
+  assert.equal(scrollPort.scrollHeight, 0);
+  list.dispose();
+});
+
+test("scroll and measurement reuse mounted bindings until the list updates", t => {
+  const measure = capturedMeasurements(t);
+  for (const uniform of [false, true]) {
     const doc = makeFakeDoc();
     const scrollPort = doc.createElement("section");
     scrollPort.clientHeight = 380;
@@ -254,7 +309,8 @@ test("scroll and measurement reuse mounted bindings until the list updates", () 
     doc.root.append(scrollPort);
     const rendered = [];
     const list = createVirtualList({
-      doc, host, scrollPort, fixedHeights, getKey: String, estimateHeight: () => 100, overscanPx: 0,
+      doc, host, scrollPort, getKey: String, overscanPx: 0,
+      ...(uniform ? {fixedHeight: () => 100} : {estimateHeight: () => 100}),
       renderItem(id, existing, mode) {
         rendered.push(id);
         const row = existing ?? doc.createElement("article");
@@ -272,8 +328,8 @@ test("scroll and measurement reuse mounted bindings until the list updates", () 
     assert.deepEqual(rendered.splice(0), [4]);
     assert.equal(list.getMountedElement("1"), retained);
     assert.equal(list.getMountedElement("4").textContent, "a4");
-    if (fixedHeights) assert.equal(list.getMountedElement("4"), first);
-    else list.measureKey("2", 110);
+    if (uniform) assert.equal(list.getMountedElement("4"), first);
+    else measure(list.getMountedElement("2"), 110);
     assert.deepEqual(rendered, []);
     list.update(items, "b");
     assert.deepEqual(rendered, [1, 2, 3, 4]);

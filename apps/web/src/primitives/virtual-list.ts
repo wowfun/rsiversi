@@ -8,21 +8,22 @@ export interface VirtualListUpdateOptions {
   anchor?: VirtualListAnchor | null;
 }
 
-export interface VirtualListOptions<T, M extends string = string> {
+type VirtualListOptions<T, M extends string> = {
   doc: Document;
   scrollPort: HTMLElement;
   host: HTMLElement;
   spacerTag?: "div" | "li";
   getKey: (item: T) => string;
   renderItem: (item: T, existing: HTMLElement | undefined, mode: M) => HTMLElement;
-  estimateHeight: (item: T, mode: M) => number;
   getGap?: (mode: M) => number;
   threshold?: number;
   overscanPx?: number | ((mode: M) => number);
   getFocusTarget?: (el: HTMLElement) => HTMLElement | null;
   onUnmountItem?: (key: string, el: HTMLElement) => void;
-  fixedHeights?: boolean;
-}
+} & (
+  | {fixedHeight: (mode: M) => number; estimateHeight?: never}
+  | {estimateHeight: (item: T, mode: M) => number; fixedHeight?: never}
+);
 
 export interface VirtualListController<T, M extends string = string> {
   update: (items: readonly T[], mode: M, options?: VirtualListUpdateOptions) => void;
@@ -30,7 +31,6 @@ export interface VirtualListController<T, M extends string = string> {
   captureAnchor: () => VirtualListAnchor | null;
   scrollToIndex: (index: number, focus?: boolean) => HTMLElement | undefined;
   scrollToKey: (key: string, align?: "start" | "nearest") => HTMLElement | undefined;
-  measureKey: (key: string, height: number) => void;
   getMountedCount: () => number;
   getMountedElement: (key: string) => HTMLElement | undefined;
   getTotalHeight: () => number;
@@ -54,17 +54,6 @@ export function nearListEnd(port: HTMLElement): boolean {
   return remainingScroll(port) <= FOLLOW_DISTANCE;
 }
 
-export function spacerHeightForRange(
-  offsets: Float64Array,
-  heights: Float64Array,
-  start: number,
-  end: number,
-): number {
-  const count = end - start;
-  if (count <= 0) return 0;
-  return offsets[end - 1]! + heights[end - 1]! - offsets[start]!;
-}
-
 export function createVirtualList<T, M extends string = string>(
   options: VirtualListOptions<T, M>,
 ): VirtualListController<T, M> {
@@ -81,7 +70,7 @@ export function createVirtualList<T, M extends string = string>(
     overscanPx = DEFAULT_OVERSCAN_PX,
     getFocusTarget,
     onUnmountItem,
-    fixedHeights = false,
+    fixedHeight,
   } = options;
 
   const lifetime = new AbortController();
@@ -96,8 +85,9 @@ export function createVirtualList<T, M extends string = string>(
   let keyToIndex = new Map<string, number>();
   let mode: M = "" as M;
   let gap = 0;
-  let heights = new Float64Array(0);
-  let offsets = new Float64Array(1);
+  let uniformHeight = 0;
+  let heights: Float64Array;
+  let offsets: Float64Array;
   let totalHeight = 0;
   let virtualized = false;
   let windowStart = 0;
@@ -132,13 +122,17 @@ export function createVirtualList<T, M extends string = string>(
     return spacers[slotIndex]!;
   };
 
+  const rowTop = (i: number) => uniformHeight ? i * (uniformHeight + gap) : offsets[i]!;
+  const rowHeight = (i: number) => uniformHeight || heights[i]!;
+  const rowBottom = (i: number) => rowTop(i) + rowHeight(i);
+
   const recomputeLayout = (first: number, measurements?: Map<string, number>) => {
     const n = items.length;
     let y = offsets[first]!;
     for (let i = first; i < n; i++) {
       if (measurements) {
         const measured = measurements.size ? measurements.get(keys[i]!) : undefined;
-        heights[i] = measured ?? Math.max(1, estimateHeight(items[i]!, mode));
+        heights[i] = measured ?? Math.max(1, estimateHeight!(items[i]!, mode));
       }
       y += heights[i]! + (i + 1 < n ? gap : 0);
       offsets[i + 1] = y;
@@ -150,12 +144,13 @@ export function createVirtualList<T, M extends string = string>(
     const n = items.length;
     if (n === 0 || y <= 0) return 0;
     if (y >= totalHeight) return n - 1;
+    // An offset in a gap belongs to the following row.
+    if (uniformHeight) return Math.floor((y + gap) / (uniformHeight + gap));
     let lo = 0;
     let hi = n - 1;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      const bottom = offsets[mid]! + heights[mid]!;
-      if (bottom <= y) lo = mid + 1;
+      if (rowBottom(mid) <= y) lo = mid + 1;
       else hi = mid;
     }
     return lo;
@@ -223,63 +218,54 @@ export function createVirtualList<T, M extends string = string>(
   };
 
   let resizeObserver: ResizeObserver | undefined;
-  const applyMeasuredBatch = (changes: ReadonlyArray<readonly [string, number]>) => {
-    if (disposed || changes.length === 0) return;
-    const modeHeights = ensureModeHeights(mode);
-    const nearBottom = pinnedToEnd || nearListEnd(scrollPort);
-    const hostTop = nearBottom ? 0 : getHostTopOffset();
-    const relScrollTop = nearBottom ? 0 : Math.max(0, scrollPort.scrollTop - hostTop);
-    const firstVisible = nearBottom ? 0 : findIndexAtOffset(relScrollTop);
-
-    let firstChanged = items.length;
-    let aboveDelta = 0;
-    for (const [key, measured] of changes) {
-      if (!Number.isFinite(measured) || measured <= 0) continue;
-      const idx = keyToIndex.get(key);
-      if (idx === undefined) continue;
-      const prev = heights[idx]!;
-      if (Math.abs(measured - prev) < 0.5) continue;
-      if (!nearBottom && idx < firstVisible) {
-        aboveDelta += measured - prev;
-      }
-      modeHeights.set(key, measured);
-      heights[idx] = measured;
-      firstChanged = Math.min(firstChanged, idx);
-    }
-    if (firstChanged === items.length) return;
-
-    recomputeLayout(firstChanged);
-    hostTopDirty = true;
-    if (virtualized) {
-      if (nearBottom) {
-        reconcile(false, computeWindow(true));
-        scrollPort.scrollTop = scrollPort.scrollHeight;
-      } else {
-        // A correction larger than the overscan must not evict its own anchor.
-        const correctedTop = Math.max(0, scrollPort.scrollTop + aboveDelta);
-        reconcile(false, computeWindow(false, Math.max(0, correctedTop - hostTop)));
-        if (aboveDelta !== 0) scrollPort.scrollTop = correctedTop;
-      }
-    }
-  };
-
-  if (!fixedHeights && typeof ResizeObserver !== "undefined") {
+  if (!fixedHeight && typeof ResizeObserver !== "undefined") {
     resizeObserver = new ResizeObserver(entries => {
       if (disposed) return;
-      const batch: Array<readonly [string, number]> = [];
+      const modeHeights = ensureModeHeights(mode);
+      const nearBottom = pinnedToEnd || nearListEnd(scrollPort);
+      const hostTop = nearBottom ? 0 : getHostTopOffset();
+      const relScrollTop = nearBottom ? 0 : Math.max(0, scrollPort.scrollTop - hostTop);
+      const firstVisible = nearBottom ? 0 : findIndexAtOffset(relScrollTop);
+
+      let firstChanged = items.length;
+      let aboveDelta = 0;
       for (const entry of entries) {
         const key = elementToKey.get(entry.target);
         if (!key) continue;
         const box = Array.isArray(entry.borderBoxSize)
           ? entry.borderBoxSize[0]
           : (entry.borderBoxSize as unknown as ResizeObserverSize | undefined);
-        const h =
+        const measured =
           box && typeof box.blockSize === "number" && box.blockSize > 0
             ? box.blockSize
             : entry.contentRect.height;
-        batch.push([key, h]);
+        if (!Number.isFinite(measured) || measured <= 0) continue;
+        const idx = keyToIndex.get(key);
+        if (idx === undefined) continue;
+        const prev = heights[idx]!;
+        if (Math.abs(measured - prev) < 0.5) continue;
+        if (!nearBottom && idx < firstVisible) {
+          aboveDelta += measured - prev;
+        }
+        modeHeights.set(key, measured);
+        heights[idx] = measured;
+        firstChanged = Math.min(firstChanged, idx);
       }
-      if (batch.length > 0) applyMeasuredBatch(batch);
+      if (firstChanged === items.length) return;
+
+      recomputeLayout(firstChanged);
+      hostTopDirty = true;
+      if (virtualized) {
+        if (nearBottom) {
+          reconcile(false, computeWindow(true));
+          scrollPort.scrollTop = scrollPort.scrollHeight;
+        } else {
+          // A correction larger than the overscan must not evict its own anchor.
+          const correctedTop = Math.max(0, scrollPort.scrollTop + aboveDelta);
+          reconcile(false, computeWindow(false, Math.max(0, correctedTop - hostTop)));
+          if (aboveDelta !== 0) scrollPort.scrollTop = correctedTop;
+        }
+      }
     });
   }
 
@@ -300,10 +286,10 @@ export function createVirtualList<T, M extends string = string>(
     if (anchorToEnd) {
       const targetSpan = viewportHeight + currentOverscan;
       let start = n - 1;
-      let acc = heights[start]!;
+      let acc = rowHeight(start);
       while (start > 0 && acc < targetSpan) {
         start--;
-        acc += heights[start]! + gap;
+        acc += rowHeight(start) + gap;
       }
       return [start, n];
     }
@@ -371,7 +357,7 @@ export function createVirtualList<T, M extends string = string>(
       if (idx >= end) indices.push(idx);
     }
 
-    const recycleInPlace = fixedHeights && pinned.length === 0;
+    const recycleInPlace = fixedHeight && pinned.length === 0;
     const evicted: Array<[string, HTMLElement]> = [];
     for (const [key, el] of mounted) {
       const idx = keyToIndex.get(key);
@@ -387,10 +373,9 @@ export function createVirtualList<T, M extends string = string>(
     let evictIdx = 0;
 
     const pushGapSpacer = (rangeStart: number, rangeEnd: number) => {
-      const count = rangeEnd - rangeStart;
-      if (count <= 0) return;
+      if (rangeStart === rangeEnd) return;
       const sp = getSpacer(spacerSlot++);
-      const h = spacerHeightForRange(offsets, heights, rangeStart, rangeEnd);
+      const h = rowBottom(rangeEnd - 1) - rowTop(rangeStart);
       const nextHeight = `${h}px`;
       if (sp.style.height !== nextHeight) sp.style.height = nextHeight;
       if (sp.hidden) sp.hidden = false;
@@ -482,8 +467,8 @@ export function createVirtualList<T, M extends string = string>(
     const target = Math.max(0, Math.min(n - 1, index));
     if (virtualized) {
       const hostTop = getHostTopOffset();
-      const itemTop = hostTop + offsets[target]!;
-      const itemBottom = itemTop + heights[target]!;
+      const itemTop = hostTop + rowTop(target);
+      const itemBottom = itemTop + rowHeight(target);
       const viewportHeight =
         scrollPort.clientHeight > 0 ? scrollPort.clientHeight : FALLBACK_VIEWPORT_HEIGHT;
       if (alignStart) pinnedToEnd = false;
@@ -567,11 +552,16 @@ export function createVirtualList<T, M extends string = string>(
       keyToIndex = cached.keyToIndex;
 
       virtualized = items.length > threshold;
-      if (heights.length !== items.length) {
-        heights = new Float64Array(items.length);
-        offsets = new Float64Array(items.length + 1);
+      if (fixedHeight) {
+        uniformHeight = fixedHeight(mode);
+        totalHeight = items.length ? rowBottom(items.length - 1) : 0;
+      } else {
+        if (heights?.length !== items.length) {
+          heights = new Float64Array(items.length);
+          offsets = new Float64Array(items.length + 1);
+        }
+        recomputeLayout(0, ensureModeHeights(mode));
       }
-      recomputeLayout(0, ensureModeHeights(mode));
 
       if (!virtualized) {
         pinnedToEnd = Boolean(opts.anchorToEnd);
@@ -586,7 +576,7 @@ export function createVirtualList<T, M extends string = string>(
           const hostTop = getHostTopOffset();
           const targetScrollTop = Math.max(
             0,
-            hostTop + offsets[anchorIdx]! - opts.anchor.offsetFromViewportTop,
+            hostTop + rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop,
           );
           scrollPort.scrollTop = targetScrollTop;
           reconcile(true);
@@ -642,9 +632,9 @@ export function createVirtualList<T, M extends string = string>(
           bestIdx = idx;
           best = { key, offsetFromViewportTop: rect.top - portTop };
         } else {
-          if (offsets[idx]! + heights[idx]! <= scrollPort.scrollTop) continue;
+          if (rowBottom(idx) <= scrollPort.scrollTop) continue;
           bestIdx = idx;
-          best = { key, offsetFromViewportTop: offsets[idx]! - scrollPort.scrollTop };
+          best = { key, offsetFromViewportTop: rowTop(idx) - scrollPort.scrollTop };
         }
       }
       return best;
@@ -656,10 +646,6 @@ export function createVirtualList<T, M extends string = string>(
       const idx = keyToIndex.get(key);
       if (idx === undefined) return undefined;
       return scrollToIndex(idx, false, align === "start");
-    },
-
-    measureKey(key, height) {
-      applyMeasuredBatch([[key, height]]);
     },
 
     getMountedCount() {
