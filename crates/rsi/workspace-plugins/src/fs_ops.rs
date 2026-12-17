@@ -908,11 +908,18 @@ fn publish_stage(
     Ok(())
 }
 
+#[cfg(test)]
+fn plugin_fixture() -> (tempfile::TempDir, Directory) {
+    let root = tempfile::tempdir().unwrap();
+    let path = rsi_workspace_protocol::canonical_native_path(root.path().canonicalize().unwrap());
+    let dir = open_absolute_directory_no_follow(&path).unwrap();
+    (root, dir)
+}
+
 #[test]
 fn publication_cannot_remove_a_backup_that_appeared_after_recovery() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().canonicalize().unwrap();
-    let plugins = open_absolute_directory_no_follow(&path).unwrap();
+    let (root, plugins) = plugin_fixture();
+    let path = root.path();
     std::fs::create_dir(path.join("chart")).unwrap();
     std::fs::write(path.join("chart/index.js"), b"original").unwrap();
     recover_before_publication(&plugins).unwrap();
@@ -935,9 +942,8 @@ fn publication_cannot_remove_a_backup_that_appeared_after_recovery() {
 
 #[test]
 fn cached_view_requires_the_same_directory_file_set_and_exact_json_bytes() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().canonicalize().unwrap();
-    let dir = open_absolute_directory_no_follow(&path).unwrap();
+    let (root, dir) = plugin_fixture();
+    let path = root.path();
     let cache = VerifiedClosureCache::default();
     let manifest = br#"{"format_version":1,"id":"card","title":"Card","kind":"declarative"}"#;
     let view = br#"{"title":"Card","elements":[{"kind":"text","text":"ok"}]}"#;
@@ -975,9 +981,8 @@ fn cached_view_requires_the_same_directory_file_set_and_exact_json_bytes() {
 
 #[test]
 fn closure_cache_counts_json_script_and_style_once_and_evicts_by_both_limits() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().canonicalize().unwrap();
-    let dir = open_absolute_directory_no_follow(&path).unwrap();
+    let (root, dir) = plugin_fixture();
+    let path = root.path();
     let manifest = br#"{"format_version":1,"id":"chart","title":"Chart","kind":"sandbox_esm","style":"style.css"}"#;
     let style = b"chart {}";
     std::fs::write(path.join("plugin.json"), manifest).unwrap();
