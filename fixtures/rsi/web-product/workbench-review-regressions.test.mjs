@@ -5657,8 +5657,63 @@ async function checkSessionPreset(context, origin, locale) {
     const catalog = await log('agent-presets/list');
     const views = await log('preset-view');
     await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
+    const label = page.locator('.rsi-fixed-preset');
+    const report = id => page.evaluate(id => {
+      const surface = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
+      surface.handlers.onItem({target:surface.req.target,source:'projections',body:{
+        cursor:{kind:'durable',fact_seq:2,control_seq:1},selected_preset:id,entries:[]
+      }});
+    },id);
+    await report('standard');
+    assert.equal(await label.textContent(),locale === 'en' ? 'Standard' : '标准模式');
+    assert(!await label.isVisible());
+    await page.setViewportSize({width:1440,height:900});
+    await label.waitFor();
+    assert.equal(await label.getAttribute('aria-label'), locale === 'en' ? 'Agent preset' : 'Agent 预设');
+    assert.equal(await label.evaluate(el => el.tabIndex),-1);
+    const heading = await page.locator('#rsi-conversation-heading').textContent();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-header-'+locale+'.png')});
+    await page.evaluate(() => {
+      const s = window.__E2E__;
+      s.releaseHeader = s.app.slots.forGeneration('header@1','header').register({
+        slot:'conversation.session.header.actions',id:'peer',order:10,render(host,ctx) {
+          const b = document.createElement('button');
+          b.textContent = 'Header peer';
+          b.dataset.action = 'open-inspector';
+          b.onclick = () => { if (ctx.isActionValid()) s.headerClicks = (s.headerClicks ?? 0) + 1; };
+          host.append(b);
+        },
+      });
+    });
+    const peer = page.getByRole('button',{name:'Header peer'});
+    const retiredPeer = await peer.elementHandle();
+    await peer.click();
+    await page.setViewportSize({width:540,height:844});
+    assert(!await label.isVisible());
+    await page.setViewportSize({width:541,height:844});
+    assert(await label.isVisible());
+    assert.equal(await page.locator('#rsi-conversation-heading').textContent(),heading);
+    assert(await peer.evaluate(b => b === document.activeElement));
+    const opener = page.locator('.rsi-conversation-identity > [data-action="open-inspector"]');
+    await opener.click();
+    assert(await retiredPeer.evaluate(el => el.isConnected), 'The inspector only removes its own opener');
+    await page.locator('[data-action="close-inspector"]').click();
+    assert(await opener.evaluate(el => el === document.activeElement));
+    await peer.focus();
+    await page.evaluate(() => window.__E2E__.releaseHeader());
+    assert(await page.locator('[data-action="conversation-actions"]').evaluate(el => document.activeElement === el));
+    await retiredPeer.evaluate(el => el.click());
+    assert.equal(await page.evaluate(() => window.__E2E__.headerClicks),1);
+    assert.deepEqual(await log('agent-presets/list'), catalog);
     assert.deepEqual(await log('preset-view'), views, 'An existing conversation needs no preset picker read');
     await privateDraft();
+    assert.equal(await label.count(),0);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('usage-fixture'));
+    await report('notes-' + 'x'.repeat(220));
+    assert.equal(await label.textContent(),'notes-' + 'x'.repeat(220));
+    assert(await label.evaluate(el => el.offsetWidth <= 180 && el.offsetWidth > 0));
+    await privateDraft();
+    await page.setViewportSize({width:390,height:844});
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await picker.waitFor({timeout:4000});
     assert.deepEqual(await log('agent-presets/list'), catalog);

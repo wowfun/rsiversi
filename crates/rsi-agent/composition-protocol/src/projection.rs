@@ -147,7 +147,7 @@ impl SessionProjectionAdapter {
             context.header.session_id().clone(),
             context.header.fingerprint(),
             self.pin.source_digest(),
-            self.pin.selection().preset().cloned(),
+            Some(self.pin.preset_id().clone()),
             context.cursor,
             entries,
         )

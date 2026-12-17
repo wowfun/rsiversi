@@ -176,6 +176,33 @@ test("a navigation reply supplies connection ownership until disconnect, includi
   assert.equal(reads.length, 1);
 });
 
+test("only a started Session projection names its fixed preset, until the stream ends", () => {
+  let stream;
+  const observed = observeSession({mux:{subscribe(_path, _request, callbacks) {
+    stream = callbacks;
+    return () => {};
+  }}}, "current");
+  const preset = observed.fixedPreset;
+  const seen = [];
+  preset.subscribe(() => seen.push(preset.getSnapshot()));
+  const emit = (cursor, selected_preset) => stream.onItem({source:"projections", body:{
+    cursor, selected_preset, entries:[],
+  }});
+  observed.setScope("draft");
+  emit({kind:"draft",revision:3}, "standard");
+  observed.setScope("published");
+  emit({kind:"durable",control_seq:5,fact_seq:0}, "standard");
+  emit({kind:"durable",control_seq:6,fact_seq:1}, "notes");
+  emit({kind:"durable",control_seq:7,fact_seq:2}, "notes");
+  assert.deepEqual(seen, ["notes"]);
+  stream.onItem({source:"projections",stopped:true});
+  observed.retry();
+  emit({kind:"durable",control_seq:7,fact_seq:2}, "notes");
+  observed.setScope(null);
+  assert.deepEqual(seen, ["notes",null,"notes",null]);
+  observed.dispose();
+});
+
 test("Team mode follows the shared projection stream, ignores fact-only updates and clears on disconnect", () => {
   let stream;
   let subscriptions = 0;

@@ -52,6 +52,8 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
             .definition("echo")
             .is_some()
     );
+    let original = initial.projection_snapshot(id).await.unwrap();
+    assert_eq!(original.selected_preset(), Some(origin.agent_preset_id()));
     let next = AgentPresetId::new("without-echo").unwrap();
     let cut = initial
         .select_unstarted_preset(id, next.clone(), before.durable_control_seq)

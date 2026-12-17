@@ -1,9 +1,29 @@
 import { icon } from "../primitives/icon.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
-import { presetName, t } from "../kernel/i18n.ts";
+import { localeStore, presetName, t } from "../kernel/i18n.ts";
+import type { ReadableStore } from "../kernel/store.ts";
 import type { SessionPreset, WorkbenchController } from "../models/session-store.ts";
 import type { AgentPresetRow } from "../models/setup-store.ts";
 import type { SlotAuthorityHandle } from "../kernel/slots.ts";
+
+export function mountPresetLabel(host: HTMLElement, preset: ReadableStore<string | null>) {
+  const doc = host.ownerDocument;
+  const name = doc.createElement("span");
+  host.className = "rsi-fixed-preset";
+  host.setAttribute("role", "note");
+  host.append(icon(doc, "presets"), name);
+  function update() {
+    const id = preset.getSnapshot();
+    host.hidden = !id;
+    name.textContent = id ? presetName(id) : "";
+    host.title = name.textContent;
+    host.setAttribute("aria-label", t("preset.choose"));
+  }
+  update();
+  const unsubscribe = preset.subscribe(update);
+  const unlocalize = localeStore.subscribe(update);
+  return () => { unsubscribe(); unlocalize(); };
+}
 
 export function agentPresetPicker(doc: Document, controller: WorkbenchController, owner?: SlotAuthorityHandle) {
   const element = doc.createElement("div");

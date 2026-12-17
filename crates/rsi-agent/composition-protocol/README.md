@@ -472,6 +472,8 @@ revision or simultaneous durable Fact/control horizon, and the complete bounded
 domain set at that cut. Callbacks derive a whole JSON view from those captured
 values; they receive no mutation or external-effect capability and do not own
 subscriptions. Core conversation history remains independently readable.
+The adapter supplies the selected pin's preset ID on every snapshot. This
+identifies the actual choice even for a reader without the creation Header.
 
 The adapter attributes each value to its registered producer and validates it
 before publishing a complete snapshot. Failure, panic or oversized output from

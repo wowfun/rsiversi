@@ -72,6 +72,7 @@ export interface ProjectedPermission {value: PermissionPolicy; revision: Command
 
 type Projection<Producer, Value> = {producer: Producer; content:{kind:string; value?:Value | null}};
 type ProjectionFrame = {
+  selected_preset?: string;
   cursor: {kind:"draft"; revision:number} | {kind:"durable"; control_seq:number; fact_seq:number};
   entries: (
     | Projection<"rsi.permission.view", PermissionPolicy>
@@ -87,6 +88,7 @@ type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
 export function observeSession(controller: WorkbenchController, target: string) {
   const {mux, hostOwner:owner} = controller;
   const jobs = createStore<Roster | null>(null);
+  const fixedPreset = createStore<string | null>(null);
   const plan = createStore<CommandRevisionWire | null>(null);
   const goal = createStore<ProjectedGoal | null>(null);
   const team = createStore<ProjectedTeam | null>(null);
@@ -95,6 +97,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
   let unsubscribe: (() => void) | undefined;
   const failJobs = (error: string) => jobs.setState({active:[], finished:[], error});
   function clearProjections() {
+    fixedPreset.setState(null);
     plan.setState(null);
     goal.setState(null);
     team.setState(null);
@@ -129,7 +132,8 @@ export function observeSession(controller: WorkbenchController, target: string) 
                 clearProjections();
                 return;
               }
-              const {cursor, entries} = frame.body;
+              const {cursor, entries, selected_preset} = frame.body;
+              fixedPreset.setState(cursor.kind === "durable" && cursor.fact_seq > 0 ? selected_preset ?? null : null);
               const revision: CommandRevisionWire = cursor.kind === "draft" ? cursor : {kind:"durable", control_seq:cursor.control_seq};
               const access = entries.find(item => item.producer === "rsi.permission.view")?.content;
               if (access?.kind !== "value" || !access.value) permission.setState(null);
@@ -164,7 +168,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
       );
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  return {target, jobs, plan, goal, team, permission, owner, requestOwner, retry: connect, dispose: disconnect,
+  return {target, jobs, fixedPreset, plan, goal, team, permission, owner, requestOwner, retry: connect, dispose: disconnect,
     setScope(next: Scope) {
       if (next === scope) return;
       scope = next;

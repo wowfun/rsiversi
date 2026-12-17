@@ -406,8 +406,18 @@ search result outside the loaded directory page supplies the title for both
 the heading and the current sidebar row.
 The conversation header shares the conversation background. Navigation,
 the title, active Jobs, the Session panel list, More conversation actions
-and the Workspace Inspector opener share the first row. The title can
-shorten to keep those controls reachable. The opener appears while the
+and the Workspace Inspector opener share the first row. After a first Turn,
+the title can include the fixed Agent preset from the live Session projection.
+This read-only label uses a localized built-in name or the recorded ID.
+It requires no separate catalog or preset request. It disappears when the
+projection ends or the conversation pane is at most 540 pixels wide.
+The title can shorten to keep the controls reachable. Resizing the pane and
+changing inspector tabs preserve the title, keyboard focus on retained actions
+and the Chat and Trajectory tabs. Navigation and inspector openers appear or
+disappear independently. Only controls owned by the header participate in
+these updates, even if an extension uses the same action name.
+Changes to the inspector choices retire the old
+menu contents and use the current set on the next open. The opener appears while the
 inspector is closed. It restores the selected tab just like the inspector
 shortcut. Restoring a tab does not start a new terminal or reset a review. The second row keeps Chat and Trajectory (对话 and 轨迹 in
 Chinese) visible beside any local Open in control. The two rows normally occupy 76 pixels

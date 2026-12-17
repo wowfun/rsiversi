@@ -204,7 +204,7 @@ impl SessionProjectionSnapshot {
         )
     }
 
-    /// Captures the selected preset when an executable generation differs from its creation Header.
+    /// Captures the effective preset when known, even when it matches the creation Header.
     pub fn with_preset(
         session_id: SessionId,
         header_sha256: impl Into<String>,
@@ -267,7 +267,7 @@ impl SessionProjectionSnapshot {
     pub fn generation_sha256(&self) -> &str {
         &self.generation_sha256
     }
-    /// Returns the logical preset override at this projection cut.
+    /// Returns the effective preset at this projection cut, if supplied.
     pub fn selected_preset(&self) -> Option<&crate::AgentPresetId> {
         self.selected_preset.as_ref()
     }

@@ -63,6 +63,10 @@ and enforce the complete client composition contract:
   `conversation.session.panel.section.actions` keyed by section ID. Keep
   siblings mounted across list edits. Closing the panel, changing its
   presentation or switching Sessions retires the current mounts.
+- `conversation.session.header.actions` is the Session list between the
+  title and Jobs. The built-in Agent preset label occupies order −10.
+  Removing a focused contribution returns focus to More conversation actions.
+  Session changes retire the outgoing mounts. Private drafts have no list.
 - `conversation.hero.workspace.mark` is an inline Session list inside the
   workspace button of an empty Session. A mark supplies noninteractive text
   about this Session. The list mounts only while the button names that

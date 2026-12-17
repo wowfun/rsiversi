@@ -1292,6 +1292,22 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   padding: 0;
   color: var(--rsi-text-muted);
 }
+[data-slot="conversation.session.header.actions"] { display: contents; }
+.rsi-fixed-preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 180px;
+  min-width: 0;
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+  line-height: 22px;
+}
+.rsi-fixed-preset .rsi-icon { flex: none; width: 14px; height: 14px; }
+.rsi-fixed-preset span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@container (width <= 540px) {
+  .rsi-fixed-preset { display: none; }
+}
 @container (width < 768px) {
   .rsi-segmented { margin-inline-start: -10px; }
 }

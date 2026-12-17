@@ -494,8 +494,11 @@ model reference and the complete policy before creating `FrozenAgentSettings`.
 
 Session projection DTOs are disposable read values, outside the durable record
 format. A snapshot binds the exact Session, Header fingerprint, composition digest
-and either draft revision or a simultaneous durable Fact/control horizon. Each
-registered producer contributes one complete value or one bounded failure. There
+and either draft revision or a simultaneous durable Fact/control horizon.
+The optional `selected_preset` is the effective identity at this cut, including
+a choice equal to the creation Header. Absence leaves the choice unspecified.
+The durable generation selection still records only an override.
+Each registered producer contributes one complete value or one bounded failure. There
 are at most 64 unique producers, each value fits 64 KiB of canonical JSON, each
 failure fits 4 KiB of diagnostic text, and the complete envelope fits 5 MiB.
 Decode validates those bounds and identities. Snapshot admission uses the

@@ -328,6 +328,9 @@ is exposed by this status port.
 The authenticated `session/projections` version-3 Subscription returns complete retained
 extension snapshots with a separate 5 MiB payload plus 64 KiB envelope limit.
 It includes transient generation rejection status without adding durable writes.
+The same snapshot on this subscription and on `session/surface-observe`
+carries the effective preset ID for display. A reader does not need a separate
+`preset-view` request. Editing still requires the revision and owner checks.
 The envelope addresses the Session ID and the snapshot binds the captured Header; the client also
 checks monotone draft or durable dual cursors. Changing a draft Header ends the old
 subscription. Each decoder reserves its bounded projection collection before

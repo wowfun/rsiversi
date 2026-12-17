@@ -6,7 +6,7 @@ import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
 import { workspaceSwitcher } from "./workspace-switcher.ts";
-import { agentPresetPicker } from "./agent-preset-picker.ts";
+import { agentPresetPicker, mountPresetLabel } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
@@ -1341,9 +1341,10 @@ export function mountWorkbenchApp(
     logoutStatus.hidden = false;
     if (doc.activeElement === doc.body) logoutBtn.focus();
   }
+  let headerNavigation: HTMLButtonElement | undefined;
   function placeHeaderSessionButton() {
     if (!bridge.isDesktop || !leftAside.hidden) return;
-    const toggle = desktopMenu?.navigation ?? topbar.querySelector('[data-action="toggle-navigation"]');
+    const toggle = desktopMenu?.navigation ?? headerNavigation;
     if (toggle && toggle.nextElementSibling !== newBtn) toggle.after(newBtn);
   }
   const renderSidebarFrame = () => {
@@ -1353,7 +1354,7 @@ export function mountWorkbenchApp(
       clearHistorySearch();
       workspaceAdd.show(false);
     }
-    desktopMenu?.navigation.setAttribute("aria-expanded", String(dockState.leftOpen));
+    (desktopMenu?.navigation ?? headerNavigation)?.setAttribute("aria-expanded", String(dockState.leftOpen));
     const rail = !desktopMenu && dockState.sidebarMode !== "drawer" && !dockState.leftOpen;
     leftAside.classList.toggle("is-drawer", dockState.sidebarMode === "drawer");
     leftAside.hidden = !dockState.leftOpen && !rail;
@@ -1492,6 +1493,13 @@ export function mountWorkbenchApp(
     }
   }
 
+  const tools = doc.createElement("button");
+  tools.type = "button";
+  tools.className = "rsi-btn-ghost rsi-tools-trigger";
+  const inspectorOpener = iconButton("sidebar", t("nav.workspaceInspector"), () => toggleInspector());
+  inspectorOpener.className = "rsi-btn-ghost";
+  inspectorOpener.dataset.action = "open-inspector";
+  inspectorOpener.setAttribute("aria-controls", rightAside.id);
   let inspectorFromMenu = false;
   function toggleInspector(tab?: RightDockTab) {
     dock.toggleRight(tab);
@@ -1501,10 +1509,7 @@ export function mountWorkbenchApp(
       rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
       activateInspectorTab(rightTab, inspectorFromMenu);
     } else {
-      const opener = inspectorFromMenu || tab
-        ? ".rsi-tools-trigger"
-        : '[data-action="open-inspector"], [data-action="workspace-tools"]';
-      topbar.querySelector<HTMLButtonElement>(opener)?.focus();
+      (inspectorFromMenu || tab || !inspectorOpener.isConnected ? tools : inspectorOpener).focus();
     }
   }
 
@@ -1544,6 +1549,14 @@ export function mountWorkbenchApp(
   }, (enabled, revision) => controller.executeSessionCommand("rsi.team.mode", enabled, revision));
   modelMenu.append(teamMode.element);
   let observations: SessionObservations | undefined;
+  const headerActions = doc.createElement("div");
+  const showHeaderActions = slotList<string>(headerActions, slots, "conversation.session.header.actions",
+    (item, host) => slots.mountContribution(item, host, `header:${item.pluginId}:${item.id}`),
+    {focusOnRemoval: () => tools.focus()});
+  const releasePresetLabel = slots.register({
+    slot:"conversation.session.header.actions", id:"agent-preset", pluginId:"workbench", order:-10,
+    render: host => mountPresetLabel(host, observations!.fixedPreset),
+  });
   function updatePermission() {
     const state = controller.store.getSnapshot();
     const canPrepare = state.activeWorkspaceId && state.connected && controller.hostOwner.getSnapshot();
@@ -1592,7 +1605,7 @@ export function mountWorkbenchApp(
   function updateJobCount() {
     const count = observations?.jobs.getSnapshot()?.active.length ?? 0;
     if (!count && doc.activeElement === jobsButton) {
-      topbar.querySelector<HTMLButtonElement>('[data-action="conversation-actions"]')?.focus();
+      tools.focus();
     }
     jobsButton.hidden = count === 0;
     if (count) {
@@ -1623,6 +1636,7 @@ export function mountWorkbenchApp(
     const current = observationsFor(state.activeSessionId);
     if (current) current.setScope(state.connected ? scope : null);
     else updatePermission();
+    showHeaderActions(current?.target);
     showInputDock(state.activeSessionId ?? undefined);
     goalBar.bind(state.connected && scope ? current : undefined);
   }
@@ -1660,6 +1674,38 @@ export function mountWorkbenchApp(
   });
 
   let extensions: HTMLDialogElement | undefined;
+  const identity = doc.createElement("div");
+  identity.className = "rsi-conversation-identity";
+  const dockToggles = doc.createElement("div");
+  dockToggles.className = "rsi-inspector-choices";
+  dockToggles.popover = "auto";
+  tools.popoverTargetElement = dockToggles;
+  dockToggles.addEventListener("beforetoggle", event => {
+    if (event.newState !== "open") return;
+    if (!dockToggles.firstChild) buildChoices();
+    dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
+    dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
+  });
+
+  function clearChoices() {
+    if (!dockToggles.firstChild) return;
+    if (dockToggles.matches(":popover-open")) dockToggles.hidePopover();
+    dockToggles.replaceChildren();
+  }
+
+  function syncHeaderEdges(state: DockLayoutState) {
+    if (!desktopMenu && state.sidebarMode === "drawer") {
+      headerNavigation ??= navigationToggle(state.leftOpen);
+      const parent = identity.parentNode ? identity : topbar;
+      if (headerNavigation.parentNode !== parent) {
+        parent.prepend(headerNavigation);
+        placeHeaderSessionButton();
+      }
+    } else headerNavigation?.remove();
+    if (!identity.parentNode || state.rightOpen) inspectorOpener.remove();
+    else if (!inspectorOpener.parentNode) identity.append(inspectorOpener);
+  }
+
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -1667,31 +1713,19 @@ export function mountWorkbenchApp(
     syncObservations(state);
     updateJobCount();
     topbar.replaceChildren();
-    const dockToggles = doc.createElement("div");
-    dockToggles.className = "rsi-inspector-choices";
-    dockToggles.popover = "auto";
+    clearChoices();
 
-    const tools = doc.createElement("button");
-    tools.type = "button";
-    tools.className = "rsi-btn-ghost rsi-tools-trigger";
+    identity.replaceChildren();
+    headerNavigation = undefined;
+    inspectorOpener.title = t("nav.workspaceInspector");
+    inspectorOpener.setAttribute("aria-label", inspectorOpener.title);
     tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
     tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
     tools.setAttribute("aria-label", tools.title);
-    tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
-    const showNavigation = !desktopMenu && dockState.sidebarMode === "drawer";
+    tools.replaceChildren(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     if (state.activeSessionId) {
-      const identity = doc.createElement("div");
-      identity.className = "rsi-conversation-identity";
-      if (showNavigation) identity.append(navigationToggle(false));
       renderConversationTitle();
-      identity.append(conversationHeading, jobsButton, sessionPanel.toggleButton, tools);
-      if (!dockState.rightOpen) {
-        const opener = iconButton("sidebar", t("nav.workspaceInspector"), () => toggleInspector());
-        opener.className = "rsi-btn-ghost";
-        opener.dataset.action = "open-inspector";
-        opener.setAttribute("aria-controls", rightAside.id);
-        identity.append(opener);
-      }
+      identity.append(conversationHeading, headerActions, jobsButton, sessionPanel.toggleButton, tools);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
       const modeGroup = tabList(doc);
@@ -1717,7 +1751,6 @@ export function mountWorkbenchApp(
       transcript.tabIndex = 0;
       selectViewTab();
     } else {
-      if (showNavigation) topbar.append(navigationToggle(false));
       topbar.append(tools);
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
@@ -1725,18 +1758,11 @@ export function mountWorkbenchApp(
       transcript.tabIndex = -1;
     }
 
-    dockToggles.addEventListener("beforetoggle", event => {
-      if (event.newState !== "open") return;
-      if (!dockToggles.firstChild) buildChoices(dockToggles);
-      dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
-      dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
-    });
-    tools.popoverTargetElement = dockToggles;
     topbar.append(dockToggles);
-    if (showNavigation) placeHeaderSessionButton();
+    syncHeaderEdges(dockState);
   };
 
-  function buildChoices(dockToggles: HTMLElement) {
+  function buildChoices() {
     const { activeSessionId } = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     if (activeSessionId) {
@@ -1814,7 +1840,7 @@ export function mountWorkbenchApp(
         extensions = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
           extensions = undefined;
           if (controller.store.getSnapshot().activeSessionId === activeSessionId) {
-            topbar.querySelector<HTMLButtonElement>(".rsi-tools-trigger")?.focus();
+            tools.focus();
           }
         });
       };
@@ -2045,7 +2071,7 @@ export function mountWorkbenchApp(
     errorBanner.append(dismissBtn);
   };
 
-  const iconButton = (glyph: WorkbenchIcon, label: string, invoke?: () => void) => {
+  function iconButton(glyph: WorkbenchIcon, label: string, invoke?: () => void) {
     const button = doc.createElement("button");
     button.type = "button";
     button.title = label;
@@ -2053,7 +2079,7 @@ export function mountWorkbenchApp(
     button.append(icon(doc, glyph));
     if (invoke) button.addEventListener("click", invoke);
     return button;
-  };
+  }
 
   const messageAction = (glyph: WorkbenchIcon, label: string, invoke: () => void) => {
     const button = iconButton(glyph, label, invoke);
@@ -3472,6 +3498,7 @@ export function mountWorkbenchApp(
       childChat.close();
       // The slot switch synchronously rebinds visible controls to the new Session.
       if (frameHero) showChoices(false);
+      showHeaderActions(undefined);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }
@@ -3628,7 +3655,8 @@ export function mountWorkbenchApp(
     const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
     const secondaryChanged = next.secondaryTab !== prevDock.secondaryTab;
     const tabsChanged = next.browserTabs !== prevDock.browserTabs;
-    if (primaryChanged || tabsChanged || compactChanged) renderTopbar();
+    if (primaryChanged || tabsChanged) clearChoices();
+    if (compactChanged || next.rightOpen !== prevDock.rightOpen) syncHeaderEdges(next);
     if (primaryChanged) {
       renderRightDock();
     } else {
@@ -3711,10 +3739,10 @@ export function mountWorkbenchApp(
   readPluginTabs();
   const unsubInspectorSlots = slots.subscribe("sidebar.right.tab", () => {
     readPluginTabs();
+    clearChoices();
     const previous = dock.store.getSnapshot();
     dock.reconcilePluginTabs(pluginTabs);
     if (previous === dock.store.getSnapshot()) {
-      renderTopbar();
       if (previous.rightTab.kind === "plugin") renderRightDock();
       else refreshDockTabs(previous);
     }
@@ -4089,6 +4117,8 @@ export function mountWorkbenchApp(
       inputQueue.dispose();
       goalBar.dispose();
       teamMode.dispose();
+      showHeaderActions(undefined);
+      releasePresetLabel();
       showInputDock(undefined);
       statistics.dispose();
       localLauncher.dispose();
