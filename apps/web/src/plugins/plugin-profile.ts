@@ -96,13 +96,15 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
         box.dataset.leaf = target.leaf;
         box.checked = enabled;
         box.disabled = !allowed.includes(enabled ? "disable" : "enable");
-        if (!box.disabled) save.hidden = false;
-        box.onchange = () => {
-          tell();
-          if (box.checked === enabled) changed.delete(target);
-          else changed.set(target, box.checked);
-          save.disabled = !changed.size;
-        };
+        if (!box.disabled) {
+          save.hidden = false;
+          box.addEventListener("change", () => {
+            tell();
+            if (box.checked === enabled) changed.delete(target);
+            else changed.set(target, box.checked);
+            save.disabled = !changed.size;
+          }, {signal});
+        }
         row.append(box, target.leaf + " (" + plugin + ")");
         rows.append(row);
       }
@@ -119,6 +121,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
     save.hidden = true;
     save.disabled = true;
     pages.button.hidden = true;
+    pages.button.onclick = null;
     readLeaves(null);
   }
   select.onchange = () => { selectProfile(); tell(); };
@@ -184,6 +187,8 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
   const stopLocale = localeStore.subscribe(labels);
   readProfiles(null);
   return () => {
+    select.onchange = null;
+    save.onclick = profiles.button.onclick = pages.button.onclick = null;
     lifetime.abort();
     selection.abort();
     stopLocale();

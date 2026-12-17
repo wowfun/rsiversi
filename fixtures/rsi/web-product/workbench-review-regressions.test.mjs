@@ -9039,11 +9039,20 @@ async function checkPlugins(page, locale, compact) {
     assert(await main.locator(".rsi-plugin-detail h2").evaluate(el => document.activeElement === el));
     await page.keyboard.press("Tab");
     assert(await control.evaluate(el => el === document.activeElement));
+    const diagnostics = await main.locator('input[name="diagnostics"]').elementHandle();
     if (process.env.RSI_WEB_REPORT) await main.screenshot({path:join(process.env.RSI_WEB_REPORT,
       "plugin-item-"+locale+(compact ? "-touch":"-desktop")+".png")});
     await main.getByRole("button",{name:locale === "en" ? "Back to Installed":"返回已安装"}).click();
     assert.equal(await page.evaluate(() => window.__detailCtx.isActionValid()),false);
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
+    assert(await diagnostics.evaluate(input => {
+      const {mux} = window.__E2E__.controller;
+      const before = mux.diagnostics;
+      input.checked = !before;
+      input.dispatchEvent(new Event("change", {bubbles:true}));
+      return mux.diagnostics === before;
+    }), 'a retired switch cannot start or stop diagnostics');
+    await diagnostics.dispose();
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("settings@1"));
     const host = main.locator('.rsi-plugin-status');
     const reload = host.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'});
@@ -9241,7 +9250,8 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await profile.inputValue(), 'beta');
     assert.equal(await page.locator('[data-leaf="alpha-first"]').count(), 0);
     await main.getByRole('button', {name:locale === 'en' ? 'More leaves' : '更多插件项'}).click();
-    await page.locator('[data-leaf="beta-second"]').check();
+    const changedLeaf = await page.locator('[data-leaf="beta-second"]').elementHandle();
+    await changedLeaf.check();
     assert.equal(await feedback.innerText(), '');
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `profile-${locale}-${compact ? "touch" : "desktop"}.png`)});
@@ -9253,6 +9263,11 @@ async function checkPlugins(page, locale, compact) {
       const r = el.getBoundingClientRect();
       return r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
     }));
+    assert(await changedLeaf.evaluate(box => {
+      box.dispatchEvent(new Event("change", {bubbles:true}));
+      return document.querySelector('[data-action="apply-profile-leaves"]').disabled;
+    }), 'reloaded leaves cannot reapply a saved edit');
+    await changedLeaf.dispose();
     const profileCalls = await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('profile-leaves/')));
     assert.deepEqual(profileCalls.filter(c => c.path.includes('/catalog/') && !c.req.profile).map(c => c.req.after), [null,'beta']);
     const committed = profileCalls.find(c => c.path.includes('/commit/'));
@@ -9261,7 +9276,8 @@ async function checkPlugins(page, locale, compact) {
     await holdRead();
     await reload.click();
     const retired = await main.evaluateHandle(el => [
-      ...el.querySelectorAll('#rsi-plugins-workspace button'),
+      ...el.querySelectorAll('#rsi-plugins-workspace button, #rsi-plugins-profile button'),
+      el.querySelector('#rsi-plugins-profile select'),
       el.querySelector('[data-plugin-tab="workspace"]'), el.querySelector('[data-settings-page="shell"]'),
     ]);
     await page.locator('[data-action="close-plugins"]').click();
@@ -9270,7 +9286,10 @@ async function checkPlugins(page, locale, compact) {
     assert.deepEqual(await retired.evaluate(buttons => {
       const {rpcLog} = window.__E2E__;
       const start = rpcLog.length;
-      for (const button of buttons) button.click();
+      for (const control of buttons) {
+        if (control instanceof HTMLSelectElement) control.dispatchEvent(new Event("change"));
+        else control.click();
+      }
       return rpcLog.slice(start).map(call => call.path);
     }), []);
     await retired.dispose();

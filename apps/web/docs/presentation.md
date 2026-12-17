@@ -1709,7 +1709,9 @@ display order so toggling a choice back preserves the stored selection.
 A bearer token is sent separately to the saved
 credential slot. Removing a server leaves its stored credential intact.
 Local diagnostics has an explicit switch and Clear action, and describes
-the [short-lived, local record](runtime.md#local-diagnostics).
+the [short-lived, local record](runtime.md#local-diagnostics). Leaving the
+detail releases its controls and event observer without changing the
+user's choice. Clear removes the entries and leaves recording enabled.
 Open a server's OAuth disclosure to check its saved credential on demand.
 Starting a connection provides a browser link to open on the host computer. The page reports cancellation, expiry and loss of
 access. Refresh tools inside OAuth contacts only that enabled server and
@@ -1721,7 +1723,9 @@ account response leaves keyboard focus wherever the user moved it.
 Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable
 profile and its leaves when selected. More profiles and leaves are loaded on
-request. Selecting a profile retires the previous leaf read and its edits.
+request. Changing or reloading a profile retires the previous leaf read and
+its edits. Only controls from the current selection can edit the next save.
+Closing Plugins also retires the selector and both paging actions.
 Only granted changes are editable. A list with no available edits reports
 read-only access. When the list scrolls, its selector and save controls stay
 in view. Saving uses each selected leaf's exact target and the Host epoch

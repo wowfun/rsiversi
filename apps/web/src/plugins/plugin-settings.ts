@@ -156,8 +156,9 @@ function diagnostics(panel: HTMLElement, mux: MuxClient) {
     render();
     input.focus();
   });
-  const time = new Intl.DateTimeFormat(undefined, {timeStyle: "medium"});
+  let time: Intl.DateTimeFormat | undefined;
   function append({at, kind}: LocalDiagnostics["events"][number]) {
+    time ??= new Intl.DateTimeFormat(undefined, {timeStyle: "medium"});
     state.textContent = "";
     clear.hidden = false;
     const item = element("li");
@@ -176,15 +177,16 @@ function diagnostics(panel: HTMLElement, mux: MuxClient) {
       log.events.forEach(append);
     }
   }
-  input.addEventListener("change", () => {
+  input.onchange = () => {
     mux.diagnostics = input.checked ? new LocalDiagnostics() : undefined;
     render();
-  });
+  };
   panel.append(row, clear, state, list);
   render();
   return {
     dismiss: undefined,
     dispose() {
+      input.onchange = null;
       if (mux.diagnostics) mux.diagnostics.onEvent = undefined;
     },
   };
