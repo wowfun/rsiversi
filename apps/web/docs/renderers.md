@@ -173,7 +173,9 @@ and enforce the complete client composition contract:
     callbacks with tail-pinning and above-viewport
     scroll compensation, supports synchronous `anchorToEnd` tail mounting and
     middle-of-list `anchorKey` preservation across `Chat <-> Trajectory` and
-    prepended pages, pins rows containing `activeElement`, active pointer drags,
+    prepended pages. Mount the destination window and spacers before positioning
+    its anchor, so the previous layout cannot limit the new scroll range.
+    The list pins rows containing `activeElement`, active pointer drags,
     or non-collapsed `Selection` endpoints, and supports `ArrowUp`/`ArrowDown`
     focus traversal.
   - `dockkit.ts` owns the multi-tab, split (up to two panes, ratio 0.2–0.8),

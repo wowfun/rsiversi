@@ -338,6 +338,43 @@ test("scroll and measurement reuse mounted bindings until the list updates", t =
   }
 });
 
+test("a taller view mounts the saved reading position before the browser clamps its offset", () => {
+  const doc = makeFakeDoc();
+  const port = doc.createElement("section");
+  const host = doc.createElement("div");
+  host.className = "rsi-transcript-rows";
+  port.append(host);
+  doc.root.append(port);
+  let top = 0;
+  Object.defineProperty(port, "scrollTop", {
+    get: () => top,
+    set: value => { top = Math.max(0, Math.min(value, port.scrollHeight - port.clientHeight)); },
+  });
+  const list = createVirtualList({
+    doc, host, scrollPort:port, getKey:String, fixedHeight:mode => mode === "chat" ? 120 : 37,
+    renderItem(_, existing, mode) {
+      const row = existing ?? doc.createElement("article");
+      row._measuredHeight = mode === "chat" ? 120 : 37;
+      return row;
+    },
+  });
+  const items = Array.from({length:400}, (_, i) => i);
+  list.update(items, "trajectory");
+  port.scrollTop = 200 * 37 + 5;
+  port.dispatch("scroll");
+  const anchor = list.captureAnchor();
+  assert.deepEqual(anchor, {key:"200",offsetFromViewportTop:-5});
+  list.update(items, "chat", {anchor});
+  assert.equal(top, 200 * 120 + 5);
+  assert.ok(list.getMountedElement("200"));
+  assert.deepEqual(list.captureAnchor(), anchor);
+  port.getBoundingClientRect = () => ({top:0, height:600});
+  host.getBoundingClientRect = () => ({top:120 - top, height:list.getTotalHeight()});
+  list.update(items, "chat", {anchor:{key:"0",offsetFromViewportTop:40}});
+  assert.equal(top, 80, "a heading can precede the first anchored row");
+  list.dispose();
+});
+
 test("a layout read while rendering the last window cannot clamp a jump to the end", () => {
   const doc = makeFakeDoc();
   const port = doc.createElement("section");

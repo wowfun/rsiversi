@@ -573,29 +573,11 @@ export function createVirtualList<T, M extends string = string>(
         pinnedToEnd = false;
         const anchorIdx = keyToIndex.get(opts.anchor.key);
         if (anchorIdx !== undefined) {
-          const hostTop = getHostTopOffset();
-          const targetScrollTop = Math.max(
-            0,
-            hostTop + rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop,
-          );
-          scrollPort.scrollTop = targetScrollTop;
-          reconcile(true);
-          // Re-align precisely if hostTop shifted once spacers settled.
-          const mountedAnchor = mounted.get(opts.anchor.key);
-          if (
-            mountedAnchor &&
-            typeof scrollPort.getBoundingClientRect === "function" &&
-            typeof mountedAnchor.getBoundingClientRect === "function"
-          ) {
-            const portRect = scrollPort.getBoundingClientRect();
-            const elRect = mountedAnchor.getBoundingClientRect();
-            if (portRect.height > 0) {
-              const drift = elRect.top - portRect.top - opts.anchor.offsetFromViewportTop;
-              if (Math.abs(drift) >= 1) {
-                scrollPort.scrollTop = Math.max(0, scrollPort.scrollTop + drift);
-              }
-            }
-          }
+          const target = rowTop(anchorIdx) - opts.anchor.offsetFromViewportTop;
+          // Resolve against the new scroll range. ResizeObserver owns subsequent
+          // corrections for rows above the anchor, including their first measurement.
+          reconcile(true, computeWindow(false, Math.max(0, target)));
+          scrollPort.scrollTop = Math.max(0, getHostTopOffset() + target);
           return;
         }
       }

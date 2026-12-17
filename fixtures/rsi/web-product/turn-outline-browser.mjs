@@ -57,6 +57,20 @@ export async function checkTurnOutline(page, locale) {
     assert.deepEqual(await current.evaluateAll(rows => rows.map(row => row.dataset.turnNumber)), [last]);
     assert.equal(await tabStop.getAttribute('data-turn-number'), last);
     await capture('restored');
+    const transcript = page.locator('.rsi-transcript');
+    const anchor = page.locator('[data-entry-id="question-150"]');
+    await page.locator('#rsi-tab-trajectory').click();
+    await transcript.evaluate(el => { el.scrollTop = el.scrollHeight * .75; });
+    await anchor.waitFor();
+    await anchor.evaluate(el => el.scrollIntoView({block:'start'}));
+    await settle();
+    await page.locator('#rsi-tab-chat').click();
+    await settle();
+    const landing = await transcript.evaluate(el => {
+      const row = el.querySelector('[data-entry-id="question-150"]');
+      return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+    });
+    assert(landing !== null && Math.abs(landing) < 2, 'Saved reading position landed at ' + landing);
     await tabStop.focus();
     for (const [key, number] of [['End',200], ['ArrowUp',199], ['Home',1], ['ArrowDown',2]]) {
       await page.keyboard.press(key);
