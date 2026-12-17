@@ -1727,8 +1727,11 @@ request. Changing or reloading a profile retires the previous leaf read and
 its edits. Only controls from the current selection can edit the next save.
 Closing Plugins also retires the selector and both paging actions.
 Only granted changes are editable. A list with no available edits reports
-read-only access. When the list scrolls, its selector and save controls stay
-in view. Saving uses each selected leaf's exact target and the Host epoch
+read-only access. Each row distinguishes its instance from the owning plugin
+and provides at least 44 CSS pixels of hit height. Keep the selector and
+Save in view while the list scrolls. If the controls and one row cannot fit
+together, the panel also scrolls so each remains reachable. Saving uses each
+selected leaf's exact target and the Host epoch
 from its preview. Feedback beside Save distinguishes source publication from
 activation on the Host and warns when directory sync is unconfirmed. The
 editor reads the source again after saving, including partial or uncertain

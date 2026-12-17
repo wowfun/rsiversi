@@ -90,7 +90,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
     void pages.read(signal, () => setup.readProfilePage(profile, after, signal), page => {
       for (const {target, plugin, allowed, enabled} of page.leaves) {
         const row = doc.createElement("label");
-        row.className = "rsi-leaf-toggle";
+        row.className = "rsi-plugin-toggle";
         const box = doc.createElement("input");
         box.type = "checkbox";
         box.dataset.leaf = target.leaf;
@@ -105,7 +105,14 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
             save.disabled = !changed.size;
           }, {signal});
         }
-        row.append(box, target.leaf + " (" + plugin + ")");
+        const name = doc.createElement("span");
+        name.textContent = target.leaf;
+        if (plugin !== target.leaf) {
+          const owner = doc.createElement("small");
+          owner.textContent = plugin;
+          name.append(owner);
+        }
+        row.append(box, name);
         rows.append(row);
       }
       empty.hidden = rows.hasChildNodes();

@@ -4705,7 +4705,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-plugins .rsi-card-header { gap: 12px; padding-block: 10px; border-bottom: 1px solid var(--rsi-border); }
 .rsi-plugins .rsi-card-header > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .rsi-plugins .rsi-composer-group { flex-wrap: wrap; }
-.rsi-plugins .rsi-leaf-toggle { padding-block: 8px; }
 .rsi-plugin-shortcuts { display: grid; gap: 6px; margin-bottom: 24px; }
 .rsi-plugin-shortcuts button {
   display: grid;
@@ -4803,14 +4802,17 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 #rsi-plugins-profile { display: flex; flex-direction: column; gap: 8px; }
 .rsi-profile-leaves {
   min-width: 0;
-  min-height: 0;
+  min-height: 44px;
   overflow: auto;
   overflow-wrap: anywhere;
   margin: 0;
   padding: 0;
   border: 0;
 }
-.rsi-profile-leaves .rsi-leaf-toggle:has(input:disabled) { color: var(--rsi-text-muted); }
+.rsi-profile-leaves .rsi-plugin-toggle { min-height: 44px; padding: 3px 4px; line-height: 20px; }
+.rsi-profile-leaves .rsi-plugin-toggle + label { border-top: 1px solid var(--rsi-border); }
+.rsi-profile-leaves .rsi-plugin-toggle:has(input:disabled) { color: var(--rsi-text-muted); cursor: default; }
+.rsi-profile-leaves small { display: block; color: var(--rsi-text-muted); font: 12px/16px var(--rsi-code-font); }
 .rsi-profile-leaves input:focus-visible { outline-offset: 1px; }
 .rsi-profile-leaves > button { margin-block-start: 8px; }
 #rsi-plugins-profile > footer { display: flex; align-items: center; gap: 12px; }
@@ -4902,6 +4904,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-plugins > header p { display: none; }
   .rsi-plugins h1, .rsi-plugins-tabs { margin-top: 4px; }
   .rsi-plugins-content > section { padding-top: 12px; }
+  #rsi-plugins-profile { padding-block: 8px; }
 }
 @media (pointer: coarse) {
   .rsi-plugins :is(button, select, .rsi-plugin-toggle, summary) { min-height: 44px; }

@@ -9252,6 +9252,26 @@ async function checkPlugins(page, locale, compact) {
     await main.getByRole('button', {name:locale === 'en' ? 'More leaves' : '更多插件项'}).click();
     const changedLeaf = await page.locator('[data-leaf="beta-second"]').elementHandle();
     await changedLeaf.check();
+    if (compact) {
+      const original = page.viewportSize();
+      const save = main.locator('[data-action="apply-profile-leaves"]');
+      for (const [width, height] of [[568,320], [320,280]]) {
+        await page.setViewportSize({width, height});
+        assert(await changedLeaf.evaluate(box => {
+          const row = box.closest('label');
+          row.scrollIntoView({block:'nearest'});
+          const r = row.getBoundingClientRect();
+          return r.height >= 44 &&
+            row.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        }), 'profile choices remain reachable in a short viewport');
+        await save.scrollIntoViewIfNeeded();
+        assert(await save.evaluate(button => {
+          const r = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        }));
+      }
+      await page.setViewportSize(original);
+    }
     assert.equal(await feedback.innerText(), '');
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `profile-${locale}-${compact ? "touch" : "desktop"}.png`)});
