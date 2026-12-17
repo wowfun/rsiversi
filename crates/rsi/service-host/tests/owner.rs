@@ -9,17 +9,19 @@ use rsi_service_host::{
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use tempfile::TempDir;
 
-fn paths(root: &TempDir) -> ServiceHostPaths {
-    let host = HostPaths::new(
+fn host_paths(root: &TempDir, state: &str) -> HostPaths {
+    HostPaths::new(
         root.path().join("config"),
         root.path().join("data"),
-        root.path().join("state"),
+        root.path().join(state),
         root.path().join("cache"),
         root.path().join("tmp"),
     )
-    .unwrap();
-    ServiceHostPaths::from_host_paths_with_runtime(&host, Some(&root.path().join("runtime")))
-        .unwrap()
+    .unwrap()
+}
+
+fn paths(root: &TempDir) -> ServiceHostPaths {
+    ServiceHostPaths::from_host_paths(&host_paths(root, "state")).unwrap()
 }
 
 fn launch_key() -> String {
@@ -187,20 +189,13 @@ fn legacy_metadata_is_lifecycle_only_and_current_schema_requires_a_deployment_id
 #[test]
 fn runtime_identity_is_derived_from_the_standard_state_root() {
     let root = TempDir::new().unwrap();
-    let first = paths(&root);
-    let other_host = HostPaths::new(
-        root.path().join("config"),
-        root.path().join("data"),
-        root.path().join("other-state"),
-        root.path().join("cache"),
-        root.path().join("tmp"),
-    )
-    .unwrap();
-    let second = ServiceHostPaths::from_host_paths_with_runtime(
-        &other_host,
-        Some(&root.path().join("runtime")),
-    )
-    .unwrap();
+    let runtime = root.path().join("runtime");
+    let using = |state| {
+        ServiceHostPaths::from_host_paths_with_runtime(&host_paths(&root, state), Some(&runtime))
+            .unwrap()
+    };
+    let first = using("state");
+    let second = using("other-state");
     assert_ne!(first.runtime_directory(), second.runtime_directory());
     assert_eq!(first.socket().file_name().unwrap(), "host.sock");
 }
@@ -208,17 +203,8 @@ fn runtime_identity_is_derived_from_the_standard_state_root() {
 #[test]
 fn metadata_discovery_does_not_require_a_bindable_client_runtime_path() {
     let root = TempDir::new().unwrap();
-    let host = HostPaths::new(
-        root.path().join("config"),
-        root.path().join("data"),
-        root.path().join("state"),
-        root.path().join("cache"),
-        root.path().join("tmp"),
-    )
-    .unwrap();
-    let owner_paths =
-        ServiceHostPaths::from_host_paths_with_runtime(&host, Some(&root.path().join("r")))
-            .unwrap();
+    let host = host_paths(&root, "state");
+    let owner_paths = ServiceHostPaths::from_host_paths(&host).unwrap();
     let lease = HostOwnerLease::try_acquire(owner_paths.clone()).unwrap();
     let mut metadata = daemon_metadata(&owner_paths);
     lease.publish(&mut metadata).unwrap();
@@ -226,6 +212,7 @@ fn metadata_discovery_does_not_require_a_bindable_client_runtime_path() {
     let unbindable_runtime = root.path().join("x".repeat(160));
     let client_paths =
         ServiceHostPaths::from_host_paths_with_runtime(&host, Some(&unbindable_runtime)).unwrap();
+    assert!(client_paths.validate_daemon_endpoint().is_err());
     assert_eq!(client_paths.read_metadata().unwrap(), Some(metadata));
 }
 

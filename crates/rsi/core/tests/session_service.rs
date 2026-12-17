@@ -891,11 +891,10 @@ async fn application_selection_retries_a_live_daemon_until_its_endpoint_recovers
         .launch_key
         .as_str()
         .to_owned();
-    let paths = ServiceHostPaths::from_host_paths_with_runtime(
-        &fixture.paths,
-        Some(&fixture.temporary.path().join("runtime")),
-    )
-    .unwrap();
+    let runtime = tempfile::tempdir_in("/tmp").unwrap();
+    let paths =
+        ServiceHostPaths::from_host_paths_with_runtime(&fixture.paths, Some(runtime.path()))
+            .unwrap();
     std::fs::create_dir_all(paths.runtime_directory()).unwrap();
     let placeholder = tokio::net::UnixListener::bind(paths.socket()).unwrap();
     let epoch = HostEpoch::generate().unwrap();
