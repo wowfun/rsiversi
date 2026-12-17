@@ -2722,7 +2722,7 @@ impl SessionHandle for LocalSessionHandle {
                     inbox_paused: false,
                     running: false,
                     last_terminal_turn: None,
-                    turn_usage: Default::default(),
+                    turn_usage: std::collections::BTreeMap::new(),
                     last_settled_seq: None,
                     unmatched_tool_intents: Vec::new(),
                     entries: Vec::new(),

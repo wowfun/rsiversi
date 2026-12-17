@@ -414,11 +414,8 @@ mod tests {
         .unwrap();
         let facts = (1..=MAXIMUM_LIVE_TURNS as u64)
             .map(|seq| {
-                let turn_id = TurnId::new(format!(
-                    "{seq:0width$}",
-                    width = MAXIMUM_AGENT_IDENTIFIER_BYTES
-                ))
-                .unwrap();
+                let turn_id =
+                    TurnId::new(format!("{seq:0MAXIMUM_AGENT_IDENTIFIER_BYTES$}")).unwrap();
                 Arc::new(
                     SessionFact::new(
                         seq,
@@ -551,46 +548,46 @@ mod tests {
         tree.validate().unwrap();
     }
 
-    #[tokio::test]
-    async fn large_tree_uses_one_cache_slot_and_explicit_fixed_member_cuts() {
+    fn tree_child(root: &SessionHeader, index: u16) -> SessionHeader {
         use rsi_agent_session_protocol::{
             AgentPath, ForkOrigin, ForkTurnSelection, ModelSelection,
         };
+        root.forked_child(
+            SessionId::new(format!("child-{index:03}")).unwrap(),
+            2,
+            ForkOrigin {
+                parent: rsi_agent_session_protocol::HistoryOrigin {
+                    parent_session_id: root.session_id().clone(),
+                    parent_header_fingerprint: root.fingerprint().to_owned(),
+                    point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
+                        turn_id: TurnId::new("turn").unwrap(),
+                    },
+                    resolved_after_seq: 0,
+                    resolved_terminal_seq: 0,
+                    resolved_terminal_control_seq: 0,
+                    requested_turns: ForkTurnSelection::None,
+                    effective_turns: 0,
+                }
+                .into(),
+                root_session_id: root.session_id().clone(),
+                path: AgentPath::new(vec![index]).unwrap(),
+                task_name: format!("task-{index}"),
+            },
+            ModelSelection::baseline(root.settings()),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn large_tree_uses_one_cache_slot_and_explicit_fixed_member_cuts() {
         let store = rsi_agent_testkit::MemoryStore::new();
         let root = header();
         append(&store, &root, 0, 1026).await;
-        let mut child_headers = Vec::new();
-        for index in 1..=256 {
-            let child = root
-                .forked_child(
-                    SessionId::new(format!("child-{index:03}")).unwrap(),
-                    2,
-                    ForkOrigin {
-                        parent: rsi_agent_session_protocol::HistoryOrigin {
-                            parent_session_id: root.session_id().clone(),
-                            parent_header_fingerprint: root.fingerprint().to_owned(),
-                            point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
-                                turn_id: TurnId::new("turn").unwrap(),
-                            },
-                            resolved_after_seq: 0,
-                            resolved_terminal_seq: 0,
-                            resolved_terminal_control_seq: 0,
-                            requested_turns: ForkTurnSelection::None,
-                            effective_turns: 0,
-                        }
-                        .into(),
-                        root_session_id: root.session_id().clone(),
-                        path: AgentPath::new(vec![index]).unwrap(),
-                        task_name: format!("task-{index}"),
-                    },
-                    ModelSelection::baseline(root.settings()),
-                    None,
-                )
-                .unwrap();
-            if index <= 255 {
-                append(&store, &child, 0, 4).await;
-            }
-            child_headers.push(child);
+        let first_child = tree_child(&root, 1);
+        append(&store, &first_child, 0, 4).await;
+        for index in 2..=255 {
+            append(&store, &tree_child(&root, index), 0, 4).await;
         }
         let cache = MetricsCache::default();
         let headers = store.activity_read_counts().2;
@@ -602,7 +599,7 @@ mod tests {
         assert_eq!(first.members[0].watermark, Some(1026));
         assert!(first.members[1].watermark.is_none());
         append(&store, &root, 1026, 1028).await;
-        append(&store, &child_headers[0], 4, 6).await;
+        append(&store, &first_child, 4, 6).await;
         // Refresh cannot discard an incomplete cycle or move its root horizon.
         let mut done = cache.tree(&store, root.session_id(), true).await.unwrap();
         assert!(!done.complete);
@@ -647,13 +644,13 @@ mod tests {
             "completed detail must be a cache read until explicit refresh"
         );
         drop(permits);
-        append(&store, &child_headers[255], 0, 4).await;
+        append(&store, &tree_child(&root, 256), 0, 4).await;
         let fresh = cache.tree(&store, root.session_id(), true).await.unwrap();
         assert_eq!(fresh.members.len(), 256);
         assert!(!fresh.membership_complete);
         assert_eq!(
             fresh.members[255].session_id,
-            *child_headers[254].session_id()
+            SessionId::new("child-255").unwrap()
         );
         assert_eq!(fresh.members[0].watermark, Some(1028));
         assert!(!fresh.complete);

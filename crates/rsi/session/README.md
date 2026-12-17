@@ -388,6 +388,13 @@ A matching publication keeps the existing Header. A conflicting publication
 expires the draft. Preset preparation and command callbacks release the lock
 while they run and reacquire the current state before applying their results.
 
+A new draft command captures its callback input under that first reconciled
+read. Admission transfers the caller's lifecycle and draft activity to the
+tracked task through settlement, even if the caller disconnects. Exact retries
+join that task by typed invocation. A changed request conflicts before any
+callback can run. Completed retries use the retained receipt. No callback,
+Store read or argument digest runs under the service's pending-request lock.
+
 Attached handles share their immutable Header internally. Metrics and model
 availability polling do not copy the frozen pricing table; an owned Header is
 materialized only for the public Header response.

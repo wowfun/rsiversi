@@ -250,23 +250,20 @@ impl LocalSessionService {
                 |_| true,
             )
             .await?;
-        let next = match next {
-            Some(cut) => {
-                let visible = sessions
-                    .last()
-                    .map(position)
-                    .or_else(|| after.and_then(|a| a.after.clone()));
-                Some(
-                    self.cursor_book()?
-                        .issue(&self.origin, cut, visible, after, edited_domain)?,
-                )
+        let next = if let Some(cut) = next {
+            let visible = sessions
+                .last()
+                .map(position)
+                .or_else(|| after.and_then(|a| a.after.clone()));
+            Some(
+                self.cursor_book()?
+                    .issue(&self.origin, cut, visible, after, edited_domain)?,
+            )
+        } else {
+            if let Some(after) = after {
+                self.cursor_book()?.retire(&self.origin, after);
             }
-            None => {
-                if let Some(after) = after {
-                    self.cursor_book()?.retire(&self.origin, after);
-                }
-                None
-            }
+            None
         };
         Ok((sessions, next))
     }

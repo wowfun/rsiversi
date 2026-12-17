@@ -4,7 +4,9 @@ use super::{
     HandleState, LocalSessionHandle, Result, SessionError, SessionId, TurnError, map_turn_error,
 };
 use futures_util::FutureExt as _;
-use rsi_agent_composition_protocol::{DraftCommandError, DraftCommandPreparation};
+use rsi_agent_composition_protocol::{
+    DraftCommandError, DraftCommandPreparation, PreparedDraftCommand,
+};
 use rsi_agent_session_protocol::{
     CommandRevision, DomainRequestId, SessionCommandInvocation, SessionCommandReceipt,
     SessionCommandsView,
@@ -24,8 +26,9 @@ pub(super) struct DraftCommands {
     tasks: TaskTracker,
 }
 
+#[derive(Clone)]
 struct Pending {
-    digest: String,
+    invocation: Arc<SessionCommandInvocation>,
     receiver: watch::Receiver<Option<CommandResult>>,
 }
 
@@ -144,75 +147,44 @@ impl DraftCommands {
                 )
             })
     }
-    async fn execute(
+    fn admit(
         self: &Arc<Self>,
-        handle: LocalSessionHandle,
+        session: &SessionId,
         invocation: SessionCommandInvocation,
-    ) -> CommandResult {
-        let activity = handle.begin_activity()?;
-        let key = (handle.session_id.clone(), invocation.request_id.clone());
-        let digest = invocation
-            .digest()
-            .map_err(|error| protocol_error(&error))?;
-        let mut receiver = {
-            let mut pending = self
-                .pending
-                .lock()
-                .expect("draft command admission poisoned");
-            if self.stopped.is_cancelled() {
-                return Err(SessionError::ShuttingDown);
-            }
-            if let Some(existing) = pending.get(&key) {
-                if existing.digest != digest {
-                    return Err(SessionError::CommandConflict {
-                        request_id: invocation.request_id,
-                    });
-                }
-                existing.receiver.clone()
-            } else {
-                if self.tasks.len() >= 64 {
-                    return Err(SessionError::Capacity);
-                }
-                let (sender, receiver) = watch::channel(None);
-                pending.insert(
-                    key.clone(),
-                    Pending {
-                        digest,
-                        receiver: receiver.clone(),
-                    },
-                );
-                let owner = self.clone();
-                self.tasks.spawn(async move {
-                    let _activity = activity;
-                    let guard = PendingGuard { owner, key, sender };
-                    let cancellation = guard.owner.stopped.child_token();
-                    let _cancel = cancellation.clone().drop_guard();
-                    let call = std::panic::AssertUnwindSafe(handle.run_draft_command(invocation, cancellation.clone())).catch_unwind();
-                    let result = tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
-                        result = tokio::time::timeout(std::time::Duration::from_secs(30), call) => {
-                            match result {
-                                Ok(Ok(result)) => result,
-                                Ok(Err(_)) => Err(SessionError::Backend("draft command callback panicked".into())),
-                                Err(_) => Err(SessionError::Invalid("draft command exceeded its deadline".into())),
-                            }
-                        }
-                    };
-                    guard.sender.send_replace(Some(result));
-                    drop(guard);
-                });
-                receiver
-            }
-        };
-        loop {
-            if let Some(result) = receiver.borrow_and_update().clone() {
-                return result;
-            }
-            receiver.changed().await.map_err(|_| {
-                SessionError::Backend("draft command result owner disappeared".into())
-            })?;
+    ) -> Result<(Pending, Option<PendingGuard>)> {
+        let key = (session.clone(), invocation.request_id.clone());
+        let mut pending = self
+            .pending
+            .lock()
+            .expect("draft command admission poisoned");
+        if self.stopped.is_cancelled() {
+            return Err(SessionError::ShuttingDown);
         }
+        if let Some(active) = pending.get(&key).cloned() {
+            drop(pending);
+            if *active.invocation != invocation {
+                return Err(SessionError::CommandConflict {
+                    request_id: invocation.request_id,
+                });
+            }
+            return Ok((active, None));
+        }
+        if self.tasks.len() >= 64 {
+            return Err(SessionError::Capacity);
+        }
+        let (sender, receiver) = watch::channel(None);
+        let active = Pending {
+            invocation: Arc::new(invocation),
+            receiver,
+        };
+        pending.insert(key.clone(), active.clone());
+        let guard = PendingGuard {
+            owner: self.clone(),
+            key,
+            sender,
+            _task: self.tasks.token(),
+        };
+        Ok((active, Some(guard)))
     }
 }
 
@@ -220,6 +192,27 @@ struct PendingGuard {
     owner: Arc<DraftCommands>,
     key: Key,
     sender: watch::Sender<Option<CommandResult>>,
+    // Reserve under admission so shutdown also waits for preparation before spawn.
+    _task: tokio_util::task::task_tracker::TaskTrackerToken,
+}
+impl PendingGuard {
+    async fn run(&self, handle: LocalSessionHandle, prepared: Box<PreparedDraftCommand>) {
+        let cancellation = self.owner.stopped.child_token();
+        let _cancel = cancellation.clone().drop_guard();
+        let call =
+            std::panic::AssertUnwindSafe(handle.run_draft_command(*prepared, cancellation.clone()))
+                .catch_unwind();
+        let result = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(SessionError::ShuttingDown),
+            result = tokio::time::timeout(std::time::Duration::from_secs(30), call) => match result {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) => Err(SessionError::Backend("draft command callback panicked".into())),
+                Err(_) => Err(SessionError::Invalid("draft command exceeded its deadline".into())),
+            }
+        };
+        self.sender.send_replace(Some(result));
+    }
 }
 impl Drop for PendingGuard {
     fn drop(&mut self) {
@@ -343,10 +336,11 @@ impl LocalSessionHandle {
         &self,
         invocation: SessionCommandInvocation,
     ) -> CommandResult {
-        let _activity = self.begin_activity()?;
+        let activity = self.begin_activity()?;
         let state = self.reconciled_state().await?;
         if let HandleState::Fresh(draft) = &*state {
             if let Some(receipt) = draft.command_receipt(&invocation.request_id) {
+                drop(state);
                 if receipt.invocation_sha256()
                     != invocation
                         .digest()
@@ -358,8 +352,36 @@ impl LocalSessionHandle {
                 }
                 return Ok(receipt);
             }
-            drop(state);
-            return self.draft_commands.execute(self.clone(), invocation).await;
+            let (
+                Pending {
+                    invocation,
+                    mut receiver,
+                },
+                guard,
+            ) = self.draft_commands.admit(self.session_id(), invocation)?;
+            if let Some(guard) = guard {
+                let prepared = match draft.prepare_command(invocation).map_err(draft_error)? {
+                    DraftCommandPreparation::Completed(receipt) => return Ok(receipt),
+                    DraftCommandPreparation::Run(prepared) => prepared,
+                };
+                drop(state);
+                let handle = self.clone();
+                tokio::spawn(async move {
+                    let guard = guard;
+                    let _activity = activity;
+                    guard.run(handle, prepared).await;
+                });
+            } else {
+                drop(state);
+            }
+            loop {
+                if let Some(result) = receiver.borrow_and_update().clone() {
+                    return result;
+                }
+                receiver.changed().await.map_err(|_| {
+                    SessionError::Backend("draft command result owner disappeared".into())
+                })?;
+            }
         }
         drop(state);
         let request_id = invocation.request_id.clone();
@@ -402,23 +424,9 @@ impl LocalSessionHandle {
 
     async fn run_draft_command(
         &self,
-        invocation: SessionCommandInvocation,
+        prepared: PreparedDraftCommand,
         cancellation: CancellationToken,
     ) -> CommandResult {
-        let _activity = self.begin_activity()?;
-        let prepared = {
-            let state = self.reconciled_state().await?;
-            let HandleState::Fresh(draft) = &*state else {
-                return Err(SessionError::NotFound("unpublished draft".into()));
-            };
-            draft.prepare_command(invocation).map_err(draft_error)?
-        };
-        let DraftCommandPreparation::Run(prepared) = prepared else {
-            let DraftCommandPreparation::Completed(receipt) = prepared else {
-                unreachable!()
-            };
-            return Ok(receipt);
-        };
         let mut mutation = prepared.execute(cancellation).await.map_err(draft_error)?;
         let mut state = self.reconciled_state().await?;
         let HandleState::Fresh(draft) = &mut *state else {

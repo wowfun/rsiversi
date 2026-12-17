@@ -675,8 +675,8 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
                 }
                 "export" => {
                     use futures_util::StreamExt;
-                    use rsi_session_protocol::export::ExportEvent;
-                    let result = handle.export(Default::default()).await;
+                    use rsi_session_protocol::export::{ExportEvent, ExportOptions};
+                    let result = handle.export(ExportOptions::default()).await;
                     if conflicting {
                         assert!(matches!(result, Err(SessionError::NotFound(_))));
                     } else {
@@ -905,7 +905,7 @@ async fn workspace_read_binding_rejects_missing_session_and_service_retirement_c
     assert!(read.is_retiring());
     assert!(matches!(
         service
-            .acquire(rsi_api_protocol::CallOrigin::Local, &target)
+            .acquire(rsi_api_protocol::CallOrigin::Local, target)
             .await,
         Err(SessionError::ShuttingDown)
     ));

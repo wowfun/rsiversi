@@ -444,13 +444,17 @@ async fn concurrent_exact_draft_commands_join_after_the_first_waiter_disconnects
         handle.execute_command(changed).await,
         Err(SessionError::CommandConflict { .. })
     ));
-    let retry = tokio::spawn({
-        let handle = handle.clone();
-        let invocation = invocation.clone();
-        async move { handle.execute_command(invocation).await }
-    });
+    let mut stale = invocation.clone();
+    stale.expected_revision = CommandRevision::Draft { revision: 7 };
+    assert!(matches!(
+        handle.execute_command(stale).await,
+        Err(SessionError::CommandConflict { .. })
+    ));
+    let mut retry = handle.execute_command(invocation.clone());
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 1);
     fixture.callback.release.add_permits(1);
-    let receipt = retry.await.unwrap().unwrap();
+    let receipt = retry.await.unwrap();
     assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         handle.command_status(&invocation.request_id).await.unwrap(),

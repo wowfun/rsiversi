@@ -469,7 +469,8 @@ callback replay. Draft application returns a move-only completion whose `finish`
 must run outside the lease owner's mutation lock.
 
 Draft command preparation captures the lease-local revision, actual initial
-states and exact callback generation. Execution returns a move-only proposal
+states and exact callback generation. The pending owner and the preparation
+can share one immutable invocation through application. Execution returns a move-only proposal
 batch; applying it requires the same draft identity and unchanged revision.
 The Session lease owner serializes that final application with first submit and
 preset selection, while the callback runs without holding that admission.
