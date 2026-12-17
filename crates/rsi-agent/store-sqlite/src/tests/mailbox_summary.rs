@@ -642,6 +642,92 @@ async fn queue_replay_edit_and_withdrawal_use_only_the_canonical_stream() {
 }
 
 #[tokio::test]
+async fn promotion_reads_the_projection_once_without_loading_the_acceptance() {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let (root, store, id) = summary_mailbox().await;
+    let message_id = MessageId::new("completion").unwrap();
+    let append = |control: AgentControlRecord| {
+        settlement::commit(vec![AtomicSessionAppend {
+            session_id: id.clone(),
+            header: None,
+            expected_fact_seq: 0,
+            expected_control_seq: control.seq() - 1,
+            facts: vec![],
+            controls: vec![control],
+        }])
+    };
+    let accepted = AgentControlRecordBody::MessageAccepted {
+        message: AgentMessage {
+            message_id: message_id.clone(),
+            source: AgentMessageSource::Completion {
+                child_session_id: SessionId::new("child").unwrap(),
+                activation_id: ActivationId::new("child-run").unwrap(),
+                outcome: rsi_agent_session_protocol::ActivationOutcome::Completed { result: None },
+            },
+            content: vec![AgentMessageContent::Text {
+                text: "done".into(),
+            }],
+            options: MessageOptions::default(),
+        },
+        root_session_id: id.clone(),
+        delivery: MessageDelivery::NextStep,
+        bound_turn_id: None,
+        target: MessageTarget::NextStep,
+        wake_required: false,
+    };
+    store
+        .commit_agent(append(AgentControlRecord::new(4, 7, accepted).unwrap()))
+        .await
+        .unwrap();
+    store
+        .test_catalog()
+        .writer
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(statement, _) = event
+                    && statement.sql().starts_with("SELECT")
+                    && statement
+                        .expanded_sql()
+                        .is_some_and(|sql| sql.contains("'pm:"))
+                {
+                    READS.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        )
+        .unwrap();
+    store
+        .inner
+        .admitted_control_decodes
+        .store(0, Ordering::Relaxed);
+    let promoted = AgentControlRecordBody::MessagePromoted {
+        message_id: message_id.clone(),
+    };
+    store
+        .commit_agent(append(AgentControlRecord::new(5, 9, promoted).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            READS.load(Ordering::Relaxed),
+            store.inner.admitted_control_decodes.load(Ordering::Relaxed)
+        ),
+        (1, 0)
+    );
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    store.validate_session(&id).await.unwrap();
+    let page = store.list_ready_messages(&id, None, 2).await.unwrap();
+    let ready = &page.messages[1];
+    assert_eq!(ready.message_id, message_id);
+    assert_eq!((ready.timestamp_ms, ready.control_seq), (9, 5));
+}
+
+#[tokio::test]
 async fn new_acceptance_does_not_load_the_previous_batch() {
     let (_root, store, id) = summary_mailbox().await;
     let message_id = MessageId::new("next-batch").unwrap();

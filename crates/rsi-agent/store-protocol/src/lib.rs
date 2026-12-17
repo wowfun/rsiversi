@@ -974,6 +974,20 @@ pub fn message_permits_promotion(
     ) || delivery == MessageDelivery::Steer && bound_turn.is_some()
 }
 
+/// A promoted steer keeps its original slot. Other notices join at promotion.
+#[must_use]
+pub fn message_promotion_order(
+    delivery: MessageDelivery,
+    slot: (u64, u64),
+    promotion: (u64, u64),
+) -> (u64, u64) {
+    if delivery == MessageDelivery::Steer {
+        slot
+    } else {
+        promotion
+    }
+}
+
 impl StoreAgentMessage {
     /// Ensures a bound next-Step steer cannot be consumed by another Turn.
     pub fn validate_claim_turn(&self, turn_id: &TurnId) -> Result<()> {
@@ -1000,11 +1014,11 @@ impl StoreAgentMessage {
 
     /// Ready ordering on promotion; human steering preserves acceptance FIFO.
     pub fn promotion_order(&self, timestamp_ms: u64, control_seq: u64) -> (u64, u64) {
-        if self.delivery == MessageDelivery::Steer {
-            (self.queue_slot.timestamp_ms, self.queue_slot.control_seq)
-        } else {
-            (timestamp_ms, control_seq)
-        }
+        message_promotion_order(
+            self.delivery,
+            (self.queue_slot.timestamp_ms, self.queue_slot.control_seq),
+            (timestamp_ms, control_seq),
+        )
     }
 
     /// Revalidates one indexed projection independently of its table encoding.

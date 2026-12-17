@@ -1149,13 +1149,12 @@ pub(super) fn validate_pending_message(
             ))
         })
         .unzip();
-    let rec =
-        super::append::read_pending_row(connection, session_id, &expected.message.message_id)?
-            .ok_or_else(|| {
-                StoreError::Corrupt(
-                    "mailbox pending index projection differs from canonical controls".into(),
-                )
-            })?;
+    let key = catalog_records::pm_key(session_id.as_str(), expected.message.message_id.as_str());
+    let rec = super::append::read_pending_row(connection, &key)?.ok_or_else(|| {
+        StoreError::Corrupt(
+            "mailbox pending index projection differs from canonical controls".into(),
+        )
+    })?;
     let matches = rec.src == expected.message.source.kind()
         && rec.r == expected.root_session_id.as_str()
         && rec.rc == seq

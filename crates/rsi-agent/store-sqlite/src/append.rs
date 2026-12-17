@@ -10,11 +10,11 @@ use super::session_log::{
 use super::{
     ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AppendBatch,
     AtomicAgentCommit, AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES,
-    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget,
-    OptionalExtension, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId,
-    StepId, StoreActivationPhase, StoreAgentMessage, StoreAgentMessageState, StoreError,
-    StoreFactTurnRole, StoreSessionWatermarks, Transaction, TurnId, encode_json, optional_text,
-    params, read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
+    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget, Path, Result,
+    SessionFact, SessionFactBody, SessionHeader, SessionId, StepId, StoreActivationPhase,
+    StoreAgentMessage, StoreAgentMessageState, StoreError, StoreFactTurnRole,
+    StoreSessionWatermarks, Transaction, TurnId, encode_json, params, read_session_header_row,
+    sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery};
 use std::borrow::Cow;
@@ -711,45 +711,21 @@ impl ControlIndexer<'_, '_, '_> {
         Ok(())
     }
 
-    fn insert_message_promoted(&mut self, message_id: &MessageId) -> Result<()> {
-        let entry = self
-            .controls
-            .read_pending(self.state, self.control_staged, message_id)?
+    fn insert_message_promoted(&self, message_id: &MessageId) -> Result<()> {
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
+        let mut record = read_pending_row(self.transaction, &key)?
+            .filter(|row| row.rc.is_none() && row.permits_promotion())
             .ok_or_else(|| {
                 StoreError::Corrupt(
                     "mailbox promotion requires eligible pending next-Step input".into(),
                 )
             })?;
-        let (timestamp_ms, control_seq) =
-            entry.promotion_order(self.record.timestamp_ms(), self.record.seq());
-        if entry.target != MessageTarget::NextStep || !entry.permits_promotion() {
-            return Err(StoreError::Corrupt(
-                "mailbox promotion requires eligible pending next-Step input".into(),
-            ));
-        }
-        let key = pm_key(self.session_id.as_str(), message_id.as_str());
-        let raw = self
-            .transaction
-            .query_row(
-                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                 FROM store_records WHERE record_key = ?1",
-                params![
-                    &key,
-                    i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded pending message")
-                ],
-                |row| optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES),
-            )
-            .optional()
-            .map_err(sql_error)?
-            .ok_or_else(|| {
-                StoreError::Corrupt("message promotion disagrees with the mailbox index".into())
-            })?;
-        let mut record = PendingMessageRecord::decode(raw.as_deref())?;
-        if record.rc.is_some() {
-            return Err(StoreError::Corrupt(
-                "message promotion disagrees with the mailbox index".into(),
-            ));
-        }
+        let (_, slot_time, slot_seq) = record.queue_slot(message_id.as_str());
+        let (timestamp_ms, control_seq) = rsi_agent_store_protocol::message_promotion_order(
+            record.delivery(),
+            (slot_time, slot_seq),
+            (self.record.timestamp_ms(), self.record.seq()),
+        );
         record.rt = Some(timestamp_ms);
         record.rc = Some(control_seq);
         let changed = self
@@ -773,10 +749,10 @@ impl ControlIndexer<'_, '_, '_> {
         step_id: &StepId,
         claimed_fact_seq: u64,
     ) -> Result<()> {
-        let pending_row = read_pending_row(self.transaction, self.session_id, message_id)?
-            .ok_or_else(|| {
-                StoreError::Corrupt("mailbox claim has no pending indexed message".into())
-            })?;
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
+        let pending_row = read_pending_row(self.transaction, &key)?.ok_or_else(|| {
+            StoreError::Corrupt("mailbox claim has no pending indexed message".into())
+        })?;
         // fact_suffix validated a contiguous range including every claim.
         let index = usize::try_from(claimed_fact_seq - self.minimum_claimed_fact_seq)
             .expect("bounded Fact suffix");
@@ -800,10 +776,7 @@ impl ControlIndexer<'_, '_, '_> {
         }
         let changed = self
             .transaction
-            .execute(
-                "DELETE FROM store_records WHERE record_key = ?1",
-                [pm_key(self.session_id.as_str(), message_id.as_str())],
-            )
+            .execute("DELETE FROM store_records WHERE record_key = ?1", [key])
             .map_err(sql_error)?;
         ensure_changed(changed, "message claim disagrees with the mailbox index")?;
         self.state
@@ -828,16 +801,13 @@ impl ControlIndexer<'_, '_, '_> {
         message_id: &MessageId,
         reason: MessageDiscardReason,
     ) -> Result<()> {
-        let pending_row = read_pending_row(self.transaction, self.session_id, message_id)?
-            .ok_or_else(|| {
-                StoreError::Corrupt("message discard disagrees with the mailbox index".into())
-            })?;
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
+        let pending_row = read_pending_row(self.transaction, &key)?.ok_or_else(|| {
+            StoreError::Corrupt("message discard disagrees with the mailbox index".into())
+        })?;
         let changed = self
             .transaction
-            .execute(
-                "DELETE FROM store_records WHERE record_key = ?1",
-                [pm_key(self.session_id.as_str(), message_id.as_str())],
-            )
+            .execute("DELETE FROM store_records WHERE record_key = ?1", [key])
             .map_err(sql_error)?;
         ensure_changed(changed, "message discard disagrees with the mailbox index")?;
         self.state
@@ -1087,10 +1057,8 @@ pub(super) fn pending_for_slot(
 
 pub(super) fn read_pending_row(
     connection: &Connection,
-    session_id: &SessionId,
-    message_id: &MessageId,
+    key: &str,
 ) -> Result<Option<PendingMessageRecord<'static>>> {
-    let key = pm_key(session_id.as_str(), message_id.as_str());
     let mut stmt = connection
         .prepare_cached(
             "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
@@ -1249,7 +1217,8 @@ impl session_log::ControlReader<'_> {
         staged: &[AgentControlRecord],
         message_id: &MessageId,
     ) -> Result<Option<StoreAgentMessage>> {
-        let Some(row) = read_pending_row(self.connection, self.session_id, message_id)? else {
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
+        let Some(row) = read_pending_row(self.connection, &key)? else {
             return Ok(None);
         };
         self.pending_message(state, staged, message_id.as_str(), &row)

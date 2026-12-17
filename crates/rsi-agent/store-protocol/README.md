@@ -359,10 +359,12 @@ without constructing another index.
 
 Mailbox entries retain immutable delivery intent, original acceptance timestamp,
 and an optional bound steering Turn separately from their mutable current
-target. Pending next-Step completion and bound human-steer messages can be
-promoted at terminal settlement. Human-steer ready keys retain their acceptance
-timestamp/control sequence; Completion ready keys retain promotion order.
-Both adapters validate this against the canonical control stream. A bound steer
+target. Pending next-Step completions, program notices and bound human steers can be
+promoted at terminal settlement. A bound human steer retains the timestamp
+and sequence of its queue slot. Completion and program notices take the
+promotion timestamp and sequence. The decision depends on the projected
+source, delivery, binding and queue position. Both adapters validate this
+against the canonical control stream. A bound steer
 requires the matching current activation in Running or Parked phase. Duplicate
 queue operation IDs are invalid commits, not transient I/O failures; rejection
 leaves both streams and all derived indexes unchanged.

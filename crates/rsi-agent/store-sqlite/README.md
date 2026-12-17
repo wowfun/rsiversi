@@ -245,7 +245,11 @@ history provenance and Agent execution ownership. A mailbox row retains routing,
 coordinates. Body reads follow the indexed acceptance to its canonical control
 in the same snapshot. Typed decoding transfers the accepted message, delivery,
 bound Turn and root Session from that control. Cold and offline replay check
-the projected routing fields. The protocol defines promotion eligibility.
+the projected routing fields. The protocol defines promotion eligibility
+and order. A promotion in a validated writer transaction reads the pending
+projection once. It updates only the ready cursor and does not fetch the
+acceptance body. A missing, ineligible or already ready row rejects the
+append.
 Pending and settled rows use the protocol source and delivery enums with
 their existing JSON tags. Settled entries keep overrides in the same
 compact form in memory and on disk. Omitted values are resolved from the
