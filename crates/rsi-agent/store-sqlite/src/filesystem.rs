@@ -133,65 +133,36 @@ fn pin_store_root_with(root: &Path, anchor: &str) -> Result<rsi_files_native_fs:
 }
 
 pub(super) fn prepare_root(path: &Path) -> Result<PathBuf> {
-    let normalized = normalized_root_path(path)?;
-    let path = normalized.as_path();
-    reject_symlink_if_present(path, "Store root")?;
-    create_private_directories(path)?;
-    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
-    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
-        return Err(StoreError::Invalid(
-            "SQLite Agent Store root must be a real directory".into(),
-        ));
-    }
-    set_directory_permissions(path)?;
+    let path = normalized_root_path(path)?;
+    prepare_owned_directory(&path, "Store root")?;
     #[cfg(unix)]
-    {
-        fs::canonicalize(path).map_err(io_error)
-    }
-    #[cfg(windows)]
-    {
-        Ok(path.to_owned())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        require_native_platform()?;
-        Ok(path.to_owned())
-    }
+    let path = fs::canonicalize(path).map_err(io_error)?;
+    Ok(path)
 }
 
 pub(super) fn existing_root(path: &Path) -> Result<PathBuf> {
-    let normalized = normalized_root_path(path)?;
-    let path = normalized.as_path();
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
+    let path = normalized_root_path(path)?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             StoreError::NotFound(path.display().to_string())
         } else {
             io_error(error)
         }
     })?;
-    if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
+    if !metadata.is_dir() {
         return Err(StoreError::Invalid(
             "SQLite Agent Store root must be a real directory".into(),
         ));
     }
     #[cfg(unix)]
-    {
-        fs::canonicalize(path).map_err(io_error)
-    }
+    let path = fs::canonicalize(path).map_err(io_error)?;
     #[cfg(windows)]
-    {
-        rsi_files_native_fs::open_absolute_directory_no_follow(path).map_err(io_error)?;
-        Ok(path.to_owned())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        require_native_platform()?;
-        Ok(path.to_owned())
-    }
+    rsi_files_native_fs::open_absolute_directory_no_follow(&path).map_err(io_error)?;
+    Ok(path)
 }
 
 pub(super) fn normalized_root_path(path: &Path) -> Result<PathBuf> {
-    if !path.is_absolute() || path.as_os_str().is_empty() {
+    if !path.is_absolute() {
         return Err(StoreError::Invalid(
             "SQLite Agent Store root must be an absolute path".into(),
         ));
@@ -206,15 +177,27 @@ pub(super) fn normalized_root_path(path: &Path) -> Result<PathBuf> {
 }
 
 pub(super) fn prepare_owned_directory(path: &Path, label: &str) -> Result<()> {
-    reject_symlink_if_present(path, label)?;
-    create_private_directories(path)?;
-    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
-    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
-        return Err(StoreError::Corrupt(format!(
-            "{label} is not a real directory"
+    let metadata = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            create_private_directories(path)?;
+            fs::symlink_metadata(path).map_err(io_error)?
+        }
+        result => result.map_err(io_error)?,
+    };
+    if !metadata.is_dir() {
+        return Err(StoreError::Invalid(format!(
+            "{label} must be a real directory"
         )));
     }
-    set_directory_permissions(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o7777 != 0o700 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+        }
+    }
+    #[cfg(windows)]
+    rsi_files_native_fs::set_private_directory_permissions_no_follow(path).map_err(io_error)?;
     Ok(())
 }
 
@@ -238,19 +221,21 @@ pub(super) fn prepare_cas_staging_directory(path: &Path) -> Result<()> {
             )));
         }
         orphaned += 1;
-        let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
-        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        if !entry.file_type().map_err(io_error)?.is_file() {
             return Err(StoreError::Corrupt(
                 "CAS staging entry is not a real regular file".into(),
             ));
         }
         fs::remove_file(entry.path()).map_err(io_error)?;
     }
-    sync_directory(path)
+    if orphaned > 0 {
+        sync_directory(path)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
-pub(super) fn create_private_directories(path: &Path) -> Result<()> {
+fn create_private_directories(path: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true).mode(0o700);
@@ -258,30 +243,13 @@ pub(super) fn create_private_directories(path: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-pub(super) fn create_private_directories(path: &Path) -> Result<()> {
+fn create_private_directories(path: &Path) -> Result<()> {
     rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(path).map_err(io_error)?;
     Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn create_private_directories(_path: &Path) -> Result<()> {
-    require_native_platform()
-}
-
-#[cfg(unix)]
-pub(super) fn set_directory_permissions(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)
-}
-
-#[cfg(windows)]
-pub(super) fn set_directory_permissions(path: &Path) -> Result<()> {
-    rsi_files_native_fs::set_private_directory_permissions_no_follow(path).map_err(io_error)?;
-    Ok(())
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(super) fn set_directory_permissions(_path: &Path) -> Result<()> {
+fn create_private_directories(_path: &Path) -> Result<()> {
     require_native_platform()
 }
 

@@ -1915,19 +1915,52 @@ fn store_tightens_owned_directories_before_opening_durable_files() {
         .unwrap()
         .block_on(store.put_cas(Arc::from(&b"permissions"[..])))
         .unwrap();
-    assert_eq!(
-        std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        std::fs::metadata(root.join("cas"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
     drop(store);
+
+    let directories = [root.clone(), root.join("cas"), root.join("cas/staging")];
+    let assert_private = || {
+        for path in &directories {
+            let mode = std::fs::symlink_metadata(path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o7777, 0o700, "{}", path.display());
+        }
+    };
+    assert_private();
+    for path in &directories {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o1700)).unwrap();
+    }
+    drop(SqliteStore::open(&root).unwrap());
+    assert_private();
+    drop(SqliteStore::open(&root).unwrap());
+    assert_private();
+}
+
+#[test]
+fn reopening_rejects_linked_staging_before_changing_or_cleaning_it() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("store");
+    drop(SqliteStore::open(&root).unwrap());
+    let staging = root.join("cas/staging");
+    let outside = parent.path().join("outside");
+    std::fs::create_dir(root.join("cas")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = outside.join("keep");
+    std::fs::write(&file, b"keep").unwrap();
+    symlink(&outside, &staging).unwrap();
+    assert!(matches!(
+        SqliteStore::open(&root),
+        Err(StoreError::Invalid(_))
+    ));
+    assert_eq!(std::fs::read(file).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::metadata(outside).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
 }
 
 #[tokio::test]

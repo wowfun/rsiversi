@@ -787,8 +787,9 @@ NULL in a required column, are corruption rather than retryable I/O failures.
 Mailbox payload and summary reads also pass through the same lazy per-Session validation gate
 as other public reads. CAS publication never deletes caller or unrelated files.
 It stages publication in a dedicated private directory that is reset after the
-writer lease is acquired on open, so a process crash cannot retain partial
-staging files indefinitely. A crash after the immutable digest file is
+writer lease is acquired on open. Recovery synchronizes staging after
+removing orphan files. An empty scan leaves the directory untouched.
+A crash after the immutable digest file is
 published but before its SQLite metadata commits can retain an unreachable
 complete object; ordinary open deliberately does not scan the unbounded CAS
 directory to reclaim it.
@@ -907,9 +908,11 @@ stored DDL with the declarations used at creation, including the exact spelling
 of literals, whitespace and punctuation. Initialization requires an empty
 application catalog and publishes its schema and version in one transaction.
 
-On Unix, owned Store and CAS directories are created and tightened to mode
-`0700` before database, writer-lock, or CAS files are opened. Every SQLite
-connection also opens the database with `SQLITE_OPEN_NOFOLLOW`, closing the
+On Unix, the Store root, CAS and staging must be real directories with
+mode `0700` before use. Preparation creates missing directories and repairs
+different modes, including special permission bits. Reopening an already
+private directory leaves its mode alone. Every SQLite connection opens the
+database with `SQLITE_OPEN_NOFOLLOW`, closing the
 final-component symlink window after the path precheck.
 
 The exact current schema stores immutable queue successors and a lifetime-retained queue operation index with individually bounded receipts. The format admits version 3 selected-reference envelopes and the current mandatory Agent-preset
