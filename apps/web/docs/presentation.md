@@ -1771,7 +1771,10 @@ The three appearance options share a row when their group is at least 360 CSS
 pixels wide and stack vertically in narrower groups. Selectors fit their options.
 A group with less than 320 CSS pixels for content places selectors below
 their descriptions. The remaining rows stack below 280 CSS pixels.
-Conversation text uses 10–22 px (default 14). An adjacent disclosure exposes
+Conversation text, including the draft, uses 10–22 px (default 14). The draft
+keeps a 16 px minimum on coarse pointers. Its line height follows the
+conversation size while the action bar keeps the interface size.
+An adjacent disclosure exposes
 inline code, code blocks, diffs and tool output at 10–16 px (default 11), and
 terminal output at 10–20 px (default 13).
 On coarse pointers General gives each selector, the shortcut button,

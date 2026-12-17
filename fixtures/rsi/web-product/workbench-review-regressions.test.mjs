@@ -1408,6 +1408,14 @@ window.__E2E__ = {
       const fontToggle = touchPage.locator('.rsi-font-toggle');
       await fontToggle.tap();
       await touchTargets(touchPage.locator('#rsi-setting-fontSize, .rsi-font-toggle'), 2);
+      const size = touchPage.locator('#rsi-setting-fontSize');
+      const draftSize = () => touchPage.locator('.rsi-composer-input').evaluate(input => getComputedStyle(input).fontSize);
+      for (const [selected, expected] of [[22, '22px'], [10, '16px'], [14, '16px']]) {
+        await size.fill(String(selected));
+        await size.press('Tab');
+        await touchPage.waitForFunction(value => window.__E2E__.controller.preferences.store.getSnapshot().appearance.content_font_size === value, selected);
+        assert.equal(await draftSize(), expected);
+      }
       const textFont = touchPage.locator('#rsi-setting-textFontFamily');
       await textFont.tap();
       await touchTargets(textFont, 1);
@@ -2089,7 +2097,10 @@ window.__E2E__ = {
         const sample = document.createElement('div');
         sample.innerHTML = '<div class="rsi-entry-body"><code class="rsi-md-inline-code"></code></div><div class="rsi-md-codeblock"><pre></pre></div><div class="rsi-tool-result"><pre></pre></div><pre class="rsi-terminal-view"></pre>';
         document.body.append(sample);
-        const pixels = [document.body,...sample.querySelectorAll('.rsi-entry-body,code,pre')].map(el => getComputedStyle(el).fontSize);
+        const draft = document.querySelector('.rsi-composer-input');
+        const bar = document.querySelector('.rsi-composer-bar');
+        const pixels = [document.body,draft,bar,...sample.querySelectorAll('.rsi-entry-body,code,pre')]
+          .map(el => getComputedStyle(el).fontSize);
         sample.remove();
         return {writes:calls()-start, local:localStorage.getItem('rsi.web.theme'), pixels, theme:document.documentElement.dataset.theme};
       } finally {
@@ -2099,7 +2110,7 @@ window.__E2E__ = {
         await controller.preferences.setTheme('system');
       }
     });
-    assert.deepEqual(writes,{writes:4,local:null,pixels:['14px','20px','15px','15px','15px','19px'],theme:'dark'});
+    assert.deepEqual(writes,{writes:4,local:null,pixels:['14px','20px','14px','20px','15px','15px','15px','19px'],theme:'dark'});
 
     const prompt = page.locator('.rsi-composer-input');
     await prompt.evaluate(el => {

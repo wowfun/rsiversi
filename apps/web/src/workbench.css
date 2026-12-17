@@ -2188,7 +2188,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   padding: 4px 6px 0;
   background: transparent;
   border: 0;
-  line-height: 24px;
+  font-size: var(--rsi-font-size);
+  line-height: calc(24px + var(--rsi-content-font-delta));
   min-height: 52px;
   max-height: min(340px, 40dvh);
   resize: vertical;
@@ -2517,7 +2518,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
     min-width: 44px;
     min-height: 44px;
   }
-  .rsi-composer-input { min-height: 44px; }
+  .rsi-composer-input { min-height: 44px; font-size: max(16px, var(--rsi-font-size)); }
   .rsi-composer-bar { padding-top: 0; }
   .rsi-composer { padding-block-end: 4px; }
   .rsi-pane-main:not(.rsi-new-conversation) .rsi-composer {
@@ -3853,7 +3854,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 
 @media (pointer: coarse) {
   .rsi-surface-card :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
-  .rsi-composer-input, .rsi-input, .rsi-select { font-size: max(16px, 1em); }
+  .rsi-input, .rsi-select { font-size: max(16px, 1em); }
 }
 
 @media (forced-colors: active) {
