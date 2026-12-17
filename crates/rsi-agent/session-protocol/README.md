@@ -604,7 +604,12 @@ Context replay emits the corresponding error Tool response. Approval denial
 retains the executor's existing failed-Turn behavior.
 
 Complete domain values use a bounded JSON envelope (256 KiB, the shared JSON
-depth/node limits), an exact identity/version and a checked revision. JSON null
+depth/node limits), an exact identity/version and a checked revision.
+Domain names use the bounded ASCII identifier grammar. The immutable name
+fits inline when short and shares storage between clones when long. The
+wire field remains a string. Domain request, snapshot and Fact body hashes
+receive the canonical JSON directly with their existing domain separators.
+JSON null
 is an ordinary explicit state, distinct from absent revision zero. A frozen
 baseline contains at most 64 domains and 1 MiB of complete-state bytes. These
 mechanical bounds do not replace the owning domain's typed semantic validator.

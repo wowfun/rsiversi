@@ -3,6 +3,7 @@
 use crate::{Result, SessionError, compact_json_len, validate_identifier};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use smol_str::SmolStr;
 
 /// Opaque current state with its exact CAS predecessor for the next mutation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,13 +27,14 @@ pub const MAXIMUM_DOMAIN_CONTROL_BYTES: usize = 2 * 1024 * 1024;
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DomainIdentity {
-    id: String,
+    #[schemars(with = "String")]
+    id: SmolStr,
     version: u32,
 }
 
 impl DomainIdentity {
     /// Validates one name and nonzero version. Versions have no implicit compatibility.
-    pub fn new(id: impl Into<String>, version: u32) -> Result<Self> {
+    pub fn new(id: impl Into<SmolStr>, version: u32) -> Result<Self> {
         let id = id.into();
         validate_identifier("domain", &id)?;
         if version == 0 {
@@ -61,7 +63,7 @@ impl<'de> Deserialize<'de> for DomainIdentity {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
-            id: String,
+            id: SmolStr,
             version: u32,
         }
         let wire = Wire::deserialize(deserializer)?;
@@ -521,13 +523,13 @@ impl DomainFactSpan {
 pub struct DomainFactSpanBuilder {
     first_seq: Option<u64>,
     count: u64,
-    writer: DigestWriter,
+    writer: Sha256,
 }
 
 impl Default for DomainFactSpanBuilder {
     fn default() -> Self {
-        let mut writer = DigestWriter(Sha256::new());
-        writer.0.update(b"rsi-agent-domain-facts-v1\0[");
+        let mut writer = Sha256::new();
+        writer.update(b"rsi-agent-domain-facts-v1\0[");
         Self {
             first_seq: None,
             count: 0,
@@ -548,7 +550,7 @@ impl DomainFactSpanBuilder {
             ));
         }
         if self.count > 0 {
-            self.writer.0.update(b",");
+            self.writer.update(b",");
         }
         serde_json::to_writer(&mut self.writer, fact.body())
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
@@ -561,11 +563,11 @@ impl DomainFactSpanBuilder {
         let first = self
             .first_seq
             .ok_or_else(|| SessionError::Invalid("domain Fact span is empty".into()))?;
-        self.writer.0.update(b"]");
+        self.writer.update(b"]");
         Ok(DomainFactSpan {
             first_seq: first,
             count: self.count,
-            bodies_sha256: hex::encode(self.writer.0.finalize()),
+            bodies_sha256: hex::encode(self.writer.finalize()),
         })
     }
 }
@@ -930,22 +932,10 @@ fn request_digest(
     )
 }
 
-#[derive(Debug)]
-struct DigestWriter(Sha256);
-impl std::io::Write for DigestWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn payload_digest(domain: &[u8], payload: &impl Serialize) -> Result<String> {
-    let mut writer = DigestWriter(Sha256::new());
-    writer.0.update(domain);
+    let mut writer = Sha256::new();
+    writer.update(domain);
     serde_json::to_writer(&mut writer, payload)
         .map_err(|error| SessionError::Encoding(error.to_string()))?;
-    Ok(hex::encode(writer.0.finalize()))
+    Ok(hex::encode(writer.finalize()))
 }

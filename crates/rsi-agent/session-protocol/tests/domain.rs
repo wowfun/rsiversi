@@ -37,6 +37,28 @@ fn aggregate_domain_references_are_rejected_before_publication() {
 }
 
 #[test]
+fn domain_names_keep_their_wire_identity_and_share_long_values() {
+    use rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
+    let long = "x".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES);
+    let identity = DomainIdentity::new(&long, u32::MAX).unwrap();
+    let cloned = identity.clone();
+    assert!(std::ptr::eq(identity.id(), cloned.id()));
+    let json = serde_json::to_vec(&identity).unwrap();
+    assert_eq!(
+        json,
+        format!(r#"{{"id":"{long}","version":4294967295}}"#).as_bytes()
+    );
+    assert_eq!(
+        serde_json::from_slice::<DomainIdentity>(&json).unwrap(),
+        identity
+    );
+    for invalid in ["a/b".to_owned(), long + "x"] {
+        let wire = serde_json::json!({"id": invalid, "version":1});
+        assert!(serde_json::from_value::<DomainIdentity>(wire).is_err());
+    }
+}
+
+#[test]
 fn snapshot_size_matches_wire_for_bounded_state_values() {
     for value in [
         serde_json::Value::Null,
