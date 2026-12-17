@@ -895,11 +895,7 @@ export function mountWorkbenchApp(
       suggestions.close();
       suggestions.syncTokens();
     } else if ((event as InputEvent).isComposing) suggestions.close();
-    else {
-      // A keyless composition can commit after compositionend without any keyup.
-      compositionEnded = false;
-      void suggestions.refresh();
-    }
+    else void suggestions.refresh();
   });
   function recallPrompt(older: boolean): boolean {
     const {activeSessionId, draft, entries} = controller.store.getSnapshot();
@@ -3983,6 +3979,10 @@ export function mountWorkbenchApp(
     bindInputModality(doc, listeners.signal);
     window.addEventListener("compositionstart", startComposition, { ...options, capture: true });
     window.addEventListener("compositionend", endComposition, { ...options, capture: true });
+    // A keyless composition can commit after compositionend without any keyup.
+    window.addEventListener("input", event => {
+      if (compositionEnded && !(event as InputEvent).isComposing) release();
+    }, { ...options, capture: true });
     window.addEventListener("keyup", release, { ...options, capture: true });
     window.addEventListener("blur", reset, options);
     window.addEventListener("keydown", onKey, options);

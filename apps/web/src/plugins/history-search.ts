@@ -179,7 +179,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       const signal = begin();
       try {
         const matches = await controller.searchConversations(query, after, signal, archived.checked);
-        if (signal.aborted) return;
+        if (signal.aborted || (!after && !matches.entries.length && !matches.next)) return;
         const previousCount = found.length;
         canRestore = matches.can_archive;
         if (matches.entries.length) {

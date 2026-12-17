@@ -706,14 +706,26 @@ test("history search cancels the title request and uses the displayed result and
     const input = dialog.querySelector("input[role='searchbox']");
     assert.ok(form && input);
 
+    let runTitleSearch;
+    win.setTimeout = read => { runTitleSearch = read; return 1; };
+    win.clearTimeout = () => { runTitleSearch = undefined; };
+    input.value = "Session One";
+    input.dispatchEvent({ type: "input", isComposing: false });
+    const recent = dialog.querySelector("[data-history='recent']");
+    const local = recent.children[0];
+    local.focus();
+    runTitleSearch();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(titleSearchCalls, ["session one"]);
+    assert.ok(recent.children[0] === local && doc.activeElement === local,
+      "an empty title scan must preserve the focused local result");
+
     input.value = "BODY_ONLY_TOKEN_42";
     input.dispatchEvent({ type: "input", isComposing: false });
+    assert.ok(runTitleSearch);
     form.dispatchEvent({ type: "submit" });
-
-    // Message submission cancels the pending title read.
-    await new Promise(resolve => setTimeout(resolve, 320));
-
-    assert.equal(titleSearchCalls.length, 0, "form submit must cancel pending debounced title search RPC");
+    assert.equal(runTitleSearch, undefined, "message submission must cancel the pending title read");
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(muxCalls.filter(c => c.path.includes("discover_query/2/mutation")).length, 1);
     assert.equal(muxCalls.filter(c => c.path.includes("query/2/read")).length, 0);
     const rows = dialog.querySelector("[data-history='messages']");

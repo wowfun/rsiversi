@@ -4109,7 +4109,12 @@ window.__E2E__ = {
     await checkSidebarFocus(sessionOpener);
     await page.keyboard.press('Control+Alt+k');
     await query.waitFor();
-    await query.fill('EXTRA_B_1');
+    await query.evaluate(el => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      el.value = 'EXTRA_B_1';
+      el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+      el.dispatchEvent(new InputEvent('input', {bubbles:true}));
+    });
     await unnamedHit.focus();
     await checkSidebarFocus(unnamedHit);
     await query.focus();

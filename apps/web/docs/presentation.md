@@ -780,7 +780,9 @@ area into view. Search text and results stay in memory
 only while search is open.
 An empty search shows the loaded directory in order. Typing filters recent
 conversation titles and paths locally. Saved title matches merge into that
-order by session identity when Navigation returns them. After a
+order by session identity when Navigation returns them. An empty first
+response with no continuation leaves the local results and their focus
+intact. After a
 250 ms pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. When a title search observes a changed
@@ -919,8 +921,8 @@ immediately adjacent closing quote. Punctuation, closing brackets and the
 rest of the draft stay intact, including after entering a quoted directory.
 Escape dismisses even a pending lookup. Composition start closes pending
 and visible suggestions. A late closing key still belongs to the IME.
-When the editor receives committed input after composition ends, the next
-key operates the editor or its menu even if no key release was delivered.
+Committed input after composition ends releases the shortcut guard across
+the workbench, even if no key release was delivered.
 Only a current menu choice at the same caret can edit the draft.
 A selected session appears immediately with a loading label. The user can
 keep editing the draft or remove the pending choice. Sending waits for
