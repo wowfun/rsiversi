@@ -96,8 +96,10 @@ and enforce the complete client composition contract:
     explicit owner update, reopening or a change of Session scope.
     Showing a visible outlet with the same props preserves the mount.
     Hidden outlets hold no subscriptions or mounted contributions.
-    The owner may build renderer props from each mount's `isActionValid`
-    to retire callbacks on replacement, failed rendering and teardown.
+    Owner callbacks that change the workbench use each mount's
+    `isActionValid`. Replacement, failed rendering and teardown retire
+    them even if the container still displays fallback content. This
+    includes closing a panel or dialog and starting a workspace request.
     Chain selectors see only static props before an entry mounts.
   - `chain`: evaluates entries in priority order via optional
     `select(context) => boolean` (default `true`); first accepting non-throwing
@@ -354,6 +356,10 @@ focused action, focus moves to the first built-in menu action. Owner props expos
 customizable panel `entries` (`id`, localized `label`, `pinned`) and
 `onOpen(id)`, `onPinnedChange(id, pinned)`, and `onDismiss()`. The scheduled
 reminders panel has ID `tasks`. Opening a panel preserves its pin state.
+A contribution can call `onDismiss()` followed immediately by `onOpen`
+or `onPinnedChange` in the same gesture. A standalone dismissal closes
+at the end of that synchronous action if the mount is still current.
+Retired actions cannot close a reopened menu or change a launcher.
 
 The root list slot `shell.overlay` spans the workbench. Its contributions stay
 mounted across Session, panel and viewport changes. Only their rendered

@@ -1171,9 +1171,9 @@ export function createSettingsDialogController(
       else {
         const host = doc.createElement("div");
         panelEl.append(host);
-        const release = slots.mountContribution(selected, host, `settings:${selected.pluginId}:${selected.id}`, {
-          close: () => { if (mountedSection === selected && host.parentElement === view?.panelEl) close(); },
-        }, "root");
+        const release = slots.mountContribution(selected, host, `settings:${selected.pluginId}:${selected.id}`, isActionValid => ({
+          close: () => { if (isActionValid()) close(); },
+        }), "root");
         if (view?.panelEl === panelEl && host.parentElement === panelEl) unmountSection = release;
         else { release(); return; }
       }

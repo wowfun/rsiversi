@@ -223,20 +223,21 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   type Owner = {presentation: "docked" | "overlay"};
   const {slots} = options;
   const list = {tag:"div", focusOnRemoval} as const;
-  function props(host: HTMLElement, {presentation}: Owner) {
-    return {presentation, dismissOverlay: () => {
-      if (panel.contains(host)) dismissOverlay();
-    }};
+  function props({presentation}: Owner) {
+    return (isActionValid: () => boolean) => ({
+      presentation,
+      dismissOverlay: () => { if (isActionValid()) dismissOverlay(); },
+    });
   }
   const showRows = slots && slotList<Owner>(rows, slots, "conversation.session.panel.environment.row",
-    (item, host, owner) => slots.mountContribution(item, host, `environment:${item.pluginId}:${item.id}`, props(host, owner)), list);
+    (item, host, owner) => slots.mountContribution(item, host, `environment:${item.pluginId}:${item.id}`, props(owner)), list);
   const showSections = slots && slotList<Owner>(sections, slots, "conversation.session.panel.section", (item, host, owner) => {
     const {title, actions} = sectionHeading(host, item.id);
     title.textContent = item.title ?? "";
     const body = doc.createElement("div");
     body.className = "rsi-panel-section-body";
     host.append(body);
-    const unmount = slots.mountContribution(item, body, `section:${item.pluginId}:${item.id}`, props(host, owner));
+    const unmount = slots.mountContribution(item, body, `section:${item.pluginId}:${item.id}`, props(owner));
     return () => { actions?.dispose(); unmount(); };
   }, list);
 

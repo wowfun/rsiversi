@@ -49,28 +49,25 @@ export function workspaceHeaderActions(root: HTMLElement, controller: WorkbenchC
     dialog.showModal();
   }
 
-  const showActions = slotList<true>(extras, slots, "sidebar.workspaces.header.action", (item, host) => {
-    let live = true;
-    const dispose = slots.mountContribution(item, host, `workspace-action:${item.pluginId}:${item.id}`, {
+  const showActions = slotList<true>(extras, slots, "sidebar.workspaces.header.action", (item, host) =>
+    slots.mountContribution(item, host, `workspace-action:${item.pluginId}:${item.id}`, isActionValid => ({
       get busy() { return group.disabled; },
       async addWorkspace(path: string) {
-        if (!live || group.disabled) return false;
+        if (!isActionValid() || group.disabled) return false;
         group.disabled = true;
         try {
           const workspace = await controller.registerWorkspace({kind:"local"}, path);
-          if (!live) return false;
+          if (!isActionValid()) return false;
           startSession(workspace);
           return true;
         } catch (error) {
-          if (live) showFailure(error instanceof Error ? error.message : String(error));
+          if (isActionValid()) showFailure(error instanceof Error ? error.message : String(error));
           return false;
         } finally {
           group.disabled = false;
         }
       },
-    }, "root");
-    return () => { live = false; dispose(); };
-  }, {focusOnRemoval:() => add.focus()});
+    }), "root"), {focusOnRemoval:() => add.focus()});
 
   return {
     group, add, open,

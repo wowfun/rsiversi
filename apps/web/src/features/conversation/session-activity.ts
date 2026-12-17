@@ -52,8 +52,14 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
     entryKey: "subagents", props: { ...props, status: item.status }, fallback,
   });
   if (!statusSlot) status.append(fallback);
+  function actionProps(status: Subagent["status"]) {
+    return (isActionValid: () => boolean) => ({
+      ...props, status,
+      dismissOverlay: () => { if (isActionValid()) dismissOverlay(); },
+    });
+  }
   const actionsSlot = slots["conversation.session.panel.activity.item.actions"]?.mountOutlet(actions, {
-    entryKey: "subagents", props: { ...props, status: item.status, dismissOverlay }, fallback: beside,
+    entryKey: "subagents", props: actionProps(item.status), fallback: beside,
   });
   if (!actionsSlot && beside) actions.append(beside);
   let previousStatus = item.status;
@@ -121,7 +127,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
       if (previousStatus !== next.status) {
         previousStatus = next.status;
         statusSlot?.update({ props: { ...props, status: next.status } });
-        actionsSlot?.update({ props: { ...props, status: next.status, dismissOverlay } });
+        actionsSlot?.update({ props: actionProps(next.status) });
       }
       syncBranch();
     },

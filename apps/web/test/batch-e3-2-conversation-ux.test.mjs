@@ -987,12 +987,13 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   const handles = {};
   const rendered = [];
   const disposed = [];
+  const dismissals = [];
   for (const kind of ["status", "actions", "details", "content"]) {
     const slot = `conversation.session.panel.activity.item.${kind}`;
     handles[slot] = slots.declareSlot(slot);
     slots.register({ id: kind, slot, key: "subagents", order: 1, pluginId: "activity", render(host, ctx) {
       rendered.push([kind, ctx.props.itemId, ctx.props.status]);
-      if (kind === "actions") assert.equal(typeof ctx.props.dismissOverlay, "function");
+      if (kind === "actions") dismissals.push(ctx.props.dismissOverlay);
       host.textContent = kind;
       return () => disposed.push(kind);
     } });
@@ -1034,6 +1035,16 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   button.click();
   assert.deepEqual(opened, ["child"]);
   assert.deepEqual(disposed, ["details", "content", "status", "actions", "status", "actions"]);
+  panel.resize(390, 844);
+  panel.update(view);
+  panel.toggleButton.click();
+  assert.equal(panel.getLayoutMode(), "overlay");
+  for (const dismiss of dismissals.slice(0, 2)) {
+    dismiss();
+    assert.equal(panel.getLayoutMode(), "overlay");
+  }
+  dismissals.at(-1)();
+  assert.equal(panel.getLayoutMode(), "closed");
   panel.dispose();
   Object.values(handles).forEach(handle => handle.dispose());
 });

@@ -1281,6 +1281,7 @@ window.__E2E__ = {
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
+    await checkFailedContributions(context, serverOrigin);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
       await checkWorkspaceActions(touch, serverOrigin, locale);
@@ -4732,13 +4733,29 @@ async function checkSidebarPanels(context, origin, locale) {
       const {ctx, mounts, cleanups} = window.__panelAction;
       return [ctx.isActionValid(), mounts, cleanups];
     }), [false, 1, 1]);
+    const retired = await page.evaluateHandle(() => window.__panelAction.ctx);
+    await more.click();
+    await retired.evaluate(ctx => ctx.props.onDismiss());
+    await retired.dispose();
+    assert(await menu.isVisible(), 'a previous opening cannot close this menu');
+    await togglePin.focus();
+    await page.evaluate(() => window.__panelAction.ctx.props.onDismiss());
+    assert(await menu.isHidden() && await focused(more));
     await more.click();
     await togglePin.click();
     assert(await schedule.isHidden());
     assert(await focused(more));
     await more.click();
     await togglePin.focus();
-    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('panel-actions@1'));
+    await page.evaluate(() => {
+      const {ctx} = window.__panelAction;
+      window.__E2E__.app.slots.discardGeneration('panel-actions@1');
+      ctx.props.onDismiss();
+      ctx.props.onPinnedChange('tasks', true);
+      ctx.props.onOpen('tasks');
+    });
+    assert(await menu.isVisible(), 'retired callbacks cannot dismiss the menu or navigate');
+    assert(await menu.locator('[data-action=open-schedules]').isVisible(), 'a retired action cannot pin the launcher');
     assert.equal(await togglePin.count(), 0);
     assert(await focused(schedule), 'unloading the focused plugin must keep keyboard navigation in the menu');
     await page.keyboard.press('End');
@@ -4812,6 +4829,50 @@ async function checkShortcutConflict(browser, origin, locale, userAgent) {
     assert(await search.evaluate((current, previous) => current === previous, savedSearch));
     await page.locator('textarea[name="prompt"]').press('Control+Alt+j');
     await page.locator('dialog.rsi-workspace-picker[open]').waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkFailedContributions(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const panel = page.locator('[data-session-panel]');
+    await panel.waitFor();
+    assert.deepEqual(await page.evaluate(async () => {
+      const {slots, controller} = window.__E2E__;
+      const failed = window.__failed = {};
+      let calls = 0;
+      controller.registerWorkspace = async () => { ++calls; throw Error('unexpected registration'); };
+      for (const [id, slot] of [
+        ['workspace', 'sidebar.workspaces.header.action'],
+        ['section', 'conversation.session.panel.section'],
+        ['row', 'conversation.session.panel.environment.row'],
+        ['probe', 'settings.section'],
+      ]) {
+        slots.forGeneration(id+'@1', 'setup').register({id, slot, title:'Probe', order:0, render(host, ctx) {
+          failed[id] = ctx;
+          throw Error('failed contribution');
+        }});
+      }
+      return [await failed.workspace.props.addWorkspace('/retired'), calls];
+    }), [false, 0]);
+    await page.locator('[data-action=open-settings]').click();
+    await page.getByRole('tab', {name:'Probe'}).click();
+    await page.evaluate(() => window.__failed.probe.props.close());
+    assert(await page.locator('dialog.rsi-modal[open]').isVisible());
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({width:390,height:844});
+    await panel.waitFor({state:'hidden'});
+    await page.locator('[data-action=toggle-session-panel]').click();
+    await panel.waitFor();
+    for (const id of ['section','row']) {
+      await page.evaluate(id => window.__failed[id].props.dismissOverlay(), id);
+      assert(await panel.isVisible(), id);
+    }
   } finally {
     await page.close();
   }

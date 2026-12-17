@@ -50,23 +50,26 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   reminderRow.append(schedule, pin);
   const divider = doc.createElement("hr");
   const contributions = doc.createElement("div");
-  const actions = {
+  const actions = (isActionValid: () => boolean) => ({
     entries: [{
       id: "tasks",
       get label() { return schedule.title; },
       get pinned() { return reminderRow.parentElement === root; },
     }],
     onOpen(id: string) {
-      if (id === "tasks") {
+      if (id === "tasks" && isActionValid()) {
         choices.hidePopover();
         openSchedules();
       }
     },
     onPinnedChange(id: string, pinned: boolean) {
-      if (id === "tasks" && pinned !== (reminderRow.parentElement === root)) setPinned(pinned);
+      if (id === "tasks" && isActionValid() && pinned !== (reminderRow.parentElement === root)) setPinned(pinned);
     },
-    onDismiss() { choices.hidePopover(); },
-  };
+    onDismiss() {
+      // The same gesture can dismiss first, then open or pin before teardown.
+      queueMicrotask(() => { if (isActionValid()) choices.hidePopover(); });
+    },
+  });
   const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) =>
     slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root"),
     {focusOnRemoval: () => (schedule.autofocus ? schedule : browse).focus()});
