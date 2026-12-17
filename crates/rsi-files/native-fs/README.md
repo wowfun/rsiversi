@@ -33,6 +33,13 @@ retained directory handle. A listing watch compares this value directly so
 that replacing a directory while preserving its last-write time invalidates
 the listing without opening children.
 
+On Linux a consumer can arm a one-shot change signal on an already opened
+regular file or directory. The kernel follows the retained descriptor through
+procfs. A readable signal is a hint to reacquire and check the target under
+the original policy. It carries no path authority. Missing procfs or kernel
+watch capacity can prevent arming. An ancestor move or a remote write can
+escape notification even when arming succeeds.
+
 Private staging creation, single-component hard-link publication and removal use
 retained directory handles. Publication never replaces an existing destination;
 callers own content verification, synchronization order and recovery. A lock file is one

@@ -236,7 +236,8 @@ impl WatchRegistration {
     pub(crate) async fn scan(
         &self,
         jobs: &Arc<tokio::sync::Semaphore>,
-    ) -> Result<WatchedSnapshot, SessionFilesMutationError> {
+        previous: Option<WatchedSnapshot>,
+    ) -> Result<(WatchedSnapshot, Option<WatchFilesFrame>), SessionFilesMutationError> {
         let job = jobs
             .clone()
             .acquire_owned()
@@ -245,11 +246,14 @@ impl WatchRegistration {
         let target = self.target.clone();
         tokio::task::spawn_blocking(move || {
             let _job = job;
-            scan_watched_snapshot(
+            let next = scan_watched_snapshot(
                 Path::new(&*target.root),
                 &target.request.path,
                 target.request.scope,
-            )
+            )?;
+            // Compare large subtrees and retire the previous kernel watch off the executor.
+            let changes = previous.and_then(|old| next.changes_since(&old, &target.request.path));
+            Ok::<_, FilesMutationError>((next, changes))
         })
         .await
         .map_err(|_| {
@@ -284,10 +288,11 @@ impl WatchRegistration {
                         return Ok(Some(self.local_changes(baseline, first)));
                     }
                 }
-                _ = ticks.tick() => {}
+                () = baseline.wait_for_scan(ticks) => {}
             }
-            let next = self.scan(jobs).await?;
-            if let Some(frame) = baseline.update(next, &self.target.request.path) {
+            let (next, changes) = self.scan(jobs, Some(std::mem::take(baseline))).await?;
+            *baseline = next;
+            if let Some(frame) = changes {
                 return Ok(Some(frame));
             }
         }
@@ -360,6 +365,8 @@ impl Observed {
 
 #[derive(Default)]
 pub(crate) struct WatchedSnapshot {
+    #[cfg(target_os = "linux")]
+    signal: Option<std::os::fd::OwnedFd>,
     entry: Option<Observed>,
     entries: BTreeMap<String, Observed>,
     pub(crate) truncated: bool,
@@ -391,8 +398,22 @@ impl WatchedSnapshot {
         }
     }
 
-    fn update(&mut self, next: Self, path: &str) -> Option<WatchFilesFrame> {
-        let previous = std::mem::replace(self, next);
+    async fn wait_for_scan(&self, ticks: &mut tokio::time::Interval) {
+        #[cfg(target_os = "linux")]
+        if let Some(signal) = &self.signal
+            && let Ok(ready) = tokio::io::unix::AsyncFd::with_interest(
+                std::os::fd::AsFd::as_fd(signal),
+                tokio::io::Interest::READABLE,
+            )
+        {
+            // A moved ancestor need not generate an event on the opened target.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), ready.readable()).await;
+            return;
+        }
+        ticks.tick().await;
+    }
+
+    fn changes_since(&self, previous: &Self, path: &str) -> Option<WatchFilesFrame> {
         if self.entry.is_some() || previous.entry.is_some() {
             return (self.entry != previous.entry).then(|| WatchFilesFrame::Changes {
                 events: vec![WatchFileEvent {
@@ -497,6 +518,10 @@ fn scan_target(
             EntryKind::Link => return Err(FilesMutationError::SymlinkRejected),
             EntryKind::File => {
                 let file = open_relative_file_no_follow(&parent, leaf).map_err(map_scan_error)?;
+                #[cfg(target_os = "linux")]
+                if scope == WatchScope::Entry {
+                    snapshot.signal = rsi_files_native_fs::file_change_signal(&file).ok();
+                }
                 let stamp = file_stamp(&file).map_err(map_scan_error)?;
                 if scope == WatchScope::Entry {
                     snapshot.entry = Some(Observed::File(stamp));
@@ -515,16 +540,25 @@ fn scan_target(
     };
 
     if scope == WatchScope::Entry {
+        #[cfg(target_os = "linux")]
+        {
+            snapshot.signal = start.change_signal().ok();
+        }
         snapshot.entry = Some(Observed::Listing(start.stamp().map_err(map_scan_error)?));
         return Ok(snapshot);
     }
+    scan_subtree(start, watch_path)
+}
+
+fn scan_subtree(start: Directory, watch_path: &str) -> Result<WatchedSnapshot, FilesMutationError> {
+    let mut snapshot = WatchedSnapshot::default();
     if !watch_path.is_empty() {
         snapshot
             .entries
             .insert(watch_path.to_owned(), Observed::Directory);
     }
     let mut relative = watch_path.to_owned();
-    let rows = start.entries().map_err(map_scan_error)?;
+    let rows = start.entries().map_err(|error| map_io_error(&error))?;
     let mut stack = vec![(start, rows, relative.len())];
     let mut remaining = MAXIMUM_WATCH_ENTRIES - snapshot.entries.len();
     while let Some((dir, rows, prefix)) = stack.last_mut() {
@@ -587,6 +621,13 @@ fn scan_target(
 mod tests {
     use super::*;
     use std::fs;
+
+    impl WatchedSnapshot {
+        fn update(&mut self, next: Self, path: &str) -> Option<WatchFilesFrame> {
+            let previous = std::mem::replace(self, next);
+            self.changes_since(&previous, path)
+        }
+    }
 
     #[test]
     fn wide_watch_keeps_descendants_of_every_sibling() {

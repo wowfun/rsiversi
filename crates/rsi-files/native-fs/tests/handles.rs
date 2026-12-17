@@ -8,6 +8,37 @@ use std::{
     path::Path,
 };
 
+#[cfg(target_os = "linux")]
+#[test]
+fn change_signals_follow_the_opened_objects_after_an_ancestor_is_replaced() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = root.join("folder");
+    let saved = root.join("saved");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("file"), "before").unwrap();
+    let opened = open_absolute_directory_no_follow(&dir).unwrap();
+    let file = open_relative_file_no_follow(&opened, Path::new("file")).unwrap();
+    fs::rename(&dir, &saved).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let mut namespace = fs::File::from(opened.change_signal().unwrap());
+    let mut content = fs::File::from(file_change_signal(&file).unwrap());
+    fs::write(dir.join("file"), "new location").unwrap();
+    assert_eq!(fs::read(saved.join("file")).unwrap(), b"before");
+    let mut events = [0; 512];
+    for signal in [&mut namespace, &mut content] {
+        assert_eq!(
+            signal.read(&mut events).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    fs::write(saved.join("file"), "edited").unwrap();
+    fs::write(saved.join("new"), "added").unwrap();
+    for signal in [&mut namespace, &mut content] {
+        assert!(signal.read(&mut events).unwrap() > 0);
+    }
+}
+
 #[test]
 fn lock_files_reuse_only_regular_children_of_the_retained_directory() {
     let temp = tempfile::tempdir().unwrap();

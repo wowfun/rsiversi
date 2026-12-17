@@ -30,6 +30,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { workspace = true, features = ["net"] }
+
 [dev-dependencies]
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-api = { path = "../../rsi-api/core" }

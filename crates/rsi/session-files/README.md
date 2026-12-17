@@ -223,8 +223,7 @@ changes, so the caller must inspect the tree before retrying.
   `path` and a `scope`. `Ready` establishes the observation before a caller
   reads the initial listing or preview. Once the initial scan succeeds,
   the subscription can deliver `Ready` without waiting for a timer.
-  The first periodic scan is due one scan interval later. Coalesced
-  `Changes` invalidate the observed data.
+  Coalesced `Changes` invalidate the observed data.
 
   The `entry` scope observes one file's version or one directory's namespace
   through the opened identity and native modification and change times.
@@ -232,6 +231,12 @@ changes, so the caller must inspect the tree before retrying.
   its listing. This scope never enumerates children. An invalidation
   concerns the requested path, including disappearance and recreation.
   A caller interested in the contents of a child opens its own observation.
+  On Linux an existing entry arms a one-shot native signal before taking
+  the baseline stamp. Readiness prompts a fresh confined scan. A one-second
+  reconciliation covers ancestor replacements and silent filesystems.
+  Missing entries, unavailable signals, other platforms and subtree scans
+  use the ordinary 150 ms interval. Timers start after the initial scan.
+  Local notifications remain independent of both timers.
   A local publication wakes the entry for the target, its immediate
   parent and any watched path beneath a replaced ancestor. Pending wakes
   coalesce. A pending entry invalidation waits for a scan slot even when

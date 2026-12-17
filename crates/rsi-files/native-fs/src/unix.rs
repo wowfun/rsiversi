@@ -18,6 +18,33 @@ pub fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
     Ok(metadata_stamp(&metadata))
 }
 
+#[cfg(target_os = "linux")]
+fn change_signal(
+    target: &File,
+    events: rustix::fs::inotify::WatchFlags,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::fd::AsRawFd as _;
+    let signal = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
+    // The descriptor stays borrowed through resolution. No workspace name is followed.
+    inotify::add_watch(
+        &signal,
+        format!("/proc/self/fd/{}", target.as_raw_fd()),
+        events
+            | WatchFlags::ONESHOT
+            | WatchFlags::DELETE_SELF
+            | WatchFlags::MOVE_SELF
+            | WatchFlags::ATTRIB,
+    )?;
+    Ok(signal)
+}
+
+/// Arm one notification for a completed write or identity change on this open file.
+#[cfg(target_os = "linux")]
+pub fn file_change_signal(file: &File) -> std::io::Result<std::os::fd::OwnedFd> {
+    change_signal(file, rustix::fs::inotify::WatchFlags::CLOSE_WRITE)
+}
+
 fn metadata_stamp(metadata: &std::fs::Metadata) -> FileStamp {
     use std::os::unix::fs::MetadataExt as _;
     let mut file_id = [0_u8; 24];
@@ -103,6 +130,16 @@ impl Directory {
             ));
         }
         Ok(Self(file))
+    }
+
+    /// Arm one notification for a namespace or identity change on this directory.
+    #[cfg(target_os = "linux")]
+    pub fn change_signal(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        use rustix::fs::inotify::WatchFlags;
+        change_signal(
+            &self.0,
+            WatchFlags::CREATE | WatchFlags::DELETE | WatchFlags::MOVED_FROM | WatchFlags::MOVED_TO,
+        )
     }
 
     /// Enumerate the retained directory; callers bound and cancel iteration.

@@ -1009,6 +1009,75 @@ async fn delete_entry_never_replays_when_receipt_is_lost_or_mismatched() {
 }
 
 #[tokio::test]
+async fn entry_watch_observes_writes_and_recovers_after_parent_replacement() {
+    use std::fs;
+    let workspace = tempfile::tempdir().unwrap();
+    let folder = workspace.path().join("dir");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("note");
+    fs::write(&file, "start").unwrap();
+    let (api, reads, registry) = service();
+    let session = reads.insert(
+        "entry",
+        &canonical_root(&workspace),
+        SandboxMode::ReadOnly,
+        false,
+    );
+    let mut stream = client(registry, CallOrigin::Local)
+        .watch_files(
+            session,
+            WatchFilesRequest {
+                scope: WatchScope::Entry,
+                path: "dir/note".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let Some(Ok(WatchFilesFrame::Ready {
+        version: Some(mut version),
+        ..
+    })) = stream.next().await
+    else {
+        panic!("missing initial file version");
+    };
+    for update in ["written", "removed", "recreated", "updated again"] {
+        let removed = update == "removed";
+        if removed {
+            fs::rename(&folder, workspace.path().join("saved")).unwrap();
+        } else {
+            if update == "recreated" {
+                fs::create_dir(&folder).unwrap();
+            }
+            fs::write(&file, update).unwrap();
+        }
+        let next = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .unwrap();
+        let Some(Ok(WatchFilesFrame::Changes {
+            events,
+            rescan_required: false,
+        })) = next
+        else {
+            panic!("missing {update} notification");
+        };
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.path, "dir/note");
+        if removed {
+            assert_eq!(event.kind, WatchEventKind::Removed);
+            assert!(event.version.is_none());
+        } else {
+            assert_eq!(event.kind, WatchEventKind::Changed);
+            let current = event.version.as_ref().unwrap();
+            assert_ne!(current, &version);
+            version.clone_from(current);
+        }
+    }
+    drop(stream);
+    api.close().await;
+}
+
+#[tokio::test]
 async fn watch_reports_loss_of_the_workspace_once_then_ends() {
     let workspace = tempfile::tempdir().unwrap();
     let (api, reads, registry) = service();
