@@ -144,8 +144,10 @@ Memory collection runs separately from cold-workflow timing. The suite reports d
 idle and active whole-family results for Web and Desktop.
 
 `--idle-desktop-memory` opens the native WebKitGTK or WebView2 desktop and the
-reference Electron development project with its prepared primary runtime. Both
-show the selected default workspace and an empty composer at the same viewport,
+reference Electron development project with its prepared primary runtime. Linux
+memory and workflow runs start each application under
+[the same private display and session bus arrangement](../desktop-product/README.md).
+Both show the selected default workspace and an empty composer at the same viewport,
 language, resolved color scheme and display density. For both memory and workflow
 measurements the Electron window must match the native client's CSS viewport
 exactly. On fractional displays the fixture may move a window edge by one

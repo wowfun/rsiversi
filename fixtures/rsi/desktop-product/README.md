@@ -56,8 +56,12 @@ from the checkout root before starting the native application.
 
 `verify.py --binary /absolute/rsi-desktop --driver /absolute/WebKitWebDriver
 --assets /absolute/bundle --report /absolute/new-directory` exercises the real
-Linux Tauri window under `dbus-run-session -- xvfb-run -a`. It creates isolated
-product homes with a deterministic provider and default model. WebDriver
+Linux Tauri window under `xvfb-run -a dbus-run-session --`. Start Xvfb first
+so the session bus activates accessibility services on the private display.
+Otherwise concurrent runs can share an AT-SPI socket on the caller's display.
+
+The fixture creates isolated product homes with a deterministic provider and
+default model. WebDriver
 registers the workspace, starts the conversation, enters the prompt and
 submits it through the rendered controls. The top-frame Desktop bridge owns
 the native Hello and close handshake.

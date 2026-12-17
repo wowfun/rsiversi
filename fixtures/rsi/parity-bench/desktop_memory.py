@@ -12,7 +12,9 @@ def desktop_command(directory, binary, assets, scenario):
     windows = sys.platform == "win32"
     if not windows and not sys.platform.startswith("linux"):
         raise ValueError("Desktop comparison requires Linux or Windows")
-    prefix = [] if windows else ["xvfb-run", "-a", "-s", "-screen 0 1920x1200x24"]
+    prefix = [] if windows else [
+        "xvfb-run", "-a", "-s", "-screen 0 1920x1200x24", "dbus-run-session", "--",
+    ]
     verify = directory.parent / "desktop-product" / ("verify_windows.py" if windows else "verify.py")
     native = [sys.executable, str(verify), scenario, "--binary",
               str(binary.with_name("rsi-desktop" + binary.suffix)), "--assets", str(assets)]

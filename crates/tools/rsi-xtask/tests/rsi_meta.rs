@@ -34,6 +34,11 @@ fn desktop_ci_report_paths_fit_the_native_socket_and_retain_evidence() {
             .lines()
             .filter(|line| line.contains("desktop-product/verify.py"))
         {
+            let (display, _) = line.split_once("dbus-run-session --").unwrap();
+            assert!(
+                display.contains("xvfb-run"),
+                "expected a private display before D-Bus"
+            );
             let report = line
                 .split_once("--report \"")
                 .unwrap()
@@ -568,7 +573,7 @@ fn desktop_modes_attempt_every_surface_and_preserve_any_failure() {
     let root = tempfile::tempdir().unwrap();
     let log = root.path().join("modes");
     let script = format!(
-        "cargo() {{ return 0; }}\nrustup() {{ printf '/fixture/analyzer'; }}\ndbus-run-session() {{ printf '%s\\n' \"$*\" >> \"$RSI_TEST_LOG\"; [[ -z $RSI_TEST_FAIL || $* != *\"--$RSI_TEST_FAIL\"* ]]; }}\n{}",
+        "cargo() {{ return 0; }}\nrustup() {{ printf '/fixture/analyzer'; }}\nxvfb-run() {{ printf '%s\\n' \"$*\" >> \"$RSI_TEST_LOG\"; [[ -z $RSI_TEST_FAIL || $* != *\"--$RSI_TEST_FAIL\"* ]]; }}\n{}",
         step["run"].as_str().unwrap()
     );
     for failure in ["", "external", "language", "reload"] {

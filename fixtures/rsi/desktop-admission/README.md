@@ -5,7 +5,8 @@ and object-order features as the root workspace. It executes real IPC and DOM
 rendering in Linux WebKitGTK; it is not a Session or live-provider test.
 
 Run `cargo run --locked --manifest-path fixtures/rsi/desktop-admission/Cargo.toml`
-inside a graphical session or `xvfb-run -a`. The page reports its actual command,
+inside a graphical session or under `xvfb-run -a dbus-run-session --`.
+The page reports its actual command,
 number round-trip, raw protocol and 128-block checks to stdout and requests an
 orderly exit. A failed check returns a nonzero process status. No credentials
 or user state are used. Set `RSI_ADMISSION_REPORT` to an absolute JSON output

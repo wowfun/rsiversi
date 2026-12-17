@@ -4,8 +4,10 @@ import subprocess
 import sys
 import unittest
 from contextlib import ExitStack
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from desktop_memory import desktop_command
 from process_memory import find_child, windows_families
 
 
@@ -20,6 +22,12 @@ def ready_process(stack, *arguments):
 
 @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "native sampler")
 class DesktopProcessTests(unittest.TestCase):
+    def test_session_bus_starts_on_the_private_display(self):
+        with patch("sys.platform", "linux"), patch("shutil.which", return_value="WebKitWebDriver"):
+            prefix, _ = desktop_command(Path("bench"), Path("rsi"), Path("assets"), "--idle-memory")
+        self.assertEqual(prefix[0], "xvfb-run")
+        self.assertEqual(prefix[-2:], ["dbus-run-session", "--"])
+
     def test_host_is_the_unique_matching_child_of_the_measured_application(self):
         marker = "fixture-resident-desktop-host"
         with ExitStack() as stack:
