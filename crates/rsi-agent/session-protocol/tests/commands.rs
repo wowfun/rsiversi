@@ -58,10 +58,17 @@ fn command_ordinals_are_local_to_each_invocation_even_when_drafts_interleave() {
     let a = invocation();
     let mut b = invocation();
     b.request_id = DomainRequestId::new("another").unwrap();
-    let draft = |batch: &[CommandMessage]| CommandMessage::validate_batch(batch, None, true);
+    let draft = CommandMessage::validate_held;
     draft(&[input(&a, 0), input(&b, 0), input(&b, 1), input(&a, 1)]).unwrap();
-    assert!(draft(&[input(&a, 1)]).is_err());
-    assert!(draft(&[input(&a, 0), input(&b, 0), input(&a, 2)]).is_err());
+    draft(&[input(&a, 1)]).unwrap();
+    draft(&[input(&a, 0), input(&b, 0), input(&a, 2)]).unwrap();
+    assert!(draft(&[input(&a, 2), input(&b, 1), input(&a, 0)]).is_err());
+    let mut wrong = input(&a, 2);
+    let AgentMessageSource::Command { source } = &mut wrong.message.source else {
+        unreachable!()
+    };
+    source.command = ContributionId::new("other").unwrap();
+    assert!(draft(&[input(&a, 1), wrong]).is_err());
     assert!(draft(&[input(&a, 0), input(&a, 0)]).is_err());
     for ordinal in [0, 1] {
         let mut other = input(&a, ordinal);
@@ -71,11 +78,57 @@ fn command_ordinals_are_local_to_each_invocation_even_when_drafts_interleave() {
         source.request_id = b.request_id.clone();
         assert!(draft(&[input(&a, 0), other]).is_err());
     }
-    let bound = |batch: &[CommandMessage]| CommandMessage::validate_batch(batch, Some(&a), false);
+    let bound = |batch: &[CommandMessage]| {
+        DomainStateCommit::new_with_command_inputs(
+            Some(a.request_id.clone()),
+            DomainMutationSource::Command {
+                invocation: a.clone(),
+            },
+            vec![],
+            batch.to_vec(),
+        )
+    };
     bound(&[input(&a, 0), input(&a, 1)]).unwrap();
     assert!(bound(&[input(&a, 0), input(&b, 1)]).is_err());
     assert!(bound(&[input(&a, 0), input(&a, 0)]).is_err());
     assert!(bound(&[input(&a, 1)]).is_err());
+    assert!(bound(&[input(&a, 0), input(&a, 2)]).is_err());
+}
+
+#[test]
+fn only_the_final_initial_task_can_start_a_turn_and_its_batch_is_complete() {
+    use rsi_agent_session_protocol::{CommandMessage, MessageDelivery};
+    let a = invocation();
+    let mut b = invocation();
+    b.request_id = DomainRequestId::new("another").unwrap();
+    let task = |ordinal| CommandMessage {
+        delivery: MessageDelivery::NextTurn,
+        ..input(&b, ordinal)
+    };
+    let initial = |messages| {
+        DomainStateCommit::new_with_command_inputs(
+            Some(b.request_id.clone()),
+            DomainMutationSource::Baseline,
+            vec![],
+            messages,
+        )
+    };
+    let batch = vec![input(&a, 2), input(&b, 0), input(&a, 5), task(1)];
+    assert!(CommandMessage::validate_held(&batch).is_err());
+    let committed = initial(batch).unwrap();
+    assert_eq!(
+        committed
+            .command_inputs()
+            .last()
+            .unwrap()
+            .message
+            .message_id,
+        task(1).message.message_id
+    );
+    assert!(initial(vec![task(1)]).is_err());
+    assert!(initial(vec![input(&a, 1), input(&b, 0), task(2)]).is_err());
+    assert!(initial(vec![task(0), task(1)]).is_err());
+    assert!(initial(vec![task(0), input(&a, 0)]).is_err());
 }
 
 #[test]

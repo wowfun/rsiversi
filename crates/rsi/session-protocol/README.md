@@ -335,6 +335,8 @@ service. Retirement cancels draft
 callbacks, and a published or expired draft cannot accept their late results.
 `discard_draft_inputs` withdraws up to 64 selected command MessageIds from an
 unpublished draft and returns its atomic snapshot. It never publishes the draft.
+The snapshot holds only next-Step messages, in their original order and with
+unchanged [command identities](../../rsi-agent/session-protocol/README.md).
 Retries are idempotent by message identity, so no new operation ledger or revision
 precondition is needed. A concurrent first publication wins the same state lock;
 the draft-only operation then returns NotFound and the caller must recapture the

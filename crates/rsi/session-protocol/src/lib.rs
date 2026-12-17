@@ -312,7 +312,7 @@ pub struct SessionDraftView {
 impl SessionDraftView {
     /// Validates an external draft snapshot using the owning Agent input contract.
     pub fn validate(&self) -> Result<()> {
-        rsi_agent_session_protocol::CommandMessage::validate_batch(&self.command_inputs, None, true)
+        rsi_agent_session_protocol::CommandMessage::validate_held(&self.command_inputs)
             .map_err(|error| SessionError::Invalid(error.to_string()))
     }
 }

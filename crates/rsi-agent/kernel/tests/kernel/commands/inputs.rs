@@ -264,6 +264,80 @@ async fn submit_and_read_context(
 }
 
 #[tokio::test]
+async fn selective_draft_withdrawal_preserves_message_ids_through_retry_and_claim() {
+    for sqlite in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let store: Arc<dyn SessionStore> = if sqlite {
+            Arc::new(rsi_agent_store_sqlite::SqliteStore::open(directory.path()).unwrap())
+        } else {
+            Arc::new(MemoryStore::new())
+        };
+        let fixture = Fixture::start(store, false).await;
+        input_only_generation(&fixture);
+        let mut draft =
+            AgentSessionDraft::new(header("partial-discard"), fixture.composition.clone())
+                .await
+                .unwrap();
+        *fixture.callback.inputs.lock().unwrap() = [
+            "withdraw-first",
+            "keep-one",
+            "withdraw-middle",
+            "keep-three",
+        ]
+        .map(|text| text_input(MessageDelivery::NextStep, text))
+        .into();
+        let invocation = SessionCommandInvocation {
+            command: draft.command_descriptors()[0].id().clone(),
+            request_id: DomainRequestId::new("withdraw-command").unwrap(),
+            expected_revision: draft.revision(),
+            arguments: CommandArguments::new(Value::Null).unwrap(),
+        };
+        let DraftCommandPreparation::Run(prepared) =
+            draft.prepare_command(invocation.clone()).unwrap()
+        else {
+            panic!("new request")
+        };
+        let receipt = draft
+            .apply_command(prepared.execute(CancellationToken::new()).await.unwrap())
+            .finish()
+            .await
+            .unwrap();
+        let original = draft.freeze();
+        let id = |i: usize| original.command_inputs()[i].message().message_id.clone();
+        let removed = [id(0), id(2)];
+        draft.discard_command_inputs(&removed).unwrap();
+        let after = draft.revision();
+        assert_ne!(after, receipt.revision());
+        draft.discard_command_inputs(&removed).unwrap();
+        assert_eq!(draft.revision(), after);
+        assert!(
+            matches!(draft.prepare_command(invocation).unwrap(),DraftCommandPreparation::Completed(retry) if retry==receipt)
+        );
+        let frozen = draft.freeze();
+        let commit = frozen.initial_commit().unwrap();
+        assert_eq!(
+            commit
+                .command_inputs()
+                .iter()
+                .map(|item| item.message.message_id.clone())
+                .collect::<Vec<_>>(),
+            [id(1), id(3)]
+        );
+        assert_eq!(original.initial_commit().unwrap().command_inputs().len(), 4);
+        assert_eq!(
+            submit_and_read_context(
+                &fixture.kernel,
+                SubmitSession::Fresh(frozen),
+                "after-discard"
+            )
+            .await,
+            ["keep-one", "keep-three"]
+        );
+        fixture.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn input_only_draft_and_durable_receipts_recover_without_domain_state() {
     for sqlite in [false, true] {
         let directory = tempfile::tempdir().unwrap();

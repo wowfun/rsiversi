@@ -826,16 +826,15 @@ impl DomainRequest {
             DomainMutationSource::Command { invocation } => Some(invocation),
             _ => None,
         };
-        crate::CommandMessage::validate_batch(inputs, invocation, self.source.is_initial())?;
+        let starter = self.first_command_source();
         if self.source.is_initial()
-            && self.request_id.as_ref()
-                != self.first_command_source().map(|source| &source.request_id)
+            && self.request_id.as_ref() != starter.map(|source| &source.request_id)
         {
             return Err(SessionError::Invalid(
                 "initial request identity must match the first command task".into(),
             ));
         }
-        Ok(())
+        crate::CommandMessage::validate_batch(inputs, invocation, starter)
     }
 
     fn request_digest(&self) -> Result<String> {

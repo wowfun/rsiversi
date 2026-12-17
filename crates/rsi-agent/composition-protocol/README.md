@@ -271,8 +271,10 @@ A fork admits inherited values and required transforms as one baseline. Aggregat
 Draft owners can discard a bounded set of held command MessageIds under the same
 mutation lock as publication. Missing identities are an idempotent no-op; a real
 removal advances the draft revision once. Existing command receipts remain, so
-retrying a previously accepted command cannot resurrect withdrawn input. The
-domain baseline, including supplemental context seed, is independent of inbox
+retrying a previously accepted command cannot resurrect withdrawn input.
+Surviving messages keep their IDs and original positions within the producing
+command, as defined by the [Session protocol](../session-protocol/README.md).
+The domain baseline, including supplemental context seed, is independent of inbox
 withdrawal.
 
 Drafts retain actual typed domain initial state. Applying an initial proposal

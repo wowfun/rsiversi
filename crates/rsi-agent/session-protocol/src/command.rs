@@ -30,12 +30,15 @@ impl CommandMessage {
     pub fn encoded_len(&self) -> Result<usize> {
         compact_json_len(self)
     }
-    /// Validates ordering, provenance and aggregate bounds for one command-input batch.
-    /// An initial publication can end with the task that starts its first turn.
-    pub fn validate_batch(
+    /// Checks an unpublished draft with only held next-Step inputs.
+    pub fn validate_held(inputs: &[Self]) -> Result<()> {
+        Self::validate_batch(inputs, None, None)
+    }
+
+    pub(super) fn validate_batch(
         inputs: &[Self],
         invocation: Option<&SessionCommandInvocation>,
-        draft: bool,
+        starter: Option<&CommandMessageSource>,
     ) -> Result<()> {
         if inputs.len() > MAXIMUM_COMMAND_INPUTS {
             return Err(SessionError::Invalid("command input capacity".into()));
@@ -49,38 +52,50 @@ impl CommandMessage {
         let mut previous = std::collections::BTreeMap::new();
         for (index, input) in inputs.iter().enumerate() {
             let source = input.validated_source()?;
-            if let Some((invocation, digest)) = &binding
-                && (source.command != invocation.command
+            if let Some((invocation, digest)) = &binding {
+                if source.command != invocation.command
                     || source.request_id != invocation.request_id
-                    || source.invocation_sha256 != *digest)
-            {
-                return Err(SessionError::Invalid(
-                    "command input changed invocation".into(),
-                ));
-            }
-            // A message ID is the digest and ordinal. Consecutive ordinals
-            // already prove uniqueness when a digest has a single request.
-            let expected = if binding.is_some() || inputs.len() == 1 {
-                index
-            } else {
-                match previous.insert(source.invocation_sha256.as_str(), source) {
-                    None => 0,
-                    Some(last) if last.request_id == source.request_id => last.ordinal as usize + 1,
-                    Some(_) => return Err(SessionError::Invalid("duplicate command input".into())),
+                    || source.invocation_sha256 != *digest
+                    || source.ordinal as usize != index
+                {
+                    return Err(SessionError::Invalid(
+                        "command input changed invocation or output order".into(),
+                    ));
                 }
-            };
-            if source.ordinal as usize != expected {
-                return Err(SessionError::Invalid(
-                    "command inputs changed their output order".into(),
-                ));
+                continue;
             }
-            if draft
-                && input.delivery != crate::MessageDelivery::NextStep
-                && !(index + 1 == inputs.len()
-                    && input.delivery == crate::MessageDelivery::NextTurn)
-            {
+
+            let delivery = if starter.is_some() && index + 1 == inputs.len() {
+                crate::MessageDelivery::NextTurn
+            } else {
+                crate::MessageDelivery::NextStep
+            };
+            if input.delivery != delivery {
                 return Err(SessionError::Invalid(
                     "only the last initial command input can start the first turn".into(),
+                ));
+            }
+            // Withdrawals leave holes in earlier batches. Only the starting
+            // command still has every output from the callback.
+            let prior = if inputs.len() == 1 {
+                None
+            } else {
+                previous.insert(source.invocation_sha256.as_str(), source)
+            };
+            if let Some(last) = prior
+                && (source.request_id != last.request_id
+                    || source.command != last.command
+                    || source.ordinal <= last.ordinal)
+            {
+                return Err(SessionError::Invalid(
+                    "draft inputs changed invocation or output order".into(),
+                ));
+            }
+            if starter.is_some_and(|task| task.invocation_sha256 == source.invocation_sha256)
+                && source.ordinal != prior.map_or(0, |last| last.ordinal + 1)
+            {
+                return Err(SessionError::Invalid(
+                    "first command task is missing an output".into(),
                 ));
             }
         }

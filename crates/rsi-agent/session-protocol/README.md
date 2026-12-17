@@ -260,8 +260,11 @@ contribution identity, exact request identity, invocation digest and output
 ordinal. The canonical message ID is `command-`, the lowercase invocation
 digest, a hyphen and the ordinal in unpadded decimal. Admission checks the
 stored ID directly. In a bound command batch the ordinal is its position.
-Initial drafts may interleave invocations. Each digest belongs to one request
-and its ordinals advance from zero without gaps or duplicates. The mailbox
+Held draft inputs may interleave invocations. Within each digest they must
+keep the same command and request and strictly increasing original ordinals.
+Withdrawal can leave gaps, including before the first surviving output.
+An invocation that starts the first Turn is still complete. Its ordinals
+start at zero and advance without gaps through the final task. The mailbox
 groups admitted inputs by request ID and invocation digest. These messages
 are never classified as direct Human input. Serialized provenance grants
 no dispatch authority. Only the command owner may admit these messages,
