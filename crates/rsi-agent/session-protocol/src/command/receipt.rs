@@ -47,15 +47,15 @@ impl SessionCommandReceipt {
         let revision = revision
             .checked_add(1)
             .ok_or_else(|| SessionError::Invalid("draft revision exhausted".into()))?;
-        let receipt = Self {
+        let state_sha256 = baseline_sha256.into();
+        crate::validate_sha256("command state digest", &state_sha256)?;
+        Ok(Self {
             command: invocation.command.clone(),
             request_id: invocation.request_id.clone(),
             outcome: CommandOutcome::DraftChanged { revision },
             invocation_sha256: invocation.digest()?,
-            state_sha256: baseline_sha256.into(),
-        };
-        receipt.validate()?;
-        Ok(receipt)
+            state_sha256,
+        })
     }
 
     /// Projects a canonical command control with exact predecessor correspondence.
@@ -76,39 +76,32 @@ impl SessionCommandReceipt {
                 "command receipt requires a command control".into(),
             ));
         };
-        if invocation.expected_revision
-            != (CommandRevision::Durable {
-                control_seq: control_seq.saturating_sub(1),
-            })
-        {
+        if !matches!(
+            invocation.expected_revision,
+            CommandRevision::Durable { control_seq: prior }
+                if prior.checked_add(1) == Some(control_seq)
+        ) {
             return Err(SessionError::Invalid(
                 "command receipt changed its control predecessor".into(),
             ));
         }
-        let receipt = Self {
+        // The sealed request binds every command input to this exact invocation.
+        let invocation_sha256 = if let Some(input) = commit.command_inputs().first()
+            && let crate::AgentMessageSource::Command { source } = &input.message.source
+        {
+            source.invocation_sha256.clone()
+        } else {
+            invocation.digest()?
+        };
+        Ok(Self {
             command: invocation.command.clone(),
             request_id: invocation.request_id.clone(),
             outcome: CommandOutcome::Committed { control_seq },
-            invocation_sha256: invocation.digest()?,
+            invocation_sha256,
             state_sha256: commit.request_sha256().into(),
-        };
-        receipt.validate()?;
-        Ok(receipt)
+        })
     }
 
-    fn validate(&self) -> Result<()> {
-        let revision = match self.outcome {
-            CommandOutcome::DraftChanged { revision } => revision,
-            CommandOutcome::Committed { control_seq } => control_seq,
-        };
-        if revision == 0 {
-            return Err(SessionError::Invalid(
-                "command receipt requires a positive successor".into(),
-            ));
-        }
-        crate::validate_sha256("command invocation digest", &self.invocation_sha256)?;
-        crate::validate_sha256("command state digest", &self.state_sha256)
-    }
     /// Returns the exact dispatched contribution.
     pub const fn command(&self) -> &ContributionId {
         &self.command
@@ -152,14 +145,25 @@ impl<'de> Deserialize<'de> for SessionCommandReceipt {
             state_sha256: String,
         }
         let wire = Wire::deserialize(deserializer)?;
-        let receipt = Self {
+        let revision = match wire.outcome {
+            CommandOutcome::DraftChanged { revision } => revision,
+            CommandOutcome::Committed { control_seq } => control_seq,
+        };
+        if revision == 0 {
+            return Err(serde::de::Error::custom(
+                "command receipt requires a positive successor",
+            ));
+        }
+        crate::validate_sha256("command invocation digest", &wire.invocation_sha256)
+            .map_err(serde::de::Error::custom)?;
+        crate::validate_sha256("command state digest", &wire.state_sha256)
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self {
             command: wire.command,
             request_id: wire.request_id,
             outcome: wire.outcome,
             invocation_sha256: wire.invocation_sha256,
             state_sha256: wire.state_sha256,
-        };
-        receipt.validate().map_err(serde::de::Error::custom)?;
-        Ok(receipt)
+        })
     }
 }

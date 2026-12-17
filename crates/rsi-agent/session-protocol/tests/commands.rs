@@ -256,6 +256,42 @@ fn command_arguments_and_invocations_are_closed_and_bounded_on_decode() {
 }
 
 #[test]
+fn receipt_projection_requires_the_exact_successor_even_at_counter_limits() {
+    use rsi_agent_session_protocol::SessionCommandReceipt;
+    for previous in [0, 3, u64::MAX - 1, u64::MAX] {
+        let mut command = invocation();
+        command.expected_revision = CommandRevision::Durable {
+            control_seq: previous,
+        };
+        let bound = DomainStateCommit::new_with_command_inputs(
+            Some(command.request_id.clone()),
+            DomainMutationSource::Command {
+                invocation: command.clone(),
+            },
+            vec![],
+            vec![input(&command, 0), input(&command, 1)],
+        )
+        .unwrap();
+        for request in [bound, commit(command.clone()).unwrap()] {
+            assert!(SessionCommandReceipt::committed(0, &request).is_err());
+            assert!(SessionCommandReceipt::committed(previous, &request).is_err());
+            if let Some(next) = previous.checked_add(1) {
+                let wire = serde_json::to_vec(&request).unwrap();
+                let reopened = serde_json::from_slice::<DomainStateCommit>(&wire).unwrap();
+                let receipt = SessionCommandReceipt::committed(next, &reopened).unwrap();
+                assert_eq!(receipt.invocation_sha256(), command.digest().unwrap());
+                assert_eq!(receipt.state_sha256(), request.request_sha256());
+            }
+        }
+    }
+    let mut draft = invocation();
+    draft.expected_revision = CommandRevision::Draft { revision: 0 };
+    assert!(SessionCommandReceipt::draft_changed(&draft, "g".repeat(64)).is_err());
+    draft.expected_revision = CommandRevision::Draft { revision: u64::MAX };
+    assert!(SessionCommandReceipt::draft_changed(&draft, "a".repeat(64)).is_err());
+}
+
+#[test]
 fn compact_receipts_bind_the_original_invocation_and_actual_mutation_boundary() {
     use rsi_agent_session_protocol::{CommandOutcome, SessionCommandReceipt};
     let mut input = invocation();
@@ -284,6 +320,9 @@ fn compact_receipts_bind_the_original_invocation_and_actual_mutation_boundary() 
         );
         let mut corrupt = wire.clone();
         corrupt["state_sha256"] = serde_json::json!("bad");
+        assert!(serde_json::from_value::<SessionCommandReceipt>(corrupt).is_err());
+        let mut corrupt = wire.clone();
+        corrupt["invocation_sha256"] = serde_json::json!("not-a-digest");
         assert!(serde_json::from_value::<SessionCommandReceipt>(corrupt).is_err());
         let mut zero = wire;
         zero["outcome"] = serde_json::json!({"kind":"draft_changed","revision":0});

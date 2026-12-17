@@ -589,8 +589,10 @@ Client command receipts are compact validated projections of canonical command
 controls or lease-local draft mutations. DraftChanged binds the successor draft
 revision and complete baseline digest; Committed binds the exact control cursor
 and canonical domain request digest. Both retain command/request identities and
-the original invocation digest. They do not copy complete domain states into
-transport receipts or create another durable receipt store.
+the original invocation digest. The projection reuses the digest bound to
+the command's inputs. A state-only command derives it from the saved
+invocation. The receipt carries no complete domain states and needs no
+separate durable store.
 
 ## Execution records
 
