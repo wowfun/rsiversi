@@ -14,16 +14,6 @@ struct Seed {
     states: Vec<DomainSnapshot>,
     sha256: [u8; 32],
 }
-struct HashWriter(Sha256);
-impl std::io::Write for HashWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 impl Default for AgentGenerationSeed {
     fn default() -> Self {
         Self::new(vec![]).expect("empty generation seed")
@@ -67,12 +57,12 @@ impl AgentGenerationSeed {
                 ));
             }
         }
-        let mut writer = HashWriter(Sha256::new());
+        let mut writer = Sha256::new();
         serde_json::to_writer(&mut writer, &states)
             .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?;
         Ok(Self(Arc::new(Seed {
             states,
-            sha256: writer.0.finalize().into(),
+            sha256: writer.finalize().into(),
         })))
     }
     /// Cached canonical JSON identity; no re-encoding or allocation.

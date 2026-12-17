@@ -490,7 +490,8 @@ builds use the source snapshot's current seed; restoring builds receive the stor
 current Session state explicitly. The combined seed is at most 128 sorted domains and 2 MiB in
 aggregate, with the existing 256 KiB per-state limit. Construction computes one
 SHA-256 over its canonical JSON, including exact number text and object order.
-Clones and equality reuse that immutable identity without serializing payloads. `AgentGenerationInputsContract`
+The encoder writes directly to the digest. Clones and equality reuse that
+immutable identity without serializing payloads. `AgentGenerationInputsContract`
 is isolated within the hidden generation. Each consuming plugin decodes its own
 state using its Domain codec before declaring Tools or callbacks. The Kernel
 neither interprets provider payloads nor mutates an already sealed catalog.

@@ -163,7 +163,12 @@ resolver to Agent consumers.
 Before cache lookup, each build captures the selected generation seed together
 with the source catalog. Cold selection overlays the durable baseline on current
 seed defaults: retained state wins, while newly declared owners receive current
-initial inputs. The generation digest includes the exact
+initial inputs. Both a direct pin and an adopted candidate use the same
+preparation path. The two inputs are ordered by Domain name. If every default
+already has a saved value, restoration uses the saved seed and its digest
+directly. An empty saved set may reuse the whole current seed. Only a mixed
+result needs new seed storage and a digest. This work runs before waiting
+for the preset build lock. The generation digest includes the exact
 seed SHA-256 and fresh/restoring mode; a saved external manifest therefore cannot reuse a
 catalog built for another manifest. The immutable seed is supplied inside the
 same fresh Local isolation as the registrars, before any Profile leaf activates.

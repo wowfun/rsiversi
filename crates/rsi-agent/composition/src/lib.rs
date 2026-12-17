@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use rsi_agent_composition_protocol::{
     AgentComposition, AgentCompositionContract, AgentCompositionError, AgentCompositionPin,
-    AgentGenerationInputs, AgentGenerationInputsContract, AgentPromptScope,
+    AgentGenerationInputs, AgentGenerationInputsContract, AgentGenerationSeed, AgentPromptScope,
     AgentPromptScopeContract, ContributionCatalog, ContributionRegistrar,
     ContributionRegistrarContract, DomainCatalog, DomainRegistrar, DomainRegistrarContract,
     PromptAssembler, PromptAssemblerContract,
@@ -37,6 +37,7 @@ use rsi_tools_protocol::{
     ToolCatalogProvider, ToolCatalogProviderContract, ToolCatalogStage, ToolRegistrar,
     ToolRegistrarContract, ToolRuntime,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
@@ -219,7 +220,7 @@ impl AgentComposition for CompositionService {
     async fn pin_session(
         &self,
         header: &rsi_agent_session_protocol::SessionHeader,
-        seed: Option<&rsi_agent_composition_protocol::AgentGenerationSeed>,
+        seed: Option<&AgentGenerationSeed>,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
         if self.state.shutdown.is_cancelled() {
             return Err(AgentCompositionError::ShuttingDown);
@@ -246,7 +247,7 @@ impl AgentComposition for CompositionService {
     async fn pin(
         &self,
         preset_id: &AgentPresetId,
-        seed: Option<&rsi_agent_composition_protocol::AgentGenerationSeed>,
+        seed: Option<&AgentGenerationSeed>,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
         self.state.pin(preset_id, seed, true).await
     }
@@ -347,29 +348,44 @@ impl rsi_agent_composition_protocol::AgentGenerationCandidate for GenerationCand
 
     async fn build(
         self: Box<Self>,
-        seed: &rsi_agent_composition_protocol::AgentGenerationSeed,
+        seed: &AgentGenerationSeed,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
         let Self { state, prepared } = *self;
-        // Newly installed contributions may use application inputs that were absent
-        // from the old catalog. Existing state remains authoritative for old owners.
-        let mut states: BTreeMap<_, _> = prepared
-            .snapshot
-            .generation_seed()
-            .map_or(
-                &[][..],
-                rsi_agent_composition_protocol::AgentGenerationSeed::states,
-            )
-            .iter()
-            .map(|value| (value.identity().id().to_owned(), value.clone()))
-            .collect();
-        for value in seed.states() {
-            states.insert(value.identity().id().to_owned(), value.clone());
-        }
-        let seed = rsi_agent_composition_protocol::AgentGenerationSeed::new(
-            states.into_values().collect(),
-        )?;
-        state.build_prepared(prepared, Some(&seed)).await
+        state.build_prepared(prepared, Some(seed)).await
     }
+}
+
+fn restored_seed<'a>(
+    saved: &'a AgentGenerationSeed,
+    defaults: Option<&'a AgentGenerationSeed>,
+) -> rsi_agent_composition_protocol::Result<Cow<'a, AgentGenerationSeed>> {
+    let Some(defaults) = defaults else {
+        return Ok(Cow::Borrowed(saved));
+    };
+    if saved.states().is_empty() {
+        return Ok(Cow::Borrowed(defaults));
+    }
+
+    // Saved names win even across codec changes. Only a missing name needs a new seed.
+    let mut remaining = saved.states();
+    let mut merged = Vec::new();
+    for default in defaults.states() {
+        let name = default.identity().id();
+        if let Err(index) = remaining.binary_search_by(|state| state.identity().id().cmp(name)) {
+            if merged.is_empty() {
+                merged.reserve(remaining.len() + defaults.states().len());
+            }
+            let (before, after) = remaining.split_at(index);
+            merged.extend_from_slice(before);
+            merged.push(default.clone());
+            remaining = after;
+        }
+    }
+    if merged.is_empty() {
+        return Ok(Cow::Borrowed(saved));
+    }
+    merged.extend_from_slice(remaining);
+    AgentGenerationSeed::new(merged).map(Cow::Owned)
 }
 
 impl PresetRow {
@@ -753,23 +769,11 @@ impl CompositionState {
     async fn pin(
         self: &Arc<Self>,
         preset_id: &AgentPresetId,
-        seed: Option<&rsi_agent_composition_protocol::AgentGenerationSeed>,
+        seed: Option<&AgentGenerationSeed>,
         allow_application: bool,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
         let prepared = self.prepare(preset_id, allow_application).await?;
-        match seed {
-            Some(seed) => {
-                rsi_agent_composition_protocol::AgentGenerationCandidate::build(
-                    Box::new(GenerationCandidate {
-                        state: Arc::clone(self),
-                        prepared,
-                    }),
-                    seed,
-                )
-                .await
-            }
-            None => self.build_prepared(prepared, None).await,
-        }
+        self.build_prepared(prepared, seed).await
     }
 
     async fn prepare(
@@ -873,7 +877,7 @@ impl CompositionState {
     async fn build_prepared(
         self: &Arc<Self>,
         prepared: PreparedGeneration,
-        seed: Option<&rsi_agent_composition_protocol::AgentGenerationSeed>,
+        seed: Option<&AgentGenerationSeed>,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
         let PreparedGeneration {
             application,
@@ -884,18 +888,23 @@ impl CompositionState {
             program_digest,
             selection,
         } = prepared;
+        let restored = seed
+            .map(|saved| restored_seed(saved, snapshot.generation_seed().ok()))
+            .transpose()?;
         let singleflight = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => return Err(AgentCompositionError::ShuttingDown),
             guard = Arc::clone(&row.build).lock_owned() => guard,
         };
         let preset_id = &preset_id;
-        let restoring = seed.is_some();
-        let seed = match seed {
+        let restoring = restored.is_some();
+        let seed = match restored {
             Some(seed) => seed,
-            None => snapshot
-                .generation_seed()
-                .map_err(|reason| unavailable(preset_id, reason))?,
+            None => Cow::Borrowed(
+                snapshot
+                    .generation_seed()
+                    .map_err(|reason| unavailable(preset_id, reason))?,
+            ),
         };
 
         let current = {
@@ -909,7 +918,7 @@ impl CompositionState {
                     generation.identity.matches(
                         &program_digest,
                         &snapshot.contributions,
-                        seed,
+                        &seed,
                         &selection,
                     )
                 })
@@ -926,7 +935,7 @@ impl CompositionState {
                 permit.map_err(|_| AgentCompositionError::ShuttingDown)?
             },
         };
-        let inputs = Arc::new(AgentGenerationInputs::new(seed.clone(), restoring));
+        let inputs = Arc::new(AgentGenerationInputs::new(seed.into_owned(), restoring));
         let manifest = Arc::new(snapshot.manifest(&candidate.snapshot())?);
         let resolver: Arc<dyn ProfileResolver> = snapshot.contributions.clone();
         let generation_plan = ProfileGenerationPlan::resolve((*candidate).clone(), resolver)
@@ -1422,6 +1431,47 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
+
+    #[test]
+    fn restore_reuses_whole_inputs_and_fills_only_missing_names_in_order() {
+        use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot, DomainStateValue};
+        let seed = |names: &[&str], version| {
+            AgentGenerationSeed::new(
+                names
+                    .iter()
+                    .map(|&name| {
+                        DomainSnapshot::new(
+                            DomainIdentity::new(name, version).unwrap(),
+                            DomainStateValue::new(version.into()).unwrap(),
+                        )
+                    })
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let saved = seed(&["b", "d", "e"], 1);
+        let covered = seed(&["b", "e"], 2);
+        let empty = AgentGenerationSeed::default();
+        for defaults in [None, Some(&empty), Some(&covered)] {
+            let selected = restored_seed(&saved, defaults).unwrap();
+            assert!(matches!(selected, Cow::Borrowed(seed) if seed == &saved));
+        }
+        let selected = restored_seed(&empty, Some(&covered)).unwrap();
+        assert!(matches!(selected, Cow::Borrowed(seed) if seed == &covered));
+        let defaults = seed(&["a", "b", "c", "e", "f"], 2);
+        let combined = restored_seed(&saved, Some(&defaults)).unwrap();
+        let expected = AgentGenerationSeed::new(vec![
+            defaults.states()[0].clone(),
+            saved.states()[0].clone(),
+            defaults.states()[2].clone(),
+            saved.states()[1].clone(),
+            saved.states()[2].clone(),
+            defaults.states()[4].clone(),
+        ])
+        .unwrap();
+        assert_eq!(combined.states(), expected.states());
+        assert_eq!(combined.sha256(), expected.sha256());
+    }
 
     #[test]
     fn unchanged_catalog_reuses_selection_and_a_replaced_native_artifact_changes_it() {
