@@ -155,6 +155,12 @@ Fenced code groups its language label and copy button in a header above the
 snippet. Once the opening line ends, the source and Copy control stay mounted
 as the code arrives and when the fence closes. Copy uses the code displayed at
 activation. Long labels and source lines fit the transcript on a phone.
+When a supported code block enters the viewport, it uses the review
+tokenizer and colors without changing its text nodes. While the answer
+streams, only the unfinished line and new lines need highlighting. Unknown
+languages, lines over 1,000 UTF-16 code units and browsers without CSS Custom
+Highlights keep their literal text. Highlight ranges belong to the mounted
+block. Closing a file review or removing another block leaves them intact.
 Pipe tables use column headers and delimiter alignment. Rows accept the same
 inline content as paragraphs. While a reply grows, completed rows and their
 links stay mounted. Tables with four or more columns scroll horizontally

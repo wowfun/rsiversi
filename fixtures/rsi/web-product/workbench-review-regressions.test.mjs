@@ -1131,6 +1131,7 @@ window.__E2E__ = {
     await checkStreamingMarkdown(page);
     await checkLiveReasoning(page, locale, false);
     await checkTrajectoryWindow(page);
+    await checkCodeFenceHighlights(page);
     await checkCodeBlockLayout(page);
     await checkReadingColumn(page);
     await checkTurnOutline(page, locale);
@@ -8208,6 +8209,46 @@ async function checkStreamingMarkdown(page) {
       rows:[['One','ready','a|b','12'],['Two','|','',''],['Three','done','A','B']],
       preview:'Name State Left Right One',wideFocusable:true,focused:true,newLinks:0,
     }, ended:'Next',invalid:true,endsAtQuote:true,controlMutations:0});
+}
+
+async function checkCodeFenceHighlights(page) {
+  const result = await page.evaluate(async () => {
+    const { streamMarkdown, renderSafeMarkdown } = await import('/document/assets/plugins/markdown.js');
+    const { applyCssHighlights, clearReviewHighlights } = await import('/document/assets/primitives/syntax-highlight.js');
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;top:120vh;left:0;width:340px;background:var(--rsi-surface)';
+    document.body.append(host);
+    const paint = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const tokens = kind => Array.from(CSS.highlights.get('rsi-md-' + kind) ?? []);
+    const source = node => tokens('kw').filter(range => range.startContainer === node);
+    try {
+      const stream = streamMarkdown(host, () => {});
+      const prefix = '```typescript\nconst n = 1;\nret';
+      stream(prefix);
+      const text = host.querySelector('pre code').firstChild;
+      await paint();
+      const offscreen = source(text).length;
+      host.style.top = '0';
+      await paint();
+      const [first] = source(text);
+      stream(prefix + 'urn n;\r');
+      const growing = source(text).map(r => text.substringData(r.startOffset, r.endOffset - r.startOffset));
+      stream(prefix + 'urn n;\r\n```');
+      const stable = first && first === source(text)[0] && text.data === 'const n = 1;\nreturn n;';
+      const other = document.createElement('section');
+      host.append(other);
+      renderSafeMarkdown(other, '```js\nlet x = 1;\n```\n```unknown\nlet y\n```\n```ts\nconst ' + 'x'.repeat(1000) + '\n```');
+      await paint();
+      const counts = [...other.querySelectorAll('pre code')].map(code => source(code.firstChild).length);
+      applyCssHighlights([{ textNode:text, text:text.data, offset:0 }], 'ts');
+      clearReviewHighlights();
+      other.remove();
+      const retained = source(text).length;
+      stream('Replaced');
+      return { offscreen, growing, stable, counts, retained, released:source(text).length === 0 };
+    } finally { host.remove(); }
+  });
+  assert.deepEqual(result, {offscreen:0, growing:['const', 'return'], stable:true, counts:[1,0,0], retained:2, released:true});
 }
 
 async function checkCodeBlockLayout(page) {

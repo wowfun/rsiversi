@@ -1,6 +1,7 @@
 import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { t } from "../kernel/i18n.ts";
+import { createFenceBlock, type FenceBlock } from "../primitives/syntax-highlight.ts";
 import { createSiteGlyph } from "../primitives/site-glyph.ts";
 
 /**
@@ -158,6 +159,7 @@ export function renderSafeMarkdown(
 }
 
 interface OpenFence {
+  block: FenceBlock;
   code: Text;
   start: number;
   read: number;
@@ -231,7 +233,8 @@ function openFence(
   container: HTMLElement, language: string, start: number, onCopy?: CopyText,
 ): OpenFence {
   const doc = container.ownerDocument;
-  const block = doc.createElement("div");
+  const code = doc.createTextNode("");
+  const block = createFenceBlock(doc, code, language);
   block.className = "rsi-md-codeblock";
   const bar = doc.createElement("div");
   bar.className = "rsi-md-codebar";
@@ -239,7 +242,6 @@ function openFence(
   label.textContent = language || "text";
   bar.append(label);
 
-  const code = doc.createTextNode("");
   if (onCopy) bar.append(copyButton(doc, "code", () => code.data, onCopy));
   const pre = doc.createElement("pre");
   const source = doc.createElement("code");
@@ -247,7 +249,7 @@ function openFence(
   pre.append(source);
   block.append(bar, pre);
   container.append(block);
-  return { code, start, read: start };
+  return { block, code, start, read: start };
 }
 
 /** Appends literal source. A closing fence can begin in the last three previously displayed characters. */
@@ -259,12 +261,15 @@ function extendFence(fence: OpenFence, markdown: string): number {
   if (end < read) {
     const removed = markdown.slice(end, read).replaceAll("\r\n", "\n").length;
     code.deleteData(code.length - removed, removed);
+    fence.block.highlight?.("");
   } else if (end > read) {
     // A CR displayed in the preceding update may now be the first half of CRLF.
     if (read > start && markdown[read - 1] === "\r" && markdown[read] === "\n") {
       code.deleteData(code.length - 1, 1);
     }
-    code.appendData(markdown.slice(read, end).replaceAll("\r\n", "\n"));
+    const appended = markdown.slice(read, end).replaceAll("\r\n", "\n");
+    code.appendData(appended);
+    fence.block.highlight?.(appended);
   }
   fence.read = end;
   return close < 0 ? -1 : markdown.indexOf("\n", close + 1);

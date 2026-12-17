@@ -3002,6 +3002,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-md-table:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }
 
 .rsi-md-codeblock {
+  display: block;
   margin-block: 16px;
   border-radius: 16px;
   background: var(--rsi-sidebar);
@@ -3127,12 +3128,12 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   background: var(--rsi-surface-muted);
   opacity: 0.45;
 }
-::highlight(rsi-tok-kw) { color: light-dark(#7c3aed, #c4b5fd); }
-::highlight(rsi-tok-str) { color: light-dark(#047857, #6ee7b7); }
-::highlight(rsi-tok-cmt) { color: light-dark(#64748b, #94a3b8); }
-::highlight(rsi-tok-num) { color: light-dark(#b45309, #fcd34d); }
-::highlight(rsi-tok-typ) { color: light-dark(#0369a1, #7dd3fc); }
-::highlight(rsi-tok-tag) { color: light-dark(#be123c, #fda4af); }
+::highlight(rsi-tok-kw), ::highlight(rsi-md-kw) { color: light-dark(#7c3aed, #c4b5fd); }
+::highlight(rsi-tok-str), ::highlight(rsi-md-str) { color: light-dark(#047857, #6ee7b7); }
+::highlight(rsi-tok-cmt), ::highlight(rsi-md-cmt) { color: light-dark(#64748b, #94a3b8); }
+::highlight(rsi-tok-num), ::highlight(rsi-md-num) { color: light-dark(#b45309, #fcd34d); }
+::highlight(rsi-tok-typ), ::highlight(rsi-md-typ) { color: light-dark(#0369a1, #7dd3fc); }
+::highlight(rsi-tok-tag), ::highlight(rsi-md-tag) { color: light-dark(#be123c, #fda4af); }
 
 .rsi-diff-del {
   background: var(--rsi-del-bg);

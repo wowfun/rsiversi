@@ -19,7 +19,10 @@ const KEYWORDS_C_LIKE = new Set([
   "type", "typeof", "undefined", "unsafe", "use", "var", "void", "where", "while", "with", "yield",
 ]);
 
+const maxLineLength = 1000;
+
 const EXT_TO_LANG: Record<string, string> = {
+  typescript: "ts", javascript: "js", rust: "rust", python: "python", shell: "sh",
   ts: "ts", tsx: "ts", mts: "ts", cts: "ts",
   js: "js", jsx: "js", mjs: "js", cjs: "js",
   rs: "rust",
@@ -186,6 +189,107 @@ export interface HighlightTarget {
   readonly offset: number;
 }
 
+function tokenRange(source: Text, offset: number, token: SyntaxToken): StaticRange {
+  return new StaticRange({
+    startContainer: source, startOffset: offset + token.start,
+    endContainer: source, endOffset: offset + token.end,
+  });
+}
+
+export interface FenceBlock extends HTMLElement {
+  highlight?(appended: string): void;
+}
+
+type FenceMarks = Map<TokenKind, { color: Highlight; ranges: StaticRange[] }>;
+
+function paintLine(marks: FenceMarks, source: Text, grammar: string, offset: number, end: number) {
+  const text = source.substringData(offset, end - offset);
+  for (const token of tokenizeLine(text, grammar)) {
+    let group = marks.get(token.kind);
+    if (!group) {
+      const name = "rsi-md-" + token.kind;
+      let color = CSS.highlights.get(name);
+      if (!color) CSS.highlights.set(name, color = new Highlight());
+      marks.set(token.kind, group = {color, ranges: []});
+    }
+    const range = tokenRange(source, offset, token);
+    group.color.add(range);
+    group.ranges.push(range);
+  }
+}
+
+function registerCodeBlock() {
+  const visible = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      visible.unobserve(entry.target);
+      (entry.target as CodeBlock).activate();
+    }
+  });
+
+  class CodeBlock extends HTMLElement {
+    source!: Text;
+    grammar!: string;
+    private marks?: FenceMarks;
+    private line = 0;
+
+    connectedCallback() { visible.observe(this); }
+
+    disconnectedCallback() {
+      visible.unobserve(this);
+      this.line = 0;
+      this.clearTail();
+      this.marks = undefined;
+    }
+
+    activate() {
+      if (!this.isConnected || this.marks) return;
+      this.marks = new Map();
+      this.highlight(this.source.data);
+    }
+
+    private clearTail() {
+      if (!this.marks) return;
+      for (const [kind, {ranges, color}] of this.marks) {
+        while (ranges.length && ranges[ranges.length - 1]!.startOffset >= this.line) {
+          color.delete(ranges.pop()!);
+        }
+        if (!color.size) CSS.highlights.delete("rsi-md-" + kind);
+        if (!ranges.length) this.marks.delete(kind);
+      }
+    }
+
+    highlight(appended: string) {
+      if (!this.marks) return;
+      // Only the unfinished line can change, including a split closing fence.
+      const source = this.source;
+      const base = source.length - appended.length;
+      if (!appended || this.line !== base) this.clearTail();
+      let from = 0;
+      while (this.line < source.length) {
+        const newline = appended.indexOf("\n", from);
+        const end = newline < 0 ? source.length : base + newline;
+        if (end - this.line <= maxLineLength) {
+          paintLine(this.marks, source, this.grammar, this.line, end);
+        }
+        if (newline < 0) break;
+        from = newline + 1;
+        this.line = base + from;
+      }
+    }
+  }
+
+  customElements.define("rsi-code-block", CodeBlock);
+}
+
+export function createFenceBlock(doc: Document, source: Text, info: string): FenceBlock {
+  const label = info.split(/\s/, 1)[0]!.toLowerCase();
+  const grammar = Object.hasOwn(EXT_TO_LANG, label) && EXT_TO_LANG[label];
+  if (!grammar || !globalThis.CSS?.highlights) return doc.createElement("div");
+  if (!customElements.get("rsi-code-block")) registerCodeBlock();
+  return Object.assign(doc.createElement("rsi-code-block"), { source, grammar });
+}
+
 export function clearReviewHighlights(): void {
   if (!CSS.highlights?.size) return;
   for (const kind of HIGHLIGHT_NAMES) CSS.highlights.delete("rsi-tok-" + kind);
@@ -195,14 +299,11 @@ export function applyCssHighlights(targets: readonly HighlightTarget[], lang: st
   if (!CSS.highlights || typeof Highlight !== "function" || typeof StaticRange !== "function") return;
   const colors = new Map<TokenKind, Highlight>();
   for (const { textNode, text, offset } of targets) {
-    if (text.length > 1000) continue;
+    if (text.length > maxLineLength) continue;
     for (const token of tokenizeLine(text, lang)) {
       let color = colors.get(token.kind);
       if (!color) colors.set(token.kind, color = new Highlight());
-      color.add(new StaticRange({
-        startContainer: textNode, startOffset: offset + token.start,
-        endContainer: textNode, endOffset: offset + token.end,
-      }));
+      color.add(tokenRange(textNode, offset, token));
     }
   }
   for (const kind of HIGHLIGHT_NAMES) {
