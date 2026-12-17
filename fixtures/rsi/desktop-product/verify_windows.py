@@ -40,6 +40,26 @@ def until(read, timeout=45, interval=0.05):
         time.sleep(interval)
 
 
+def create_windows_home(parent, env):
+    owner, root = create_product_home(parent)
+    subprocess.run(
+        [
+            'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+            "$ErrorActionPreference='Stop';"
+            "$d=$env:RSI_FIXTURE_DIRECTORY;"
+            "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;"
+            "$acl=[System.Security.AccessControl.DirectorySecurity]::new();"
+            "$acl.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{0})' -f $id.Value),[System.Security.AccessControl.AccessControlSections]::Access);"
+            "$owner=[System.IO.Directory]::GetAccessControl($d).GetOwner([System.Security.Principal.SecurityIdentifier]);"
+            "if(!$owner.Equals($id)){$acl.SetOwner($id)};"
+            "[System.IO.Directory]::SetAccessControl($d,$acl)",
+        ],
+        env=dict(env, RSI_FIXTURE_DIRECTORY=str(root)),
+        check=True,
+    )
+    return owner, root
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -136,7 +156,7 @@ def main():
     }}
     env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
 
-    product_home, root = create_product_home(args.report.parent)
+    product_home, root = create_windows_home(args.report.parent, env)
     dirs = {'workspace': (args.report / 'workspace').resolve()}
     for name in ('config', 'data', 'state', 'cache', 'tmp'):
         dirs[name] = root / name
@@ -161,22 +181,6 @@ def main():
 
     config = dirs['config'] / 'rsiversi'
     config.mkdir(parents=True, exist_ok=True)
-    if os.name == 'nt':
-        subprocess.run(
-            [
-                'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-                "$ErrorActionPreference='Stop';"
-                "$d=$env:RSI_FIXTURE_DIRECTORY;"
-                "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;"
-                "$acl=[System.Security.AccessControl.DirectorySecurity]::new();"
-                "$acl.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{0})' -f $id.Value),[System.Security.AccessControl.AccessControlSections]::Access);"
-                "$owner=[System.IO.Directory]::GetAccessControl($d).GetOwner([System.Security.Principal.SecurityIdentifier]);"
-                "if(!$owner.Equals($id)){$acl.SetOwner($id)};"
-                "[System.IO.Directory]::SetAccessControl($d,$acl)",
-            ],
-            env=dict(env, RSI_FIXTURE_DIRECTORY=str(config)),
-            check=True,
-        )
     profile, provider = configure_provider(config, args, limits, Provider)
     if args.workflows:
         workflow.configure(config, profile)

@@ -2,6 +2,11 @@
 
 The Windows driver supplies a private [personal home](../../../crates/rsi/core/docs/launch.md)
 and an existing Documents directory to both the Host and the window.
+Before creating any children, it gives the isolated root a protected ACL for
+the current user, SYSTEM and Administrators. A grant to OWNER RIGHTS alone
+does not give restricted tools the same access. The workspace, scratch
+directories and Git cache inherit the user grant. The product still owns
+its sandbox capability grants.
 The first workspace must resolve inside that home before any conversation.
 The Host and its tools use the fixture USERPROFILE. The window omits that
 variable because overriding it can prevent WebView2 from opening its
