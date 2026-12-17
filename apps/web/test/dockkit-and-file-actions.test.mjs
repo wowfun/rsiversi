@@ -10,32 +10,57 @@ import {
   DOCK_SPLIT_MIN_FRACTION,
 } from "../src/kernel/dockkit.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
-import { bindInspectorDrag } from "../src/primitives/inspector-divider.ts";
+import { createInspectorDrag } from "../src/primitives/inspector-divider.ts";
 
-test("an inspector gesture follows only its own pointer and ends at cancellation or release", () => {
-  const handle = new EventTarget();
+test("inspector handles share a gesture through early capture loss and release all listeners on exit", () => {
+  const view = new EventTarget();
+  const shields = new Set();
+  const drag = createInspectorDrag({
+    defaultView:view,
+    createElement:() => ({remove() { shields.delete(this); }}),
+    body:{append(el) { shields.add(el); }},
+  });
   const captures = [], movements = [];
-  handle.setPointerCapture = id => captures.push(id);
-  bindInspectorDrag(handle, start => move => movements.push(move.clientX - start.clientX));
-  function send(type, pointerId, clientX, button = 0) {
-    handle.dispatchEvent(Object.assign(new Event(type), {isPrimary:true, pointerId, clientX, button}));
+  const handles = [new EventTarget(), new EventTarget()];
+  for (const handle of handles) {
+    let captured;
+    handle.setPointerCapture = id => { captures.push(id); captured = id; };
+    handle.hasPointerCapture = id => id === captured;
+    handle.releasePointerCapture = () => { captured = undefined; };
+    drag.bind(handle, start => move => movements.push(move.clientX - start.clientX));
   }
-  send("pointerdown", 1, 40, 2);
-  send("pointerdown", 2, 100);
-  send("pointerdown", 3, 20);
-  send("pointermove", 3, 30);
-  send("pointerup", 3, 50);
-  send("pointermove", 2, 90);
-  send("pointercancel", 2, 80);
-  send("pointermove", 2, 70);
-  send("pointerdown", 4, 140);
-  send("lostpointercapture", 4, 150);
-  send("pointermove", 4, 160);
-  send("pointerdown", 5, 10);
-  send("pointerup", 5, 32);
-  send("pointermove", 5, 80);
-  assert.deepEqual(captures, [2,4,5]);
-  assert.deepEqual(movements, [-10,22]);
+  function send(target, type, pointerId, clientX, button = 0) {
+    target.dispatchEvent(Object.assign(new Event(type), {isPrimary:true, pointerId, clientX, button}));
+  }
+  send(handles[0], "pointerdown", 1, 40, 2);
+  send(handles[0], "pointerdown", 2, 100);
+  send(handles[1], "pointerdown", 3, 20);
+  send(view, "pointermove", 3, 30);
+  send(view, "pointerup", 3, 50);
+  assert.equal(shields.size, 1);
+  send(view, "pointermove", 2, 90);
+  send(view, "pointercancel", 2, 80);
+  assert.equal(shields.size, 0);
+  send(view, "pointermove", 2, 70);
+  send(handles[1], "pointerdown", 4, 140);
+  handles[1].releasePointerCapture(4);
+  send(handles[1], "lostpointercapture", 4, 150);
+  send(view, "pointermove", 4, 160);
+  send(view, "pointerup", 4, 170);
+  assert.equal(shields.size, 0);
+  send(view, "pointermove", 4, 180);
+  send(handles[0], "pointerdown", 5, 10);
+  view.dispatchEvent(new Event("blur"));
+  assert.equal(handles[0].hasPointerCapture(5), false);
+  assert.equal(shields.size, 0);
+  send(view, "pointerup", 5, 32);
+  send(handles[1], "pointerdown", 5, 100);
+  drag.cancel();
+  assert.equal(handles[1].hasPointerCapture(5), false);
+  assert.equal(shields.size, 0);
+  send(view, "pointermove", 5, 200);
+  assert.deepEqual(captures, [2,4,5,5]);
+  assert.deepEqual(movements, [-10,20,30]);
 });
 
 test("workspace byte paths round-trip Unicode and preserve the distinction between bytes and text", () => {

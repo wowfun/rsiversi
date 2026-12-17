@@ -70,6 +70,42 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await page.close();
 }
 
+async function checkFloatingBrowserDrag(page, frame) {
+  const toggle = page.locator('[data-dock-action="float"]');
+  await toggle.click();
+  const grip = page.locator(".rsi-dock-grip");
+  const hitsFrame = () => frame.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+  });
+  const start = await grip.boundingBox();
+  assert.equal(await hitsFrame(), true);
+  await grip.evaluate(el => {
+    el.addEventListener("gotpointercapture", event => el.releasePointerCapture(event.pointerId), {once:true});
+  });
+  await page.mouse.move(start.x + 10, start.y + 10);
+  await page.mouse.down();
+  try {
+    assert.equal(await hitsFrame(), false);
+    await page.mouse.move(start.x + 12, start.y + 12);
+    const target = await frame.boundingBox();
+    await page.mouse.move(target.x + 20, target.y + 20);
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await hitsFrame(), true);
+  const moved = await grip.boundingBox();
+  assert(moved.y - start.y > 50);
+  await page.mouse.move(moved.x + 10, moved.y + 10);
+  await page.mouse.down();
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await page.mouse.move(moved.x - 30, moved.y - 36);
+  await page.mouse.up();
+  assert.deepEqual(await grip.boundingBox(), moved);
+  assert.equal(await hitsFrame(), true);
+  await toggle.click();
+}
+
 async function checkSidebarBrowser(browser, origin, locale) {
   const page = await browser.newPage({ locale, hasTouch:true });
   const failures = [];
@@ -110,6 +146,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
       await address.press("Enter");
       await page.waitForSelector(`iframe[title="${site}"]`);
       assert.equal(await page.locator(".rsi-dock-header [aria-selected=true]").textContent(), site);
+      if (site === "one.example") await checkFloatingBrowserDrag(page, page.locator('iframe[title="one.example"]'));
     }
     await page.locator(".rsi-browser-guidance").waitFor();
     assert.ok(await page.locator(".rsi-browser-guidance").textContent());

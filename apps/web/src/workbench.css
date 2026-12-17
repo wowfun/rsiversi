@@ -725,6 +725,12 @@ pre,
   border-left: 1px solid var(--rsi-border);
   overflow-y: auto;
 }
+.rsi-inspector-drag {
+  position: fixed;
+  inset: 0;
+  z-index: 66;
+  touch-action: none;
+}
 .rsi-inspector-divider {
   position: absolute;
   z-index: 22;

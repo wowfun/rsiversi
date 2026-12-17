@@ -68,9 +68,14 @@ running job shortcut, job heading, Stop and finished group disclosure have
 44 pixel touch targets.
 Choosing the current secondary tab as primary ends the split. The split
 separator exposes the primary share as a percentage. Left and Right adjust
-it by five percentage points, Home and End select its limits. Dragging a
-separator or floating header grip follows only the initiating pointer through
-release or cancellation. Geometry changes preserve focus, pane contents,
+it by five percentage points. Home and End select its limits. One pointer
+at a time can drag the inspector edge, split separator or floating header
+grip. Embedded pages cannot take over the gesture, even if pointer capture
+ends early. Release applies the final position. Pointer cancellation,
+window blur, closing or replacing the inspector, or changing its layout
+ends the gesture at the last applied position. The embedded pages then
+accept input again and the handle releases any remaining capture.
+Geometry changes preserve focus, pane contents,
 and active subscriptions. A floating panel stays within the viewport with
 20 pixels of top clearance, shrinking below its preferred minimum to fit.
 No split position is written to storage.

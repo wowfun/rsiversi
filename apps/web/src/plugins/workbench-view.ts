@@ -74,7 +74,7 @@ import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
-import { bindInspectorDrag, createInspectorDivider, createSplitDivider } from "../primitives/inspector-divider.ts";
+import { createInspectorDivider, createInspectorDrag, createSplitDivider } from "../primitives/inspector-divider.ts";
 import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
@@ -196,7 +196,8 @@ export function mountWorkbenchApp(
   rightAside.className = "rsi-pane-right";
   rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
 
-  const inspectorSize = createInspectorDivider(shell, rightAside);
+  const inspectorDrag = createInspectorDrag(doc);
+  const inspectorSize = createInspectorDivider(shell, rightAside, inspectorDrag.bind);
   const syncInspectorWidth = () => {
     const state = dock.store.getSnapshot();
     if (state.rightOpen && !state.isCompactViewport && !state.floatMode) {
@@ -2946,7 +2947,7 @@ export function mountWorkbenchApp(
     closeBtn.dataset.action = "close-inspector";
     header.append(closeBtn);
 
-    bindInspectorDrag(grip, event => {
+    inspectorDrag.bind(grip, event => {
       const state = dock.store.getSnapshot();
       const { x, y, width, height } = state.floatRect;
       return move => dock.setFloatRect({
@@ -2958,7 +2959,7 @@ export function mountWorkbenchApp(
   }
 
   let secondaryDispose: (() => void) | undefined;
-  const splitSize = createSplitDivider(rightAside, dock.setSplitRatio);
+  const splitSize = createSplitDivider(rightAside, dock.setSplitRatio, inspectorDrag.bind);
 
   function updateTurnComparison(button: HTMLElement, state: WorkbenchModelState) {
     const selected = button.dataset.turnId === (state.reviewTurn ?? state.reviewPage?.turn);
@@ -3127,6 +3128,7 @@ export function mountWorkbenchApp(
   }
 
   function clearSecondary() {
+    inspectorDrag.cancel();
     secondaryDispose?.();
     secondaryDispose = undefined;
     splitSize.divider.remove();
@@ -3578,6 +3580,7 @@ export function mountWorkbenchApp(
         splitSize.sync(next.splitRatio);
       }
       if (next.floatMode !== prevDock.floatMode || next.fullscreen !== prevDock.fullscreen) {
+        inspectorDrag.cancel();
         layoutInspector(next);
         updateDockAction("float", next.floatMode);
         updateDockAction("fullscreen", next.fullscreen);
@@ -3973,6 +3976,7 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      inspectorDrag.cancel();
       if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(turnScrollRaf);
         turnScrollRaf = null;

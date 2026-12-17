@@ -9,30 +9,46 @@ import {
 
 type Move = (event: PointerEvent) => void;
 
-export function bindInspectorDrag(handle: HTMLElement, start: (event: PointerEvent) => Move | undefined) {
-  let move: Move | undefined;
-  let pointerId: number;
-  handle.addEventListener("pointerdown", event => {
-    if (move || !event.isPrimary || event.button !== 0) return;
-    const update = start(event);
-    if (!update) return;
-    handle.setPointerCapture(event.pointerId);
-    pointerId = event.pointerId;
-    move = update;
-  });
-  handle.addEventListener("pointermove", event => {
-    if (event.pointerId === pointerId) move?.(event);
-  });
-  handle.addEventListener("pointerup", event => {
-    if (event.pointerId !== pointerId) return;
-    move?.(event);
-    move = undefined;
-  });
-  const stop = (event: PointerEvent) => {
-    if (event.pointerId === pointerId) move = undefined;
+type BindDrag = (handle: HTMLElement, start: (event: PointerEvent) => Move) => void;
+
+export function createInspectorDrag(doc: Document) {
+  const view = doc.defaultView!;
+  let stop: (() => void) | undefined;
+  const bind: BindDrag = (handle, start) => {
+    handle.addEventListener("pointerdown", event => {
+      if (stop || !event.isPrimary || event.button !== 0) return;
+      const {pointerId} = event;
+      const move = start(event);
+      handle.setPointerCapture(pointerId);
+
+      // If capture ends early, keep pointerup in this document even over an iframe.
+      const shield = doc.createElement("div");
+      shield.className = "rsi-inspector-drag";
+      doc.body.append(shield);
+      const listeners = new AbortController();
+      const {signal} = listeners;
+      const finish = () => {
+        stop = undefined;
+        listeners.abort();
+        shield.remove();
+        if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      };
+      stop = finish;
+      view.addEventListener("pointermove", e => {
+        if (e.pointerId === pointerId) move(e);
+      }, {signal});
+      view.addEventListener("pointerup", e => {
+        if (e.pointerId !== pointerId) return;
+        finish();
+        move(e);
+      }, {signal});
+      view.addEventListener("pointercancel", e => {
+        if (e.pointerId === pointerId) finish();
+      }, {signal});
+      view.addEventListener("blur", finish, {signal});
+    });
   };
-  handle.addEventListener("lostpointercapture", stop);
-  handle.addEventListener("pointercancel", stop);
+  return {bind, cancel: () => stop?.()};
 }
 
 function separator(inspector: HTMLElement, className: string, minimum: number) {
@@ -46,7 +62,7 @@ function separator(inspector: HTMLElement, className: string, minimum: number) {
   return divider;
 }
 
-export function createSplitDivider(inspector: HTMLElement, set: (fraction: number) => void) {
+export function createSplitDivider(inspector: HTMLElement, set: (fraction: number) => void, bindDrag: BindDrag) {
   const divider = separator(inspector, "rsi-dock-split-divider", DOCK_SPLIT_MIN_FRACTION * 100);
   divider.setAttribute("aria-valuemax", String(DOCK_SPLIT_MAX_FRACTION * 100));
   let ratio: number;
@@ -65,7 +81,7 @@ export function createSplitDivider(inspector: HTMLElement, set: (fraction: numbe
     }
     event.preventDefault();
   });
-  bindInspectorDrag(divider, event => {
+  bindDrag(divider, event => {
     const width = inspector.clientWidth - divider.offsetWidth;
     const initial = ratio;
     return move => set(initial + (move.clientX - event.clientX) / width);
@@ -73,7 +89,7 @@ export function createSplitDivider(inspector: HTMLElement, set: (fraction: numbe
   return { divider, sync };
 }
 
-export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElement) {
+export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElement, bindDrag: BindDrag) {
   const minimum = RIGHTBAR_MIN;
   const divider = separator(inspector, "rsi-inspector-divider", minimum);
   let preferred: number;
@@ -106,7 +122,7 @@ export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElemen
     }
     event.preventDefault();
   });
-  bindInspectorDrag(divider, event => {
+  bindDrag(divider, event => {
     const initial = width;
     return move => set(initial + event.clientX - move.clientX);
   });
