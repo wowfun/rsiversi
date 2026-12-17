@@ -9,15 +9,15 @@ fn corrupt() -> StoreError {
     StoreError::Corrupt("queue successor or receipt differs from its canonical boundary".into())
 }
 
-/// Checks a withdrawal's current slot before its discard changes the projection.
+/// Matches the pending slot to any withdrawal following this discard.
+/// The validated suffix binds the cancellation and receipt to the same message.
 pub fn validate_queue_withdrawal(
-    predecessor: &StoreAgentMessage,
-    receipt: &rsi_agent_session_protocol::QueueMutationReceipt,
+    pending_slot_id: &str,
+    next: Option<&AgentControlRecord>,
 ) -> Result<()> {
-    if receipt.outcome != QueueMutationOutcome::Withdrawn
-        || predecessor.message.message_id != receipt.expected_message_id
-        || predecessor.queue_slot.id != receipt.slot_id
-        || predecessor.state != StoreAgentMessageState::Pending
+    if let Some(Body::QueueMutationRecorded { receipt }) = next.map(AgentControlRecord::body)
+        && receipt.outcome == QueueMutationOutcome::Withdrawn
+        && receipt.slot_id.as_str() != pending_slot_id
     {
         return Err(corrupt());
     }

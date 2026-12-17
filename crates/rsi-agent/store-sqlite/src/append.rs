@@ -360,31 +360,6 @@ pub(super) fn apply_atomic_sqlite_append(
             }
             _ => {}
         }
-        if let AgentControlRecordBody::MessageDiscarded { message_id, .. } = record.body()
-            && let Some(AgentControlRecordBody::QueueMutationRecorded { receipt }) =
-                append.controls.get(index + 1).map(AgentControlRecord::body)
-            && receipt.outcome == rsi_agent_session_protocol::QueueMutationOutcome::Withdrawn
-        {
-            let predecessor = controls
-                .read_message(&state, staged, message_id)?
-                .ok_or_else(|| {
-                    StoreError::Corrupt("canonical mailbox control has no indexed message".into())
-                })?;
-            rsi_agent_store_protocol::validate_queue_withdrawal(&predecessor, receipt)?;
-        }
-        if let AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } = record.body() {
-            let predecessor = controls
-                .read_message(&state, staged, predecessor_id)?
-                .ok_or_else(|| {
-                    StoreError::Corrupt("canonical mailbox control has no indexed message".into())
-                })?;
-            rsi_agent_store_protocol::validate_queue_successor(
-                &predecessor,
-                record,
-                &append.controls[index + 1],
-                &append.controls[index + 2],
-            )?;
-        }
         references.control(record)?;
         ControlIndexer {
             root,
@@ -399,7 +374,7 @@ pub(super) fn apply_atomic_sqlite_append(
             after_fact_seq: durable_fact_seq,
             record,
         }
-        .insert()?;
+        .insert(&append.controls[index + 1..])?;
         if let AgentControlRecordBody::TurnBoundaryRecorded {
             turn_id,
             terminal_fact_seq,
@@ -487,7 +462,7 @@ struct ControlIndexer<'a, 'connection, 'fact> {
 
 impl ControlIndexer<'_, '_, '_> {
     #[allow(clippy::too_many_lines)]
-    fn insert(&mut self) -> Result<()> {
+    fn insert(&mut self, following: &[AgentControlRecord]) -> Result<()> {
         match self.record.body() {
             AgentControlRecordBody::WorkingDirectoryChanged { .. } => {
                 let (header, _) = read_session_header_row(self.transaction, self.session_id)?;
@@ -514,9 +489,12 @@ impl ControlIndexer<'_, '_, '_> {
                     self.after_fact_seq,
                 )
             }
-            AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
-                self.insert_message_discarded(predecessor_id, MessageDiscardReason::Replaced)
-            }
+            AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => self
+                .insert_message_discarded(
+                    predecessor_id,
+                    MessageDiscardReason::Replaced,
+                    following,
+                ),
             AgentControlRecordBody::QueueMutationRecorded { receipt } => super::queue::insert(
                 self.transaction,
                 self.session_id,
@@ -598,7 +576,7 @@ impl ControlIndexer<'_, '_, '_> {
                 *claimed_fact_seq,
             ),
             AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
-                self.insert_message_discarded(message_id, *reason)
+                self.insert_message_discarded(message_id, *reason, following)
             }
             AgentControlRecordBody::ActivationStarted {
                 activation_id,
@@ -746,10 +724,7 @@ impl ControlIndexer<'_, '_, '_> {
         step_id: &StepId,
         claimed_fact_seq: u64,
     ) -> Result<()> {
-        let key = pm_key(self.session_id.as_str(), message_id.as_str());
-        let pending_row = read_pending_row(self.transaction, &key)?.ok_or_else(|| {
-            StoreError::Corrupt("mailbox claim has no pending indexed message".into())
-        })?;
+        let pending_row = self.take_pending(message_id)?;
         // fact_suffix validated a contiguous range including every claim.
         let index = usize::try_from(claimed_fact_seq - self.minimum_claimed_fact_seq)
             .expect("bounded Fact suffix");
@@ -771,11 +746,6 @@ impl ControlIndexer<'_, '_, '_> {
             )?;
             pending.meta.2 = entry.accepted_control_seq;
         }
-        let changed = self
-            .transaction
-            .execute("DELETE FROM store_records WHERE record_key = ?1", [key])
-            .map_err(sql_error)?;
-        ensure_changed(changed, "message claim disagrees with the mailbox index")?;
         self.state
             .index
             .settled_messages
@@ -793,20 +763,45 @@ impl ControlIndexer<'_, '_, '_> {
         write_active_activation(self.transaction, self.session_id, &active)
     }
 
+    fn take_pending(&self, message_id: &MessageId) -> Result<PendingMessageRecord<'static>> {
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
+        let pending = read_pending_row(self.transaction, &key)?.ok_or_else(|| {
+            StoreError::Corrupt("mailbox settlement has no pending indexed message".into())
+        })?;
+        self.transaction
+            .prepare_cached("DELETE FROM store_records WHERE record_key = ?1")
+            .map_err(sql_error)?
+            .execute([key])
+            .map_err(sql_error)?;
+        Ok(pending)
+    }
+
     fn insert_message_discarded(
         &mut self,
         message_id: &MessageId,
         reason: MessageDiscardReason,
+        following: &[AgentControlRecord],
     ) -> Result<()> {
-        let key = pm_key(self.session_id.as_str(), message_id.as_str());
-        let pending_row = read_pending_row(self.transaction, &key)?.ok_or_else(|| {
-            StoreError::Corrupt("message discard disagrees with the mailbox index".into())
-        })?;
-        let changed = self
-            .transaction
-            .execute("DELETE FROM store_records WHERE record_key = ?1", [key])
-            .map_err(sql_error)?;
-        ensure_changed(changed, "message discard disagrees with the mailbox index")?;
+        let pending_row = self.take_pending(message_id)?;
+        if reason == MessageDiscardReason::Replaced {
+            let predecessor = self.controls.pending_message(
+                self.state,
+                self.control_staged,
+                message_id.as_str(),
+                &pending_row,
+            )?;
+            rsi_agent_store_protocol::validate_queue_successor(
+                &predecessor,
+                self.record,
+                &following[0],
+                &following[1],
+            )?;
+        } else {
+            rsi_agent_store_protocol::validate_queue_withdrawal(
+                pending_row.queue_slot(message_id.as_str()).0,
+                following.first(),
+            )?;
+        }
         self.state
             .index
             .settled_messages

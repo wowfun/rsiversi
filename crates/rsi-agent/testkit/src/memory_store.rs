@@ -2599,31 +2599,14 @@ fn apply_atomic_memory_append(
         );
     }
     for (index, record) in append.controls.iter().enumerate() {
-        if let AgentControlRecordBody::MessageDiscarded { message_id, .. } = record.body()
-            && let Some(AgentControlRecordBody::QueueMutationRecorded { receipt }) =
-                append.controls.get(index + 1).map(AgentControlRecord::body)
-            && receipt.outcome == rsi_agent_session_protocol::QueueMutationOutcome::Withdrawn
-        {
-            let predecessor = state.sessions[&session_id]
-                .messages
-                .get(message_id)
-                .ok_or_else(|| StoreError::Corrupt("queue predecessor is absent".into()))?;
-            rsi_agent_store_protocol::validate_queue_withdrawal(predecessor, receipt)?;
-        }
-        if let AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } = record.body() {
-            let predecessor = state.sessions[&session_id]
-                .messages
-                .get(predecessor_id)
-                .ok_or_else(|| StoreError::Corrupt("queue predecessor is absent".into()))?;
-            rsi_agent_store_protocol::validate_queue_successor(
-                predecessor,
-                record,
-                &append.controls[index + 1],
-                &append.controls[index + 2],
-            )?;
-        }
         apply_program_update(state, &session_id, record)?;
-        apply_message_update(state, &session_id, minimum_claimed_fact_seq, record)?;
+        apply_message_update(
+            state,
+            &session_id,
+            minimum_claimed_fact_seq,
+            record,
+            &append.controls[index + 1..],
+        )?;
         apply_ready_update(state, &session_id, record);
         apply_activation_update(state, &session_id, record)?;
     }
@@ -2801,6 +2784,7 @@ fn apply_message_update(
     session_id: &SessionId,
     minimum_claimed_fact_seq: u64,
     record: &AgentControlRecord,
+    following: &[AgentControlRecord],
 ) -> Result<()> {
     match record.body() {
         AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
@@ -2811,6 +2795,12 @@ fn apply_message_update(
                 .messages
                 .get_mut(predecessor_id)
                 .ok_or_else(|| StoreError::Corrupt("queue predecessor is absent".into()))?;
+            rsi_agent_store_protocol::validate_queue_successor(
+                entry,
+                record,
+                &following[0],
+                &following[1],
+            )?;
             entry.state = StoreAgentMessageState::Discarded {
                 reason: rsi_agent_session_protocol::MessageDiscardReason::Replaced,
                 control_seq: record.seq(),
@@ -2990,6 +2980,10 @@ fn apply_message_update(
                     "mailbox discard references a non-pending message".into(),
                 ));
             }
+            rsi_agent_store_protocol::validate_queue_withdrawal(
+                entry.queue_slot.id.as_str(),
+                following.first(),
+            )?;
             entry.state = StoreAgentMessageState::Discarded {
                 reason: *reason,
                 control_seq: record.seq(),

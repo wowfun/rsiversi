@@ -627,8 +627,11 @@ back. Store graph validation independently rejects a successor whose
 predecessor is no longer pending or belongs to another slot. The successor
 link, acceptance and successful receipt must be consecutive within one append.
 A new append cannot continue a link from a previous batch. Typed controls
-already validate receipt contents. The suffix and predecessor checks own the
-cross-record relationships.
+already validate receipt contents. The suffix check binds a withdrawal
+to the immediately preceding cancellation and message ID. Discarding that
+pending message checks its original slot against the receipt. A successor
+also requires the predecessor's delivery, root and options. Conversion
+preserves its content.
 
 Each admitted queue operation retains a receipt of at most 4 KiB, indexed by
 operation identity into the canonical control stream until Session deletion.

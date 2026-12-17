@@ -552,6 +552,78 @@ async fn queue_replay_rejects_a_replaced_discard_even_with_matching_index() {
     );
 }
 
+async fn edit_and_withdraw(
+    store: &SqliteStore,
+    id: &SessionId,
+    mut controls: Vec<AgentControlRecordBody>,
+) {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let withdrawal = controls.split_off(3);
+    let commit = |seq, controls: Vec<AgentControlRecordBody>| {
+        settlement::commit(vec![AtomicSessionAppend {
+            session_id: id.clone(),
+            header: None,
+            expected_fact_seq: 0,
+            expected_control_seq: seq,
+            facts: vec![],
+            controls: (seq + 1..)
+                .zip(controls)
+                .map(|(seq, body)| AgentControlRecord::new(seq, seq, body).unwrap())
+                .collect(),
+        }])
+    };
+    store.validate_session(id).await.unwrap();
+    store
+        .test_catalog()
+        .writer
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(statement, _) = event
+                    && statement.sql().starts_with("SELECT")
+                    && statement.sql().contains("WHERE record_key = ?1")
+                    && statement
+                        .expanded_sql()
+                        .is_some_and(|sql| sql.contains("'pm:"))
+                {
+                    READS.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        )
+        .unwrap();
+    let counts = || {
+        (
+            READS.swap(0, Ordering::Relaxed),
+            store
+                .inner
+                .admitted_control_decodes
+                .swap(0, Ordering::Relaxed),
+        )
+    };
+    counts();
+    store.commit_agent(commit(3, controls)).await.unwrap();
+    let edit_counts = counts();
+    let mut wrong = withdrawal.clone();
+    let AgentControlRecordBody::QueueMutationRecorded { receipt } = &mut wrong[1] else {
+        unreachable!()
+    };
+    receipt.slot_id = rsi_agent_session_protocol::QueueSlotId::new("wrong").unwrap();
+    assert!(matches!(
+        store.commit_agent(commit(6, wrong)).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    let refused_counts = counts();
+    store.commit_agent(commit(6, withdrawal)).await.unwrap();
+    assert_eq!(
+        (edit_counts, refused_counts, counts()),
+        ((1, 1), (1, 0), (1, 0))
+    );
+}
+
 #[tokio::test]
 async fn queue_replay_edit_and_withdrawal_use_only_the_canonical_stream() {
     use super::log_tamper::{load_raw_records, rewrite_raw_records};
@@ -609,20 +681,7 @@ async fn queue_replay_edit_and_withdrawal_use_only_the_canonical_stream() {
         },
         receipt("withdraw", 8, &edited, QueueMutationOutcome::Withdrawn),
     ];
-    store
-        .commit_agent(settlement::commit(vec![AtomicSessionAppend {
-            session_id: id.clone(),
-            header: None,
-            expected_fact_seq: 0,
-            expected_control_seq: 3,
-            facts: vec![],
-            controls: (4..)
-                .zip(controls)
-                .map(|(seq, body)| AgentControlRecord::new(seq, seq, body).unwrap())
-                .collect(),
-        }]))
-        .await
-        .unwrap();
+    edit_and_withdraw(&store, &id, controls).await;
     drop(store);
     let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     crate::session_log::ADMITTED_CONTROL_DECODES.set(0);

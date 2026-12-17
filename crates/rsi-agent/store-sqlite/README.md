@@ -248,7 +248,10 @@ the projected routing fields. The protocol defines promotion eligibility
 and order. A promotion in a validated writer transaction reads the pending
 projection once. It updates only the ready cursor and does not fetch the
 acceptance body. A missing, ineligible or already ready row rejects the
-append.
+append. Settlement consumes the pending row in the same transaction. A
+withdrawal compares its slot directly, without reading the message body.
+An edit or conversion uses that same row to select the predecessor's
+acceptance. A mismatch rolls back the removal and the rest of the append.
 Pending rows use the protocol source and delivery enums with their
 existing JSON tags. An acceptance inherits a slot only from the
 immediately preceding successor
