@@ -187,7 +187,10 @@ runtimes, live subscriptions (`interactions`, `model-observe`, `observe`, and
 `session-surfaces/observe`) start after first paint anchored at the snapshot's
 exact `(durable_seq, durable_control_seq)` watermarks. The latest page seeds
 the Human input queue at this same cut. Acceptance, replacement, claim,
-discard, pause and resume arrive through the existing control stream. The
+discard, pause and resume arrive through the existing control stream. A
+claim ahead of the observed Fact cursor starts the running indication in
+the same update that removes its queue item. The Fact supplies the row.
+A late claim for a Fact already seen cannot restart the Turn. The
 document retains no separate queue journal and requests a missing message body
 only on demand. Pagination follows the server's `next_before_seq` even
 across a fully filtered page. A tool intent can precede

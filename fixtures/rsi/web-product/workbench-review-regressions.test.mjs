@@ -1031,6 +1031,11 @@ const mockMux = {
     }
     if (path.includes("session/conversation-history/12")) {
       const target = req.target;
+      if (mockMux.queueFirst) {
+        const {message_id} = rpcLog.findLast(c => c.path.includes("/session/submit/")).req.input;
+        return {target,body:{is_root:true,durable_control_seq:1,durable_seq:0,running:false,entries:[],
+          pending:[{slot_id:message_id,slot_seq:1,message_id,accepted_control_seq:1,preview:"Pending first input"}]}};
+      }
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
         const location = target === "remote-review" ? {kind:"ssh",target:"build"} : {kind:"local"};
@@ -5721,6 +5726,23 @@ async function checkSessionPreset(context, origin, locale) {
       await f.controller.selectSession('sess_a');
     });
     assert(await picker.isHidden(), 'A locked Session never gets an edit action');
+    await privateDraft();
+    const prior = await log('preset-view');
+    await page.evaluate(() => {
+      window.__E2E__.controller.mux.queueFirst = true;
+      return window.__E2E__.controller.submitPrompt('Pending first input');
+    });
+    const observe = await page.waitForFunction(() => [...window.__E2E__.streams.values()].find(s =>
+      s.path.includes('/session/observe/') && s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
+    assert(await page.locator('.rsi-input-queue').isVisible());
+    assert(await page.locator('.rsi-empty-state').isHidden());
+    assert.deepEqual(await log('preset-view'),prior,'First send and queued input need no preset read');
+    await observe.evaluate(({handlers}) => {
+      const [{message_id}] = window.__E2E__.controller.store.getSnapshot().queue.items;
+      handlers.onItem({kind:'control',durable_control_seq:2,record:{type:'message_discarded',message_id}});
+    });
+    assert(await page.locator('.rsi-empty-state').isVisible());
+    assert.equal((await log('preset-view')).length,prior.length+1);
   } finally { await page.close(); }
 }
 

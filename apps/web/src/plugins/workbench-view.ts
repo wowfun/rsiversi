@@ -2796,9 +2796,12 @@ export function mountWorkbenchApp(
     }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
+    const creatingForSend = state.draft.creating && state.draft.submitting;
     const empty = !trajectoryQuery && !state.entries.length && !state.inheritedEntries.length &&
       !state.liveEntries.length && state.earlierHistoryBefore === null &&
-      (!state.activeSessionId || state.historyLoaded || !!state.activeSummary?.draftKind);
+      !state.activeSessionRunning && !state.queue.items.length &&
+      (!state.activeSessionId || state.historyLoaded ||
+        (!!state.activeSummary?.draftKind && !creatingForSend));
     if (empty) {
       if (localeChanged || !emptyPlaceholderEl.parentElement) {
         headingText.textContent = t("empty.heading");
@@ -3513,6 +3516,7 @@ export function mountWorkbenchApp(
       next.loadingEarlierHistory !== prevModel.loadingEarlierHistory || next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
     if (
       historyControlsChanged || next.historyLoaded !== prevModel.historyLoaded ||
+      (!next.entries.length && Boolean(next.queue.items.length) !== Boolean(prevModel.queue.items.length)) ||
       next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind ||
       next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
       next.liveEntries !== prevModel.liveEntries ||

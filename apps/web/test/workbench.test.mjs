@@ -2195,6 +2195,10 @@ test("human claims in one turn resolve only their own optimistic message", async
     type:"input_message_claimed", turn_id:"one-turn", source, content:[{type:"text",text}],
   }}});
   const ids = () => controller.store.getSnapshot().entries.map(e => e.id);
+  const claimed = () => publish({body:{kind:"control", durable_control_seq:1,
+    record:{type:"message_claimed",message_id:"alpha",claimed_fact_seq:2}}});
+  claimed();
+  assert(controller.store.getSnapshot().activeSessionRunning);
   claim(1, {type:"plugin_context",contribution_id:"fixture"}, "injected context");
   assert.deepEqual(ids(), ["optimistic-alpha","optimistic-beta"]);
   claim(2, {type:"human",message_id:"alpha"}, "the same text");
@@ -2212,6 +2216,9 @@ test("human claims in one turn resolve only their own optimistic message", async
   assert.deepEqual(rows.slice(2).map(e => [e.text,e.promptText,e.files]), [
     ["[map.png]", "", [file.file]], ["left \n[map.png]\nright", "left right", [file.file]],
   ]);
+  publish({body:{kind:"fact",fact:{seq:6,type:"turn_terminal",turn_id:"one-turn"}}});
+  claimed();
+  assert.equal(controller.store.getSnapshot().activeSessionRunning,false);
 });
 
 test("live tool results retain intent metadata from the opening and earlier history pages", async () => {

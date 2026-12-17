@@ -2067,6 +2067,8 @@ export class WorkbenchController {
                   type:"workspace_changes_recorded"; turn_id:string;
                 } | {
                   type:"program_run"; run_id:string; event:{event:string};
+                } | {
+                  type:"message_claimed"; claimed_fact_seq:number;
                 } | undefined;
                 if (record?.type === "program_run" && record.event.event === "terminal") {
                   for (const notify of this.#workflowListeners) notify(sessionId, record.run_id);
@@ -2077,8 +2079,14 @@ export class WorkbenchController {
                     void this.loadDiffReview({kind:"open", turn:state.reviewTurn, path:state.reviewFile ?? undefined});
                   }
                 }
-                const queue = queueControl(state.queue, state.activeSessionRunning, obs.record);
-                if (queue !== state.queue) this.store.setState(s => ({...s, queue}));
+                const queue = queueControl(state.queue, state.activeSessionRunning, record);
+                if (record?.type === "message_claimed" && record.claimed_fact_seq > this.#observedFactSeq) {
+                  this.#durableTurnRunning = true;
+                }
+                const running = this.#durableTurnRunning || state.activeSessionRunning;
+                if (queue !== state.queue || running !== state.activeSessionRunning) {
+                  this.store.setState(s => ({...s, queue, activeSessionRunning:running}));
+                }
               } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
                 const fact = obs.fact as Record<string, unknown>;
                 if (typeof fact.seq !== "number" || fact.seq <= this.#observedFactSeq) return;

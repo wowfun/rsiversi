@@ -15,8 +15,11 @@ in `conversation.hero.headline` wrap the localized default heading. The
 preview badge remains outside those layers. These elements appear as soon
 as a draft summary establishes an empty Session, or after history confirms
 it has no rows. An unknown history does not show the heading during loading.
-The first visible message moves the same composer below the transcript
-and enables the reading width controls in Chat.
+Creating a Session for the first send moves the same composer below the
+transcript without mounting empty Session controls. Pending input or a running
+Turn keeps that layout even before the first row arrives. If the Session
+returns to empty, its choices become available again. Chat offers reading
+width controls in the transcript layout.
 The root `conversation.hero.frame` layers wrap the same conversation body
 throughout. Their `hero` flag follows the empty heading. They leave room
 for the transcript and composer in both phases. Adding, removing or
