@@ -206,6 +206,12 @@ If a submission fails while the user selects new sources, the newer selection
 for each source wins. The draft retains each distinct choice. Sending resumes
 once the selection fits the message limit.
 
+A transcript quote belongs to the same in-memory composer as the text
+beside it. Selecting another Session or workspace swaps the draft without
+copying quotes into the new composer. The submitted message carries one
+Markdown rendering. If delivery fails, the originating draft recovers its
+quotes ahead of any newer selections, even when it is no longer visible.
+
 Prompt submission and cancellation remain available after first paint.
 After an uncertain submission, retrying unchanged text, attachments and frozen
 references reuses the original request, including delivery and model options.

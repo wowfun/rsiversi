@@ -30,7 +30,6 @@ import { createImageLightbox } from "../features/conversation/image-lightbox.ts"
 import { createRichComposer, formatMention, type CommandClaim } from "../features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
-  serializePromptWithQuotes,
   splitLeadingBlockquotes,
 } from "../features/composer/quote-preview.ts";
 import { createSearchableModelPicker } from "../features/composer/model-selection.ts";
@@ -596,6 +595,7 @@ export function mountWorkbenchApp(
     stage: conversationBody,
     input: promptInput,
     transcript,
+    quotes: controller.store.getSnapshot().draft.quotes,
     onQuotesChange: () => updateSendButton(),
   });
 
@@ -670,7 +670,7 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     const {files, uploading} = state.draft.media.getSnapshot();
     const refs = state.draft.references.getSnapshot();
-    const hasQuotes = quotePreview.getQuotes().length > 0;
+    const hasQuotes = state.draft.quotes.length > 0;
     const hasClaim = Boolean(suggestions.getCommandClaim());
     sendBtn.disabled = state.draft.selectingPermission || uploading > 0
       || submittingCommand !== undefined && submittingCommand === suggestions.getCommandClaim()
@@ -964,22 +964,20 @@ export function mountWorkbenchApp(
       });
       return;
     }
-    const quotes = [...quotePreview.getQuotes()];
-    const rawText = promptInput.value;
-    const toSend = serializePromptWithQuotes(quotes, rawText);
     if (!state.activeSessionId && !state.activeWorkspaceId) {
       chooseDraftDirectory();
       return;
     }
-    quotePreview.clearQuotes();
+    const rawText = promptInput.value;
     setDraft("");
     const delivery = submitDelivery(controller.preferences.store.getSnapshot().web,
       state.activeSessionRunning, ev.submitter === alternateSend);
-    void controller.submitPrompt(toSend, delivery).then(outcome => {
-      if (outcome.restoreText && controller.store.getSnapshot().draft === state.draft && !promptInput.value) {
-        setDraft(rawText);
-        for (const q of quotes) quotePreview.addQuote(q);
-      }
+    const pending = controller.submitPrompt(rawText, delivery);
+    quotePreview.showQuotes(state.draft.quotes);
+    void pending.then(({restoreText}) => {
+      if (restoreText === undefined || controller.store.getSnapshot().draft !== state.draft) return;
+      quotePreview.showQuotes(state.draft.quotes);
+      if (!promptInput.value) setDraft(restoreText);
     });
   });
 
@@ -1309,7 +1307,7 @@ export function mountWorkbenchApp(
   let logoutConfirmation: HTMLDialogElement | undefined;
   logoutBtn.onclick = () => {
     logoutStatus.hidden = true;
-    if (!controller.hasUnsentDrafts() && !quotePreview.getQuotes().length && !submittingCommand) {
+    if (!controller.hasUnsentDrafts() && !submittingCommand) {
       void signOut();
       return;
     }
@@ -3438,7 +3436,7 @@ export function mountWorkbenchApp(
       unsubMedia = next.draft.media.subscribe(renderAttachments);
       unsubReferences = next.draft.references.subscribe(renderReferences);
       suggestions.clearCommandClaim();
-      quotePreview.clearQuotes();
+      quotePreview.showQuotes(next.draft.quotes);
       setDraft(next.draft.text);
       renderAttachments();
     }
@@ -3454,7 +3452,6 @@ export function mountWorkbenchApp(
       if (next.draft === prevModel.draft) {
         suggestions.close();
         suggestions.clearCommandClaim();
-        quotePreview.clearQuotes();
       }
       manualDisclosures.clear();
       foldRevision += 1;

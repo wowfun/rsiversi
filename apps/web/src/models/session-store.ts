@@ -859,8 +859,18 @@ interface UncertainSubmission {
   };
 }
 
+export function serializePromptWithQuotes(quotes: readonly string[], text: string): string {
+  if (!quotes.length) return text;
+  const prefix = quotes.map(quote => "> " + quote.replace(/\r?\n/g, "\n> ")).join("\n\n");
+  const body = text.trimStart();
+  if (!body) return prefix;
+  const breaks = text.slice(0, text.length - body.length).replace(/[^\n]/g, "");
+  return prefix + "\n\n" + breaks + body;
+}
+
 class ComposerDraft {
   text = "";
+  quotes: string[] = [];
   preset: Pick<AgentPresetRow, "id" | "name"> | null = null;
   readonly media = createStore<{files: PublishedFileRef[]; uploading: number}>({files: [], uploading: 0});
   readonly references = createStore<DraftReference[]>([]);
@@ -874,7 +884,7 @@ class ComposerDraft {
 
   get hasUnsentWork() {
     const {files, uploading} = this.media.getSnapshot();
-    return Boolean(this.text || files.length || uploading || this.references.getSnapshot().length ||
+    return Boolean(this.text || this.quotes.length || files.length || uploading || this.references.getSnapshot().length ||
       this.submitting || this.retry || this.uncertainCommand);
   }
 
@@ -2461,30 +2471,32 @@ export class WorkbenchController {
 
   async submitPrompt(text: string, delivery: Delivery = "next_turn"): Promise<{ restoreText?: string }> {
     this.#clearPrefetchedHistory();
-    const hasText = /\S/.test(text);
     const snap = this.store.getSnapshot();
     this.#flushPendingStreamAttach();
     const draft = snap.draft;
+    const {quotes} = draft;
+    const hasText = quotes.length > 0 || /\S/.test(text);
     const {files: attachments, uploading} = draft.media.getSnapshot();
     const references = draft.references.getSnapshot();
     if (uploading || !referencesReady(references)) return {restoreText: text};
     if (!hasText && attachments.length === 0 && references.length === 0) return {};
 
     draft.submitting++;
+    if (quotes.length) draft.quotes = [];
     if (attachments.length) draft.media.setState(s => ({...s, files: []}));
     if (references.length) draft.references.setState([]);
     try {
-      const outcome = await this.#submitDraft(snap, text, hasText, attachments, references, delivery);
-      if (outcome.restoreText !== undefined) {
-        if (!draft.text) draft.text = text;
-        if (attachments.length) draft.media.setState(s => ({...s, files:[...attachments, ...s.files]}));
-        if (references.length) draft.references.setState(current => {
-          if (!current.length) return references;
-          const previous = references.filter(ref => !current.some(item => item.sourceSessionId === ref.sourceSessionId));
-          return previous.concat(current);
-        });
-      }
-      return outcome;
+      const prompt = serializePromptWithQuotes(quotes, text);
+      if (await this.#submitDraft(snap, prompt, hasText, attachments, references, delivery)) return {};
+      if (!draft.text) draft.text = text;
+      if (quotes.length) draft.quotes = draft.quotes.length ? quotes.concat(draft.quotes) : quotes;
+      if (attachments.length) draft.media.setState(s => ({...s, files:[...attachments, ...s.files]}));
+      if (references.length) draft.references.setState(current => {
+        if (!current.length) return references;
+        const previous = references.filter(ref => !current.some(item => item.sourceSessionId === ref.sourceSessionId));
+        return previous.concat(current);
+      });
+      return {restoreText:text};
     } finally {
       draft.submitting--;
     }
@@ -2497,14 +2509,14 @@ export class WorkbenchController {
     attachments: PublishedFileRef[],
     references: DraftReference[],
     delivery: Delivery,
-  ): Promise<{ restoreText?: string }> {
+  ): Promise<boolean> {
     const draft = snap.draft;
     let { activeSessionId, historyLoaded } = snap;
     if (!activeSessionId) {
       activeSessionId = await this.#materializeDraft(snap.activeWorkspaceId ?? undefined, draft);
       const current = this.store.getSnapshot();
       if (!activeSessionId || current.draft !== draft || current.activeSessionId !== activeSessionId) {
-        return { restoreText: text };
+        return false;
       }
       historyLoaded = current.historyLoaded;
     }
@@ -2562,7 +2574,7 @@ export class WorkbenchController {
       if (reload || this.#recentRead || !this.#touchListedSessionActivity(activeSessionId)) {
         void this.refreshRecentSessions();
       }
-      return {};
+      return true;
     };
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/submit/8/mutation`, {
@@ -2593,7 +2605,7 @@ export class WorkbenchController {
         }));
         if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
       }
-      return { restoreText: text };
+      return false;
     }
   }
 

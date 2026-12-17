@@ -1172,6 +1172,40 @@ test("a first send during New Session joins the pending creation and opens histo
 test("an SSH first send never offers the remote checkout to local applications", () =>
   verifyFirstSend(false, {kind:"ssh", target:"build"}));
 
+test("quote-only drafts return to the right composer when a pending message fails", async () => {
+  const sent = [];
+  const result = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    onStatusChange() {},
+    async call(path, {input}) {
+      if (path.includes("/session/submit/")) {
+        sent.push(input.content);
+        await result.promise;
+      }
+      return {};
+    },
+  });
+  controller.refreshWorkspacePlugins = async () => {};
+  const workspaces = ["a", "b"].map(id => ({id, name:id, path:"/"+id, location:{kind:"local"}}));
+  controller.store.setState(s => ({...s, workspaces}));
+  controller.selectWorkspace("a", "blank");
+  controller.store.setState(s => ({...s, activeSessionId:"session", historyLoaded:true}));
+  const original = controller.store.getSnapshot().draft;
+  original.quotes.push("First", "Second");
+  const reply = controller.submitPrompt("");
+  assert.deepEqual(sent, [[{kind:"text", text:"> First\n\n> Second"}]]);
+  assert.deepEqual(original.quotes, []);
+  original.quotes.push("Third");
+  controller.selectWorkspace("b", "blank");
+  result.reject(new Error("rejected"));
+  assert.equal((await reply).restoreText, "");
+  assert.deepEqual(controller.store.getSnapshot().draft.quotes, []);
+  assert(controller.hasUnsentDrafts());
+  controller.selectWorkspace("a", "blank");
+  assert.deepEqual(controller.store.getSnapshot().draft.quotes, ["First", "Second", "Third"]);
+  assert.equal(original.text, "");
+});
+
 test("sign-out checks unsent content in active and parked drafts at the time of the action", () => {
   const controller = new WorkbenchController({onStatusChange() {}});
   controller.refreshWorkspacePlugins = async () => {};

@@ -1,19 +1,6 @@
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 
-export const MAX_STAGED_QUOTES = 6;
-
-export function serializePromptWithQuotes(quotes: readonly string[], promptText: string): string {
-  const cleanedQuotes = quotes
-    .map(q => q.trim())
-    .filter(Boolean)
-    .map(q => q.split(/\r?\n/).map(line => `> ${line}`).join("\n"));
-  if (!cleanedQuotes.length) return promptText;
-  const trimmedPrompt = promptText.trim();
-  const prefix = cleanedQuotes.join("\n\n");
-  return trimmedPrompt ? `${prefix}\n\n${trimmedPrompt}` : prefix;
-}
-
 export function splitLeadingBlockquotes(text: string): { quotes: string[]; body: string } {
   if (!/^ {0,3}>/.test(text)) return { quotes: [], body: text };
   const lines = text.split(/\r?\n/);
@@ -36,9 +23,8 @@ export function splitLeadingBlockquotes(text: string): { quotes: string[]; body:
 export interface QuotePreviewController {
   readonly quoteStrip: HTMLDivElement;
   readonly floatingAction: HTMLButtonElement;
-  getQuotes(): readonly string[];
+  showQuotes(quotes: string[]): void;
   addQuote(text: string): void;
-  clearQuotes(): void;
   refreshLabels(): void;
   dispose(): void;
 }
@@ -48,16 +34,16 @@ export interface QuotePreviewOptions {
   stage: HTMLElement;
   transcript: HTMLElement;
   input: HTMLTextAreaElement;
+  quotes: string[];
   onQuotesChange?: () => void;
 }
 
 export function createQuotePreviewController(options: QuotePreviewOptions): QuotePreviewController {
-  const { doc, stage, transcript, onQuotesChange } = options;
-  const quotes: string[] = [];
+  const { doc, stage, transcript, input, onQuotesChange } = options;
+  let quotes = options.quotes;
 
   const quoteStrip = doc.createElement("div");
   quoteStrip.className = "rsi-composer-quotes";
-  quoteStrip.hidden = true;
 
   const floatingAction = doc.createElement("button");
   floatingAction.type = "button";
@@ -79,12 +65,25 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
       button.setAttribute("aria-label", t("composer.removeQuote"));
     }
   }
+  function renderQuotes() {
+    quoteStrip.replaceChildren();
+    for (const text of quotes) appendChip(text);
+    quoteStrip.hidden = !quotes.length;
+  }
   refreshLabels();
+  renderQuotes();
 
   function addQuote(raw: string): void {
     const full = raw.trim();
-    if (!full || quotes.length >= MAX_STAGED_QUOTES) return;
+    if (!full) return;
     quotes.push(full);
+    appendChip(full);
+    quoteStrip.hidden = false;
+    quoteStrip.scrollLeft = quoteStrip.scrollWidth;
+    onQuotesChange?.();
+  }
+
+  function appendChip(full: string): void {
     const chip = doc.createElement("div");
     chip.className = "rsi-quote-chip";
     chip.dataset.quotePreview = "true";
@@ -99,17 +98,15 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     remove.append(icon(doc, "close"));
     remove.onclick = () => {
       const index = Array.prototype.indexOf.call(quoteStrip.children, chip);
+      if (index < 0) return;
       quotes.splice(index, 1);
       chip.remove();
       quoteStrip.hidden = quotes.length === 0;
       onQuotesChange?.();
-      options.input.focus();
+      input.focus();
     };
     chip.append(text, remove);
     quoteStrip.append(chip);
-    quoteStrip.hidden = false;
-    quoteStrip.scrollLeft = quoteStrip.scrollWidth;
-    onQuotesChange?.();
   }
 
   function isInsideSource(node: Node | null): boolean {
@@ -197,13 +194,12 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
   return {
     quoteStrip,
     floatingAction,
-    getQuotes: () => quotes,
     addQuote,
-    clearQuotes() {
-      if (quotes.length === 0) return;
-      quotes.length = 0;
-      quoteStrip.replaceChildren();
-      quoteStrip.hidden = true;
+    showQuotes(next) {
+      if (next === quotes) return;
+      hideFloating();
+      quotes = next;
+      renderQuotes();
       onQuotesChange?.();
     },
     refreshLabels,

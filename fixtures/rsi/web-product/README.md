@@ -177,6 +177,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   successful and failed image loads without referrers, a read-only sandbox
   label for a paired device, selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
   upload that reaches the Host after the user switches to another conversation.
+  Staged transcript quotes follow the original draft through the switch and
+  remain individually removable.
   With an unsent draft, Escape or Cancel keeps focus on Sign Out without
   calling the listener. A refused or interrupted logout keeps the draft
   visible and confirmation is required again on retry. A successful

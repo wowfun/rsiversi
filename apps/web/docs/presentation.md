@@ -1988,7 +1988,12 @@ picker. Built-in commands include `/file`, `/model`, `/clear` and, for an
 active Session, `/compact`. Picking a typed command removes its trigger.
 Session commands that need text are available only at the start of a draft
 without a selected command. They appear as a removable leading label.
-Selected transcript quotes become Markdown blockquotes when sent.
+Selected transcript quotes stay in the [current draft](runtime.md) as
+individually removable chips. The strip scrolls to the newest selection,
+including repeated quotes. Only sending turns them into Markdown blockquotes.
+The message limit applies to the combined input, with no separate chip count
+limit. One blank line separates quotes and precedes any body text. At this
+boundary typed line breaks survive, as does whitespace at the end of the body.
 The composer includes a single searchable **`ModelSelection`** list inside
 `.rsi-model-menu` with capability badges (`Vision`, `Reasoning`, `Tools`,
 context window),

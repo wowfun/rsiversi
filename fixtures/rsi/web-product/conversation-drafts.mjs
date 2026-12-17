@@ -14,6 +14,17 @@ export async function verifyConversationDrafts(page) {
   };
   await page.route(uploadUrl, intercept);
   try {
+    const quotes = page.locator('[data-quote-preview]');
+    const message = page.locator('[data-text-interaction-source]:visible').last();
+    await message.scrollIntoViewIfNeeded();
+    await message.evaluate(el => {
+      const selection = getSelection();
+      selection.selectAllChildren(el);
+      el.dispatchEvent(new PointerEvent('pointerup', {bubbles:true}));
+    });
+    await page.locator('[data-action=quote-selection]').click();
+    const quoted = await quotes.getAttribute('title');
+    assert(quoted);
     await prompt.fill('Draft for the original conversation');
     const started = page.waitForRequest(uploadUrl);
     await (await openComposerFileChooser(page)).setFiles({
@@ -27,6 +38,7 @@ export async function verifyConversationDrafts(page) {
     }, original);
     const other = await selected.getAttribute('data-session-id');
     assert.equal(await prompt.inputValue(), '');
+    assert.equal(await quotes.count(), 0);
     await prompt.fill('Independent second draft');
     const response = page.waitForResponse(uploadUrl);
     release.resolve();
@@ -38,6 +50,9 @@ export async function verifyConversationDrafts(page) {
     await page.locator(`[data-session-id="${original}"]`).click();
     await chip.waitFor();
     assert.equal(await prompt.inputValue(), 'Draft for the original conversation');
+    assert.equal(await quotes.getAttribute('title'), quoted);
+    await quotes.locator('button').click();
+    assert.equal(await quotes.count(), 0);
     await page.locator(`[data-session-id="${other}"]`).click();
     assert.equal(await prompt.inputValue(), 'Independent second draft');
     assert.equal(await chip.count(), 0);

@@ -34,7 +34,6 @@ import {
 } from "../src/features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
-  serializePromptWithQuotes,
   splitLeadingBlockquotes,
 } from "../src/features/composer/quote-preview.ts";
 import {
@@ -48,6 +47,7 @@ import { workspaceLabels } from "../src/models/navigation.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
 import {
   WorkbenchController,
+  serializePromptWithQuotes,
   sortSessionsForFlatList,
 } from "../src/models/session-store.ts";
 
@@ -2181,6 +2181,8 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   setLocale("en");
   const serialized = serializePromptWithQuotes(["Line 1\nLine 2", "Second quote"], "Explain this");
   assert.equal(serialized, "> Line 1\n> Line 2\n\n> Second quote\n\nExplain this");
+  assert.equal(serializePromptWithQuotes(["A\r\nB"], " \n\n  body  \n"), "> A\n> B\n\n\n\nbody  \n");
+  assert.equal(serializePromptWithQuotes(["A"], "  "), "> A");
   assert.deepEqual(splitLeadingBlockquotes(serialized), {
     quotes: ["Line 1\nLine 2", "Second quote"],
     body: "Explain this",
@@ -2198,7 +2200,8 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   doc.body.append(stage);
 
   const quoteInput = doc.createElement("textarea");
-  const qp = createQuotePreviewController({ doc, stage, transcript, input: quoteInput });
+  const quotes = [];
+  const qp = createQuotePreviewController({ doc, stage, transcript, input: quoteInput, quotes });
   doc.body.append(qp.quoteStrip);
   win.getSelection = () => ({
     isCollapsed: false,
@@ -2212,16 +2215,25 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   transcript.dispatchEvent({ type: "pointerup" });
   assert.equal(qp.floatingAction.hidden, false);
   qp.floatingAction.click();
-  assert.deepEqual([...qp.getQuotes()], ["Important invariant"]);
+  assert.deepEqual(quotes, ["Important invariant"]);
   assert.equal(qp.quoteStrip.querySelectorAll("[data-quote-preview]").length, 1);
   const original = qp.quoteStrip.firstChild;
   qp.addQuote("other");
   qp.addQuote("Important invariant");
   qp.quoteStrip.lastChild.lastChild.click();
   assert.equal(qp.quoteStrip.firstChild, original);
-  assert.deepEqual(qp.getQuotes(), ["Important invariant", "other"]);
+  assert.deepEqual(quotes, ["Important invariant", "other"]);
   assert.equal(doc.activeElement, quoteInput);
-  qp.clearQuotes();
+  const stale = original.lastChild;
+  for (let i = 0; i < 5; i++) qp.addQuote("additional");
+  assert.equal(quotes.length, 7);
+  const parked = ["independent"];
+  qp.showQuotes(parked);
+  stale.click();
+  assert.deepEqual(parked, ["independent"]);
+  qp.showQuotes(quotes);
+  assert.equal(qp.quoteStrip.childElementCount, 7);
+  qp.showQuotes([]);
   assert.equal(qp.quoteStrip.childElementCount, 0);
   assert(qp.quoteStrip.hidden);
   qp.dispose();
