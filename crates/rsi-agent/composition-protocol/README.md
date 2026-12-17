@@ -303,7 +303,9 @@ Each successful registration has a distinct owner. Withdrawal and proposal
 admission compare that owner with the live entry for the name. Reusing a
 definition after withdrawal or in another catalog never revives an old
 handle. Complete input can arrive in any order. Each required name must be
-present exactly once and any selected codec must match its version. A proposal carries expected revision and complete replacement state, but
+present exactly once and any selected codec must match its version. Baseline,
+projection and seed limits use the [Session snapshot width](../session-protocol/README.md).
+A proposal carries expected revision and complete replacement state, but
 no Store writer, Session authority, request identity, or charging category.
 Those belong to Kernel mutation admission.
 

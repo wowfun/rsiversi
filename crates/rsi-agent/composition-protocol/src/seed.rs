@@ -42,15 +42,7 @@ impl AgentGenerationSeed {
         }
         let mut bytes = 0usize;
         for state in &states {
-            bytes = bytes
-                .checked_add(
-                    state
-                        .encoded_len()
-                        .map_err(|error| AgentCompositionError::InvalidInput(error.to_string()))?,
-                )
-                .ok_or_else(|| {
-                    AgentCompositionError::InvalidInput("Generation seed size overflow".into())
-                })?;
+            bytes += state.encoded_len();
             if bytes > 2 * MAXIMUM_DOMAIN_BASELINE_BYTES {
                 return Err(AgentCompositionError::InvalidInput(
                     "Generation seed exceeds the 2 MiB input limit".into(),

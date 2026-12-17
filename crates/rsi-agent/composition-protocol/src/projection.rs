@@ -42,9 +42,7 @@ impl SessionProjectionContext {
                     "projection domain identity or predecessor is inconsistent".into(),
                 ));
             }
-            bytes = bytes
-                .checked_add(state.snapshot.encoded_len().map_err(invalid)?)
-                .ok_or(ContributionError::Capacity)?;
+            bytes += state.snapshot.encoded_len();
             if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
                 return Err(ContributionError::Capacity);
             }

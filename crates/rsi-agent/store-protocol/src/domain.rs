@@ -114,10 +114,7 @@ impl StoreDomainHead {
         if record.seq() != self.control_seq
             || update.revision() != self.revision
             || snapshot.identity() != &self.identity
-            || snapshot
-                .encoded_len()
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?
-                != self.snapshot_bytes
+            || snapshot.encoded_len() != self.snapshot_bytes
         {
             return Err(StoreError::Corrupt(
                 "domain position differs from its canonical snapshot".into(),
@@ -320,10 +317,7 @@ pub fn domain_heads_after(
             revision: update.revision(),
             control_seq,
             update_index,
-            snapshot_bytes: update
-                .snapshot()
-                .encoded_len()
-                .map_err(|error| StoreError::Invalid(error.to_string()))?,
+            snapshot_bytes: update.snapshot().encoded_len(),
         };
         match slot {
             Ok(index) => heads[index] = head,

@@ -140,6 +140,8 @@ Domain control records have a 2 MiB complete encoded bound, including command
 inputs, invocation arguments, removals and the control envelope. SQLite Domain
 reads use that same protocol bound. A Domain commit admits at most 1,024 distinct
 durable references across all its snapshots, before it can become a publication.
+The sum of the individual set sizes is an upper bound. Only a larger sum
+requires comparison across sets. Repeated edges count once.
 
 `DomainStateUpdate` encodes both expected and successor revisions. Ordinary
 mutations advance once. A baseline update always carries zero and one, even
@@ -612,10 +614,11 @@ Complete domain values use a bounded JSON envelope (256 KiB, the shared JSON
 depth/node limits), an exact identity/version and a checked revision.
 Domain names use the bounded ASCII identifier grammar. The immutable name
 fits inline when short and shares storage between clones when long. The
-wire field remains a string. Domain request, snapshot and Fact body hashes
-receive the canonical JSON directly with their existing domain separators.
-JSON null
-is an ordinary explicit state, distinct from absent revision zero. A frozen
+wire field remains a string. The compact snapshot length is exact for every
+typed snapshot. It uses the admitted state length and the wire widths of
+bounded ASCII identities, reference values and positive decimal numbers.
+Domain request, snapshot and Fact body hashes receive the canonical JSON
+directly with their existing domain separators. JSON null is an ordinary explicit state, distinct from absent revision zero. A frozen
 baseline contains at most 64 domains and 1 MiB of complete-state bytes. These
 mechanical bounds do not replace the owning domain's typed semantic validator.
 

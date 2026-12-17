@@ -37,6 +37,47 @@ fn aggregate_domain_references_are_rejected_before_publication() {
 }
 
 #[test]
+fn repeated_edges_across_domains_count_once_and_lengths_include_both_record_types() {
+    use rsi_agent_session_protocol::*;
+    let mut refs = ReferenceCollector::default();
+    refs.session(&SessionId::new("x".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap())
+        .unwrap();
+    for index in 1..MAXIMUM_RECORD_REFERENCES {
+        let bytes = match index {
+            1 => 64 * 1024 * 1024,
+            _ => index as u64,
+        };
+        refs.cas(&format!("{index:064x}"), bytes).unwrap();
+    }
+    let make = |id: &str, version, references| {
+        let snapshot = DomainSnapshot::new(
+            DomainIdentity::new(id, version).unwrap(),
+            DomainStateValue::new(serde_json::json!("中文")).unwrap(),
+        )
+        .with_references(references);
+        let wire = serde_json::to_vec(&snapshot).unwrap();
+        assert_eq!(snapshot.encoded_len(), wire.len());
+        let decoded: DomainSnapshot = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(decoded.encoded_len(), wire.len());
+        DomainStateUpdate::initial(decoded)
+    };
+    let first = make("a", 9, refs.clone());
+    let second = make(&"b".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES), 10, refs);
+    let commit =
+        DomainStateCommit::new(None, DomainMutationSource::Baseline, vec![first, second]).unwrap();
+    let wire = serde_json::to_vec(&commit).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<DomainStateCommit>(&wire).unwrap(),
+        commit
+    );
+    let mut extra = ReferenceCollector::default();
+    extra.cas(&format!("{:064x}", 1), 1).unwrap();
+    let mut updates = commit.updates().to_vec();
+    updates.push(make("z", u32::MAX, extra));
+    assert!(DomainStateCommit::new(None, DomainMutationSource::Baseline, updates).is_err());
+}
+
+#[test]
 fn domain_names_keep_their_wire_identity_and_share_long_values() {
     use rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
     let long = "x".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES);
@@ -71,15 +112,12 @@ fn snapshot_size_matches_wire_for_bounded_state_values() {
             DomainStateValue::new(value).unwrap(),
         );
         assert_eq!(
-            snapshot.encoded_len().unwrap(),
+            snapshot.encoded_len(),
             serde_json::to_vec(&snapshot).unwrap().len()
         );
         let decoded: DomainSnapshot =
             serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
-        assert_eq!(
-            decoded.encoded_len().unwrap(),
-            snapshot.encoded_len().unwrap()
-        );
+        assert_eq!(decoded.encoded_len(), snapshot.encoded_len());
     }
 }
 

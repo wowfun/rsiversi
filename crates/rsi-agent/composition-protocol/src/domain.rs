@@ -387,7 +387,7 @@ impl DomainCatalogBuilder {
         let mut baseline = Vec::with_capacity(self.definitions.len());
         for binding in &self.definitions {
             let state = binding.entry.codec.initial();
-            bytes += state.encoded_len().map_err(|_| DomainError::Capacity)?;
+            bytes += state.encoded_len();
             if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
                 return Err(DomainError::Capacity);
             }
@@ -516,7 +516,7 @@ impl DomainCatalog {
             if std::mem::replace(&mut seen[index], true) {
                 return Err(DomainError::Duplicate(id.into()));
             }
-            bytes += snapshot.encoded_len().map_err(|_| DomainError::Capacity)?;
+            bytes += snapshot.encoded_len();
             if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
                 return Err(DomainError::Capacity);
             }

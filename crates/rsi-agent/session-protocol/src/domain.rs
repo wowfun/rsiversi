@@ -229,12 +229,14 @@ impl DomainSnapshot {
     pub const fn state(&self) -> &DomainStateValue {
         &self.state
     }
-    /// Returns the canonical snapshot size using the state's admitted byte count.
-    pub fn encoded_len(&self) -> Result<usize> {
-        Ok(br#"{"identity":,"state":,"references":}"#.len()
-            + compact_json_len(&self.identity)?
+    /// Exact compact JSON bytes. Names are unescaped ASCII and versions are nonzero.
+    pub fn encoded_len(&self) -> usize {
+        br#"{"identity":{"id":"","version":},"state":,"references":}"#.len()
+            + self.identity.id().len()
+            + self.identity.version().ilog10() as usize
+            + 1
             + self.state.encoded_len()
-            + compact_json_len(&self.references)?)
+            + self.references.encoded_len()
     }
     /// Canonical complete snapshot identity, including the codec name and version.
     pub fn sha256(&self) -> Result<String> {
@@ -718,13 +720,15 @@ impl DomainStateCommit {
                 "domain replacements must use distinct ascending names".into(),
             ));
         }
+        // At most 64 bounded values and 1,024 bounded edges per value fit even on 32-bit hosts.
         let mut bytes = 0_usize;
-        let mut references = crate::ReferenceCollector::default();
+        let mut edges = 0;
         for update in &updates {
-            references
-                .extend(update.snapshot.references())
-                .map_err(SessionError::Invalid)?;
-            if !source.is_generation() && update.revision != update.expected_revision.next()? {
+            // A nonzero predecessor already guarantees a single advance.
+            if !source.is_generation()
+                && update.expected_revision.get() == 0
+                && update.revision.get() != 1
+            {
                 return Err(SessionError::Invalid(
                     "ordinary domain mutation must advance its revision once".into(),
                 ));
@@ -739,9 +743,14 @@ impl DomainStateCommit {
                     "only a baseline or generation may introduce an absent domain".into(),
                 ));
             }
-            bytes = bytes
-                .checked_add(update.snapshot.encoded_len()?)
-                .ok_or_else(|| SessionError::Invalid("domain aggregate size overflow".into()))?;
+            bytes += update.snapshot.encoded_len();
+            edges += update.snapshot.references().iter().len();
+        }
+        if edges > crate::MAXIMUM_RECORD_REFERENCES {
+            crate::ReferenceCollector::check_union(
+                updates.iter().map(|update| update.snapshot.references()),
+            )
+            .map_err(SessionError::Invalid)?;
         }
         if bytes > MAXIMUM_DOMAIN_BASELINE_BYTES {
             return Err(SessionError::TooLarge {

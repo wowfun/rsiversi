@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 /// Maximum distinct durable references in one canonical record.
 pub const MAXIMUM_RECORD_REFERENCES: usize = 1024;
+const TOO_MANY_REFERENCES: &str = "canonical record exceeds its durable reference limit";
 
 /// A typed durable edge; arbitrary strings and Media addresses are not Agent-CAS roots.
 #[derive(
@@ -51,15 +52,45 @@ impl ReferenceCollector {
     }
     fn insert(&mut self, reference: DurableReference) -> Result<(), String> {
         if self.0.len() == MAXIMUM_RECORD_REFERENCES && !self.0.contains(&reference) {
-            return Err("canonical record exceeds its durable reference limit".into());
+            return Err(TOO_MANY_REFERENCES.into());
         }
         self.0.insert(reference);
         Ok(())
     }
     /// Iterates exact sorted edges without materializing a second collection.
-    pub fn iter(&self) -> impl Iterator<Item = &DurableReference> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &DurableReference> {
         self.0.iter()
     }
+
+    pub(crate) fn encoded_len(&self) -> usize {
+        // Both identity grammars exclude JSON escapes. CAS byte lengths are positive.
+        let mut bytes = b"[]".len() + self.0.len().saturating_sub(1);
+        for edge in &self.0 {
+            bytes += match edge {
+                DurableReference::Session(id) => {
+                    br#"{"kind":"session","reference":""}"#.len() + id.as_str().len()
+                }
+                DurableReference::Cas { sha256, byte_len } => {
+                    br#"{"kind":"cas","reference":{"sha256":"","byte_len":}}"#.len()
+                        + sha256.len()
+                        + byte_len.ilog10() as usize
+                        + 1
+                }
+            };
+        }
+        bytes
+    }
+    pub(crate) fn check_union<'a>(sets: impl Iterator<Item = &'a Self>) -> Result<(), String> {
+        let mut unique = BTreeSet::new();
+        for edge in sets.flat_map(Self::iter) {
+            unique.insert(edge);
+            if unique.len() > MAXIMUM_RECORD_REFERENCES {
+                return Err(TOO_MANY_REFERENCES.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Combines already validated canonical references, preserving the record bound.
     pub fn extend(&mut self, other: &Self) -> Result<(), String> {
         for reference in other.iter() {

@@ -699,7 +699,9 @@ completed old receipts cannot remove a later publication of the same hash.
 
 Native canonical reference projection is shared by the derived edge index and
 offline CAS inspection. Domain references are explicit canonical data;
-inspection never infers references from opaque business fields.
+inspection never infers references from opaque business fields. The derived
+domain head stores the [compact snapshot length](../session-protocol/README.md).
+Resolving a head checks that length against the canonical update.
 
 Pending maintenance can be rediscovered through `StoreMaintenance` without a
 remembered operation ID. Purge and CAS collection each expose a read-only,
