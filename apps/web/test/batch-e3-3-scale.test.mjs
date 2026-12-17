@@ -467,6 +467,96 @@ function flatDirectory(read) {
   return { browser, store };
 }
 
+test("workspace groups keep pending actions, focus and row identity across selection and reordering", async () => {
+  const {doc} = createFakeEnv();
+  const sessions = ["a","b","c"].map(sessionId => ({
+    sessionId, title:sessionId, pinned:false, workspaceId:"one", cwd:"/one", attention:false,
+  }));
+  const store = createStore({
+    sessions, activeWorkspaceId:"one", activeSessionId:null,
+    workspaces:["one","two"].map(id => ({id,name:id,path:"/" + id,location:{kind:"local"}})),
+  });
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const controller = {
+    store, hasRetainedWorkspaceDraft:() => false,
+    setSessionPin(id, pinned) { calls.push([id,pinned]); return pending.promise; },
+  };
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  doc.body.append(browser.root);
+  store.subscribe(browser.render);
+  browser.render();
+  const pin = () => browser.root.querySelector('[data-pin-session="a"]');
+  const first = pin();
+  first.focus();
+  const request = first.onclick();
+  store.setState(s => ({...s, activeSessionId:"b"}));
+  const again = pin().onclick();
+  pending.resolve();
+  await Promise.all([request,again]);
+  assert.deepEqual(calls, [["a",true]]);
+  assert.equal(pin(), first);
+  assert.equal(pin().getAttribute("aria-busy"), null);
+  const title = browser.root.querySelector('[data-session-id="b"]');
+  assert.equal(title.getAttribute("aria-current"), "page");
+  const [a,b,c] = sessions;
+  store.setState(s => ({...s, sessions:[c,{...b, title:"Updated",attention:true},{...a,pinned:true}],
+    workspaces:s.workspaces.toReversed()}));
+  assert.equal(pin(), first);
+  assert.ok(pin().classList.contains("is-pinned"));
+  assert.equal(doc.activeElement, first);
+  const rows = [...browser.root.querySelectorAll(".rsi-session-item")];
+  assert.deepEqual(rows.map(row => row.dataset.sessionId), ["c","b","a"]);
+  assert.equal(rows[1], title);
+  assert.equal(title.title, "Updated");
+  assert.ok(title.querySelector(".rsi-badge-attention"));
+  store.setState(s => ({...s, sessions:[b], workspaces:s.workspaces.slice(1)}));
+  assert.equal(pin(), null);
+  assert.equal(browser.root.querySelectorAll(".rsi-workspace-group").length,1);
+  assert.equal(title.querySelector(".rsi-badge-attention"), null);
+  browser.dispose();
+});
+
+test("a grouped refresh drops removed rows without losing the paging action or a renamed workspace", () => {
+  const {doc} = createFakeEnv();
+  const sessions = Array.from({length:14}, (_,i) => ({
+    sessionId:String(i), title:String(i), workspaceId:"one", cwd:"/one", attention:i === 10,
+  }));
+  const ws = {id:"one", name:"alpha", path:"/one", location:{kind:"local"}};
+  const store = createStore({sessions, activeWorkspaceId:"one", activeSessionId:"13", workspaces:[ws]});
+  const browser = createWorkspaceBrowser(doc, {store, hasRetainedWorkspaceDraft:() => false}, () => {}, () => {}, () => true);
+  doc.body.append(browser.root);
+  store.subscribe(browser.render);
+  browser.render();
+  const more = () => browser.root.querySelector('[data-action="more-in-workspace"]');
+  const ids = () => [...browser.root.querySelectorAll(".rsi-session-item")].map(el => Number(el.dataset.sessionId));
+  const toggle = browser.root.querySelector('[data-action="toggle-workspace"]');
+  const page = more();
+  const tail = browser.root.querySelector('[data-session-id="13"]');
+  assert.deepEqual(ids(),[0,1,2,3,4,10,13]);
+  store.setState(s => ({...s, sessions:sessions.slice(1), workspaces:[{...ws,name:"beta"}]}));
+  assert.deepEqual(ids(),[1,2,3,4,5,10,13]);
+  assert.equal(page,more());
+  assert.ok(toggle.getAttribute("aria-label").includes("beta"));
+  assert.ok(page.title.includes("beta"));
+  page.click();
+  assert.deepEqual(ids(),[1,2,3,4,5,6,7,8,9,10,13]);
+  assert.equal(doc.activeElement.dataset.sessionId, "6");
+  page.click();
+  assert.equal(more(),null);
+  assert.equal(tail.isConnected,true);
+  toggle.click();
+  assert.deepEqual(ids(),[]);
+  toggle.click();
+  assert.deepEqual(ids(),[1,2,3,4,5,10,13]);
+  browser.setGroupBy("flat");
+  assert.equal(browser.root.querySelectorAll(".rsi-workspace-group").length,0);
+  browser.setGroupBy("workspace");
+  assert.equal(browser.root.querySelectorAll(".rsi-session-flat-tree").length,0);
+  assert.deepEqual(ids(),[1,2,3,4,5,10,13]);
+  browser.dispose();
+});
+
 test("flat paging waits for a page update when another read owns the directory", async () => {
   const calls = [];
   const { browser, store } = flatDirectory(async (direction, state) => {

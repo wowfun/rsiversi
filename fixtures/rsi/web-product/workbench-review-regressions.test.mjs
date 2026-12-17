@@ -3949,7 +3949,9 @@ window.__E2E__ = {
     assert.equal(await secondGroup.locator('.rsi-session-item').count(), 7);
     assert.equal(await secondGroup.locator('[data-session-id="extra_b_4"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.locator('[data-surface-id="ws_card_a"]').count(), 1);
-    await page.locator('button[data-session-id="sess_b"]').click();
+    const beforeSelection = await secondGroup.locator('[data-session-id="sess_b"]').elementHandle();
+    await beforeSelection.click();
+    assert.ok(await beforeSelection.evaluate(node => node.isConnected && document.activeElement === node));
     await page.waitForFunction(
       () => window.__E2E__.controller.store.getSnapshot().activeWorkspaceId === window.__E2E__.wsB,
     );

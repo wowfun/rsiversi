@@ -1471,12 +1471,16 @@ export function mountWorkbenchApp(
     const directory = workspaceBrowser.root;
     if (directoryOnly && !leftAside.contains(directory)) return;
     const region = directoryOnly ? directory : leftAside;
-    const scrollTop = directory.scrollTop;
     const focused = doc.activeElement instanceof HTMLElement && region.contains(doc.activeElement) ? doc.activeElement : null;
     if (directoryOnly) workspaceBrowser.render();
-    else renderSidebarFrame();
-    directory.scrollTop = scrollTop;
-    (focused && leftAside.contains(focused) ? focused : findSidebarControl(leftAside, focused))?.focus({preventScroll:true});
+    else {
+      const scrollTop = directory.scrollTop;
+      renderSidebarFrame();
+      directory.scrollTop = scrollTop;
+    }
+    if (focused && focused !== doc.activeElement) {
+      (leftAside.contains(focused) ? focused : findSidebarControl(leftAside, focused))?.focus({preventScroll:true});
+    }
   };
 
   function activateInspectorTab(tab: RightDockTab, explicit: boolean) {

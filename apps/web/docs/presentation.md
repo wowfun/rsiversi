@@ -756,8 +756,10 @@ by the shared directory is labeled Shared draft. Creating a local draft keeps
 the loaded directory pages and pins. Other unnamed conversations use the
 localized untitled label. The sidebar exposes the identity of unnamed
 rows in their tooltip and accessible description.
-Connection changes update the status indicator in place and preserve focus
-and scroll in the workspace list. Opening a conversation reveals its row. Pins remain available after a reload
+Connection changes update the status indicator in place. The workspace list
+keeps each visible group and conversation control across selection and
+directory updates, including a reorder. Keyboard focus, scroll position and a
+pending pin action stay with their row. Folding a group releases its rows. Opening a conversation reveals its row. Pins remain available after a reload
 and unregistered conversations remain accessible in their own group. Folding
 and paging a group are local to the open document. Showing more titles retains
 the existing rows and their actions, inserts newly exposed sessions in directory
