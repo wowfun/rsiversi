@@ -240,8 +240,7 @@ impl PluginFactory for GoalFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(GOAL_DOMAIN, crate::GOAL_CODEC_VERSION).map_err(activation)?,
             &GoalState::default(),
-            GoalState::validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(GoalState::validate),
         )
         .map_err(activation)?;
         let context = plan.context().registration_context()?;

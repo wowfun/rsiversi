@@ -101,8 +101,7 @@ fn duplicate_domain_proposals_do_not_admit_their_companion_inputs() {
     let definition = DomainDefinition::new(
         DomainIdentity::new("fixture.state", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let catalog = DomainCatalog::new([definition.registration()]).unwrap();

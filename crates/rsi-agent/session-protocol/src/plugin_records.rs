@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Built-in multi-producer plugin records domain identity.
 pub const PLUGIN_RECORDS_DOMAIN: &str = "rsi.plugin-records";
@@ -26,7 +26,7 @@ pub const PLUGIN_RECORD_SEGMENT_TARGET_BYTES: usize = 256 * 1024;
 pub const MAXIMUM_PLUGIN_SEGMENT_RECORDS: u64 = 4096;
 /// Maximum segments across all producers in one Session.
 pub const MAXIMUM_PLUGIN_RECORD_SEGMENTS: usize = 256;
-/// Maximum records perproducer in one Session.
+/// Maximum records per producer in one Session.
 pub const MAXIMUM_PRODUCER_PLUGIN_RECORDS: u64 = 100_000;
 /// Maximum encoded bytes in one individual [`PluginRecord`].
 pub const MAXIMUM_SINGLE_PLUGIN_RECORD_BYTES: usize = 1024 * 1024;
@@ -173,18 +173,13 @@ impl PluginRecords {
     /// Validates producer count, per-producer `16 MiB` / `16 KiB` bounds, session-wide `64 MiB`
     /// bound, contiguous indices, monotone `fact_anchor` ranges, and explicit references.
     pub fn validate(&self) -> std::result::Result<(), String> {
-        let mut collector = ReferenceCollector::default();
-        self.collect_and_validate(&mut collector)
+        self.check_references(None)
     }
 
-    /// Projects all CAS segment digests and explicit `SessionId` edges into `output`.
-    pub fn references(&self, output: &mut ReferenceCollector) -> std::result::Result<(), String> {
-        self.collect_and_validate(output)
-    }
-
-    fn collect_and_validate(
+    /// Validates the envelope and optionally emits all CAS and Session roots.
+    pub fn check_references(
         &self,
-        output: &mut ReferenceCollector,
+        mut output: Option<&mut ReferenceCollector>,
     ) -> std::result::Result<(), String> {
         if self.producers.len() > MAXIMUM_PLUGIN_PRODUCERS {
             return Err("plugin-records exceeds 16 producers".into());
@@ -199,30 +194,26 @@ impl PluginRecords {
             {
                 return Err("plugin-records producer checkpoint exceeds 16 KiB".into());
             }
-            let unique_sessions: BTreeSet<_> = state.sessions.iter().collect();
-            if unique_sessions.len() != state.sessions.len() {
-                return Err("duplicate Session reference in plugin-records producer".into());
-            }
-            total_sessions = total_sessions.saturating_add(state.sessions.len());
+            total_sessions += state.sessions.len();
             if total_sessions > 64 {
                 return Err("plugin-records Session reference count exceeds 64".into());
             }
-            for session in &state.sessions {
-                output.session(session)?;
+            ReferenceCollector::check_sessions(
+                &state.sessions,
+                output.as_deref_mut(),
+                "duplicate Session reference in plugin-records producer",
+            )?;
+            total_segments += state.segments.len();
+            if total_segments > MAXIMUM_PLUGIN_RECORD_SEGMENTS {
+                return Err("plugin-records total segment count exceeds 256".into());
             }
-
             let mut cursor = 0_u64;
             let mut prev_anchor = 0_u64;
             let mut producer_bytes = 0_u64;
             for seg in &state.segments {
-                total_segments = total_segments.saturating_add(1);
-                if total_segments > MAXIMUM_PLUGIN_RECORD_SEGMENTS {
-                    return Err("plugin-records total segment count exceeds 256".into());
-                }
                 if seg.first != cursor
                     || seg.count == 0
                     || seg.count > MAXIMUM_PLUGIN_SEGMENT_RECORDS
-                    || seg.byte_len == 0
                     || (seg.byte_len > PLUGIN_RECORD_SEGMENT_TARGET_BYTES as u64 && seg.count != 1)
                     || seg.first_fact_anchor > seg.last_fact_anchor
                     || seg.first_fact_anchor < prev_anchor
@@ -231,26 +222,21 @@ impl PluginRecords {
                         "plugin-records segment has invalid range, size or anchor order".into(),
                     );
                 }
-                cursor = cursor
-                    .checked_add(seg.count)
-                    .ok_or("plugin-records cursor overflow")?;
+                // The segment and per-segment record limits bound the cursor.
+                cursor += seg.count;
                 if cursor > MAXIMUM_PRODUCER_PLUGIN_RECORDS {
                     return Err("plugin-records producer record limit exceeded".into());
                 }
                 prev_anchor = seg.last_fact_anchor;
-                producer_bytes = producer_bytes
-                    .checked_add(seg.byte_len)
-                    .ok_or("plugin-records producer byte overflow")?;
+                ReferenceCollector::check_cas(&seg.sha256, seg.byte_len, output.as_deref_mut())?;
+                producer_bytes += seg.byte_len;
                 if producer_bytes > MAXIMUM_PRODUCER_PLUGIN_RECORD_BYTES as u64 {
                     return Err("plugin-records producer exceeds 16 MiB limit".into());
                 }
-                total_bytes = total_bytes
-                    .checked_add(seg.byte_len)
-                    .ok_or("plugin-records session byte overflow")?;
-                if total_bytes > MAXIMUM_SESSION_PLUGIN_RECORD_BYTES as u64 {
-                    return Err("plugin-records session exceeds 64 MiB limit".into());
-                }
-                output.cas(&seg.sha256, seg.byte_len)?;
+            }
+            total_bytes += producer_bytes;
+            if total_bytes > MAXIMUM_SESSION_PLUGIN_RECORD_BYTES as u64 {
+                return Err("plugin-records session exceeds 64 MiB limit".into());
             }
         }
         Ok(())
@@ -259,7 +245,7 @@ impl PluginRecords {
     /// Encodes this validated state and its reference edges into a canonical [`DomainSnapshot`].
     pub fn to_snapshot(&self) -> Result<DomainSnapshot> {
         let mut references = ReferenceCollector::default();
-        self.references(&mut references)
+        self.check_references(Some(&mut references))
             .map_err(SessionError::Invalid)?;
         let state = DomainStateValue::encode(self)?;
         Ok(DomainSnapshot::new(Self::domain_identity(), state).with_references(references))
@@ -276,7 +262,7 @@ impl PluginRecords {
             .map_err(|e| SessionError::Invalid(e.to_string()))?;
         let mut references = ReferenceCollector::default();
         decoded
-            .references(&mut references)
+            .check_references(Some(&mut references))
             .map_err(SessionError::Invalid)?;
         if &references != snapshot.references() {
             return Err(SessionError::Invalid(
@@ -622,6 +608,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn producer_limits_and_malformed_roots_apply_with_and_without_collection() {
+        let id = PluginProducerId::new("app").unwrap();
+        let mut state = PluginRecords::default();
+        let reject = |value: &PluginRecords| {
+            assert_eq!(
+                value.validate().unwrap_err(),
+                value
+                    .check_references(Some(&mut ReferenceCollector::default()))
+                    .unwrap_err()
+            );
+        };
+        let producer = state.producers.entry(id.clone()).or_default();
+        producer.sessions = vec![SessionId::new("session").unwrap(); 65];
+        reject(&state);
+        state.producers.get_mut(&id).unwrap().sessions.truncate(2);
+        reject(&state);
+        let producer = state.producers.get_mut(&id).unwrap();
+        producer.sessions.truncate(1);
+        producer.segments.push(PluginRecordSegment {
+            first: 0,
+            count: 1,
+            first_fact_anchor: 0,
+            last_fact_anchor: 0,
+            sha256: "A".repeat(64),
+            byte_len: 1,
+        });
+        reject(&state);
+        state.producers.get_mut(&id).unwrap().segments[0].sha256 = "a".repeat(64);
+        for len in [0, u64::MAX] {
+            state.producers.get_mut(&id).unwrap().segments[0].byte_len = len;
+            reject(&state);
+        }
+    }
+
+    #[test]
     fn enforces_16_producers_16mib_per_producer_64mib_total_and_16kib_checkpoint() {
         let mut state = PluginRecords::default();
         let sha = "a".repeat(64);
@@ -638,7 +659,7 @@ mod tests {
                         sha256: sha.clone(),
                         byte_len: 1024,
                     }],
-                    sessions: vec![],
+                    sessions: vec![SessionId::new("shared").unwrap()],
                     checkpoint: Some(
                         DomainStateValue::new(serde_json::json!({"cursor": i})).unwrap(),
                     ),
@@ -648,6 +669,7 @@ mod tests {
         state.validate().unwrap();
 
         let snapshot = state.to_snapshot().unwrap();
+        assert_eq!(snapshot.references().iter().len(), 2);
         assert_eq!(PluginRecords::from_snapshot(&snapshot).unwrap(), state);
         let missing_edges = snapshot.with_references(ReferenceCollector::default());
         assert!(PluginRecords::from_snapshot(&missing_edges).is_err());

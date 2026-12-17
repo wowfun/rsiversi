@@ -153,8 +153,7 @@ impl PluginFactory for TodoFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).map_err(activation)?,
             &TodoList::default(),
-            TodoList::validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(TodoList::validate),
         )
         .map_err(activation)?
         .with_fork_policy(DomainForkPolicy::ResetToInitial);

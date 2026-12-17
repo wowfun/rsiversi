@@ -1154,19 +1154,17 @@ async fn independent_domains_share_a_session_but_not_a_second_owner_or_generatio
         DomainDefinition::new(
             DomainIdentity::new("fixture.goal", 1).unwrap(),
             &false,
-            |_| {
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| {
                 DECODED.fetch_add(1, Ordering::Relaxed);
                 Ok(())
-            },
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            }),
         )
         .unwrap()
         .registration(),
         DomainDefinition::new(
             DomainIdentity::new("fixture.schedule", 1).unwrap(),
             &false,
-            |_| Ok(()),
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .unwrap()
         .registration(),
@@ -1587,8 +1585,7 @@ async fn queued_automatic_domains_alternate_without_charging_the_loser() {
         DomainDefinition::new(
             DomainIdentity::new(id, 1).unwrap(),
             &false,
-            |_| Ok(()),
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .unwrap()
     });
@@ -1885,8 +1882,7 @@ async fn total_lease_bound_spans_domains_and_releases_one_slot() {
         DomainDefinition::new(
             DomainIdentity::new(id, 1).unwrap(),
             &false,
-            |_| Ok(()),
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .unwrap()
     });

@@ -264,8 +264,7 @@ impl Fixture {
         let definition = DomainDefinition::new(
             identity,
             &false,
-            |_| Ok(()),
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .unwrap();
         let domains = DomainCatalog::new([definition.registration()]).unwrap();

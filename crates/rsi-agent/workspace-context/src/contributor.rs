@@ -24,7 +24,10 @@ struct State {
     incomplete_reported: bool,
 }
 
-fn validate_state(state: &State) -> Result<(), String> {
+fn validate_state(
+    state: &State,
+    output: Option<&mut rsi_agent_session_protocol::ReferenceCollector>,
+) -> Result<(), String> {
     if state.scanned_session.is_some() != state.scanned_turn.is_some() {
         return Err("workspace cursor requires both Session and Turn identity".into());
     }
@@ -46,14 +49,7 @@ fn validate_state(state: &State) -> Result<(), String> {
             return Err("workspace state requires lowercase SHA-256 digests".into());
         }
     }
-    Ok(())
-}
-
-fn reference_state(
-    state: &State,
-    output: &mut rsi_agent_session_protocol::ReferenceCollector,
-) -> Result<(), String> {
-    if let Some(session) = &state.scanned_session {
+    if let (Some(output), Some(session)) = (output, &state.scanned_session) {
         output.session(session)?;
     }
     Ok(())
@@ -282,8 +278,7 @@ impl PluginFactory for WorkspaceContributorFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN_ID, CODEC_VERSION).expect("static domain"),
             &State::default(),
-            validate_state,
-            rsi_agent_composition_protocol::DomainReferencePolicy::Visit(reference_state),
+            rsi_agent_composition_protocol::DomainValidation::WithReferences(validate_state),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         let context = plan.context().registration_context()?;
@@ -371,7 +366,7 @@ rsi_persistence_testkit::payload_contract!(
             },
         ];
         for sample in &samples {
-            validate_state(sample).unwrap();
+            validate_state(sample, None).unwrap();
         }
         samples
     }

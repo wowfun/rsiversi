@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     ContextContributor, ContributionContext, ContributionInput, ContributionKind,
     ContributionOutput, ContributionRegistrarContract, ContributionRegistration, DomainDefinition,
-    DomainForkPolicy, DomainHandle, DomainReferencePolicy, DomainRegistrarContract, SessionCommand,
+    DomainForkPolicy, DomainHandle, DomainRegistrarContract, DomainValidation, SessionCommand,
     SessionCommandContext, SessionCommandOutput, SessionCommandRegistration,
 };
 use rsi_agent_session_protocol::{
@@ -94,14 +94,13 @@ pub(super) fn register(plan: &ActivationPlan) -> rsi_meta::Result<()> {
     let (state, domain_lease) = DomainDefinition::new(
         DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static domain"),
         &String::new(),
-        |text| {
+        DomainValidation::NoReferences(|text| {
             if text.len() <= 64 * 1024 {
                 Ok(())
             } else {
                 Err("context seed exceeds 64 KiB".into())
             }
-        },
-        DomainReferencePolicy::None,
+        }),
     )
     .map_err(|error| MetaError::Activation(error.to_string()))?
     .with_fork_policy(DomainForkPolicy::ResetToInitial)

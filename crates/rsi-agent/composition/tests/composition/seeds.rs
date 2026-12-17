@@ -49,8 +49,7 @@ impl PluginFactory for SeedFactory {
         let definition = DomainDefinition::new(
             identity(),
             &names,
-            validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(validate),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         let (_, domain) = definition

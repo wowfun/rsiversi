@@ -59,8 +59,8 @@ pub use contribution::{
 };
 pub use domain::{
     DomainBaseline, DomainBinding, DomainCatalog, DomainCatalogBuilder, DomainDefinition,
-    DomainError, DomainForkPolicy, DomainHandle, DomainReferencePolicy, DomainRegistrar,
-    DomainRegistrarContract, DomainRegistration, ValidatedDomainProposal, plugin_records_domain,
+    DomainError, DomainForkPolicy, DomainHandle, DomainRegistrar, DomainRegistrarContract,
+    DomainRegistration, DomainValidation, ValidatedDomainProposal, plugin_records_domain,
     session_permission_domain,
 };
 pub use projection::{SessionProjection, SessionProjectionAdapter, SessionProjectionContext};

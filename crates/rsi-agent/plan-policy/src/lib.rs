@@ -279,8 +279,7 @@ impl PluginFactory for PlanPolicyFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(PLAN_POLICY_DOMAIN, PLAN_CODEC_VERSION).expect("static domain"),
             &false,
-            |_| Ok(()),
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         let context = plan.context().registration_context()?;
@@ -290,8 +289,7 @@ impl PluginFactory for PlanPolicyFactory {
         let (review, review_lease) = DomainDefinition::new(
             DomainIdentity::new(REVIEW_DOMAIN, REVIEW_CODEC_VERSION).expect("static domain"),
             &ReviewState::default(),
-            ReviewState::validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::Visit(ReviewState::references),
+            rsi_agent_composition_protocol::DomainValidation::WithReferences(ReviewState::validate),
         )
         .map_err(|e| MetaError::Activation(e.to_string()))?
         .with_fork_policy(rsi_agent_composition_protocol::DomainForkPolicy::ResetToInitial)

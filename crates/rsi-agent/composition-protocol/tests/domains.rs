@@ -4,13 +4,12 @@ use rsi_agent_composition_protocol::{
 
 #[test]
 fn frozen_baselines_retain_complete_resource_owners_until_replacement_is_admitted() {
-    use rsi_agent_composition_protocol::{DomainBaseline, DomainReferencePolicy};
+    use rsi_agent_composition_protocol::{DomainBaseline, DomainValidation};
     use std::sync::Arc;
     let definition = DomainDefinition::new(
         DomainIdentity::new("retained", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        DomainReferencePolicy::None,
+        DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let catalog = DomainCatalog::new([definition.registration()]).unwrap();
@@ -64,15 +63,13 @@ fn fork_resets_only_declared_domains_and_still_validates_parent_payloads() {
     let inherited = DomainDefinition::new(
         DomainIdentity::new("inherited", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let independent = DomainDefinition::new(
         DomainIdentity::new("independent", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap()
     .with_fork_policy(DomainForkPolicy::ResetToInitial);
@@ -139,13 +136,12 @@ use serde::{Deserialize, Serialize};
 
 #[test]
 fn fork_transform_is_required_generation_bound_atomic_and_retained() {
-    use rsi_agent_composition_protocol::{DomainBaseline, DomainForkPolicy, DomainReferencePolicy};
+    use rsi_agent_composition_protocol::{DomainBaseline, DomainForkPolicy, DomainValidation};
     use std::sync::Arc;
     let definition = DomainDefinition::new(
         DomainIdentity::new("cut-sensitive", 1).unwrap(),
         &0_u32,
-        |_| Ok(()),
-        DomainReferencePolicy::None,
+        DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap()
     .with_fork_policy(DomainForkPolicy::Transform);
@@ -199,7 +195,7 @@ fn fork_transform_is_required_generation_bound_atomic_and_retained() {
 
 #[test]
 fn fork_capacity_applies_to_the_transformed_baseline() {
-    use rsi_agent_composition_protocol::{DomainBaseline, DomainForkPolicy, DomainReferencePolicy};
+    use rsi_agent_composition_protocol::{DomainBaseline, DomainForkPolicy, DomainValidation};
     let large = "x".repeat(200 * 1024);
     let empty = String::new();
     let definitions = (0..6)
@@ -208,8 +204,7 @@ fn fork_capacity_applies_to_the_transformed_baseline() {
             DomainDefinition::new(
                 DomainIdentity::new(format!("d{index}"), 1).unwrap(),
                 if transform { &large } else { &empty },
-                |_| Ok(()),
-                DomainReferencePolicy::None,
+                DomainValidation::NoReferences(|_| Ok(())),
             )
             .unwrap()
             .with_fork_policy(if transform {
@@ -272,14 +267,13 @@ fn definition() -> DomainDefinition<Plan> {
             enabled: false,
             remaining: 3,
         },
-        |state| {
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|state| {
             if state.remaining <= 10 {
                 Ok(())
             } else {
                 Err("remaining exceeds ten".into())
             }
-        },
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        }),
     )
     .unwrap()
 }
@@ -371,15 +365,14 @@ fn withdrawn_registration_cannot_propose_into_the_frozen_replacement() {
 
 #[test]
 fn a_complete_read_accepts_any_order_and_accounts_for_an_undeclared_record_owner() {
-    use rsi_agent_composition_protocol::DomainReferencePolicy;
+    use rsi_agent_composition_protocol::DomainValidation;
     use rsi_agent_session_protocol::{MAXIMUM_SESSION_DOMAINS, PluginRecords};
     let records = PluginRecords::default().to_snapshot().unwrap();
     let names = (0..MAXIMUM_SESSION_DOMAINS - 1).rev().map(|index| {
         DomainDefinition::new(
             DomainIdentity::new(format!("d{index:02}"), 1).unwrap(),
             &true,
-            |_| Ok(()),
-            DomainReferencePolicy::None,
+            DomainValidation::NoReferences(|_| Ok(())),
         )
         .unwrap()
         .registration()
@@ -410,7 +403,7 @@ fn a_complete_read_accepts_any_order_and_accounts_for_an_undeclared_record_owner
 
 #[test]
 fn the_builtin_records_codec_cannot_bypass_a_declared_version() {
-    use rsi_agent_composition_protocol::DomainReferencePolicy;
+    use rsi_agent_composition_protocol::DomainValidation;
     use rsi_agent_session_protocol::{
         PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION, PluginRecords,
     };
@@ -422,8 +415,7 @@ fn the_builtin_records_codec_cannot_bypass_a_declared_version() {
     let declaration = DomainDefinition::new(
         DomainIdentity::new(PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION + 1).unwrap(),
         &PluginRecords::default(),
-        PluginRecords::validate,
-        DomainReferencePolicy::Visit(PluginRecords::references),
+        DomainValidation::WithReferences(PluginRecords::check_references),
     )
     .unwrap();
     let catalog = DomainCatalog::new([declaration.registration()]).unwrap();
@@ -479,12 +471,13 @@ fn cold_typed_decode_rejects_missing_wrong_and_invalid_codecs_without_mutating_r
                 enabled: false,
                 remaining: 11
             },
-            |state| if state.remaining <= 10 {
-                Ok(())
-            } else {
-                Err("invalid".into())
-            },
-            rsi_agent_composition_protocol::DomainReferencePolicy::None
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|state| {
+                if state.remaining <= 10 {
+                    Ok(())
+                } else {
+                    Err("invalid".into())
+                }
+            })
         )
         .is_err()
     );
@@ -497,8 +490,7 @@ fn frozen_domain_sets_bound_names_counts_and_aggregate_baseline_bytes() {
             DomainDefinition::new(
                 DomainIdentity::new(format!("domain.{index}"), 1).unwrap(),
                 &false,
-                |_| Ok(()),
-                rsi_agent_composition_protocol::DomainReferencePolicy::None,
+                rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
             )
             .unwrap()
         })
@@ -513,8 +505,7 @@ fn frozen_domain_sets_bound_names_counts_and_aggregate_baseline_bytes() {
     let duplicate = DomainDefinition::new(
         DomainIdentity::new("domain.0", 2).unwrap(),
         &true,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     assert!(matches!(
@@ -526,8 +517,7 @@ fn frozen_domain_sets_bound_names_counts_and_aggregate_baseline_bytes() {
             DomainDefinition::new(
                 DomainIdentity::new(format!("large.{index}"), 1).unwrap(),
                 &"x".repeat(220_000),
-                |_| Ok(()),
-                rsi_agent_composition_protocol::DomainReferencePolicy::None,
+                rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
             )
             .unwrap()
         })
@@ -591,15 +581,13 @@ fn draft_batches_never_publish_a_valid_prefix_before_a_later_rejection() {
     let first = DomainDefinition::new(
         DomainIdentity::new("first", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let second = DomainDefinition::new(
         DomainIdentity::new("second", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let catalog = DomainCatalog::new([first.registration(), second.registration()]).unwrap();
@@ -637,17 +625,59 @@ fn draft_batches_never_publish_a_valid_prefix_before_a_later_rejection() {
 }
 
 #[test]
+fn a_single_validation_pass_can_emit_references_or_check_a_typed_read() {
+    use rsi_agent_composition_protocol::DomainValidation;
+    use rsi_agent_session_protocol::{DomainSnapshot, DomainStateValue, SessionId};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let definition = DomainDefinition::new(
+        DomainIdentity::new("owner", 1).unwrap(),
+        &SessionId::new("child").unwrap(),
+        DomainValidation::WithReferences(|id, output| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            if id.as_str() == "invalid" {
+                return Err("bad owner".into());
+            }
+            if let Some(output) = output {
+                output.session(id)?;
+            }
+            Ok(())
+        }),
+    )
+    .unwrap();
+    let catalog = DomainCatalog::new([definition.registration()]).unwrap();
+    let handle = catalog.bind(&definition).unwrap();
+    assert_eq!(CALLS.swap(0, Ordering::Relaxed), 1);
+    let next = SessionId::new("next").unwrap();
+    let proposal = handle.propose(DomainRevision::default(), &next).unwrap();
+    assert_eq!(proposal.snapshot().references().iter().len(), 1);
+    assert_eq!(CALLS.swap(0, Ordering::Relaxed), 1);
+    catalog.validate_snapshot(proposal.snapshot()).unwrap();
+    assert_eq!(CALLS.swap(0, Ordering::Relaxed), 1);
+    assert_eq!(handle.decode(proposal.snapshot()).unwrap(), next);
+    assert_eq!(CALLS.swap(0, Ordering::Relaxed), 1);
+    let invalid = SessionId::new("invalid").unwrap();
+    assert!(handle.propose(DomainRevision::default(), &invalid).is_err());
+    let raw = DomainSnapshot::new(
+        definition.identity().clone(),
+        DomainStateValue::encode(&invalid).unwrap(),
+    );
+    assert!(handle.decode(&raw).is_err());
+    assert!(catalog.validate_snapshot(&raw).is_err());
+}
+
+#[test]
 fn current_codec_validates_persisted_references_across_repeated_generations() {
-    use rsi_agent_composition_protocol::DomainReferencePolicy;
-    use rsi_agent_session_protocol::{DomainSnapshot, ReferenceCollector, SessionId};
+    use rsi_agent_composition_protocol::DomainValidation;
+    use rsi_agent_session_protocol::{DomainSnapshot, SessionId};
     // Repeated discarded generations do not accumulate a process-wide codec registry.
     for _ in 0..300 {
         let definition = DomainDefinition::new(
             DomainIdentity::new("reference-contract", 1).unwrap(),
             &SessionId::new("child").unwrap(),
-            |_| Ok(()),
-            DomainReferencePolicy::Visit(|id: &SessionId, refs: &mut ReferenceCollector| {
-                refs.session(id)
+            DomainValidation::WithReferences(|id, refs| {
+                refs.map_or(Ok(()), |refs| refs.session(id))
             }),
         )
         .unwrap();
@@ -664,13 +694,12 @@ fn current_codec_validates_persisted_references_across_repeated_generations() {
 
 #[test]
 fn rebind_inserts_only_missing_defaults_and_rejects_invalid_captured_values() {
-    use rsi_agent_composition_protocol::{DomainBaseline, DomainReferencePolicy};
+    use rsi_agent_composition_protocol::{DomainBaseline, DomainValidation};
     let domain = |name: &str, value: bool| {
         DomainDefinition::new(
             DomainIdentity::new(name, 1).unwrap(),
             &value,
-            |_| Ok(()),
-            DomainReferencePolicy::None,
+            DomainValidation::NoReferences(|_| Ok(())),
         )
         .unwrap()
         .registration()
@@ -692,14 +721,13 @@ fn rebind_inserts_only_missing_defaults_and_rejects_invalid_captured_values() {
     let reject = DomainDefinition::new(
         DomainIdentity::new("d", 1).unwrap(),
         &false,
-        |v| {
+        DomainValidation::NoReferences(|v| {
             if *v {
                 Err("unsupported state".into())
             } else {
                 Ok(())
             }
-        },
-        DomainReferencePolicy::None,
+        }),
     )
     .unwrap();
     let catalog = DomainCatalog::new([domain("b", false), reject.registration()]).unwrap();
@@ -712,7 +740,7 @@ fn rebind_inserts_only_missing_defaults_and_rejects_invalid_captured_values() {
 
 #[test]
 fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
-    use rsi_agent_composition_protocol::{DomainBaseline, DomainReferencePolicy};
+    use rsi_agent_composition_protocol::{DomainBaseline, DomainValidation};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -721,8 +749,7 @@ fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
     let definition = DomainDefinition::new(
         DomainIdentity::new("captured", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        DomainReferencePolicy::None,
+        DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let original = DomainCatalog::new([definition.registration()]).unwrap();
@@ -740,13 +767,12 @@ fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
     let replacement = DomainDefinition::new(
         DomainIdentity::new("captured", 1).unwrap(),
         &false,
-        |value| {
+        DomainValidation::NoReferences(|value| {
             if *value {
                 REBOUND_VALUES.fetch_add(1, Ordering::Relaxed);
             }
             Ok(())
-        },
-        DomainReferencePolicy::None,
+        }),
     )
     .unwrap();
     let catalog = DomainCatalog::new([replacement.registration()]).unwrap();

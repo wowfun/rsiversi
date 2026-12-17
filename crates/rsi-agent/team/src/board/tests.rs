@@ -12,10 +12,10 @@ fn board() -> Board {
     }
 }
 
-fn run(board: Board, actor: &str, change: Value) -> Result<Board> {
+fn run(board: Board, actor: &str, change: Value) -> std::result::Result<Board, String> {
     let change = serde_json::from_value(change).unwrap();
     let board = board.apply(&id(actor), &id("lead"), change)?;
-    board.validate()?;
+    board.validate(None)?;
     Ok(board)
 }
 
@@ -31,7 +31,13 @@ fn add(board: Board, scope: &str, blocked_by: &[u32]) -> Board {
     .unwrap()
 }
 
-fn edit(board: Board, actor: &str, task: u32, revision: u32, action: &str) -> Result<Board> {
+fn edit(
+    board: Board,
+    actor: &str,
+    task: u32,
+    revision: u32,
+    action: &str,
+) -> std::result::Result<Board, String> {
     run(
         board,
         actor,
@@ -71,6 +77,11 @@ fn only_the_lead_reassigns_and_explicit_exit_does_not_reopen_completed_work() {
     );
     let b = run(b, "lead", assignment).unwrap();
     let b = edit(b, "b", 2, 1, "claim").unwrap();
+    let mut owners = ReferenceCollector::default();
+    b.validate(Some(&mut owners)).unwrap();
+    let mut expected = ReferenceCollector::default();
+    expected.session(&id("b")).unwrap();
+    assert_eq!(owners, expected);
     let b = edit(b, "b", 2, 2, "complete").unwrap();
     let b = run(b, "b", json!({"op":"leave"})).unwrap();
     assert_eq!(b.tasks[0].status, Status::Pending);
@@ -143,7 +154,7 @@ fn durable_state_rejects_duplicate_ids_unowned_progress_and_stale_references() {
         let mut raw = serde_json::to_value(&valid).unwrap();
         raw["tasks"][1][field] = value;
         let invalid: Board = serde_json::from_value(raw).unwrap();
-        assert!(invalid.validate().is_err(), "{field}");
+        assert!(invalid.validate(None).is_err(), "{field}");
     }
 }
 

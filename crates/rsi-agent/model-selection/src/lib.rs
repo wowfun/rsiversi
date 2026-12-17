@@ -148,8 +148,7 @@ impl PluginFactory for ModelSelectionFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static domain"),
             &None::<ModelSelection>,
-            validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(validate),
         )
         .map_err(|e| MetaError::Activation(e.to_string()))?
         .with_fork_policy(DomainForkPolicy::ResetToInitial);

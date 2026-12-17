@@ -85,7 +85,7 @@ fn configuration_and_durable_state_reject_ambiguous_or_unbounded_values() {
         signature: Some("a".repeat(64)),
         count: MAXIMUM_COUNT,
     };
-    assert!(valid.validate().is_ok());
+    assert!(valid.validate(None).is_ok());
     for invalid in [
         State {
             session: None,
@@ -104,6 +104,6 @@ fn configuration_and_durable_state_reject_ambiguous_or_unbounded_values() {
             ..valid
         },
     ] {
-        assert!(invalid.validate().is_err());
+        assert!(invalid.validate(None).is_err());
     }
 }

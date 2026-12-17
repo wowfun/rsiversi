@@ -94,13 +94,6 @@ pub(super) enum Change {
 }
 
 impl Board {
-    pub fn references(&self, refs: &mut ReferenceCollector) -> std::result::Result<(), String> {
-        for owner in self.tasks.iter().filter_map(|t| t.owner.as_ref()) {
-            refs.session(owner)?;
-        }
-        Ok(())
-    }
-
     fn position(&self, id: u32) -> Result<usize> {
         self.tasks
             .binary_search_by_key(&id, |t| t.id)
@@ -111,9 +104,12 @@ impl Board {
         Ok(&self.tasks[self.position(id)?])
     }
 
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(
+        &self,
+        mut output: Option<&mut ReferenceCollector>,
+    ) -> std::result::Result<(), String> {
         if self.tasks.len() > LIMIT {
-            return Err("TEAM_TASK_LIMIT: at most 256 active tasks");
+            return Err("TEAM_TASK_LIMIT: at most 256 active tasks".into());
         }
         let mut last = 0;
         for t in &self.tasks {
@@ -122,7 +118,10 @@ impl Board {
                 || t.revision == 0
                 || (t.status == Status::Pending) != t.owner.is_none()
             {
-                return Err("invalid task identity, revision or owner");
+                return Err("invalid task identity, revision or owner".into());
+            }
+            if let (Some(output), Some(owner)) = (output.as_deref_mut(), &t.owner) {
+                output.session(owner)?;
             }
             last = t.id;
             text(&t.subject, 200)?;
@@ -134,10 +133,10 @@ impl Board {
                 .windows(2)
                 .any(|w| !scope_order(&w[0], &w[1]).is_lt())
             {
-                return Err("write scopes must be unique and ordered");
+                return Err("write scopes must be unique and ordered".into());
             }
             if t.blocked_by.windows(2).any(|w| w[0] >= w[1]) {
-                return Err("dependencies must be unique and ordered");
+                return Err("dependencies must be unique and ordered".into());
             }
         }
         let mut visits = [0; LIMIT];

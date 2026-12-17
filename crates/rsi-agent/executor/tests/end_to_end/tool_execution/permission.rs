@@ -1,6 +1,6 @@
 use super::*;
 use rsi_agent_composition_protocol::{
-    DomainBaseline, DomainCatalog, DomainDefinition, DomainReferencePolicy,
+    DomainBaseline, DomainCatalog, DomainDefinition, DomainValidation,
 };
 use rsi_agent_session_protocol::{
     ApprovalPromptPolicy, DomainIdentity, SessionPermission, ToolRejection,
@@ -43,8 +43,7 @@ async fn full_access_denies_only_required_approvals_in_its_session_after_restart
     let definition = DomainDefinition::new(
         DomainIdentity::new(SessionPermission::DOMAIN, SessionPermission::VERSION).unwrap(),
         &None::<SessionPermission>,
-        |_| Ok(()),
-        DomainReferencePolicy::None,
+        DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let domains = DomainCatalog::new([definition.registration()]).unwrap();

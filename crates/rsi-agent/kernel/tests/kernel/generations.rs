@@ -2,7 +2,7 @@ use super::*;
 use futures_util::FutureExt as _;
 use rsi_agent_composition_protocol::{
     AgentGenerationCandidate, AgentGenerationSeed, DomainCatalog, DomainDefinition, DomainHandle,
-    DomainReferencePolicy,
+    DomainValidation,
 };
 use rsi_agent_session_protocol::{DomainIdentity, DomainRequestId, DomainRevision};
 use rsi_agent_turn_protocol::SessionProjections as _;
@@ -439,19 +439,17 @@ fn pin(
     let definition = DomainDefinition::new(
         DomainIdentity::new("fixture.state", version).unwrap(),
         &false,
-        if reject_true {
+        DomainValidation::NoReferences(if reject_true {
             reject_true_state
         } else {
             accept_state
-        },
-        DomainReferencePolicy::None,
+        }),
     )
     .unwrap();
     let extra = DomainDefinition::new(
         DomainIdentity::new("fixture.extra", 1).unwrap(),
         &false,
-        accept_state,
-        DomainReferencePolicy::None,
+        DomainValidation::NoReferences(accept_state),
     )
     .unwrap();
     let mut definitions = vec![definition.registration()];
@@ -1604,11 +1602,10 @@ async fn cold_resume_prepares_one_cut_and_checks_each_declared_state_once() {
     let definition = DomainDefinition::new(
         DomainIdentity::new("fixture.counted", 1).unwrap(),
         &false,
-        |value| {
+        DomainValidation::NoReferences(|value| {
             CHECKS.fetch_add(1, Ordering::Relaxed);
             accept_state(value)
-        },
-        DomainReferencePolicy::None,
+        }),
     )
     .unwrap();
     let domains = DomainCatalog::new([definition.registration()]).unwrap();

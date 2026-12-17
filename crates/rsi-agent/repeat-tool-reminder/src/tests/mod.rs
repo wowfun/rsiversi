@@ -45,8 +45,7 @@ impl Fixture {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, 1).unwrap(),
             &State::default(),
-            State::validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::Visit(State::references),
+            rsi_agent_composition_protocol::DomainValidation::WithReferences(State::validate),
         )
         .unwrap();
         let catalog = DomainCatalog::new([definition.registration()]).unwrap();

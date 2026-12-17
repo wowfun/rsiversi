@@ -40,8 +40,7 @@ async fn fixture_with_store(
     let definition = rsi_agent_composition_protocol::DomainDefinition::new(
         rsi_agent_session_protocol::DomainIdentity::new("fixture.program-policy", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let catalog =

@@ -167,12 +167,14 @@ remains reserved. The combined catalog retains the ordinary
 tool count and byte limits. Application registrations are exclusive and have
 no Program role. Delegated Sessions retain their frozen name restrictions.
 
-Every Domain definition declares an immutable reference policy alongside its
-semantic validator: either no Session/Agent-CAS references, or a pure bounded
-visitor over the decoded state type. Typed admission validates the encoded state
-and records the visitor's references in the canonical snapshot. Restoring current
-state checks that snapshot against the current exact Domain definition. Visitors
-inspect typed fields, never arbitrary JSON strings or schema examples.
+Every Domain definition supplies one pure validator. It declares either
+`DomainValidation::NoReferences` or `DomainValidation::WithReferences`.
+The latter emits explicit Session and Agent-CAS edges from typed fields
+during validation when a collector is supplied. Both forms enforce the same
+semantic checks on plain reads. Initial state and proposals record the
+resulting references in the canonical snapshot. Restoring current state
+checks those edges against the exact Domain definition. Other JSON strings
+and schema examples have no reference meaning.
 The codec belongs to its catalog and is not registered with or retained by Store.
 Historical maintenance reads canonical references without interpreting opaque
 business state. Unavailable code prevents typed execution, not reference scanning.

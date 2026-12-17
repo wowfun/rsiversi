@@ -33,8 +33,7 @@ impl PluginFactory for DomainsFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new("fixture.plan", 1).unwrap(),
             &initial,
-            |_| Ok(()),
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .unwrap();
         let (handle, lease) = definition

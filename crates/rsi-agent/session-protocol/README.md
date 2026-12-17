@@ -282,6 +282,10 @@ Each segment holds at most 4096 complete events. Small events pack toward a
 byte allowance. CAS event data is independent of the inline Domain-state limit.
 Readers may transfer authenticated segment bytes directly while retaining their
 Store byte admission; semantic restore checks the decoded event count.
+Extension and plugin journal validation checks every segment and explicit
+Session edge. When a caller needs the reference set, the same visit emits it.
+A reader validating only the envelope checks identical scalar and aggregate
+limits without building a second copy of the roots.
 The Store understands these reference semantics without an installed extension.
 The current composition owns code selection; journal data can be adopted by a
 replacement only after its semantic adapter validates it. Old envelope versions

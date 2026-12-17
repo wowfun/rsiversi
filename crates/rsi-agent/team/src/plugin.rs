@@ -7,9 +7,9 @@ use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     BeforeStepContext, BeforeStepContributor, BeforeStepOutput, ContributionError,
     ContributionKind, ContributionRegistrarContract, ContributionRegistration, ContributionResult,
-    DomainDefinition, DomainForkPolicy, DomainHandle, DomainReferencePolicy,
-    DomainRegistrarContract, SessionCommand, SessionCommandContext, SessionCommandOutput,
-    SessionCommandRegistration, SessionProjection, SessionProjectionContext, StepToolFilter,
+    DomainDefinition, DomainForkPolicy, DomainHandle, DomainRegistrarContract, DomainValidation,
+    SessionCommand, SessionCommandContext, SessionCommandOutput, SessionCommandRegistration,
+    SessionProjection, SessionProjectionContext, StepToolFilter,
 };
 use rsi_agent_session_protocol::{
     CommandArguments, ContributionId, DomainIdentity, DomainStateView, ProjectionValue,
@@ -321,8 +321,7 @@ impl PluginFactory for TeamFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).map_err(activation)?,
             &Board::default(),
-            |b| b.validate().map_err(str::to_owned),
-            DomainReferencePolicy::Visit(Board::references),
+            DomainValidation::WithReferences(Board::validate),
         )
         .map_err(activation)?
         .with_fork_policy(DomainForkPolicy::ResetToInitial);

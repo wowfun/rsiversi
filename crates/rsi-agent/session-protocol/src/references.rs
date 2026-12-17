@@ -39,16 +39,43 @@ impl ReferenceCollector {
     pub fn session(&mut self, session: &SessionId) -> Result<(), String> {
         self.insert(DurableReference::Session(session.clone()))
     }
+    pub(crate) fn check_sessions(
+        sessions: &[SessionId],
+        mut output: Option<&mut Self>,
+        duplicate: &'static str,
+    ) -> Result<(), String> {
+        // Session edges are unique per producer, even when the output spans producers.
+        let mut seen = BTreeSet::new();
+        for session in sessions {
+            if sessions.len() > 1 && !seen.insert(session) {
+                return Err(duplicate.into());
+            }
+            if let Some(output) = output.as_deref_mut() {
+                output.session(session)?;
+            }
+        }
+        Ok(())
+    }
     /// Adds one typed CAS edge after validating its durable scalar bounds.
     pub fn cas(&mut self, sha256: &str, byte_len: u64) -> Result<(), String> {
+        Self::check_cas(sha256, byte_len, Some(self))
+    }
+    pub(crate) fn check_cas(
+        sha256: &str,
+        byte_len: u64,
+        output: Option<&mut Self>,
+    ) -> Result<(), String> {
         crate::validate_sha256("durable CAS reference", sha256).map_err(|e| e.to_string())?;
         if byte_len == 0 || byte_len > 64 * 1024 * 1024 {
             return Err("durable CAS reference length exceeds its bound".into());
         }
-        self.insert(DurableReference::Cas {
-            sha256: sha256.into(),
-            byte_len,
-        })
+        if let Some(output) = output {
+            output.insert(DurableReference::Cas {
+                sha256: sha256.into(),
+                byte_len,
+            })?;
+        }
+        Ok(())
     }
     fn insert(&mut self, reference: DurableReference) -> Result<(), String> {
         if self.0.len() == MAXIMUM_RECORD_REFERENCES && !self.0.contains(&reference) {
@@ -122,13 +149,8 @@ impl<'de> Deserialize<'de> for ReferenceCollector {
                         ));
                     }
                     if let DurableReference::Cas { sha256, byte_len } = &value {
-                        crate::validate_sha256("durable CAS reference", sha256)
+                        ReferenceCollector::check_cas(sha256, *byte_len, None)
                             .map_err(serde::de::Error::custom)?;
-                        if *byte_len == 0 || *byte_len > 64 * 1024 * 1024 {
-                            return Err(serde::de::Error::custom(
-                                "durable CAS reference length exceeds its bound",
-                            ));
-                        }
                     }
                     output.0.insert(value);
                 }

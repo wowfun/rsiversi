@@ -91,19 +91,10 @@ pub(super) struct ReviewState {
     last_review: Option<ReviewReceipt>,
 }
 impl ReviewState {
-    pub(super) fn references(
+    pub(super) fn validate(
         &self,
-        output: &mut rsi_agent_session_protocol::ReferenceCollector,
+        output: Option<&mut rsi_agent_session_protocol::ReferenceCollector>,
     ) -> Result<(), String> {
-        if let Some(plan) = &self.plan {
-            output.session(&plan.plan_ref.session_id)?;
-        }
-        if let Some(review) = &self.last_review {
-            output.session(&review.plan_ref.session_id)?;
-        }
-        Ok(())
-    }
-    pub(super) fn validate(&self) -> Result<(), String> {
         if let Some(saved) = &self.plan {
             saved.document.validate()?;
             if saved.plan_ref
@@ -120,6 +111,10 @@ impl ReviewState {
                 || receipt.feedback.as_ref().is_some_and(|s| s.len() > 4096))
         {
             return Err("review does not match the saved plan or exceeds feedback limit".into());
+        }
+        // A matching receipt always refers to this same Session.
+        if let (Some(output), Some(saved)) = (output, &self.plan) {
+            output.session(&saved.plan_ref.session_id)?;
         }
         Ok(())
     }
@@ -422,7 +417,9 @@ rsi_persistence_testkit::payload_contract!(
             },
         ];
         for sample in &samples {
-            sample.validate().unwrap();
+            let mut roots = rsi_agent_session_protocol::ReferenceCollector::default();
+            sample.validate(Some(&mut roots)).unwrap();
+            assert_eq!(roots.iter().len(), usize::from(sample.plan.is_some()));
         }
         samples
     }

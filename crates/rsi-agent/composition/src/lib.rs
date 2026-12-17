@@ -558,8 +558,9 @@ impl UnpublishedGeneration {
             let definition = rsi_agent_composition_protocol::DomainDefinition::new(
                 output_id.clone(),
                 &outputs,
-                rsi_agent_composition_protocol::ToolOutputCatalog::validate,
-                rsi_agent_composition_protocol::DomainReferencePolicy::None,
+                rsi_agent_composition_protocol::DomainValidation::NoReferences(
+                    rsi_agent_composition_protocol::ToolOutputCatalog::validate,
+                ),
             )?;
             let credential = context.registration_context().map_err(|_| {
                 unavailable(preset_id, "Tool output registration owner unavailable")

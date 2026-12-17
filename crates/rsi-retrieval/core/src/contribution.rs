@@ -48,8 +48,9 @@ impl PluginFactory for RetrievalToolsFactory {
         let (_, domain) = DomainDefinition::new(
             identity,
             &config,
-            RetrievalConfig::validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::None,
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(
+                RetrievalConfig::validate,
+            ),
         )
         .map_err(meta)?
         .with_fork_policy(DomainForkPolicy::ResetToInitial)

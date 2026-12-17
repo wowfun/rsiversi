@@ -109,8 +109,7 @@ async fn adoption_keeps_builtin_records_between_new_domains_and_replaces_only_ch
         DomainDefinition::new(
             DomainIdentity::new(id, 1).unwrap(),
             &false,
-            accept_state,
-            DomainReferencePolicy::None,
+            DomainValidation::NoReferences(accept_state),
         )
         .unwrap()
         .registration()
@@ -126,8 +125,7 @@ async fn adoption_keeps_builtin_records_between_new_domains_and_replaces_only_ch
         DomainDefinition::new(
             ToolOutputCatalog::identity(),
             &catalog,
-            ToolOutputCatalog::validate,
-            DomainReferencePolicy::None,
+            DomainValidation::NoReferences(ToolOutputCatalog::validate),
         )
         .unwrap()
         .registration()

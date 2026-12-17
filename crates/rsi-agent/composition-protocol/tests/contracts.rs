@@ -275,7 +275,7 @@ async fn draft_creation_and_switch_both_use_exact_header_bound_selection() {
 #[tokio::test]
 async fn retaining_a_fork_source_preserves_the_prepared_domain_values() {
     use rsi_agent_composition_protocol::{
-        DomainBaseline, DomainCatalog, DomainDefinition, DomainError, DomainReferencePolicy,
+        DomainBaseline, DomainCatalog, DomainDefinition, DomainError, DomainValidation,
         PreparedFreshSession,
     };
     use rsi_agent_session_protocol::DomainIdentity;
@@ -283,8 +283,7 @@ async fn retaining_a_fork_source_preserves_the_prepared_domain_values() {
     let domain = DomainDefinition::new(
         DomainIdentity::new("plan", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        DomainReferencePolicy::None,
+        DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let composition = Arc::new(FakeComposition {
@@ -360,8 +359,7 @@ async fn freezing_and_failed_switch_preserve_mutated_initial_state_but_success_r
     let definition = DomainDefinition::new(
         DomainIdentity::new("plan", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let domains = DomainCatalog::new([definition.registration()]).unwrap();

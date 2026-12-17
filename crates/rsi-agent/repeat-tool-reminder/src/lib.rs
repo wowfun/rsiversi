@@ -113,16 +113,10 @@ struct State {
     count: u32,
 }
 impl State {
-    fn references(
+    fn validate(
         &self,
-        output: &mut rsi_agent_session_protocol::ReferenceCollector,
+        output: Option<&mut rsi_agent_session_protocol::ReferenceCollector>,
     ) -> Result<(), String> {
-        if let Some(session) = &self.session {
-            output.session(session)?;
-        }
-        Ok(())
-    }
-    fn validate(&self) -> Result<(), String> {
         if self.session.is_some() != self.turn.is_some()
             || (self.session.is_none() && self.through_fact_seq != 0)
             || self.name.is_some() != self.signature.is_some()
@@ -143,6 +137,9 @@ impl State {
                     .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
         }) {
             return Err("repeat signature must be lowercase SHA-256".into());
+        }
+        if let (Some(output), Some(session)) = (output, &self.session) {
+            output.session(session)?;
         }
         Ok(())
     }
@@ -360,8 +357,7 @@ impl PluginFactory for RepeatToolReminderFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static domain"),
             &State::default(),
-            State::validate,
-            rsi_agent_composition_protocol::DomainReferencePolicy::Visit(State::references),
+            rsi_agent_composition_protocol::DomainValidation::WithReferences(State::validate),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
         let context = plan.context().registration_context()?;
@@ -416,7 +412,7 @@ rsi_persistence_testkit::payload_contract!(
             },
         ];
         for sample in &samples {
-            sample.validate().unwrap();
+            sample.validate(None).unwrap();
         }
         samples
     }

@@ -83,8 +83,7 @@ fn activate_tools(plan: &ActivationPlan, service: &Arc<McpService>) -> rsi_meta:
     let definition = DomainDefinition::new(
         identity,
         &manifest,
-        McpManifest::validate,
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(McpManifest::validate),
     )
     .map_err(meta)?
     .with_fork_policy(DomainForkPolicy::ResetToInitial);

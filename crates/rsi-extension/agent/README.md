@@ -1,5 +1,7 @@
 # rsi-extension-agent
 
+The journal definition uses the [Session envelope validator](../../rsi-agent/session-protocol/README.md)
+for both reads and canonical reference collection.
 The journal adapter stages bounded immutable event segments in the Agent Store
 and returns a typed domain proposal. It retains each prepared CAS object until
 the caller supplies the exact Kernel receipt or proves rejection. It does not

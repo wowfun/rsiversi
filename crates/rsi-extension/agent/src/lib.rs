@@ -14,7 +14,7 @@ mod factory;
 pub use factory::AgentAdapterFactory;
 
 use rsi_agent_composition_protocol::{
-    DomainDefinition, DomainHandle, DomainReferencePolicy, ValidatedDomainProposal,
+    DomainDefinition, DomainHandle, DomainValidation, ValidatedDomainProposal,
 };
 use rsi_agent_session_protocol::{
     DomainIdentity, DomainRevision, DomainStateValue, EXTENSION_JOURNAL_DOMAIN,
@@ -55,8 +55,7 @@ pub fn definition() -> Result<DomainDefinition<ExtensionJournal>, Error> {
             sessions: vec![],
             checkpoint: DomainStateValue::new(serde_json::Value::Null).map_err(error)?,
         },
-        ExtensionJournal::validate,
-        DomainReferencePolicy::Visit(ExtensionJournal::references),
+        DomainValidation::WithReferences(ExtensionJournal::check_references),
     )
     .map(|definition| {
         definition.with_fork_policy(rsi_agent_composition_protocol::DomainForkPolicy::Transform)

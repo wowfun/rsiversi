@@ -40,6 +40,14 @@ pub struct ExtensionJournal {
 impl ExtensionJournal {
     /// Checks mechanical bounds before canonical admission or reference maintenance.
     pub fn validate(&self) -> Result<(), String> {
+        self.check_references(None)
+    }
+
+    /// Validates the envelope and optionally emits its complete durable roots.
+    pub fn check_references(
+        &self,
+        mut output: Option<&mut ReferenceCollector>,
+    ) -> Result<(), String> {
         if self.segments.len() > 256
             || self.sessions.len() > 64
             || self.checkpoint.encoded_len() > 64 * 1024
@@ -48,7 +56,6 @@ impl ExtensionJournal {
         }
         let mut cursor = 0_u64;
         let mut bytes = 0_u64;
-        let mut output = ReferenceCollector::default();
         for segment in &self.segments {
             if segment.first != cursor
                 || segment.count == 0
@@ -57,40 +64,26 @@ impl ExtensionJournal {
             {
                 return Err("extension journal segment gap, overlap or empty range".into());
             }
-            cursor = cursor
-                .checked_add(segment.count)
-                .ok_or("extension cursor overflow")?;
+            // At most 256 segments, each with <= 4,096 events and a checked CAS length.
+            cursor += segment.count;
             if cursor > 100_000 {
                 return Err("extension event capacity exceeded".into());
             }
-            bytes = bytes
-                .checked_add(segment.byte_len)
-                .ok_or("extension byte overflow")?;
+            ReferenceCollector::check_cas(
+                &segment.sha256,
+                segment.byte_len,
+                output.as_deref_mut(),
+            )?;
+            bytes += segment.byte_len;
             if bytes > MAXIMUM_EXTENSION_JOURNAL_BYTES as u64 {
                 return Err("extension journal byte capacity exceeded".into());
             }
-            output.cas(&segment.sha256, segment.byte_len)?;
         }
-        let unique = self
-            .sessions
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>();
-        if unique.len() != self.sessions.len() {
-            return Err("duplicate extension Session reference".into());
-        }
-        Ok(())
-    }
-
-    /// Visits every typed root after validation, even when execution code is unavailable.
-    pub fn references(&self, output: &mut ReferenceCollector) -> Result<(), String> {
-        self.validate()?;
-        for segment in &self.segments {
-            output.cas(&segment.sha256, segment.byte_len)?;
-        }
-        for session in &self.sessions {
-            output.session(session)?;
-        }
-        Ok(())
+        ReferenceCollector::check_sessions(
+            &self.sessions,
+            output,
+            "duplicate extension Session reference",
+        )
     }
 }
 
@@ -113,7 +106,7 @@ mod tests {
     fn references_are_explicit_and_ranges_are_contiguous() {
         let mut value = journal();
         let mut references = ReferenceCollector::default();
-        value.references(&mut references).unwrap();
+        value.check_references(Some(&mut references)).unwrap();
         assert_eq!(references.iter().count(), 2);
         value.segments.push(ExtensionSegment {
             first: 3,
@@ -125,6 +118,28 @@ mod tests {
         value.segments[1].count = u64::MAX;
         assert!(value.validate().is_err());
     }
+    #[test]
+    fn scalar_and_session_errors_do_not_depend_on_reference_collection() {
+        let mut bad_hash = journal();
+        bad_hash.segments[0].sha256 = "A".repeat(64);
+        let mut no_bytes = journal();
+        no_bytes.segments[0].byte_len = 0;
+        let mut huge = journal();
+        huge.segments[0].count = 1;
+        huge.segments[0].byte_len = u64::MAX;
+        let mut duplicate = journal();
+        duplicate.sessions.push(duplicate.sessions[0].clone());
+        for invalid in [bad_hash, no_bytes, huge, duplicate] {
+            let error = invalid.validate().unwrap_err();
+            assert_eq!(
+                invalid
+                    .check_references(Some(&mut ReferenceCollector::default()))
+                    .unwrap_err(),
+                error
+            );
+        }
+    }
+
     #[test]
     fn recovery_metadata_cannot_exhaust_the_domain_budget() {
         let mut value = journal();

@@ -58,10 +58,8 @@ pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
     DomainDefinition::new(
         PluginRecords::domain_identity(),
         &PluginRecords::default(),
-        PluginRecords::validate,
-        DomainReferencePolicy::Visit(PluginRecords::references),
+        DomainValidation::WithReferences(PluginRecords::check_references),
     )
-    .map(|definition| definition.with_fork_policy(DomainForkPolicy::Inherit))
 }
 
 /// Codec shared by the permission editor and previously selected execution policy.
@@ -74,12 +72,11 @@ pub fn session_permission_domain() -> Result<DomainDefinition<Option<SessionPerm
         DomainIdentity::new(SessionPermission::DOMAIN, SessionPermission::VERSION)
             .expect("static permission identity"),
         &None::<SessionPermission>,
-        |state| {
+        DomainValidation::NoReferences(|state| {
             state.as_ref().map_or(Ok(()), |value| {
                 value.validate().map_err(|error| error.to_string())
             })
-        },
-        DomainReferencePolicy::None,
+        }),
     )
     .map(|definition| definition.with_fork_policy(DomainForkPolicy::ResetToInitial))
 }
@@ -96,16 +93,16 @@ pub enum DomainForkPolicy {
     Transform,
 }
 
-/// Mandatory immutable reference semantics for a decoded Domain state.
+/// A pure validation pass over a decoded Domain state.
 #[derive(Debug)]
-pub enum DomainReferencePolicy<T> {
-    /// This type contains no Session or Agent-CAS references.
-    None,
-    /// Pure bounded visitor over typed fields; errors reject maintenance coverage.
-    Visit(fn(&T, &mut ReferenceCollector) -> std::result::Result<(), String>),
+pub enum DomainValidation<T> {
+    /// The state contains no Session or Agent-CAS references.
+    NoReferences(fn(&T) -> std::result::Result<(), String>),
+    /// Validate on every call and emit all typed edges when a collector is provided.
+    WithReferences(fn(&T, Option<&mut ReferenceCollector>) -> std::result::Result<(), String>),
 }
-impl<T> Copy for DomainReferencePolicy<T> {}
-impl<T> Clone for DomainReferencePolicy<T> {
+impl<T> Copy for DomainValidation<T> {}
+impl<T> Clone for DomainValidation<T> {
     fn clone(&self) -> Self {
         *self
     }
@@ -121,8 +118,7 @@ trait Codec: fmt::Debug + Send + Sync {
 struct TypedCodec<T> {
     initial: DomainSnapshot,
     fork_policy: DomainForkPolicy,
-    validate: fn(&T) -> std::result::Result<(), String>,
-    references: DomainReferencePolicy<T>,
+    validation: DomainValidation<T>,
     marker: PhantomData<T>,
 }
 
@@ -135,14 +131,22 @@ impl<T> fmt::Debug for TypedCodec<T> {
 }
 
 impl<T: DeserializeOwned + Send + Sync> TypedCodec<T> {
-    fn decode(&self, state: &DomainStateValue) -> Result<T> {
+    fn decode(
+        &self,
+        state: &DomainStateValue,
+        output: Option<&mut ReferenceCollector>,
+    ) -> Result<T> {
         let value = T::deserialize(state.value()).map_err(|_| {
             invalid(
                 self.initial.identity(),
                 "state does not match its typed codec",
             )
         })?;
-        (self.validate)(&value).map_err(|reason| invalid(self.initial.identity(), &reason))?;
+        match self.validation {
+            DomainValidation::NoReferences(validate) => validate(&value),
+            DomainValidation::WithReferences(validate) => validate(&value, output),
+        }
+        .map_err(|reason| invalid(self.initial.identity(), &reason))?;
         Ok(value)
     }
 }
@@ -152,11 +156,8 @@ impl<T: DeserializeOwned + Send + Sync + 'static> Codec for TypedCodec<T> {
         self.initial.identity()
     }
     fn references(&self, state: &DomainStateValue) -> Result<ReferenceCollector> {
-        let value = self.decode(state)?;
         let mut output = ReferenceCollector::default();
-        if let DomainReferencePolicy::Visit(visit) = self.references {
-            visit(&value, &mut output).map_err(|reason| invalid(self.identity(), &reason))?;
-        }
+        self.decode(state, Some(&mut output))?;
         Ok(output)
     }
     fn fork_policy(&self) -> DomainForkPolicy {
@@ -194,15 +195,13 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
     pub fn new(
         identity: DomainIdentity,
         initial: &T,
-        validate: fn(&T) -> std::result::Result<(), String>,
-        references: DomainReferencePolicy<T>,
+        validation: DomainValidation<T>,
     ) -> Result<Self> {
         let state = encode(&identity, initial)?;
         let mut codec = TypedCodec {
             initial: DomainSnapshot::new(identity, state),
             fork_policy: DomainForkPolicy::Inherit,
-            validate,
-            references,
+            validation,
             marker: PhantomData,
         };
         // The serialized representation is the state that will actually be committed.
@@ -214,13 +213,16 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
     }
     /// Creates a definition with an explicit generation-frozen fork policy.
     #[must_use]
-    pub fn with_fork_policy(self, policy: DomainForkPolicy) -> Self {
+    pub fn with_fork_policy(mut self, policy: DomainForkPolicy) -> Self {
+        if let Some(codec) = Arc::get_mut(&mut self.codec) {
+            codec.fork_policy = policy;
+            return self;
+        }
         Self {
             codec: Arc::new(TypedCodec {
                 initial: self.codec.initial.clone(),
                 fork_policy: policy,
-                validate: self.codec.validate,
-                references: self.codec.references,
+                validation: self.codec.validation,
                 marker: PhantomData,
             }),
         }
@@ -907,7 +909,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainHandle<T> {
         if snapshot.identity() != self.definition.identity() {
             return Err(DomainError::Unsupported(snapshot.identity().clone()));
         }
-        self.definition.codec.decode(snapshot.state())
+        self.definition.codec.decode(snapshot.state(), None)
     }
 }
 

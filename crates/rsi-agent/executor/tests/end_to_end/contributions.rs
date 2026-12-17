@@ -947,8 +947,7 @@ async fn concurrent_command_drops_stale_post_tool_batch_without_failing_or_repla
     let definition = DomainDefinition::new(
         DomainIdentity::new("fixture.report", 1).unwrap(),
         &false,
-        |_| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
     )
     .unwrap();
     let domains = DomainCatalog::new([definition.registration()]).unwrap();
@@ -1247,8 +1246,9 @@ async fn nondispatched_retry_keeps_selection_and_does_not_claim_new_step_input()
     let definition = DomainDefinition::new(
         DomainIdentity::new(rsi_agent_model_selection::DOMAIN, 1).unwrap(),
         &Some(selection),
-        |_: &Option<ModelSelection>| Ok(()),
-        rsi_agent_composition_protocol::DomainReferencePolicy::None,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(
+            |_: &Option<ModelSelection>| Ok(()),
+        ),
     )
     .unwrap();
     let domains = DomainCatalog::new([definition.registration()]).unwrap();
