@@ -112,23 +112,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   }
 
   function renderWindow(): void {
-    nav.hidden = !visible;
-    if (!visible) {
-      hideTooltip();
-      if (mountedMarks.size > 0) {
-        for (const btn of mountedMarks.values()) btn.remove();
-        mountedMarks.clear();
-      }
-      focusedIndex = -1;
-      setTabStop(undefined);
-      gutter.remove();
-      return;
-    }
-    if (!gutter.isConnected) stage.append(gutter);
-
-    const totalHeight = turns.length * TURN_RAIL_PITCH_PX;
-    spacer.style.height = `${totalHeight}px`;
-
+    if (!visible) return;
     const start = Math.floor((viewport.scrollTop || 0) / TURN_RAIL_PITCH_PX);
     const first = Math.max(0, start - TURN_RAIL_OVERSCAN);
     const end = Math.min(turns.length, start + TURN_RAIL_MAX_HEIGHT_PX / TURN_RAIL_PITCH_PX + TURN_RAIL_OVERSCAN);
@@ -180,10 +164,11 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   function reveal(index: number) {
     const y = index * TURN_RAIL_PITCH_PX;
     const height = viewport.clientHeight;
-    if (height && (y < viewport.scrollTop || y + TURN_RAIL_PITCH_PX > viewport.scrollTop + height)) {
+    const top = viewport.scrollTop;
+    if (height && (y < top || y + TURN_RAIL_PITCH_PX > top + height)) {
       viewport.scrollTop = Math.max(0, y - (height - TURN_RAIL_PITCH_PX) / 2);
-      renderWindow();
-    }
+    } else if (mountedMarks.size) return;
+    renderWindow();
   }
 
   nav.addEventListener("keydown", event => {
@@ -234,13 +219,26 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
           activeTurn = Math.max(1, turns.length);
           mountedMarks.get(activeTurn - 1)?.setAttribute("aria-current", "true");
         }
-        renderWindow();
+        nav.hidden = !show;
+        if (!show) {
+          hideTooltip();
+          setTabStop(undefined);
+          focusedIndex = -1;
+          mountedMarks.clear();
+          spacer.replaceChildren();
+          gutter.remove();
+          return;
+        }
+        spacer.style.height = `${turns.length * TURN_RAIL_PITCH_PX}px`;
+        if (!gutter.isConnected) stage.append(gutter);
+        // The first measured transcript position chooses the initial window.
+        if (mountedMarks.size) renderWindow();
       }
       const button = mountedMarks.get(previewIndex);
       if (button) showTooltip(previewIndex, button);
     },
     setActiveTurn(turnNumber) {
-      if (activeTurn === turnNumber) return;
+      if (activeTurn === turnNumber && mountedMarks.size) return;
       mountedMarks.get(activeTurn - 1)?.removeAttribute("aria-current");
       activeTurn = turnNumber;
       if (!visible) return;

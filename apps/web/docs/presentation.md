@@ -1972,7 +1972,10 @@ message actions. A narrower margin hides the controls and their preview
 without discarding the loaded turn count.
 
 The outline keeps a virtualized 10px pitch and tracks the active turn with
-`aria-current`. Hover or keyboard focus builds a one-line prompt and up to three
+`aria-current`. On first display and after the outline returns, its initial
+window and tab stop follow the turn in view. A hidden outline does not need
+to measure its scroll offset or mount offscreen marks in preparation.
+Hover or keyboard focus builds a one-line prompt and up to three
 lines of the reply for that turn. The prompt stops before the first
 credential. Neither preview is part of the stored turn. The arrow keys, Home and End move within a single tab stop. Escape dismisses the
 preview without moving focus. Enter or a click jumps

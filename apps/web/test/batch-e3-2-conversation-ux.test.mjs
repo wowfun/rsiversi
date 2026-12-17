@@ -1494,6 +1494,15 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   // Hidden on narrow viewport <= 900
   rail.update(turns1, 880, true);
   assert.equal(rail.nav.hidden, true);
+  rail.update(turns1, 1200, true);
+  rail.setActiveTurn(195);
+  assert.equal(rail.nav.querySelector('[data-turn-number="195"]').getAttribute("aria-current"), "true");
+  rail.update(turns1, 880, true);
+  viewport.scrollTop = 0;
+  rail.update(turns1, 1200, true);
+  rail.setActiveTurn(195);
+  assert.equal(rail.nav.querySelector('[data-turn-number="195"]')?.getAttribute("aria-current"), "true");
+  assert.equal(rail.nav.querySelector('[data-turn-number="195"]').tabIndex, 0);
   rail.dispose();
 });
 

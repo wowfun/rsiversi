@@ -2871,7 +2871,9 @@ export function mountWorkbenchApp(
     }
     if (lastDurableTurns !== turns || changed) {
       lastDurableTurns = turns;
+      const entering = turnOutline.nav.hidden;
       turnOutline.update(turns, readingWidth.getColumnWidth(), chat !== null);
+      if (entering || changed) scheduleActiveTurn();
     }
   };
   trajectoryFilter.addEventListener("input", () => {

@@ -35,7 +35,21 @@ export async function checkTurnOutline(page, locale) {
     });
     assert(bounds.gap >= 8 && bounds.top >= 0 && bounds.bottom >= 0 && bounds.marks <= 60, JSON.stringify(bounds));
     const tabStop = nav.locator('button[tabindex="0"]');
-    assert.equal(await tabStop.count(), 1);
+    const settle = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+    await page.locator('.rsi-transcript').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await settle();
+    const current = nav.locator('button[aria-current="true"]');
+    const last = await current.getAttribute('data-turn-number');
+    assert(Number(last) > 180, last);
+    await page.setViewportSize({width:1100, height:670});
+    await nav.waitFor({state:'detached',timeout:3000});
+    await page.setViewportSize({width:1920, height:670});
+    await nav.waitFor();
+    await settle();
+    assert.deepEqual(await current.evaluateAll(rows => rows.map(row => row.dataset.turnNumber)), [last]);
+    assert.equal(await tabStop.getAttribute('data-turn-number'), last);
+    await capture('restored');
     await tabStop.focus();
     for (const [key, number] of [['End',200], ['ArrowUp',199], ['Home',1], ['ArrowDown',2]]) {
       await page.keyboard.press(key);
