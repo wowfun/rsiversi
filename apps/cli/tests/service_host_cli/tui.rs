@@ -906,6 +906,33 @@ plugin = "rsi.application.tui"
             .await;
     }
 
+    async fn resize_composer(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        ready: impl Fn(&vt100::Screen, &str, &str) -> bool,
+    ) {
+        self.resize(PtySize {
+            cols,
+            rows,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        let marker = format!("size-{cols}-{rows}");
+        self.send(format!("\x15{marker}").as_bytes());
+        let input = format!("{marker}▏");
+        self.until_grid(&input, |screen| {
+            let mut bottom = screen.rows(0, cols).skip(usize::from(rows - 4));
+            if !bottom.next().unwrap().contains(&input) {
+                return false;
+            }
+            let model = bottom.nth(1).unwrap();
+            let help = bottom.next().unwrap();
+            ready(screen, &model, &help)
+        })
+        .await;
+    }
+
     async fn until_grid(&mut self, text: &str, matches: impl Fn(&vt100::Screen) -> bool) {
         // The first view includes cold Host and application startup; subsequent
         // UI interactions retain their shorter response deadline.

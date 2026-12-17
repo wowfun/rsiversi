@@ -137,17 +137,11 @@ default="off"
     terminal.send(b"\x1b");
     terminal.absent("←/→ pages").await;
     for (cols, rows) in [(110, 35), (80, 24), (42, 12), (28, 9)] {
-        terminal.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
-        // A distinctive draft confirms a newly rendered Composer at the new size.
-        terminal.send(b"\x15");
-        terminal.send(format!("size-{cols}-{rows}").as_bytes());
-        terminal.until(&format!("size-{cols}-{rows}")).await;
-        terminal.capture();
+        terminal
+            .resize_composer(cols, rows, |_, info, help| {
+                !info.trim().is_empty() && help.contains("/help")
+            })
+            .await;
     }
     terminal.send(b"\x15\x04");
     terminal.finish().await;

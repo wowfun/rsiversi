@@ -1,8 +1,10 @@
 use super::*;
 
 fn caret(terminal: &TerminalClient) -> (u16, u16) {
-    let parser = terminal.screen.lock().unwrap();
-    let screen = parser.screen();
+    screen_caret(terminal.screen.lock().unwrap().screen())
+}
+
+fn screen_caret(screen: &vt100::Screen) -> (u16, u16) {
     let (rows, cols) = screen.size();
     let positions = (0..rows)
         .flat_map(|row| (0..cols).map(move |col| (col, row)))
@@ -97,25 +99,18 @@ async fn fullscreen_dialogs_keep_context_and_filter_geometry_without_background_
             assert_eq!(caret(&terminal).1, initial_y);
         }
         for (cols, rows) in [(110, 35), (80, 24), (42, 12), (28, 9), (110, 30)] {
-            terminal.resize(PtySize {
-                cols,
-                rows,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
-            terminal.send(format!("\x15size-{cols}-{rows}").as_bytes());
-            terminal.until(&format!("size-{cols}-{rows}▏")).await;
-            let (_, y) = caret(&terminal);
-            assert_eq!(
-                y,
-                rows - 4,
-                "resize must keep selection in the bottom Composer"
-            );
-            let contents = terminal.screen.lock().unwrap().screen().contents();
-            assert!(contents.contains("Esc back"));
-            if rows >= 24 {
-                assert!(contents.contains("Retain this conversation context"));
-            }
+            terminal
+                .resize_composer(cols, rows, |screen, model, help| {
+                    if !model.starts_with("fixture-model · high") || !help.contains("Esc back") {
+                        return false;
+                    }
+                    assert_eq!(screen_caret(screen).1, rows - 4);
+                    rows < 24
+                        || screen
+                            .contents()
+                            .contains("Retain this conversation context")
+                })
+                .await;
         }
         terminal.send(b"\x1b");
         terminal.absent("Reasoning effort").await;

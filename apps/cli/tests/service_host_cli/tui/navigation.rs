@@ -260,27 +260,12 @@ async fn footer_selection_shows_declared_default_and_explicit_effort_without_not
         terminal.select_menu("Provider default").await;
         terminal.until("fixture-model · default").await;
         for (cols, rows) in [(110, 35), (80, 24), (42, 12), (28, 9)] {
-            terminal.resize(PtySize {
-                cols,
-                rows,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
-            let marker = format!("size-{cols}-{rows}");
-            terminal.send(format!("\x15{marker}").as_bytes());
             terminal
-                .until_grid(&marker, |screen| {
-                    let output = screen.contents();
-                    if !output.contains(&marker) {
-                        return false;
-                    }
-                    let mut footer = screen.rows(0, cols).skip(usize::from(rows - 2));
-                    let model = footer.next().unwrap();
-                    let help = footer.next().unwrap();
+                .resize_composer(cols, rows, |screen, model, help| {
                     if !model.starts_with("fixture-model · default") || !help.contains("/help") {
                         return false;
                     }
-                    assert!(!output.contains("OSC52"));
+                    assert!(!screen.contents().contains("OSC52"));
                     assert!(!help.contains("Enter submits"));
                     true
                 })

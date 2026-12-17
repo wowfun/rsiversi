@@ -107,8 +107,10 @@ readback before issuing its next control; closing a menu does not establish that
 an asynchronous reference or workspace read has finished. A frozen reference is
 ready when the detail panel reports the capture metadata. Its text may already
 be on screen in the transcript or search results.
-After a resize, PTY tests check the new input marker and both physical footer
-rows in the same screen snapshot. The input can arrive before the footer.
+Composer resize tests wait for the new marker and caret four rows from the
+bottom together with both physical footer rows in one parsed screen. PTY reads
+may split the input from the footer. The effort picker checks its single caret,
+conversation context and back action against that same screen.
 Native presentation fixtures build beneath the selected `CARGO_TARGET_DIR` (or
 the workspace target directory), reuse dependency artifacts across feature
 revisions, and retain a private copy of each built library before rebuilding.
