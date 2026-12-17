@@ -338,23 +338,15 @@ export async function startService({ binary, assets, report, configure, registra
     );
   }
   try {
-    await mkdir(workspace, {recursive:true});
-    if (!defaultWorkspace) await mkdir(documents, {recursive:true});
+    const config = join(env.XDG_CONFIG_HOME, "rsiversi");
     if (process.platform === 'win32') {
+      const script = await readFile(new URL('../windows-product-home.ps1', import.meta.url), 'utf8');
+      boundedRun('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+        {env:{...env, RSI_FIXTURE_ROOT:temporary, RSI_FIXTURE_DIRECTORY:config}});
       await Promise.all([env.APPDATA, env.LOCALAPPDATA, env.TEMP].map(path => mkdir(path, {recursive:true})));
     }
-    const config = join(env.XDG_CONFIG_HOME, "rsiversi");
-    await mkdir(config,{recursive:true});
-    if(process.platform==='win32') boundedRun('powershell.exe',['-NoProfile','-NonInteractive','-Command',`
-      $ErrorActionPreference='Stop'
-      $directory=$env:RSI_FIXTURE_DIRECTORY
-      $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
-      $acl=[System.Security.AccessControl.DirectorySecurity]::new()
-      $acl.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{0})' -f $identity.Value),[System.Security.AccessControl.AccessControlSections]::Access)
-      $owner=[System.IO.Directory]::GetAccessControl($directory).GetOwner([System.Security.Principal.SecurityIdentifier])
-      if(!$owner.Equals($identity)){$acl.SetOwner($identity)}
-      [System.IO.Directory]::SetAccessControl($directory,$acl)
-    `],{env:{...env,RSI_FIXTURE_DIRECTORY:config}});
+    await mkdir(workspace, {recursive:true});
+    if (!defaultWorkspace) await mkdir(documents, {recursive:true});
     const host = join(config, "host-profiles/fixture");
     await mkdir(host, { recursive: true });
     await writeFile(join(config, "rsi.toml"), "format = 1\n[service]\nkind = 'catalog'\nid = 'fixture'\n");

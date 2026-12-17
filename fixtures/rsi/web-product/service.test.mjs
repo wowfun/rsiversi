@@ -18,9 +18,9 @@ function certificateOrPrivateDirectory(program,args,options) {
   if(program==='powershell.exe'){
     assert.equal(process.platform,'win32');
     assert.deepEqual(args.slice(0,3),['-NoProfile','-NonInteractive','-Command']);
-    assert.match(args[3], /DirectorySecurity/);
-    assert.match(args[3], /SetAccessControl/);
-    assert.match(options.env.RSI_FIXTURE_DIRECTORY, /config[\\/]rsiversi$/);
+    assert.equal(args[3], readFileSync(new URL('../windows-product-home.ps1', import.meta.url), 'utf8'));
+    assert.equal(options.env.HOME, join(options.env.RSI_FIXTURE_ROOT, 'home'));
+    assert.equal(options.env.RSI_FIXTURE_DIRECTORY, join(options.env.RSI_FIXTURE_ROOT, 'config', 'rsiversi'));
   }else assert.equal(program,'openssl');
   return {status:0,stdout:'',stderr:''};
 }

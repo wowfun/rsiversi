@@ -31,11 +31,11 @@ class DiagnosticsTest(unittest.TestCase):
             self.assertTrue(report.is_dir())
 
     @unittest.skipUnless(os.name == 'nt', 'Windows directory ACLs')
-    def test_restricted_tools_inherit_the_fixture_users_grant(self):
+    def test_settings_parent_is_protected_and_tools_inherit_the_user_grant(self):
         with patch.object(sys, 'path', sys.path.copy()):
             from verify_windows import create_windows_home
 
-        owner, root = create_windows_home(tempfile.gettempdir(), os.environ)
+        owner, root, config = create_windows_home(tempfile.gettempdir(), os.environ)
         with owner:
             workspace = root / 'home' / 'Documents' / 'workspace'
             workspace.mkdir(parents=True)
@@ -43,11 +43,14 @@ class DiagnosticsTest(unittest.TestCase):
                 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
                 "$ErrorActionPreference='Stop';"
                 "$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;"
+                "$config=Get-Acl -LiteralPath $env:RSI_FIXTURE_CONFIG;"
+                "if(!$config.AreAccessRulesProtected){throw 'Settings parent inherits its DACL'};"
+                "if($config.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $user){exit 2};"
                 "$acl=Get-Acl -LiteralPath $env:RSI_FIXTURE_WORKSPACE;"
                 "$rules=$acl.GetAccessRules($false,$true,[System.Security.Principal.SecurityIdentifier]);"
                 "$ids=$rules | ForEach-Object { $_.IdentityReference.Value };"
                 "if(Compare-Object @($user,'S-1-5-18','S-1-5-32-544') $ids){exit 1}",
-            ], env=dict(os.environ, RSI_FIXTURE_WORKSPACE=str(workspace)), check=True)
+            ], env=dict(os.environ, RSI_FIXTURE_WORKSPACE=str(workspace), RSI_FIXTURE_CONFIG=str(config)), check=True)
 
     def test_home_cleanup_retries_only_transient_sharing_violations(self):
         with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]), *sys.path]):

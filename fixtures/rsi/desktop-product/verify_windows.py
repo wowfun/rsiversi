@@ -42,22 +42,14 @@ def until(read, timeout=45, interval=0.05):
 
 def create_windows_home(parent, env):
     owner, root = create_product_home(parent)
+    config = root / 'config' / 'rsiversi'
+    script = Path(__file__).resolve().parents[1] / 'windows-product-home.ps1'
     subprocess.run(
-        [
-            'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-            "$ErrorActionPreference='Stop';"
-            "$d=$env:RSI_FIXTURE_DIRECTORY;"
-            "$id=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;"
-            "$acl=[System.Security.AccessControl.DirectorySecurity]::new();"
-            "$acl.SetSecurityDescriptorSddlForm(('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{0})' -f $id.Value),[System.Security.AccessControl.AccessControlSections]::Access);"
-            "$owner=[System.IO.Directory]::GetAccessControl($d).GetOwner([System.Security.Principal.SecurityIdentifier]);"
-            "if(!$owner.Equals($id)){$acl.SetOwner($id)};"
-            "[System.IO.Directory]::SetAccessControl($d,$acl)",
-        ],
-        env=dict(env, RSI_FIXTURE_DIRECTORY=str(root)),
+        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script.read_text(encoding='utf-8')],
+        env=dict(env, RSI_FIXTURE_ROOT=str(root), RSI_FIXTURE_DIRECTORY=str(config)),
         check=True,
     )
-    return owner, root
+    return owner, root, config
 
 
 def main():
@@ -156,9 +148,9 @@ def main():
     }}
     env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
 
-    product_home, root = create_windows_home(args.report.parent, env)
+    product_home, root, config = create_windows_home(args.report.parent, env)
     dirs = {'workspace': (args.report / 'workspace').resolve()}
-    for name in ('config', 'data', 'state', 'cache', 'tmp'):
+    for name in ('data', 'state', 'cache', 'tmp'):
         dirs[name] = root / name
     for directory in dirs.values():
         directory.mkdir()
@@ -179,8 +171,6 @@ def main():
     if args.tasks:
         (dirs['workspace'] / 'card.txt').write_bytes(b'before\n')
 
-    config = dirs['config'] / 'rsiversi'
-    config.mkdir(parents=True, exist_ok=True)
     profile, provider = configure_provider(config, args, limits, Provider)
     if args.workflows:
         workflow.configure(config, profile)
