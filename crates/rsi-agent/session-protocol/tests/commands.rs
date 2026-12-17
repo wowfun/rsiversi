@@ -24,6 +24,99 @@ fn command_inputs_share_a_batch_only_with_the_same_request_and_invocation() {
     assert!(!source.includes_input(&source.request_id, id.as_str()));
 }
 
+fn input(
+    command: &SessionCommandInvocation,
+    ordinal: u32,
+) -> rsi_agent_session_protocol::CommandMessage {
+    use rsi_agent_session_protocol::{
+        AgentMessage, AgentMessageContent, AgentMessageSource, CommandMessage,
+        CommandMessageSource, MessageDelivery, MessageOptions,
+    };
+    let source = CommandMessageSource {
+        command: command.command.clone(),
+        request_id: command.request_id.clone(),
+        invocation_sha256: command.digest().unwrap(),
+        ordinal,
+        attribution: None,
+    };
+    CommandMessage {
+        delivery: MessageDelivery::NextStep,
+        message: AgentMessage {
+            message_id: source.message_id().unwrap(),
+            source: AgentMessageSource::Command { source },
+            content: vec![AgentMessageContent::Text {
+                text: "context".into(),
+            }],
+            options: MessageOptions::default(),
+        },
+    }
+}
+
+#[test]
+fn command_ordinals_are_local_to_each_invocation_even_when_drafts_interleave() {
+    use rsi_agent_session_protocol::{AgentMessageSource, CommandMessage};
+    let a = invocation();
+    let mut b = invocation();
+    b.request_id = DomainRequestId::new("another").unwrap();
+    let draft = |batch: &[CommandMessage]| CommandMessage::validate_batch(batch, None, true);
+    draft(&[input(&a, 0), input(&b, 0), input(&b, 1), input(&a, 1)]).unwrap();
+    assert!(draft(&[input(&a, 1)]).is_err());
+    assert!(draft(&[input(&a, 0), input(&b, 0), input(&a, 2)]).is_err());
+    assert!(draft(&[input(&a, 0), input(&a, 0)]).is_err());
+    for ordinal in [0, 1] {
+        let mut other = input(&a, ordinal);
+        let AgentMessageSource::Command { source } = &mut other.message.source else {
+            unreachable!()
+        };
+        source.request_id = b.request_id.clone();
+        assert!(draft(&[input(&a, 0), other]).is_err());
+    }
+    let bound = |batch: &[CommandMessage]| CommandMessage::validate_batch(batch, Some(&a), false);
+    bound(&[input(&a, 0), input(&a, 1)]).unwrap();
+    assert!(bound(&[input(&a, 0), input(&b, 1)]).is_err());
+    assert!(bound(&[input(&a, 0), input(&a, 0)]).is_err());
+    assert!(bound(&[input(&a, 1)]).is_err());
+}
+
+#[test]
+fn pending_and_claimed_ids_require_the_exact_canonical_decimal_ordinal() {
+    use rsi_agent_session_protocol::{
+        MAXIMUM_COMMAND_INPUTS, MessageId, SessionFact, SessionFactBody, StepId, TurnId,
+    };
+    let command = invocation();
+    let digest = command.digest().unwrap();
+    let check = |ordinal, id: String, valid| {
+        let mut message = input(&command, ordinal).message;
+        message.message_id = MessageId::new(id).unwrap();
+        assert_eq!(message.validate().is_ok(), valid);
+        let (source, content) = message.into_claimed_parts();
+        let claim = SessionFact::new(
+            1,
+            1,
+            SessionFactBody::InputMessageClaimed {
+                turn_id: TurnId::new("turn").unwrap(),
+                step_id: StepId::new("step").unwrap(),
+                source,
+                content,
+            },
+        );
+        assert_eq!(claim.is_ok(), valid);
+    };
+    for ordinal in 0..u32::try_from(MAXIMUM_COMMAND_INPUTS).unwrap() {
+        check(ordinal, format!("command-{digest}-{ordinal}"), true);
+        check(ordinal, format!("command-{digest}-0{ordinal}"), false);
+        check(ordinal, format!("command-{digest}-{}", ordinal + 1), false);
+    }
+    for id in [
+        format!("command-{digest}-"),
+        format!("other-{digest}-0"),
+        format!("command-{digest}-0-0"),
+        format!("command-{}-0", "a".repeat(64)),
+    ] {
+        check(0, id, false);
+    }
+}
+
 fn invocation() -> SessionCommandInvocation {
     SessionCommandInvocation {
         command: ContributionId::new("plan.command").unwrap(),

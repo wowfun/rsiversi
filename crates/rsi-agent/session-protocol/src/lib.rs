@@ -615,7 +615,7 @@ impl AgentMessage {
             attribution.validate()?;
         }
         if let AgentMessageSource::Command { source } = &self.source
-            && (source.message_id()? != self.message_id
+            && (!source.matches_message_id(&self.message_id)?
                 || self.options != MessageOptions::default())
         {
             return Err(SessionError::Invalid(
@@ -921,7 +921,7 @@ impl InputMessageSource {
     fn validate(&self) -> Result<()> {
         match self {
             Self::Command { message_id, source } => {
-                if source.message_id()? != *message_id {
+                if !source.matches_message_id(message_id)? {
                     return Err(SessionError::Invalid(
                         "command input identity mismatch".into(),
                     ));

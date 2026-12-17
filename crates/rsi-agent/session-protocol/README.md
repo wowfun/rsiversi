@@ -255,14 +255,19 @@ A Session command retry must preserve the revision, command, request identity
 and the original argument value, including nested object key order. Equality
 of typed requests follows the same ordering as the invocation digest.
 
-Command-produced mailbox input carries `Command` provenance: its registered
+The `Command` provenance of a mailbox input includes the registered
 contribution identity, exact request identity, invocation digest and output
-ordinal. Its message ID contains the invocation digest and ordinal. A
-mailbox groups already admitted inputs by request ID and invocation digest,
-including initial draft inputs. It is never classified as direct Human input. This serialized provenance
-grants no dispatch authority; only the command owner may admit it, atomically with
-its state change (or with the first baseline for an unpublished draft). Text is
-bounded like other non-human Agent messages and cannot carry execution overrides.
+ordinal. The canonical message ID is `command-`, the lowercase invocation
+digest, a hyphen and the ordinal in unpadded decimal. Admission checks the
+stored ID directly. In a bound command batch the ordinal is its position.
+Initial drafts may interleave invocations. Each digest belongs to one request
+and its ordinals advance from zero without gaps or duplicates. The mailbox
+groups admitted inputs by request ID and invocation digest. These messages
+are never classified as direct Human input. Serialized provenance grants
+no dispatch authority. Only the command owner may admit these messages,
+atomically with its state change or the first baseline of an unpublished
+draft. Text has the same bound as other non-human Agent messages and
+cannot carry execution overrides.
 Command inputs retain one or more typed text, image or file blocks in their original
 order. Their external admission owner verifies referenced objects; the protocol
 validates descriptors, provenance and aggregate bounds without filesystem I/O.

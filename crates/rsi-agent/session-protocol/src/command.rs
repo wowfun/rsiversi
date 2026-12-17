@@ -46,8 +46,7 @@ impl CommandMessage {
         let binding = invocation
             .map(|invocation| invocation.digest().map(|digest| (invocation, digest)))
             .transpose()?;
-        let mut ids = std::collections::BTreeSet::new();
-        let mut ordinals = std::collections::BTreeMap::new();
+        let mut previous = std::collections::BTreeMap::new();
         for (index, input) in inputs.iter().enumerate() {
             let source = input.validated_source()?;
             if let Some((invocation, digest)) = &binding
@@ -59,17 +58,21 @@ impl CommandMessage {
                     "command input changed invocation".into(),
                 ));
             }
-            let expected = ordinals
-                .entry((&source.request_id, &source.invocation_sha256))
-                .or_insert(0u32);
-            if source.ordinal != *expected {
+            // A message ID is the digest and ordinal. Consecutive ordinals
+            // already prove uniqueness when a digest has a single request.
+            let expected = if binding.is_some() || inputs.len() == 1 {
+                index
+            } else {
+                match previous.insert(source.invocation_sha256.as_str(), source) {
+                    None => 0,
+                    Some(last) if last.request_id == source.request_id => last.ordinal as usize + 1,
+                    Some(_) => return Err(SessionError::Invalid("duplicate command input".into())),
+                }
+            };
+            if source.ordinal as usize != expected {
                 return Err(SessionError::Invalid(
                     "command inputs changed their output order".into(),
                 ));
-            }
-            *expected += 1;
-            if !ids.insert(&input.message.message_id) {
-                return Err(SessionError::Invalid("duplicate command input".into()));
             }
             if draft
                 && input.delivery != crate::MessageDelivery::NextStep
@@ -132,19 +135,35 @@ impl CommandMessageSource {
     /// Deterministic message identity scoped to the owning Session.
     pub fn message_id(&self) -> Result<crate::MessageId> {
         self.validate()?;
-        crate::MessageId::new(format!(
-            "{COMMAND_MESSAGE_PREFIX}{}-{}",
-            self.invocation_sha256, self.ordinal
-        ))
+        let ordinal = smol_str::format_smolstr!("{}", self.ordinal);
+        // The checked digest and ordinal give a 74 or 75 byte ASCII identifier.
+        let id = [
+            COMMAND_MESSAGE_PREFIX,
+            &self.invocation_sha256,
+            "-",
+            ordinal.as_str(),
+        ]
+        .concat();
+        Ok(crate::MessageId(id.into()))
+    }
+
+    fn ordinal_text<'a>(&self, message_id: &'a str) -> Option<&'a str> {
+        let (digest, ordinal) = message_id
+            .strip_prefix(COMMAND_MESSAGE_PREFIX)?
+            .rsplit_once('-')?;
+        (digest == self.invocation_sha256).then_some(ordinal)
+    }
+
+    pub(super) fn matches_message_id(&self, id: &crate::MessageId) -> Result<bool> {
+        self.validate()?;
+        Ok(self
+            .ordinal_text(id.as_str())
+            .is_some_and(|text| text == smol_str::format_smolstr!("{}", self.ordinal)))
     }
 
     /// Groups already validated command inputs, independent of their output ordinals.
     pub fn includes_input(&self, request: &DomainRequestId, message_id: &str) -> bool {
-        request == &self.request_id
-            && message_id
-                .strip_prefix(COMMAND_MESSAGE_PREFIX)
-                .and_then(|id| id.rsplit_once('-'))
-                .is_some_and(|(digest, _)| digest == self.invocation_sha256)
+        request == &self.request_id && self.ordinal_text(message_id).is_some()
     }
 }
 
