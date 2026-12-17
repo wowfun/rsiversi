@@ -8,8 +8,8 @@ use crate::{
     DraftPublicationReceipt, Publication,
 };
 use rsi_agent_session_protocol::{
-    CommandRevision, DomainRequestId, DomainRevision, DomainStateView, SessionCommandDescriptor,
-    SessionCommandInvocation, SessionCommandReceipt,
+    CommandRevision, DomainRequestId, SessionCommandDescriptor, SessionCommandInvocation,
+    SessionCommandReceipt,
 };
 use std::sync::Arc;
 use thiserror::Error;
@@ -287,15 +287,7 @@ impl AgentSessionDraft {
                 "command does not admit draft initial state".into(),
             ));
         }
-        let domains = self
-            .baseline
-            .initial_states()
-            .into_iter()
-            .map(|snapshot| DomainStateView {
-                revision: DomainRevision::new(0),
-                snapshot,
-            })
-            .collect();
+        let domains = self.baseline.draft_views();
         let outcome = super::CommandOutcomeOwner::default();
         let outcome_view = outcome.view();
         Ok(DraftCommandPreparation::Run(Box::new(

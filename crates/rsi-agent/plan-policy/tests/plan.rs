@@ -13,9 +13,8 @@ use rsi_agent_presets::{
     AgentPresetTrust,
 };
 use rsi_agent_session_protocol::{
-    AgentPresetId, CommandArguments, DomainRequestId, DomainRevision, DomainStateView,
-    FrozenAgentSettings, ProjectionCursor, SessionCommandInvocation, SessionHeader, SessionId,
-    TurnId,
+    AgentPresetId, CommandArguments, DomainRequestId, FrozenAgentSettings, ProjectionCursor,
+    SessionCommandInvocation, SessionHeader, SessionId, TurnId,
 };
 use rsi_agent_store_protocol::SessionStore;
 use rsi_agent_testkit::MemoryStore;
@@ -248,15 +247,7 @@ async fn view(draft: &AgentSessionDraft) -> serde_json::Value {
     let context = SessionProjectionContext::new(
         Arc::clone(draft.header()),
         ProjectionCursor::Draft { revision },
-        draft
-            .baseline()
-            .initial_states()
-            .into_iter()
-            .map(|snapshot| DomainStateView {
-                revision: DomainRevision::new(0),
-                snapshot,
-            })
-            .collect(),
+        draft.baseline().draft_views(),
     )
     .unwrap();
     let snapshot = SessionProjectionAdapter::new(draft.composition().clone())

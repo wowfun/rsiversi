@@ -2,7 +2,7 @@
 
 use super::*;
 use rsi_agent_composition_protocol::{ContributionKind, SessionCommandContext};
-use rsi_agent_session_protocol::{CommandRevision, DomainStateView};
+use rsi_agent_session_protocol::CommandRevision;
 
 impl AgentKernel {
     #[allow(
@@ -27,18 +27,12 @@ impl AgentKernel {
         {
             return Err(TurnError::ContinuationDisarmed);
         }
-        let states = prepared.baseline().initial_states();
-        let original = states
-            .iter()
-            .find(|state| state.identity() == &lease.binding().domain)
-            .ok_or(TurnError::ContinuationDisarmed)?;
-        if original
-            .sha256()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?
-            != lease.binding().snapshot_sha256
-        {
-            return Err(TurnError::ContinuationDisarmed);
-        }
+        check_bound_snapshot(
+            prepared
+                .baseline()
+                .initial_state(lease.binding().domain.id()),
+            lease.binding(),
+        )?;
         let callback = prepared
             .composition()
             .contributions()
@@ -63,13 +57,7 @@ impl AgentKernel {
             continuation_input: Some(input.clone()),
             header: Arc::new(prepared.header().clone()),
             revision: invocation.expected_revision,
-            domains: states
-                .into_iter()
-                .map(|snapshot| DomainStateView {
-                    revision: DomainRevision::new(0),
-                    snapshot,
-                })
-                .collect(),
+            domains: prepared.baseline().draft_views(),
         };
         let cancellation = self.inner.submission_admission.closed.child_token();
         let _cancel = cancellation.clone().drop_guard();

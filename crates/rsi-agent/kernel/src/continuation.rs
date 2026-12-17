@@ -7,7 +7,8 @@ use rsi_agent_composition_protocol::{ContinuationCommand, ContributionKind, Sess
 use rsi_agent_session_protocol::MessageDelivery;
 use rsi_agent_session_protocol::{
     CommandRevision, ContinuationInput, ContinuationProvenance, ContinuationSource, ContributionId,
-    DomainMutationSource, DomainRevision, DomainStateUpdate, SessionCommandInvocation,
+    DomainMutationSource, DomainRevision, DomainSnapshot, DomainStateUpdate,
+    SessionCommandInvocation,
 };
 use rsi_agent_turn_protocol::{
     ContinuationBinding, ContinuationLease, DomainMutationReceipt, SessionContinuations,
@@ -375,6 +376,23 @@ impl SessionContinuations for AgentKernel {
     }
 }
 
+fn check_bound_snapshot(
+    snapshot: Option<&DomainSnapshot>,
+    binding: &ContinuationBinding,
+) -> TurnResult<()> {
+    let snapshot = snapshot
+        .filter(|state| state.identity() == &binding.domain)
+        .ok_or(TurnError::ContinuationDisarmed)?;
+    if snapshot
+        .sha256()
+        .map_err(|error| TurnError::Invalid(error.to_string()))?
+        != binding.snapshot_sha256
+    {
+        return Err(TurnError::ContinuationDisarmed);
+    }
+    Ok(())
+}
+
 impl AgentKernel {
     async fn create_continuation_lease(
         &self,
@@ -396,22 +414,8 @@ impl AgentKernel {
         } else {
             None
         };
-        let states = self.continuation_binding_states(&session, &binding).await?;
-        let snapshot = states
-            .iter()
-            .find(|snapshot| snapshot.identity() == &binding.domain)
-            .ok_or(TurnError::ContinuationDisarmed)?;
-        if snapshot
-            .sha256()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?
-            != binding.snapshot_sha256
-        {
-            return Err(TurnError::ContinuationDisarmed);
-        }
-        composition
-            .domains()
-            .validate_complete_states(&states)
-            .map_err(|error| turn_composition_error(error.into()))?;
+        self.check_continuation_binding(&session, composition, &binding)
+            .await?;
         // Shutdown closes admission under this same lock before revoking the
         // registry. No asynchronous binding read may publish a lease afterwards.
         let state = lock_state(&self.inner);
@@ -474,11 +478,12 @@ impl AgentKernel {
 }
 
 impl AgentKernel {
-    async fn continuation_binding_states(
+    async fn check_continuation_binding(
         &self,
         session: &SubmitSession,
+        composition: &AgentCompositionPin,
         binding: &ContinuationBinding,
-    ) -> TurnResult<Vec<rsi_agent_session_protocol::DomainSnapshot>> {
+    ) -> TurnResult<()> {
         match session {
             SubmitSession::Fresh(prepared) => {
                 if binding.revision.get() != 0 {
@@ -486,7 +491,10 @@ impl AgentKernel {
                         "draft continuation requires an unpublished domain revision".into(),
                     ));
                 }
-                Ok(prepared.baseline().initial_states())
+                check_bound_snapshot(
+                    prepared.baseline().initial_state(binding.domain.id()),
+                    binding,
+                )
             }
             SubmitSession::Resume(_) => {
                 let page = observation::read_domain_states_bounded(
@@ -496,17 +504,15 @@ impl AgentKernel {
                 )
                 .await
                 .map_err(turn_store_error)?;
-                if !page.states.iter().any(|state| {
-                    state.snapshot.identity() == &binding.domain
+                let state = page.states.iter().find(|state| {
+                    state.snapshot.identity().id() == binding.domain.id()
                         && state.head.revision == binding.revision
-                }) {
-                    return Err(TurnError::ContinuationDisarmed);
-                }
-                Ok(page
-                    .states
-                    .into_iter()
-                    .map(|state| state.snapshot)
-                    .collect())
+                });
+                check_bound_snapshot(state.map(|state| &state.snapshot), binding)?;
+                composition
+                    .domains()
+                    .validate_complete_states(page.states.iter().map(|state| &state.snapshot))
+                    .map_err(|error| turn_composition_error(error.into()))
             }
         }
     }

@@ -300,7 +300,7 @@ async fn live_lease_bound_releases_capacity_when_the_host_drops_its_last_owner()
     for index in 0..=64 {
         let prepared =
             PreparedFreshSession::new(header(&format!("lease-{index}")), pin.clone()).unwrap();
-        let snapshot = prepared.baseline().initial_states()[0].clone();
+        let snapshot = prepared.baseline().initial_states().next().unwrap().clone();
         let result = SessionContinuations::arm(
             &fixture.kernel,
             SubmitSession::Fresh(prepared),
@@ -851,7 +851,7 @@ async fn first_draft_input_publishes_header_baseline_and_acceptance_together() {
     let pin = fixture.composition.pin.read().unwrap().clone();
     let header = header("goal-draft");
     let fresh = || PreparedFreshSession::new(header.clone(), pin.clone()).unwrap();
-    let baseline = fresh().baseline().initial_states()[0].clone();
+    let baseline = fresh().baseline().initial_states().next().unwrap().clone();
     let hash = baseline.sha256().unwrap();
     let lease = SessionContinuations::arm(
         &fixture.kernel,
@@ -905,7 +905,13 @@ async fn first_draft_input_publishes_header_baseline_and_acceptance_together() {
         .unwrap();
     assert_eq!(states.states[0].snapshot.state().value(), &true);
     assert_eq!(
-        fresh().baseline().initial_states()[0].state().value(),
+        fresh()
+            .baseline()
+            .initial_states()
+            .next()
+            .unwrap()
+            .state()
+            .value(),
         &false
     );
     drop(lease);
@@ -1141,13 +1147,17 @@ async fn busy_ordinary_backlog_skips_mailbox_while_same_tree_disarmed_input_is_c
 
 #[tokio::test]
 async fn independent_domains_share_a_session_but_not_a_second_owner_or_generation() {
+    static DECODED: AtomicUsize = AtomicUsize::new(0);
     let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
     let old = fixture.composition.pin.read().unwrap().clone();
     let domains = DomainCatalog::new([
         DomainDefinition::new(
             DomainIdentity::new("fixture.goal", 1).unwrap(),
             &false,
-            |_| Ok(()),
+            |_| {
+                DECODED.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
             rsi_agent_composition_protocol::DomainReferencePolicy::None,
         )
         .unwrap()
@@ -1174,7 +1184,7 @@ async fn independent_domains_share_a_session_but_not_a_second_owner_or_generatio
     .unwrap();
     let make = |index: usize, pin: AgentCompositionPin| {
         let prepared = PreparedFreshSession::new(header("shared-continuations"), pin).unwrap();
-        let snapshot = prepared.baseline().initial_states()[index].clone();
+        let snapshot = prepared.baseline().initial_states().nth(index).unwrap();
         let binding = ContinuationBinding {
             domain: snapshot.identity().clone(),
             owner: input().owner,
@@ -1183,10 +1193,32 @@ async fn independent_domains_share_a_session_but_not_a_second_owner_or_generatio
         };
         (SubmitSession::Fresh(prepared), binding)
     };
+    let before = DECODED.load(Ordering::Relaxed);
+    let (session, mut binding) = make(0, pin.clone());
+    binding.domain = DomainIdentity::new("fixture.goal", 2).unwrap();
+    assert_eq!(
+        SessionContinuations::arm(&fixture.kernel, session, binding)
+            .await
+            .unwrap_err(),
+        TurnError::ContinuationDisarmed,
+    );
+    let (session, mut binding) = make(0, pin.clone());
+    binding.snapshot_sha256 = "0".repeat(64);
+    assert_eq!(
+        SessionContinuations::arm(&fixture.kernel, session, binding)
+            .await
+            .unwrap_err(),
+        TurnError::ContinuationDisarmed,
+    );
     let (session, binding) = make(0, pin.clone());
     let goal = SessionContinuations::arm(&fixture.kernel, session, binding)
         .await
         .unwrap();
+    assert_eq!(
+        DECODED.load(Ordering::Relaxed),
+        before,
+        "the draft is already validated"
+    );
     let (session, binding) = make(0, pin.clone());
     assert!(
         SessionContinuations::arm(&fixture.kernel, session, binding)
@@ -1872,7 +1904,12 @@ async fn total_lease_bound_spans_domains_and_releases_one_slot() {
     for index in 0..=128 {
         let fresh =
             PreparedFreshSession::new(header(&format!("total-{index}")), pin.clone()).unwrap();
-        let snapshot = fresh.baseline().initial_states()[index % 3].clone();
+        let snapshot = fresh
+            .baseline()
+            .initial_states()
+            .nth(index % 3)
+            .unwrap()
+            .clone();
         let arm = || {
             SessionContinuations::arm(
                 &fixture.kernel,
@@ -1906,7 +1943,7 @@ async fn fresh_reservation_busy_leaves_baseline_and_authority_uncharged() {
     let pin = fixture.composition.pin.read().unwrap().clone();
     let header = header("fresh-busy");
     let fresh = || PreparedFreshSession::new(header.clone(), pin.clone()).unwrap();
-    let snapshot = fresh().baseline().initial_states()[0].clone();
+    let snapshot = fresh().baseline().initial_states().next().unwrap().clone();
     let lease = SessionContinuations::arm(
         &fixture.kernel,
         SubmitSession::Fresh(fresh()),

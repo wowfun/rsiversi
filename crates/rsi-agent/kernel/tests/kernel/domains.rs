@@ -2411,7 +2411,13 @@ async fn manual_fork_is_unpublished_and_uses_terminal_domains_with_independent_o
         assert!(prepared.header().execution_owner().is_none());
         assert!(prepared.header().history_origin().is_some());
         assert_eq!(
-            prepared.baseline().initial_states()[0].state().value(),
+            prepared
+                .baseline()
+                .initial_states()
+                .next()
+                .unwrap()
+                .state()
+                .value(),
             &serde_json::json!(expected)
         );
         run.kernel

@@ -2,8 +2,9 @@
 
 use rsi_agent_session_protocol::{
     DomainIdentity, DomainMutationSource, DomainRevision, DomainSnapshot, DomainStateCommit,
-    DomainStateUpdate, DomainStateValue, MAXIMUM_DOMAIN_BASELINE_BYTES, MAXIMUM_SESSION_DOMAINS,
-    PLUGIN_RECORDS_DOMAIN, PluginRecords, ReferenceCollector, SessionPermission,
+    DomainStateUpdate, DomainStateValue, DomainStateView, MAXIMUM_DOMAIN_BASELINE_BYTES,
+    MAXIMUM_SESSION_DOMAINS, PLUGIN_RECORDS_DOMAIN, PluginRecords, ReferenceCollector,
+    SessionPermission,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc};
@@ -646,7 +647,7 @@ impl DomainBaseline {
         if proposals.len() > MAXIMUM_SESSION_DOMAINS {
             return Err(DomainError::Capacity);
         }
-        let mut snapshots = self.snapshots();
+        let mut snapshots: Vec<_> = self.initial_states().cloned().collect();
         self.overlay_proposals(&mut snapshots, proposals)?;
         self.install_commit(baseline_commit(snapshots)?, proposals);
         Ok(())
@@ -723,7 +724,7 @@ impl DomainBaseline {
         }
         let mut inherited_ids = std::collections::BTreeSet::new();
         let mut required = std::collections::BTreeSet::new();
-        let mut snapshots = self.snapshots();
+        let mut snapshots: Vec<_> = self.initial_states().cloned().collect();
         for snapshot in inherited {
             let id = snapshot.identity().id();
             if !inherited_ids.insert(id) {
@@ -794,24 +795,32 @@ impl DomainBaseline {
         )
     }
 
-    fn snapshots(&self) -> Vec<DomainSnapshot> {
-        self.commit.as_ref().map_or_else(Vec::new, |commit| {
-            commit
-                .updates()
-                .iter()
-                .map(|update| update.snapshot().clone())
-                .collect()
-        })
+    /// Borrows the actual initial states in ascending domain-name order.
+    pub fn initial_states(&self) -> impl ExactSizeIterator<Item = &DomainSnapshot> {
+        self.commit()
+            .map(DomainStateCommit::updates)
+            .unwrap_or_default()
+            .iter()
+            .map(DomainStateUpdate::snapshot)
+    }
+
+    /// Captures the revision-zero state views for a draft callback or projection.
+    pub fn draft_views(&self) -> Arc<[DomainStateView]> {
+        self.initial_states()
+            .map(|snapshot| DomainStateView {
+                revision: DomainRevision::new(0),
+                snapshot: snapshot.clone(),
+            })
+            .collect()
     }
 
     /// Borrows one draft domain without materializing the baseline.
     pub fn initial_state(&self, domain: &str) -> Option<&DomainSnapshot> {
-        self.commit
-            .as_ref()?
-            .updates()
-            .iter()
-            .map(rsi_agent_session_protocol::DomainStateUpdate::snapshot)
-            .find(|snapshot| snapshot.identity().id() == domain)
+        let updates = self.commit()?.updates();
+        let index = updates
+            .binary_search_by(|update| update.snapshot().identity().id().cmp(domain))
+            .ok()?;
+        Some(updates[index].snapshot())
     }
 
     /// Reads the plugin index at the revision its first publication will establish.
@@ -832,11 +841,6 @@ impl DomainBaseline {
                 .transpose()?
                 .unwrap_or_default(),
         })
-    }
-
-    /// Returns actual bounded initial states, whose domain predecessors are all zero.
-    pub fn initial_states(&self) -> Vec<DomainSnapshot> {
-        self.snapshots()
     }
 }
 

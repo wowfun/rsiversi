@@ -839,7 +839,7 @@ async fn retained_draft_owner_cannot_override_the_committed_cold_generation() {
     let source = Arc::new(Source::new(old.clone()));
     let run = Run::start(store, source.clone()).await;
     let initial = PreparedFreshSession::new(run.claim.header().clone(), old).unwrap();
-    let snapshot = initial.baseline().initial_states()[0].clone();
+    let snapshot = initial.baseline().initial_states().next().unwrap().clone();
     let draft = SessionContinuations::arm(
         &run.kernel,
         SubmitSession::Fresh(initial),
@@ -915,12 +915,7 @@ async fn cold_composition_finds_the_matching_selection_after_an_older_domain_lea
     let run = Run::start(store, source.clone()).await;
     let draft = |pin: AgentCompositionPin, domain: &str| {
         let session = PreparedFreshSession::new(run.claim.header().clone(), pin).unwrap();
-        let snapshot = session
-            .baseline()
-            .initial_states()
-            .into_iter()
-            .find(|snapshot| snapshot.identity().id() == domain)
-            .unwrap();
+        let snapshot = session.baseline().initial_state(domain).unwrap();
         let binding = ContinuationBinding {
             domain: snapshot.identity().clone(),
             owner: DomainRequestId::new("retained-owner").unwrap(),

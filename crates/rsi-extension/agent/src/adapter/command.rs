@@ -188,11 +188,10 @@ impl PublicationObserver for PendingCommand {
             || receipt.receipt != &expected
             || proposal.expected_revision().get() != 0
             || own.ne(self.inputs.iter().map(PreparedCommandInput::message))
-            || !receipt
+            || receipt
                 .baseline
-                .initial_states()
-                .iter()
-                .any(|snapshot| snapshot == proposal.snapshot())
+                .initial_state(proposal.snapshot().identity().id())
+                != Some(proposal.snapshot())
         {
             return Err(invalid(
                 "draft publication identity, journal or inputs mismatch",

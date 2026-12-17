@@ -346,6 +346,11 @@ reads. Revocation prevents subsequent admission; an already admitted Store
 transaction may settle during the overlapping control operation. Pause waits
 for pending-only discard under the same Session submission admission, so a
 concurrently committed claim is observed as claimed before Pause returns.
+Arming a draft checks revision zero and the bound identity and digest against
+the candidate's frozen baseline. First reservation checks that binding again
+against its supplied candidate. A durable arm also checks the revision and
+validates the complete Store page against the selected codecs before a lease
+can be issued.
 A continuation lease retains its exact Header and composition across mailbox
 publication and resident Session eviction, whether armed from a draft or durable
 state. Publishing an entry must not replace the generation that authorized it.

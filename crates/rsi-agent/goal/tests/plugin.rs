@@ -159,15 +159,7 @@ async fn view(draft: &AgentSessionDraft) -> serde_json::Value {
     let context = SessionProjectionContext::new(
         Arc::clone(draft.header()),
         ProjectionCursor::Draft { revision },
-        draft
-            .baseline()
-            .initial_states()
-            .into_iter()
-            .map(|snapshot| DomainStateView {
-                revision: DomainRevision::new(0),
-                snapshot,
-            })
-            .collect(),
+        draft.baseline().draft_views(),
     )
     .unwrap();
     let snapshot = SessionProjectionAdapter::new(draft.composition().clone())
@@ -243,15 +235,7 @@ async fn reserve_callback_rejects_any_input_differing_from_its_proposed_allocati
         request_id,
         header: Arc::clone(draft.header()),
         revision: CommandRevision::Durable { control_seq: 1 },
-        domains: draft
-            .baseline()
-            .initial_states()
-            .into_iter()
-            .map(|snapshot| DomainStateView {
-                revision: DomainRevision::new(0),
-                snapshot,
-            })
-            .collect(),
+        domains: draft.baseline().draft_views(),
         continuation_input: Some(expected.clone()),
     };
     let command = draft
@@ -406,15 +390,7 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
         continuation_input: Some(reservation.input),
         header: Arc::clone(draft.header()),
         revision: draft.revision(),
-        domains: draft
-            .baseline()
-            .initial_states()
-            .into_iter()
-            .map(|snapshot| DomainStateView {
-                revision: DomainRevision::new(0),
-                snapshot,
-            })
-            .collect(),
+        domains: draft.baseline().draft_views(),
     };
     let proposals = command
         .execute(
@@ -430,7 +406,7 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
     let domains = draft
         .baseline()
         .initial_states()
-        .into_iter()
+        .cloned()
         .map(|snapshot| DomainStateView {
             revision: DomainRevision::new(1),
             snapshot,

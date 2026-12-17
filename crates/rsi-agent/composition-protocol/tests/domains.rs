@@ -91,7 +91,7 @@ fn fork_resets_only_declared_domains_and_still_validates_parent_payloads() {
             make("independent", serde_json::json!(true)),
         ])
         .unwrap();
-    let snapshots = baseline.initial_states();
+    let snapshots = baseline.initial_states().cloned().collect::<Vec<_>>();
     assert_eq!(
         snapshots
             .iter()
@@ -123,7 +123,16 @@ fn fork_resets_only_declared_domains_and_still_validates_parent_payloads() {
         ));
     }
     assert!(baseline.initial_state("missing").is_none());
-    assert_eq!(baseline.initial_states(), snapshots);
+    let views = baseline.draft_views();
+    assert!(views.iter().all(|view| view.revision.get() == 0));
+    assert!(views.iter().map(|view| &view.snapshot).eq(&snapshots));
+    assert!(
+        baseline
+            .initial_states()
+            .zip(baseline.commit().unwrap().updates())
+            .all(|(state, update)| std::ptr::eq(state, update.snapshot()))
+    );
+    assert!(baseline.initial_states().eq(&snapshots));
 }
 use rsi_agent_session_protocol::{DomainIdentity, DomainRevision};
 use serde::{Deserialize, Serialize};
@@ -148,9 +157,9 @@ fn fork_transform_is_required_generation_bound_atomic_and_retained() {
         .snapshot()
         .clone();
     let mut baseline = DomainBaseline::new(catalog).unwrap();
-    let before = baseline.initial_states();
+    let before = baseline.initial_states().cloned().collect::<Vec<_>>();
     assert!(baseline.inherit(std::slice::from_ref(&parent)).is_err());
-    assert_eq!(baseline.initial_states(), before);
+    assert!(baseline.initial_states().eq(&before));
     let foreign = DomainCatalog::new([definition.registration()])
         .unwrap()
         .bind(&definition)
@@ -162,7 +171,7 @@ fn fork_transform_is_required_generation_bound_atomic_and_retained() {
             .inherit_transformed(std::slice::from_ref(&parent), &[foreign])
             .is_err()
     );
-    assert_eq!(baseline.initial_states(), before);
+    assert!(baseline.initial_states().eq(&before));
     let owner = Arc::new(String::from("fork CAS"));
     let weak = Arc::downgrade(&owner);
     let transformed = handle
@@ -173,7 +182,11 @@ fn fork_transform_is_required_generation_bound_atomic_and_retained() {
         .inherit_transformed(&[parent], &[transformed])
         .unwrap();
     assert_eq!(
-        baseline.initial_states()[0].state().value(),
+        baseline
+            .initial_state("cut-sensitive")
+            .unwrap()
+            .state()
+            .value(),
         &serde_json::json!(12)
     );
     assert!(weak.upgrade().is_some());
@@ -242,7 +255,7 @@ fn fork_capacity_applies_to_the_transformed_baseline() {
     baseline
         .inherit_transformed(&inherited, &proposals(&empty))
         .unwrap();
-    assert_eq!(baseline.initial_states(), inherited);
+    assert!(baseline.initial_states().eq(&inherited));
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -651,7 +664,7 @@ fn captured_baseline_rebind_preserves_state_and_resource_lifetime() {
         catalog
             .bind(&replacement)
             .unwrap()
-            .decode(&rebound.initial_states()[0])
+            .decode(rebound.initial_state("captured").unwrap())
             .unwrap()
     );
     drop(baseline);

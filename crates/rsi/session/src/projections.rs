@@ -1,9 +1,7 @@
 use super::{HandleState, LocalSessionHandle, Result, SessionError, map_turn_error};
 use futures_util::StreamExt as _;
 use rsi_agent_composition_protocol::{SessionProjectionAdapter, SessionProjectionContext};
-use rsi_agent_session_protocol::{
-    CommandRevision, DomainRevision, DomainStateView, ProjectionCursor,
-};
+use rsi_agent_session_protocol::{CommandRevision, ProjectionCursor};
 use rsi_session_protocol::{ProjectionSnapshot, ProjectionStream};
 use std::{sync::Arc, time::Duration};
 
@@ -31,7 +29,7 @@ impl LocalSessionHandle {
                         let CommandRevision::Draft { revision } = draft.revision() else { unreachable!("draft revision") };
                         let context = SessionProjectionContext::new(
                             Arc::clone(draft.header()), ProjectionCursor::Draft { revision },
-                            draft.baseline().initial_states().into_iter().map(|snapshot| DomainStateView { revision: DomainRevision::new(0), snapshot }).collect(),
+                            draft.baseline().draft_views(),
                         ).map_err(|error| SessionError::Invalid(error.to_string()))?;
                         Some((SessionProjectionAdapter::new(draft.composition().clone()), context))
                     } else {

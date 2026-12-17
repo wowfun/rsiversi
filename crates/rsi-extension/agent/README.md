@@ -161,8 +161,8 @@ ordinary GUI and terminal submission contract. Command callbacks
 use their captured journal and Fact horizon, and a separate staging lane so a
 parked Tool question does not block command execution. Returned text is admitted
 through typed command inputs. Draft acknowledgements prove the exact applied
-receipt and complete initial publication digest; their journal revision remains
-zero until first durable publication. Durable acknowledgements prove the exact
+receipt, complete initial publication digest and equality of the named journal
+snapshot. Its revision stays zero until first durable publication. Durable acknowledgements prove the exact
 invocation, journal predecessor and input batch. Lost replies and acknowledgements
 retain the owner's outcome handle: definite rejection permits abandonment, exact
 publication permits acknowledgement, and unresolved outcomes remain fenced.
