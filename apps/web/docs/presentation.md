@@ -579,7 +579,9 @@ scrolling or measuring the rows changes that window, render only keys
 entering it. Keep mounted controls and their bindings intact. Updating
 the list refreshes the displayed items even if their keys are unchanged.
 Opening a conversation or switching views near the bottom synchronously mounts the tail
-window at the scroll bottom. A jump to the end also keeps the last row in
+window at the scroll bottom. Measure against the destination layout, including
+the composer statistics and reading column. An opening with no rows keeps
+its initial anchor for the first content. A jump to the end also keeps the last row in
 view while the visible range and spacer heights change. Preserve the
 reader's distance from the end when a layout pass temporarily shortens
 the list. A reader within 25 CSS pixels of the end follows

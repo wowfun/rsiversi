@@ -2805,6 +2805,30 @@ export function mountWorkbenchApp(
     }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
+    const empty = !trajectoryQuery && !state.entries.length && !state.inheritedEntries.length &&
+      !state.liveEntries.length && state.earlierHistoryBefore === null &&
+      (!state.activeSessionId || state.historyLoaded || !!state.activeSummary?.draftKind);
+    if (empty) {
+      if (localeChanged || !emptyPlaceholderEl.parentElement) {
+        headingText.textContent = t("empty.heading");
+        previewLabel.textContent = t("empty.preview");
+      }
+      if (!emptyPlaceholderEl.parentElement) {
+        mainArea.classList.add("rsi-new-conversation");
+        transcript.insertBefore(emptyPlaceholderEl, surfaceStrip);
+      }
+    } else if (emptyPlaceholderEl.parentElement) {
+      mainArea.classList.remove("rsi-new-conversation");
+      emptyPlaceholderEl.remove();
+    }
+    if (empty || frameHero) showHome();
+    const chat = !empty && state.viewMode === "chat" ? state.activeSessionId : null;
+    const changed = displayedChat !== chat;
+    if (changed) {
+      displayedChat = chat;
+      readingWidth.setActive(chat !== null);
+      syncStatistics();
+    }
     let inherited = 0;
     if (state.inheritedEntries.length) {
       const mounted = inheritedHistory ?? mountInheritedHistory();
@@ -2837,38 +2861,15 @@ export function mountWorkbenchApp(
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
-    const empty = !trajectoryQuery && !matches && state.earlierHistoryBefore === null &&
-      (!state.activeSessionId || state.historyLoaded || !!state.activeSummary?.draftKind);
-    if (empty) {
-      if (localeChanged || !emptyPlaceholderEl.parentElement) {
-        headingText.textContent = t("empty.heading");
-        previewLabel.textContent = t("empty.preview");
-      }
-      if (!emptyPlaceholderEl.parentElement) {
-        mainArea.classList.add("rsi-new-conversation");
-        transcript.insertBefore(emptyPlaceholderEl, surfaceStrip);
-      }
-    } else {
-      if (emptyPlaceholderEl.parentElement) {
-        mainArea.classList.remove("rsi-new-conversation");
-        emptyPlaceholderEl.remove();
-      }
-      if (prepended && !durableRows.isVirtualized()) {
+    if (matches && !durableRows.isVirtualized()) {
+      if (prepended) {
         transcript.scrollTop += anchor?.isConnected && anchorTop !== undefined
           ? anchor.getBoundingClientRect().top - anchorTop : transcript.scrollHeight - previousHeight;
-      } else if (anchorToEnd && !durableRows.isVirtualized()) {
+      } else if (anchorToEnd) {
         transcript.scrollTop = transcript.scrollHeight;
       }
     }
-    showHome();
     const turns = durableRows.getTurns();
-    const chat = !empty && state.viewMode === "chat" ? state.activeSessionId : null;
-    const changed = displayedChat !== chat;
-    if (changed) {
-      displayedChat = chat;
-      readingWidth.setActive(chat !== null);
-      syncStatistics();
-    }
     if (lastDurableTurns !== turns || changed) {
       lastDurableTurns = turns;
       const entering = turnOutline.nav.hidden;

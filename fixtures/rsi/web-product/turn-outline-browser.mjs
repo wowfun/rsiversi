@@ -39,6 +39,13 @@ export async function checkTurnOutline(page, locale) {
       requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
     await page.locator('.rsi-transcript').evaluate(el => { el.scrollTop = el.scrollHeight; });
     await settle();
+    for (const tab of ['trajectory', 'chat']) {
+      await page.locator('#rsi-tab-' + tab).click();
+      await settle();
+      const gap = await page.locator('.rsi-transcript').evaluate(el =>
+        el.scrollHeight - el.clientHeight - el.scrollTop);
+      assert(Math.abs(gap) < 2, tab + ' left ' + gap + ' px below the viewport');
+    }
     const current = nav.locator('button[aria-current="true"]');
     const last = await current.getAttribute('data-turn-number');
     assert(Number(last) > 180, last);
