@@ -6,7 +6,7 @@ pub(super) fn initial_controls(
     let header = prepared.header();
     let staged = prepared.command_inputs();
     let held = &staged[..staged.len() - usize::from(prepared.first_command_task().is_some())];
-    let mut controls = Vec::new();
+    let mut controls = Vec::with_capacity(1 + held.len());
     let commit = prepared
         .initial_commit()
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
@@ -19,13 +19,12 @@ pub(super) fn initial_controls(
         .map_err(|error| TurnError::Invalid(error.to_string()))?,
     );
     for input in held {
-        let input = input.publication(true);
         controls.push(
             AgentControlRecord::new(
                 controls.len() as u64 + 1,
                 header.created_at_ms(),
                 AgentControlRecordBody::MessageAccepted {
-                    message: input.message,
+                    message: (*input.message).clone(),
                     delivery: input.delivery,
                     bound_turn_id: None,
                     root_session_id: header.agent_root_id().clone(),

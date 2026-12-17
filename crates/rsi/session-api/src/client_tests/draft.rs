@@ -151,7 +151,8 @@ fn held_input() -> rsi_agent_session_protocol::CommandMessage {
                 text: "held input".into(),
             }],
             options: MessageOptions::default(),
-        },
+        }
+        .into(),
         delivery: MessageDelivery::NextStep,
     }
 }
@@ -163,13 +164,21 @@ async fn draft_input_reads_preserve_identity_and_reject_forged_or_waking_batches
     draft.command_inputs.push(held_input());
     remote.reply(&envelope(serde_json::to_value(&draft).unwrap()));
     assert_eq!(handle.draft_snapshot().await.unwrap(), draft);
-    for mutation in ["source", "identity", "delivery", "duplicate", "ordinal"] {
+    for mutation in [
+        "source",
+        "identity",
+        "delivery",
+        "task",
+        "duplicate",
+        "ordinal",
+    ] {
         let mut changed = serde_json::to_value(&draft).unwrap();
         let input = &mut changed["command_inputs"][0];
         match mutation {
             "source" => input["message"]["source"] = json!({"type":"human"}),
             "identity" => input["message"]["message_id"] = json!("foreign"),
             "delivery" => input["delivery"] = json!("steer"),
+            "task" => input["delivery"] = json!("next_turn"),
             "ordinal" => input["message"]["source"]["source"]["ordinal"] = json!(1),
             "duplicate" => {
                 let copied = input.clone();

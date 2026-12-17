@@ -945,7 +945,8 @@ async fn command_wake_preserves_full_request_identity_across_reopen() {
                         text: "task".into(),
                     }],
                     options: MessageOptions::default(),
-                },
+                }
+                .into(),
             }
         })
         .collect();
@@ -970,7 +971,7 @@ async fn command_wake_preserves_full_request_identity_across_reopen() {
                 seq,
                 1,
                 AgentControlRecordBody::MessageAccepted {
-                    message: input.message.clone(),
+                    message: (*input.message).clone(),
                     root_session_id: id.clone(),
                     delivery: input.delivery,
                     bound_turn_id: None,
@@ -1000,7 +1001,7 @@ async fn command_wake_preserves_full_request_identity_across_reopen() {
     let store = SqliteStore::open(root.path()).unwrap();
     let wake = MailboxSelection::Wake(inputs[1].message.message_id.clone());
     let selection = store.read_mailbox_selection(&id, wake).await.unwrap();
-    assert_eq!(selection.selected.unwrap().message, inputs[1].message);
+    assert_eq!(selection.selected.unwrap().message, *inputs[1].message);
     assert_eq!(selection.pending.len(), 2);
     for (row, input) in selection.pending.iter().zip(&inputs) {
         assert_eq!(row.message_id, input.message.message_id);

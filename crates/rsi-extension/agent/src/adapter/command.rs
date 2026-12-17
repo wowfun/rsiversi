@@ -5,11 +5,11 @@ use super::{
     invalid, json, prepare,
 };
 use rsi_agent_composition_protocol::{
-    CommandInput, CommandOutcome, CommandOutcomeEvidence, DraftPublicationReceipt,
-    PreparedCommandInput, SessionCommand, SessionCommandContext, SessionCommandOutput,
+    CommandInput, CommandOutcome, CommandOutcomeEvidence, DraftPublicationReceipt, SessionCommand,
+    SessionCommandContext, SessionCommandOutput,
 };
 use rsi_agent_session_protocol::{
-    CommandArguments, ContributionId, DomainMutationSource, MessageDelivery,
+    CommandArguments, CommandMessage, ContributionId, DomainMutationSource, MessageDelivery,
     SessionCommandInvocation,
 };
 
@@ -57,7 +57,7 @@ struct PendingCommand {
     outcome: CommandOutcome,
     token: String,
     prepared: PreparedJournal,
-    inputs: Vec<PreparedCommandInput>,
+    inputs: Vec<CommandMessage>,
     state: AtomicU8,
 }
 impl PendingCommand {
@@ -141,19 +141,11 @@ impl PublicationObserver for PendingCommand {
             .domain_commit
             .ok_or_else(|| invalid("missing command control"))?;
         let proposal = self.prepared.proposal();
-        let expected = self
-            .inputs
-            .iter()
-            .map(|input| (input.message(), input.delivery()));
         if receipt.session_id != &self.session
             || !receipt.facts.is_empty()
             || !matches!(commit.source(), DomainMutationSource::Command { invocation } if invocation == &self.invocation)
             || commit.request_id() != Some(&self.invocation.request_id)
-            || commit
-                .command_inputs()
-                .iter()
-                .map(|input| (&input.message, input.delivery))
-                .ne(expected)
+            || commit.command_inputs() != self.inputs
             || !commit.updates().iter().any(|update| {
                 update.snapshot() == proposal.snapshot()
                     && update.expected_revision() == proposal.expected_revision()
@@ -181,13 +173,13 @@ impl PublicationObserver for PendingCommand {
             receipt.state_sha256().to_owned(),
         )
         .map_err(invalid)?;
-        let own = receipt.inputs.iter().filter(|input| matches!(&input.message().source,
+        let own = receipt.inputs.iter().filter(|input| matches!(&input.message.source,
             rsi_agent_session_protocol::AgentMessageSource::Command { source } if source.request_id == self.invocation.request_id))
-            .map(PreparedCommandInput::message);
+            .map(|input| &input.message);
         if receipt.session_id != &self.session
             || receipt.receipt != &expected
             || proposal.expected_revision().get() != 0
-            || own.ne(self.inputs.iter().map(PreparedCommandInput::message))
+            || own.ne(self.inputs.iter().map(|input| &input.message))
             || receipt
                 .baseline
                 .initial_state(proposal.snapshot().identity().id())
@@ -489,7 +481,7 @@ impl ExternalCommand {
         let inputs: Vec<_> = staged.inputs.into_iter().map(CommandInput::from).collect();
         // The pending observer retains its own expectation across a lost host reply.
         let preparation = async {
-            let prepared_inputs = PreparedCommandInput::prepare(&invocation, inputs.clone())?;
+            let prepared_inputs = CommandInput::prepare(&invocation, inputs.clone())?;
             let prepared = prepare(
                 self.adapter.store.as_ref(),
                 &self.adapter.handle,

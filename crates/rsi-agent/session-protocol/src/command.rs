@@ -21,14 +21,25 @@ pub const MAXIMUM_COMMAND_INPUT_BYTES: usize = 256 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct CommandMessage {
     /// Immutable command source, identity and typed content.
-    pub message: crate::AgentMessage,
+    #[serde(deserialize_with = "read_command_message")]
+    pub message: std::sync::Arc<crate::AgentMessage>,
     /// Mailbox delivery intent, including the task that starts a fresh Session.
     pub delivery: crate::MessageDelivery,
 }
+
+// Serde's generic Arc decoder allocates a temporary Box for unsized support.
+fn read_command_message<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<std::sync::Arc<crate::AgentMessage>, D::Error> {
+    crate::AgentMessage::deserialize(deserializer).map(std::sync::Arc::new)
+}
+
 impl CommandMessage {
-    /// Exact compact publication size, including scheduling intent and provenance.
-    pub fn encoded_len(&self) -> Result<usize> {
-        compact_json_len(self)
+    /// Checks the aggregate encoded size with the actual scheduling intents.
+    pub fn validate_size(inputs: &[Self]) -> Result<()> {
+        crate::bounded_compact_json_len(inputs, MAXIMUM_COMMAND_INPUT_BYTES)
+            .map(|_| ())
+            .map_err(|_| SessionError::Invalid("command input byte capacity".into()))
     }
     /// Checks an unpublished draft with only held next-Step inputs.
     pub fn validate_held(inputs: &[Self]) -> Result<()> {
@@ -99,10 +110,7 @@ impl CommandMessage {
                 ));
             }
         }
-        if compact_json_len(&inputs)? > MAXIMUM_COMMAND_INPUT_BYTES {
-            return Err(SessionError::Invalid("command input byte capacity".into()));
-        }
-        Ok(())
+        Self::validate_size(inputs)
     }
     fn validated_source(&self) -> Result<&CommandMessageSource> {
         self.message.validate()?;

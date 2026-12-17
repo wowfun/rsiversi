@@ -498,11 +498,7 @@ fn draft_view(state: &HandleState) -> Result<SessionDraftView> {
     Ok(SessionDraftView {
         header: Arc::clone(draft.header()),
         revision,
-        command_inputs: draft
-            .command_inputs()
-            .iter()
-            .map(|input| input.publication(true))
-            .collect(),
+        command_inputs: draft.command_inputs().to_vec(),
     })
 }
 

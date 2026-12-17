@@ -5,7 +5,9 @@
 
 use async_trait::async_trait;
 use rsi_agent_context::ModelContextBuilder;
-use rsi_agent_session_protocol::{AgentPresetId, DomainIdentity, SessionHeader};
+use rsi_agent_session_protocol::{
+    AgentPresetId, CommandMessage, DomainIdentity, MessageDelivery, SessionHeader,
+};
 use rsi_meta_contract::LocalContract;
 use rsi_tools_protocol::ToolRuntime;
 use std::fmt;
@@ -39,8 +41,8 @@ mod contribution;
 pub use command::{
     AppliedDraftCommand, CommandInput, CommandOutcome, CommandOutcomeEvidence, CommandOutcomeOwner,
     ContinuationCommand, DraftCommandError, DraftCommandMutation, DraftCommandPreparation,
-    DraftCommandResult, MAXIMUM_DRAFT_COMMAND_RECEIPTS, PreparedCommandInput, PreparedDraftCommand,
-    SessionCommand, SessionCommandContext, SessionCommandOutput, SessionCommandRegistration,
+    DraftCommandResult, MAXIMUM_DRAFT_COMMAND_RECEIPTS, PreparedDraftCommand, SessionCommand,
+    SessionCommandContext, SessionCommandOutput, SessionCommandRegistration,
 };
 mod domain;
 mod projection;
@@ -467,12 +469,11 @@ pub struct PreparedFreshSession {
 
 #[derive(Debug)]
 struct PreparedFreshSessionInner {
-    start_draft: bool,
     execution: Option<rsi_execution::ExecutionLease>,
     header: Arc<SessionHeader>,
     composition: AgentCompositionPin,
     baseline: DomainBaseline,
-    command_inputs: Vec<PreparedCommandInput>,
+    command_inputs: Vec<CommandMessage>,
 }
 
 impl PreparedFreshSession {
@@ -521,7 +522,6 @@ impl PreparedFreshSession {
         baseline.ensure_catalog(composition.domains())?;
         Ok(Self {
             inner: Box::new(PreparedFreshSessionInner {
-                start_draft: false,
                 execution: None,
                 header: Arc::new(header),
                 composition,
@@ -550,21 +550,16 @@ impl PreparedFreshSession {
         self.inner.baseline.retain(source);
     }
     /// Returns command inputs retained by this exact unpublished payload.
-    pub fn command_inputs(&self) -> &[PreparedCommandInput] {
+    pub fn command_inputs(&self) -> &[CommandMessage] {
         &self.inner.command_inputs
     }
     /// Command-owned first turn submitted with this baseline, if present.
-    ///
-    /// # Panics
-    /// Panics if the internal prepared session has lost its required final steering input.
     pub fn first_command_task(&self) -> Option<&rsi_agent_session_protocol::AgentMessage> {
-        self.inner.start_draft.then(|| {
-            self.inner
-                .command_inputs
-                .last()
-                .expect("prepared first task")
-                .message()
-        })
+        self.inner
+            .command_inputs
+            .last()
+            .filter(|input| input.delivery == MessageDelivery::NextTurn)
+            .map(|input| input.message.as_ref())
     }
     /// Complete initial publication, binding the baseline and all held command input.
     ///
@@ -577,7 +572,6 @@ impl PreparedFreshSession {
             &self.inner.baseline,
             &self.inner.command_inputs,
             self.inner.composition.selection(),
-            self.inner.start_draft,
         )
     }
 
@@ -611,7 +605,7 @@ pub struct AgentSessionDraft {
     composition_service: Arc<dyn AgentComposition>,
     composition: AgentCompositionPin,
     baseline: DomainBaseline,
-    command_inputs: Vec<PreparedCommandInput>,
+    command_inputs: Vec<CommandMessage>,
 }
 
 /// Move-only replacement generation prepared for one exact draft predecessor.
@@ -633,7 +627,7 @@ impl PreparedDraftPreset {
 
 impl AgentSessionDraft {
     /// Returns the exact command inputs held by this draft revision.
-    pub fn command_inputs(&self) -> &[PreparedCommandInput] {
+    pub fn command_inputs(&self) -> &[CommandMessage] {
         &self.command_inputs
     }
     /// Removes selected held inputs, retaining command retry receipts and domain state.
@@ -647,13 +641,13 @@ impl AgentSessionDraft {
         if !self
             .command_inputs
             .iter()
-            .any(|input| message_ids.contains(&input.message().message_id))
+            .any(|input| message_ids.contains(&input.message.message_id))
         {
             return Ok(());
         }
         let revision = self.next_revision()?;
         self.command_inputs
-            .retain(|input| !message_ids.contains(&input.message().message_id));
+            .retain(|input| !message_ids.contains(&input.message.message_id));
         self.revision = revision;
         Ok(())
     }
@@ -675,7 +669,10 @@ impl AgentSessionDraft {
         prepared: PreparedFreshSession,
         composition_service: Arc<dyn AgentComposition>,
     ) -> Self {
-        let inner = *prepared.inner;
+        let mut inner = *prepared.inner;
+        if let Some(last) = inner.command_inputs.last_mut() {
+            last.delivery = MessageDelivery::NextStep;
+        }
         Self {
             header: inner.header,
             composition_service,
@@ -772,7 +769,6 @@ impl AgentSessionDraft {
     pub fn freeze(&self) -> PreparedFreshSession {
         PreparedFreshSession {
             inner: Box::new(PreparedFreshSessionInner {
-                start_draft: false,
                 execution: None,
                 header: Arc::clone(&self.header),
                 composition: self.composition.clone(),
@@ -865,7 +861,6 @@ impl AgentSessionDraft {
     pub fn into_fresh(self) -> PreparedFreshSession {
         PreparedFreshSession {
             inner: Box::new(PreparedFreshSessionInner {
-                start_draft: false,
                 execution: None,
                 header: self.header,
                 composition: self.composition,

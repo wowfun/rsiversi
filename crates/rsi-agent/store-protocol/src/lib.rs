@@ -522,7 +522,7 @@ impl AtomicSessionAppend {
                         )
                     })?;
                     if !matches!(accepted.body(), AgentControlRecordBody::MessageAccepted { message, delivery, .. }
-                        if message == &input.message && delivery == &input.delivery)
+                        if message == input.message.as_ref() && delivery == &input.delivery)
                         || !command_messages.insert(input.message.message_id.clone())
                     {
                         return Err(StoreError::Invalid(
@@ -3425,7 +3425,8 @@ mod tests {
                     text: "Mode changed".into(),
                 }],
                 options: MessageOptions::default(),
-            },
+            }
+            .into(),
         };
         let commit = DomainStateCommit::new_with_command_inputs(
             Some(invocation.request_id.clone()),
@@ -3456,7 +3457,7 @@ mod tests {
             2,
             1,
             AgentControlRecordBody::MessageAccepted {
-                message: input.message.clone(),
+                message: (*input.message).clone(),
                 delivery: input.delivery,
                 bound_turn_id: None,
                 root_session_id: SessionId::new("session").unwrap(),
@@ -3490,7 +3491,7 @@ mod tests {
                 .to_string()
                 .contains("same-append")
         );
-        let mut message = input.message;
+        let mut message = std::sync::Arc::unwrap_or_clone(input.message);
         message.content = vec![AgentMessageContent::Text {
             text: "Substituted".into(),
         }];

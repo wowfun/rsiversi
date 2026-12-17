@@ -80,7 +80,7 @@ async fn inbox_pause_command_injection_preserves_pause_and_receipt_retry_cannot_
                 mailbox
                     .pending
                     .iter()
-                    .any(|entry| entry.message == input.message)
+                    .any(|entry| entry.message == *input.message)
             );
             if !paused {
                 let controls = store
@@ -190,7 +190,7 @@ async fn inject_only(
         .unwrap()
         .unwrap();
     assert!(!entry.wake_required);
-    assert_eq!(entry.message, receipt.commit().command_inputs()[0].message);
+    assert_eq!(entry.message, *receipt.commit().command_inputs()[0].message);
     (invocation, receipt)
 }
 
@@ -303,7 +303,11 @@ async fn selective_draft_withdrawal_preserves_message_ids_through_retry_and_clai
             .await
             .unwrap();
         let original = draft.freeze();
-        let id = |i: usize| original.command_inputs()[i].message().message_id.clone();
+        let id = |i: usize| original.command_inputs()[i].message.message_id.clone();
+        assert!(Arc::ptr_eq(
+            &original.command_inputs()[0].message,
+            &draft.command_inputs()[0].message
+        ));
         let removed = [id(0), id(2)];
         draft.discard_command_inputs(&removed).unwrap();
         let after = draft.revision();
@@ -323,6 +327,10 @@ async fn selective_draft_withdrawal_preserves_message_ids_through_retry_and_clai
                 .collect::<Vec<_>>(),
             [id(1), id(3)]
         );
+        assert!(Arc::ptr_eq(
+            &original.command_inputs()[1].message,
+            &commit.command_inputs()[0].message
+        ));
         assert_eq!(original.initial_commit().unwrap().command_inputs().len(), 4);
         assert_eq!(
             submit_and_read_context(
@@ -494,7 +502,7 @@ async fn command_inputs_publish_atomically_keep_provenance_and_retry_once() {
                 entry.accepted_control_seq,
                 receipt.control_seq() + ordinal as u64 + 1
             );
-            assert_eq!(entry.message, input.message);
+            assert_eq!(entry.message, *input.message);
             assert_eq!(entry.delivery, input.delivery);
             let AgentMessageSource::Command { source } = &entry.message.source else {
                 panic!("command provenance")
@@ -536,7 +544,7 @@ async fn command_inputs_publish_atomically_keep_provenance_and_retry_once() {
                             .unwrap()
                     ),
                     delivery: MessageDelivery::Steer,
-                    message: emitted[1].message.clone(),
+                    message: (*emitted[1].message).clone(),
                 })
                 .await
                 .is_err()
@@ -572,7 +580,7 @@ async fn command_inputs_publish_atomically_keep_provenance_and_retry_once() {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                stored.message, input.message,
+                stored.message, *input.message,
                 "claim must not empty canonical acceptance"
             );
             let rsi_agent_store_protocol::StoreAgentMessageState::Claimed {

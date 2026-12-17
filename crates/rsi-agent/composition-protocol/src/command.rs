@@ -4,9 +4,9 @@ use crate::{ContributionError, ContributionResult, Publication, ValidatedDomainP
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{
     AgentMessage, AgentMessageContent, AgentMessageSource, CommandArguments, CommandMessage,
-    CommandMessageSource, CommandRevision, DomainStateView, MAXIMUM_COMMAND_INPUT_BYTES,
-    MAXIMUM_COMMAND_INPUTS, MessageAttribution, MessageDelivery, MessageOptions,
-    SessionCommandDescriptor, SessionCommandInvocation, SessionHeader,
+    CommandMessageSource, CommandRevision, DomainStateView, MAXIMUM_COMMAND_INPUTS,
+    MessageAttribution, MessageDelivery, MessageOptions, SessionCommandDescriptor,
+    SessionCommandInvocation, SessionHeader,
 };
 use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -112,128 +112,74 @@ impl CommandInput {
         }
         Ok(())
     }
-}
 
-/// Validated immutable input retained through draft or durable publication.
-#[derive(Clone, Debug)]
-pub struct PreparedCommandInput {
-    output: CommandMessage,
-    encoded_len: usize,
-}
-impl PreparedCommandInput {
-    /// Validates and assigns one complete batch before any owner state changes.
+    /// Assigns provenance and validates the actual durable output batch.
     ///
     /// # Errors
     /// Rejects invalid content, invocation identities or aggregate capacity.
     pub fn prepare(
         invocation: &SessionCommandInvocation,
-        inputs: Vec<CommandInput>,
-    ) -> ContributionResult<Vec<Self>> {
-        if inputs.len() > MAXIMUM_COMMAND_INPUTS {
-            return Err(crate::ContributionError::Capacity);
-        }
+        inputs: Vec<Self>,
+    ) -> ContributionResult<Vec<CommandMessage>> {
+        let mut batch = Vec::new();
+        Self::append(&mut batch, invocation, inputs)?;
+        Ok(batch)
+    }
+
+    fn append(
+        batch: &mut Vec<CommandMessage>,
+        invocation: &SessionCommandInvocation,
+        inputs: Vec<Self>,
+    ) -> ContributionResult<()> {
         if inputs.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
+        }
+        if inputs.len() > MAXIMUM_COMMAND_INPUTS - batch.len() {
+            return Err(ContributionError::Capacity);
         }
         let digest = invocation
             .digest()
-            .map_err(|error| crate::ContributionError::Invalid(error.to_string()))?;
-        let batch = inputs
-            .into_iter()
-            .enumerate()
-            .map(|(ordinal, input)| {
-                let source = CommandMessageSource {
-                    command: invocation.command.clone(),
-                    request_id: invocation.request_id.clone(),
-                    invocation_sha256: digest.clone(),
-                    ordinal: u32::try_from(ordinal)
-                        .map_err(|_| crate::ContributionError::Capacity)?,
-                    attribution: input.attribution,
-                };
-                let message = AgentMessage {
-                    message_id: source
-                        .message_id()
-                        .map_err(|error| crate::ContributionError::Invalid(error.to_string()))?,
-                    source: AgentMessageSource::Command { source },
-                    content: input.content,
-                    options: MessageOptions::default(),
-                };
-                message
-                    .validate()
-                    .map_err(|error| crate::ContributionError::Invalid(error.to_string()))?;
-                let mut output = CommandMessage {
-                    message,
-                    delivery: MessageDelivery::NextStep,
-                };
-                // A draft always writes next_step, including when the durable intent is shorter.
-                let encoded_len = output
-                    .encoded_len()
-                    .map_err(|error| crate::ContributionError::Invalid(error.to_string()))?;
-                output.delivery = input.delivery;
-                Ok(Self {
-                    output,
-                    encoded_len,
-                })
-            })
-            .collect::<ContributionResult<Vec<_>>>()?;
-        Self::validate_batch(&batch)?;
-        Ok(batch)
-    }
-    /// Checks the whole unpublished draft or command batch without changing it.
-    ///
-    /// # Errors
-    /// Rejects message-count or complete encoded byte capacity violations.
-    pub fn validate_batch(inputs: &[Self]) -> ContributionResult<()> {
-        if inputs.len() > MAXIMUM_COMMAND_INPUTS {
-            return Err(crate::ContributionError::Capacity);
+            .map_err(|error| ContributionError::Invalid(error.to_string()))?;
+        batch.reserve_exact(inputs.len());
+        for (ordinal, input) in inputs.into_iter().enumerate() {
+            let source = CommandMessageSource {
+                command: invocation.command.clone(),
+                request_id: invocation.request_id.clone(),
+                invocation_sha256: digest.clone(),
+                ordinal: u32::try_from(ordinal).map_err(|_| ContributionError::Capacity)?,
+                attribution: input.attribution,
+            };
+            let message = AgentMessage {
+                message_id: source
+                    .message_id()
+                    .map_err(|error| ContributionError::Invalid(error.to_string()))?,
+                source: AgentMessageSource::Command { source },
+                content: input.content,
+                options: MessageOptions::default(),
+            };
+            message
+                .validate()
+                .map_err(|error| ContributionError::Invalid(error.to_string()))?;
+            batch.push(CommandMessage {
+                message: Arc::new(message),
+                delivery: input.delivery,
+            });
         }
-        let punctuation = 2 + inputs.len().saturating_sub(1);
-        if punctuation + inputs.iter().map(|input| input.encoded_len).sum::<usize>()
-            > MAXIMUM_COMMAND_INPUT_BYTES
-        {
-            return Err(crate::ContributionError::Capacity);
-        }
-        Ok(())
-    }
-    /// Returns the exact validated message with owner-assigned provenance.
-    pub const fn message(&self) -> &AgentMessage {
-        &self.output.message
-    }
-    /// Returns immutable scheduling intent.
-    pub const fn delivery(&self) -> MessageDelivery {
-        self.output.delivery
-    }
-    /// Freezes durable intent; drafts hold all inputs for the first accepted Step.
-    pub fn publication(&self, draft: bool) -> rsi_agent_session_protocol::CommandMessage {
-        self.clone().into_publication(draft)
-    }
-
-    /// Moves the callback's original content into its final publication.
-    pub fn into_publication(mut self, draft: bool) -> CommandMessage {
-        if draft {
-            self.output.delivery = MessageDelivery::NextStep;
-        }
-        self.output
+        CommandMessage::validate_size(batch).map_err(|_| ContributionError::Capacity)
     }
 }
 
 pub(crate) fn initial_commit(
     baseline: &crate::DomainBaseline,
-    inputs: &[PreparedCommandInput],
+    inputs: &[CommandMessage],
     selection: &rsi_agent_session_protocol::GenerationSelection,
-    start_draft: bool,
 ) -> ContributionResult<rsi_agent_session_protocol::DomainStateCommit> {
-    let mut messages: Vec<_> = inputs.iter().map(|input| input.publication(true)).collect();
-    let request_id = if start_draft {
-        let last = messages.last_mut().expect("prepared first command task");
-        last.delivery = MessageDelivery::NextTurn;
-        let AgentMessageSource::Command { source } = &last.message.source else {
-            unreachable!()
-        };
-        Some(source.request_id.clone())
-    } else {
-        None
-    };
+    let request_id = inputs.last().and_then(|input| match &input.message.source {
+        AgentMessageSource::Command { source } if input.delivery == MessageDelivery::NextTurn => {
+            Some(source.request_id.clone())
+        }
+        _ => None,
+    });
     rsi_agent_session_protocol::DomainStateCommit::new_with_command_inputs(
         request_id,
         rsi_agent_session_protocol::DomainMutationSource::Generation {
@@ -243,7 +189,7 @@ pub(crate) fn initial_commit(
         baseline
             .commit()
             .map_or_else(Vec::new, |commit| commit.updates().to_vec()),
-        messages,
+        inputs.to_vec(),
     )
     .map_err(|error| crate::ContributionError::Invalid(error.to_string()))
 }

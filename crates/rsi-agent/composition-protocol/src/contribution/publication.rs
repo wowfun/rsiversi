@@ -26,7 +26,7 @@ pub struct DraftPublicationReceipt<'a> {
     /// Complete successor initial state, including retained external resources.
     pub baseline: &'a crate::DomainBaseline,
     /// Complete successor input batch retained until first submit.
-    pub inputs: &'a [crate::PreparedCommandInput],
+    pub inputs: &'a [rsi_agent_session_protocol::CommandMessage],
 }
 impl DraftPublicationReceipt<'_> {
     /// Borrows the verified candidate digest retained by the draft owner.

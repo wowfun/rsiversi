@@ -463,7 +463,8 @@ async fn large_domain_command_round_trips_states_and_receipt() {
                         text: "i".repeat(50 * 1024),
                     }],
                     options: MessageOptions::default(),
-                },
+                }
+                .into(),
             }
         })
         .collect();
@@ -502,7 +503,7 @@ async fn large_domain_command_round_trips_states_and_receipt() {
                         3 + index as u64,
                         2,
                         AgentControlRecordBody::MessageAccepted {
-                            message: input.message.clone(),
+                            message: (*input.message).clone(),
                             delivery: input.delivery,
                             bound_turn_id: None,
                             root_session_id: header().session_id().clone(),

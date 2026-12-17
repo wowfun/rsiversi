@@ -284,9 +284,10 @@ the Header, pin and complete baseline together. Its digest distinguishes frozen
 initial states during first-submission retries. A lease-owning Session adapter
 may freeze an admission while retaining the draft for failed-submission retries;
 it serializes freezing, initial-state changes and first publication under one
-draft mutation admission. A frozen admission shares the immutable domain commit
-with the draft and keeps its generation and resources alive. A later edit leaves
-the frozen values intact. Readers borrow snapshots in domain-name order.
+draft mutation admission. A frozen admission shares its immutable domain commit and held messages
+with the draft and keeps its generation and resources alive. Each snapshot
+owns the order and delivery of those messages. Removing an input leaves
+earlier snapshots intact. Readers borrow snapshots in domain-name order.
 Draft callbacks and projections receive owned views at revision zero, captured
 directly from the same commit. An initial-state batch is validated as a whole and either replaces
 all requested domains or leaves the draft intact. An empty update or fork overlay
@@ -441,7 +442,8 @@ task in one mailbox transaction. A failed first submission leaves the draft
 available. Changing the
 draft preset clears both its baseline and its pending command inputs. Aggregate
 pending input is bounded at 64 messages and 256 KiB, including the draft's whole
-unpublished batch. Observers receive the exact selected command messages.
+unpublished batch. The byte limit covers the actual publication with the assigned
+delivery modes. Observers receive the exact selected command messages.
 The durable mailbox admits at most 64 pending command inputs. Held command content
 joins the next waking input in canonical acceptance order, before model dispatch.
 Draft inputs require the Agent mailbox submission path. Direct text or image Turns

@@ -184,7 +184,8 @@ fn input_only_commits_bind_provenance_and_cannot_be_emptied() {
                 },
             ],
             options: MessageOptions::default(),
-        },
+        }
+        .into(),
         delivery: MessageDelivery::NextStep,
     };
     let first = CommandMessage {

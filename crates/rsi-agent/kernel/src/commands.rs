@@ -509,19 +509,15 @@ impl AgentKernel {
             return Err(TurnError::Invalid("command publication capacity".into()));
         }
         let invocation = request.invocation(revision);
-        let inputs = match rsi_agent_composition_protocol::PreparedCommandInput::prepare(
-            &invocation,
-            output.inputs,
-        ) {
-            Ok(inputs) => inputs
-                .into_iter()
-                .map(|input| input.into_publication(false))
-                .collect(),
-            Err(error) => {
-                let _ = notify_publications(&mut output.publications, None).await;
-                return Err(TurnError::Invalid(error.to_string()));
-            }
-        };
+        let inputs =
+            match rsi_agent_composition_protocol::CommandInput::prepare(&invocation, output.inputs)
+            {
+                Ok(inputs) => inputs,
+                Err(error) => {
+                    let _ = notify_publications(&mut output.publications, None).await;
+                    return Err(TurnError::Invalid(error.to_string()));
+                }
+            };
         let result = self
             .stage_session_command(
                 CommandCandidate {
@@ -716,7 +712,7 @@ impl AgentKernel {
                             .ok_or(TurnError::Capacity)?,
                         self.inner.clock.now_ms().max(1),
                         AgentControlRecordBody::MessageAccepted {
-                            message: input.message.clone(),
+                            message: (*input.message).clone(),
                             delivery: input.delivery,
                             bound_turn_id,
                             root_session_id: header.agent_root_id().clone(),

@@ -127,6 +127,24 @@ pub struct DraftCommandMutation {
 }
 
 impl DraftCommandMutation {
+    fn append_inputs(
+        &mut self,
+        batch: &mut Vec<rsi_agent_session_protocol::CommandMessage>,
+    ) -> DraftCommandResult<()> {
+        use rsi_agent_session_protocol::MessageDelivery;
+        let mut inputs = std::mem::take(&mut self.output.inputs);
+        for input in &mut inputs {
+            input.delivery = MessageDelivery::NextStep;
+        }
+        if self.output.start_draft
+            && let Some(last) = inputs.last_mut()
+        {
+            last.delivery = MessageDelivery::NextTurn;
+        }
+        super::CommandInput::append(batch, &self.invocation, inputs)?;
+        Ok(())
+    }
+
     /// Marks the boundary after which a lost first-turn reply needs a receipt lookup.
     pub fn begin_publication(&mut self) {
         self.outcome.begin_publication();
@@ -223,15 +241,7 @@ impl AgentSessionDraft {
             .inner
             .baseline
             .apply_batch(&mutation.output.domains)?;
-        session
-            .inner
-            .command_inputs
-            .extend(super::PreparedCommandInput::prepare(
-                &mutation.invocation,
-                std::mem::take(&mut mutation.output.inputs),
-            )?);
-        super::PreparedCommandInput::validate_batch(&session.inner.command_inputs)?;
-        session.inner.start_draft = true;
+        mutation.append_inputs(&mut session.inner.command_inputs)?;
         Ok(Some(session))
     }
     /// Returns the lease-local mutation revision, independent of domain revision zero.
@@ -317,13 +327,7 @@ impl AgentSessionDraft {
     pub fn apply_command(&mut self, mut mutation: DraftCommandMutation) -> AppliedDraftCommand {
         let result = self.apply_command_state(&mut mutation);
         let evidence = if let Ok(receipt) = &result {
-            Some(mutation.outcome.draft_committed(&DraftPublicationReceipt {
-                selection: self.composition.selection(),
-                session_id: self.header.session_id(),
-                receipt,
-                baseline: &self.baseline,
-                inputs: &self.command_inputs,
-            }))
+            Some(mutation.outcome.draft_committed(self, receipt))
         } else {
             mutation.outcome.rejected();
             None
@@ -357,15 +361,10 @@ impl AgentSessionDraft {
         let mut baseline = self.baseline.clone();
         baseline.apply_batch(&mutation.output.domains)?;
         let mut inputs = self.command_inputs.clone();
-        inputs.extend(super::PreparedCommandInput::prepare(
-            &mutation.invocation,
-            std::mem::take(&mut mutation.output.inputs),
-        )?);
-        super::PreparedCommandInput::validate_batch(&inputs)?;
-        let state_sha256 =
-            super::initial_commit(&baseline, &inputs, self.composition.selection(), false)?
-                .request_sha256()
-                .to_owned();
+        mutation.append_inputs(&mut inputs)?;
+        let state_sha256 = super::initial_commit(&baseline, &inputs, self.composition.selection())?
+            .request_sha256()
+            .to_owned();
         let receipt = SessionCommandReceipt::draft_changed(&mutation.invocation, state_sha256)?;
         let CommandRevision::Draft { revision } = receipt.revision() else {
             unreachable!("draft receipt")

@@ -48,7 +48,8 @@ fn input(
                 text: "context".into(),
             }],
             options: MessageOptions::default(),
-        },
+        }
+        .into(),
     }
 }
 
@@ -64,7 +65,9 @@ fn command_ordinals_are_local_to_each_invocation_even_when_drafts_interleave() {
     draft(&[input(&a, 0), input(&b, 0), input(&a, 2)]).unwrap();
     assert!(draft(&[input(&a, 2), input(&b, 1), input(&a, 0)]).is_err());
     let mut wrong = input(&a, 2);
-    let AgentMessageSource::Command { source } = &mut wrong.message.source else {
+    let AgentMessageSource::Command { source } =
+        &mut std::sync::Arc::make_mut(&mut wrong.message).source
+    else {
         unreachable!()
     };
     source.command = ContributionId::new("other").unwrap();
@@ -72,7 +75,9 @@ fn command_ordinals_are_local_to_each_invocation_even_when_drafts_interleave() {
     assert!(draft(&[input(&a, 0), input(&a, 0)]).is_err());
     for ordinal in [0, 1] {
         let mut other = input(&a, ordinal);
-        let AgentMessageSource::Command { source } = &mut other.message.source else {
+        let AgentMessageSource::Command { source } =
+            &mut std::sync::Arc::make_mut(&mut other.message).source
+        else {
             unreachable!()
         };
         source.request_id = b.request_id.clone();
@@ -139,7 +144,7 @@ fn pending_and_claimed_ids_require_the_exact_canonical_decimal_ordinal() {
     let command = invocation();
     let digest = command.digest().unwrap();
     let check = |ordinal, id: String, valid| {
-        let mut message = input(&command, ordinal).message;
+        let mut message = std::sync::Arc::unwrap_or_clone(input(&command, ordinal).message);
         message.message_id = MessageId::new(id).unwrap();
         assert_eq!(message.validate().is_ok(), valid);
         let (source, content) = message.into_claimed_parts();

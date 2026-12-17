@@ -1,6 +1,8 @@
 //! Process-local evidence retained independently of publication notification.
-use crate::{DomainBaseline, DraftPublicationReceipt, PreparedCommandInput, PublicationReceipt};
-use rsi_agent_session_protocol::{DomainStateCommit, SessionCommandReceipt, SessionId};
+use crate::{AgentSessionDraft, DomainBaseline, PublicationReceipt};
+use rsi_agent_session_protocol::{
+    CommandMessage, DomainStateCommit, SessionCommandReceipt, SessionId,
+};
 use std::sync::{Arc, OnceLock};
 
 /// Immutable evidence owned by the command's publication authority.
@@ -29,7 +31,7 @@ pub enum CommandOutcomeEvidence {
         /// Complete initial-state candidate retaining its CAS resources.
         baseline: DomainBaseline,
         /// Complete held input batch.
-        inputs: Vec<PreparedCommandInput>,
+        inputs: Vec<CommandMessage>,
     },
 }
 
@@ -94,16 +96,17 @@ impl CommandOutcomeOwner {
     }
 
     /// Records the exact applied draft state and shares it with its publication observers.
-    pub fn draft_committed(
+    pub(super) fn draft_committed(
         &mut self,
-        receipt: &DraftPublicationReceipt<'_>,
+        draft: &AgentSessionDraft,
+        receipt: &SessionCommandReceipt,
     ) -> Arc<CommandOutcomeEvidence> {
         Arc::clone(self.record(|| CommandOutcomeEvidence::Draft {
-            selection: receipt.selection.clone(),
-            session_id: receipt.session_id.clone(),
-            receipt: receipt.receipt.clone(),
-            baseline: receipt.baseline.clone(),
-            inputs: receipt.inputs.to_vec(),
+            selection: draft.composition.selection().clone(),
+            session_id: draft.header.session_id().clone(),
+            receipt: receipt.clone(),
+            baseline: draft.baseline.clone(),
+            inputs: draft.command_inputs.clone(),
         }))
     }
 }
