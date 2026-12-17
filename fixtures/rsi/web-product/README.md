@@ -257,7 +257,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     viewer title once. A failed read must be retryable from the navigator.
     Synthetic streaming replies exercise blank reasoning, completed preview
     lines, keyboard disclosure, corrected content and focus through settlement
-    on narrow and wide screens. A delayed default preset change tests radio
+    on narrow and wide screens. Measure the fixed preset label at conversation
+    column widths of 540 and 541 CSS pixels after the sidebar has resized.
+    A delayed default preset change tests radio
     focus, help and source access, and a conflicting response while the
     source reader remains open. For Settings tabs, check the computed CSS
     gap and the separation at painted pixel boundaries. The center of

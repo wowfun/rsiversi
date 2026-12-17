@@ -5688,10 +5688,11 @@ async function checkSessionPreset(context, origin, locale) {
     const peer = page.getByRole('button',{name:'Header peer'});
     const retiredPeer = await peer.elementHandle();
     await peer.click();
-    await page.setViewportSize({width:540,height:844});
-    assert(!await label.isVisible());
-    await page.setViewportSize({width:541,height:844});
-    assert(await label.isVisible());
+    for (const width of [540, 541]) {
+      await page.setViewportSize({width, height:844});
+      await page.waitForFunction(width => document.querySelector('.rsi-pane-main').clientWidth === width, width);
+      assert.equal(await label.isVisible(), width > 540);
+    }
     assert.equal(await page.locator('#rsi-conversation-heading').textContent(),heading);
     assert(await peer.evaluate(b => b === document.activeElement));
     const opener = page.locator('.rsi-conversation-identity > [data-action="open-inspector"]');
