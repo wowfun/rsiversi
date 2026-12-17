@@ -1,0 +1,44 @@
+{
+  "payload": {
+    "version": 7,
+    "schema": {
+      "root": {
+        "type": "object",
+        "properties": {
+          "high_water": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "default_order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "display_order": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "high_water"
+        ]
+      },
+      "definitions": []
+    },
+    "samples": [
+      "{\"high_water\":0}",
+      "{\"high_water\":9,\"default_order\":3,\"display_order\":[7,3]}",
+      "{\"high_water\":3,\"default_order\":3}"
+    ]
+  },
+  "sha256": "a84245ce6694e29aac7f1cc919096669a05c9c4950d50d31b7941e0ab318747f"
+}

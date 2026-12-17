@@ -404,6 +404,16 @@ impl LocalContract for WorkspaceRegistrationCleanupContract {
     type Service = dyn WorkspaceRegistrationCleanup;
 }
 
+/// Product-owned first-use policy. Methods run inside the registry mutation slot
+/// and must not queue another registry mutation.
+#[async_trait]
+pub trait DefaultWorkspacePolicy: Send + Sync {
+    /// Includes history outside the caller's visible or active Sessions.
+    async fn has_sessions(&self) -> Result<bool>;
+    /// Prepares a configured Local directory only when Session history is empty.
+    async fn create_directory(&self) -> Result<Option<std::path::PathBuf>>;
+}
+
 /// Trusted authenticated ingress; a scoped view retains its caller, never a serialized grant.
 #[async_trait]
 pub trait WorkspaceIngress: fmt::Debug + Send + Sync + 'static {
@@ -414,6 +424,12 @@ pub trait WorkspaceIngress: fmt::Debug + Send + Sync + 'static {
     /// Binds a view to exactly the caller authenticated by its transport.
     fn scoped(&self, origin: rsi_api_protocol::CallOrigin)
     -> std::sync::Arc<dyn WorkspaceRegistry>;
+    /// Returns the original default if present, or creates it once on an empty registry.
+    async fn initialize_default(
+        &self,
+        origin: rsi_api_protocol::CallOrigin,
+        policy: &dyn DefaultWorkspacePolicy,
+    ) -> Result<Option<WorkspaceRecord>>;
     /// Resolves a local directory under the caller's authority without registering it.
     async fn local_coordinates(
         &self,

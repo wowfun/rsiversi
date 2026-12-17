@@ -25,7 +25,15 @@ One allocation-record commit publishes a changed order. A failed commit keeps th
 previous live order; unknown outcomes use the Storage generation's existing fence.
 Insertion-order pages and their durable cursors remain independent of this order.
 
-Domain version 6 stores typed Workspace records in the `records` table and the
+First-use registration includes the Local registration's insertion position
+in the same allocation value. A position must lie in the allocated range.
+A surviving match must be Local. A missing match means the default was
+removed. No later registration can occupy the position. The registry
+serializes first use with ordinary registrations. The product policy checks
+Session history before creating a directory. The registry requests a fresh
+check after canonicalization. Readers can still use the committed snapshot.
+
+Domain version 7 stores typed Workspace records in the `records` table and the
 independent allocation high-water mark in the global value. Durable decoding
 validates each record once; activation checks cross-record identity and order.
 A new registration receives an opaque random identity

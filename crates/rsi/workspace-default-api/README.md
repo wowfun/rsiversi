@@ -13,17 +13,16 @@ of its registration; it never recreates a deliberately removed workspace.
 The version-3 response contains the current registration when available, with
 its opaque registration ID. The ordinary
 client validates its coordinates and identity before exposing it to GUI code.
-The Service owner stores the opaque default registration ID in domain schema 3.
-Resolving that ID reads the current Local registration under caller admission.
-Only first-use creation and receipt publication serialize. The registered
-mutation owns admitted work through settlement. Retirement drains that
-registration before closing the receipt domain. Removing a registration
-never deletes directory contents.
-Directory failure leaves initialization retryable. If registration succeeded
-before its receipt failed, retry resolves the native canonical directory identity to recognize that registration and completes
-the receipt instead of creating another directory or workspace.
+The [native registry](../../rsi-workspace/core/README.md) commits the
+first-use marker with registration. Its existing mutation slot orders this
+work with manual registrations. The Service supplies the directory and checks
+persisted Sessions, including archived ones. With no configured directory
+and no recorded default, initialization returns absence without a Store read. Removal leaves directory
+contents alone and ends automatic creation permanently, even if the same
+path is registered again. Directory failure leaves initialization retryable.
+The registered mutation owns admitted work through settlement.
 
 Read and directory failures are backend diagnostics, bounded to 512 UTF-8 bytes
 at the client boundary; they are not malformed requests or uncertain mutations.
 `OutcomeUnknown` is reserved for interrupted admitted work and an uncertain
-receipt write. Retrying always rechecks registry and history before registration.
+registration commit. A retry uses the committed registration when present.

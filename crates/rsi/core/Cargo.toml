@@ -180,7 +180,6 @@ sha2.workspace = true
 rsi-persistence-testkit = { path = "../../tools/rsi-persistence-testkit" }
 schemars.workspace = true
 rsi-conversation = { path = "../conversation" }
-rsi-storage-testkit = { path = "../../rsi-storage/testkit" }
 rsi-automation = { path = "../automation", features = ["test-support"] }
 ring.workspace = true
 rsi-meta-native-loader = { path = "../../rsi-meta/native-loader" }

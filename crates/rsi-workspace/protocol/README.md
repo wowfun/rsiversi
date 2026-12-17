@@ -78,4 +78,11 @@ registry's 16,384-registration capacity; it copies no Workspace records or histo
 that already own a native canonical directory. Cross-location consumers derive
 the coordinate key through `WorkspaceKey::from_coordinates`.
 
+The authenticated native ingress initializes a Local default at most once.
+The product supplies a Session check and an optional directory. The registry
+decides eligibility across all locations, including registrations hidden from
+the caller. A manual registration never becomes the default by path equality.
+After initialization, a retry under Local admission returns the current
+record or absence without consulting the directory or Session policy.
+
 The native ingress can expose a process-local directory revision. Publishing, renaming, deleting or moving a registration changes the revision. Reusing an existing record or an unchanged display position leaves it unchanged.

@@ -220,6 +220,13 @@ async fn commit_result_loss_and_invalid_registration_reply_stay_unknown_without_
 
 #[async_trait]
 impl WorkspaceIngress for Provider {
+    async fn initialize_default(
+        &self,
+        _: CallOrigin,
+        _: &dyn rsi_workspace_protocol::DefaultWorkspacePolicy,
+    ) -> rsi_workspace_protocol::Result<Option<WorkspaceRecord>> {
+        unreachable!("first use belongs to the default workspace operation")
+    }
     async fn rename_distinct(
         &self,
         _: CallOrigin,

@@ -184,6 +184,13 @@ struct StubWorkspaceIngress {
 
 #[async_trait::async_trait]
 impl WorkspaceIngress for StubWorkspaceIngress {
+    async fn initialize_default(
+        &self,
+        _: CallOrigin,
+        _: &dyn rsi_workspace_protocol::DefaultWorkspacePolicy,
+    ) -> rsi_workspace_protocol::Result<Option<WorkspaceRecord>> {
+        unreachable!("first use belongs to the default workspace operation")
+    }
     fn scoped(&self, _origin: CallOrigin) -> Arc<dyn WorkspaceRegistry> {
         self.registry.clone()
     }

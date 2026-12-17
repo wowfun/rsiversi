@@ -36,6 +36,17 @@ async fn query(running: &RunningRsi, origin: CallOrigin, archived: bool) -> Navi
     .unwrap()
 }
 
+async fn start_host(fixture: &Fixture, host: StandardComposition) -> rsi_host::RunningHost {
+    let host = host
+        .build()
+        .unwrap()
+        .start_file(&fixture.profile)
+        .await
+        .unwrap();
+    crate::product::ready(&host).await;
+    host
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_new_reuses_queued_input_after_restart_and_stops_reusing_after_a_turn() {
     use rsi_session_protocol::{
@@ -95,13 +106,7 @@ async fn workspace_new_reuses_queued_input_after_restart_and_stops_reusing_after
         );
         assert!(host.shutdown().await.is_clean());
     }
-    let host = composition(fixture.paths.clone())
-        .build()
-        .unwrap()
-        .start_file(&fixture.profile)
-        .await
-        .unwrap();
-    crate::product::ready(&host).await;
+    let host = start_host(&fixture, composition(fixture.paths.clone())).await;
     let ingress = host.lookup_local::<SessionIngressContract>().unwrap();
     let service = ingress.scoped(CallOrigin::Local);
     let header = service.read_summary(&first).await.unwrap().header;
@@ -153,13 +158,7 @@ async fn detached_agent_and_fork_survive_restart_without_registering_their_direc
     let source = SessionId::new("unregistered-agent").unwrap();
     let fork = SessionId::new("unregistered-fork").unwrap();
     {
-        let host = composition(fixture.paths.clone())
-            .build()
-            .unwrap()
-            .start_file(&fixture.profile)
-            .await
-            .unwrap();
-        crate::product::ready(&host).await;
+        let host = start_host(&fixture, composition(fixture.paths.clone())).await;
         let workspaces = host.lookup_local::<WorkspaceIngressContract>().unwrap();
         let coordinates = workspaces
             .local_coordinates(CallOrigin::Local, &fixture.workspace)
@@ -709,7 +708,7 @@ async fn local_service_ownership_outlives_runtime_teardown_until_the_caller_rele
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_and_restart_semantics()
-{
+ {
     use rsi_api_protocol::{
         ApiDispatchContract, ApiOutput, ByteBudget, DeviceAdministrationContract,
         DeviceAuthenticationContract,
@@ -721,17 +720,18 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
     async fn initialize_default_workspace(host: &rsi_host::RunningHost) -> serde_json::Value {
         let spec = rsi_workspace_default_api::operation();
         let dispatch = host.lookup_local::<ApiDispatchContract>().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            while !dispatch
-                .operations()
-                .unwrap()
-                .iter()
-                .any(|entry| entry.id == spec.id)
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
+        let mut activation = host.subscribe_profile();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            activation.wait_for(|profile| {
+                profile.observed().iter().any(|instance| {
+                    instance.id().as_str() == "rsi.workspace-default"
+                        && matches!(instance.state(), rsi_host::ProfileInstanceState::Active)
+                })
+            }),
+        )
         .await
+        .unwrap()
         .unwrap();
         let payload = ByteBudget::default()
             .encode(&serde_json::json!({}), spec.maximum_request_bytes)
@@ -784,13 +784,7 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
     let blank1 = SessionId::new("550e8400-e29b-41d4-a716-446655440011").unwrap();
     let blank2 = SessionId::new("550e8400-e29b-41d4-a716-446655440022").unwrap();
     let (default_ws_id, peer_id, peer_secret) = {
-        let host = make_composition()
-            .build()
-            .unwrap()
-            .start_file(&fixture.profile)
-            .await
-            .unwrap();
-        crate::product::ready(&host).await;
+        let host = start_host(&fixture, make_composition()).await;
         let workspaces = host.lookup_local::<WorkspaceRegistryContract>().unwrap();
         let default_record: WorkspaceRecord =
             serde_json::from_value(initialize_default_workspace(&host).await).unwrap();
@@ -801,22 +795,38 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
         let peer = devices.register("peer-device").await.unwrap();
 
         let store_json = fixture.paths.state().join("base/store.json");
-        assert!(store_json.is_file(), "consolidated base store.json must exist");
+        let store = std::fs::read_to_string(&store_json).unwrap();
+        assert!(
+            !store.contains("rsi.workspace-default"),
+            "first use must not write a separate receipt"
+        );
+        assert_eq!(
+            initialize_default_workspace(&host).await,
+            serde_json::to_value(&default_record).unwrap()
+        );
         let base_json_files: Vec<_> = std::fs::read_dir(fixture.paths.state().join("base"))
             .unwrap()
             .flatten()
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
             .collect();
-        assert_eq!(base_json_files.len(), 1, "expected only store.json in state/base");
+        assert_eq!(
+            base_json_files.len(),
+            1,
+            "expected only store.json in state/base"
+        );
         assert!(
-            !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+            !fixture
+                .paths
+                .state()
+                .join("agent/sessions.sqlite3")
+                .exists(),
             "sessions.sqlite3 must not exist before durable history"
         );
 
         let before_draft = dir_bytes(fixture.paths.state());
         let ingress = host.lookup_local::<SessionIngressContract>().unwrap();
         let service = ingress.scoped(CallOrigin::Local);
-        let _private_draft = service
+        let private_draft = service
             .create(CreateSession {
                 session_id: SessionId::new("550e8400-e29b-41d4-a716-446655440000").unwrap(),
                 workspace_id: registration.id.clone(),
@@ -831,7 +841,7 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
             "private draft must add 0 B to state/"
         );
 
-        let _h1 = ingress
+        let first_blank = ingress
             .create_shared_blank(
                 BlankSession {
                     workspace: Some(registration.id.clone()),
@@ -845,13 +855,17 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
             .await
             .unwrap();
         assert!(
-            !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+            !fixture
+                .paths
+                .state()
+                .join("agent/sessions.sqlite3")
+                .exists(),
             "first shared blank must not create sessions.sqlite3"
         );
         let after_first_state = dir_bytes(fixture.paths.state());
         let after_first_store_len = std::fs::metadata(&store_json).unwrap().len();
 
-        let _h2 = ingress
+        let second_blank = ingress
             .create_shared_blank(
                 BlankSession {
                     workspace: Some(registration.id.clone()),
@@ -865,7 +879,11 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
             .await
             .unwrap();
         assert!(
-            !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+            !fixture
+                .paths
+                .state()
+                .join("agent/sessions.sqlite3")
+                .exists(),
             "second shared blank must not create sessions.sqlite3"
         );
         let after_second_state = dir_bytes(fixture.paths.state());
@@ -882,24 +900,35 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
             after_second_store_len.saturating_sub(after_first_store_len)
         );
 
-        assert!(workspaces.delete_registration(&default_ws_id).await.unwrap());
+        assert!(
+            workspaces
+                .delete_registration(&default_ws_id)
+                .await
+                .unwrap()
+        );
         assert!(devices.revoke(&peer.record.id).await.unwrap());
-        drop((_h1, _h2, _private_draft, service, ingress, workspaces, devices));
+        drop((
+            first_blank,
+            second_blank,
+            private_draft,
+            service,
+            ingress,
+            workspaces,
+            devices,
+        ));
         assert!(host.shutdown().await.is_clean());
         (default_ws_id, peer.record.id, peer.token)
     };
 
     // Restart Host: deleted default workspace must not resurrect, revoked device must not recover,
     // sessions.sqlite3 remains absent, and both shared blanks can be reselected and promoted independently.
-    let restarted = make_composition()
-        .build()
-        .unwrap()
-        .start_file(&fixture.profile)
-        .await
-        .unwrap();
-    crate::product::ready(&restarted).await;
+    let restarted = start_host(&fixture, make_composition()).await;
     assert!(
-        !fixture.paths.state().join("agent/sessions.sqlite3").exists(),
+        !fixture
+            .paths
+            .state()
+            .join("agent/sessions.sqlite3")
+            .exists(),
         "restarted Host with only shared blanks must not create sessions.sqlite3"
     );
 
@@ -914,7 +943,10 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
     let surviving_workspaces = workspaces.list(None, 64).await.unwrap().records;
     assert!(
         surviving_workspaces.iter().all(|ws| ws.id != default_ws_id
-            && ws.coordinates.path() != docs_dir.join("RSIversi/default-workspace").to_string_lossy()),
+            && ws.coordinates.path()
+                != docs_dir
+                    .join("RSIversi/default-workspace")
+                    .to_string_lossy()),
         "deleted default workspace resurrected after restart"
     );
 
@@ -939,14 +971,34 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
     let reselected2 = service.attach(&blank2).await.unwrap();
     assert_eq!(reselected1.header().await.unwrap().session_id(), &blank1);
     assert_eq!(reselected2.header().await.unwrap().session_id(), &blank2);
-    assert!(!fixture.paths.state().join("agent/sessions.sqlite3").exists());
+    assert!(
+        !fixture
+            .paths
+            .state()
+            .join("agent/sessions.sqlite3")
+            .exists()
+    );
 
     // Promote blank1 on its first turn; blank2 remains attachable and promotes independently.
     run_message_to_terminal(&reselected1, "promote-blank-1").await;
-    assert!(fixture.paths.state().join("agent/sessions.sqlite3").exists());
+    assert!(
+        fixture
+            .paths
+            .state()
+            .join("agent/sessions.sqlite3")
+            .exists()
+    );
     run_message_to_terminal(&reselected2, "promote-blank-2").await;
 
-    drop((reselected1, reselected2, service, ingress, auth, devices, workspaces));
+    drop((
+        reselected1,
+        reselected2,
+        service,
+        ingress,
+        auth,
+        devices,
+        workspaces,
+    ));
     assert!(restarted.shutdown().await.is_clean());
     provider.abort();
 }

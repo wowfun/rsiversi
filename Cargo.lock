@@ -4737,7 +4737,6 @@ dependencies = [
  "rsi-storage-domain",
  "rsi-storage-json",
  "rsi-storage-sqlite",
- "rsi-storage-testkit",
  "rsi-tools",
  "rsi-tools-protocol",
  "rsi-ui",

@@ -12,13 +12,13 @@ use rsi_meta::{
 };
 use rsi_storage::StorageError;
 use rsi_storage_domain::{Domain, DomainFacilityContract, DomainSpec, Schema};
+use rsi_workspace_protocol::{DefaultWorkspacePolicy, WorkspaceIngress, WorkspaceIngressContract};
 use rsi_workspace_protocol::{
     ExecutionCoordinates, ExecutionLocation, MAXIMUM_REGISTERED_WORKSPACES,
     MAXIMUM_WORKSPACES_PER_PAGE, Result, WorkspaceCursor, WorkspaceDisplayOrder, WorkspaceError,
     WorkspaceId, WorkspaceKey, WorkspacePage, WorkspaceRecord, WorkspaceRegistry,
     WorkspaceRegistryContract, WorkspaceStatus,
 };
-use rsi_workspace_protocol::{WorkspaceIngress, WorkspaceIngressContract};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ use tokio::sync::{Mutex, RwLock};
 
 const DOMAIN_ID: &str = "rsi.workspace";
 /// Current durable Workspace registry format.
-pub const WORKSPACE_STORAGE_VERSION: u32 = 6;
+pub const WORKSPACE_STORAGE_VERSION: u32 = 7;
 const RECORDS: &str = "records";
 const MAXIMUM_WORKSPACES: usize = MAXIMUM_REGISTERED_WORKSPACES;
 const MAXIMUM_WORKSPACE_DOMAIN_BYTES: usize = 128 * 1024 * 1024;
@@ -60,22 +60,34 @@ fn deserialize_record<'de, D: serde::Deserializer<'de>>(
     Ok(record)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 struct Allocation {
     high_water: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_order: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     display_order: Vec<u64>,
 }
 
 #[derive(Debug, Default)]
 struct RegistryData {
-    next_order: u64,
+    allocation: Allocation,
     order: BTreeMap<u64, WorkspaceId>,
     records: BTreeMap<WorkspaceId, (u64, WorkspaceRecord)>,
     coordinates: BTreeMap<WorkspaceKey, WorkspaceId>,
-    display_order: Vec<u64>,
+}
+
+impl RegistryData {
+    fn eligible_for_default(&self) -> bool {
+        self.allocation.default_order.is_none() && self.records.is_empty()
+    }
+
+    fn default_record(&self) -> Option<WorkspaceRecord> {
+        let id = self.order.get(&self.allocation.default_order?)?;
+        Some(self.records[id].1.clone())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -96,7 +108,11 @@ impl WorkspaceRegistry for Service {
     async fn display_order(&self) -> Result<WorkspaceDisplayOrder> {
         let state = self.state.read().await;
         self.ensure_available()?;
-        visible_order(&state, &state.display_order, &mut Permissions::new(self))
+        visible_order(
+            &state,
+            &state.allocation.display_order,
+            &mut Permissions::new(self),
+        )
     }
 
     async fn insert_before(
@@ -120,7 +136,7 @@ impl WorkspaceRegistry for Service {
         };
         let moved = position(id)?;
         let anchor = before.map(&mut position).transpose()?;
-        let mut next = current.display_order.clone();
+        let mut next = current.allocation.display_order.clone();
         if anchor != Some(moved) {
             next.retain(|position| *position != moved);
             let index = anchor.map_or(next.len(), |anchor| {
@@ -131,12 +147,12 @@ impl WorkspaceRegistry for Service {
             next.insert(index, moved);
         }
         let result = visible_order(&current, &next, &mut permissions)?;
-        if next == current.display_order {
+        if next == current.allocation.display_order {
             return Ok(result);
         }
         let value = Allocation {
-            high_water: current.next_order,
             display_order: next.clone(),
+            ..current.allocation
         };
         let permits = permissions.locations;
         drop(current);
@@ -152,7 +168,7 @@ impl WorkspaceRegistry for Service {
                     .set(value)
                     .await
                     .map_err(storage_error)?;
-                state.write().await.display_order = next;
+                state.write().await.allocation.display_order = next;
                 revision.send_modify(|value| *value = value.wrapping_add(1));
                 Ok(result)
             })
@@ -299,13 +315,14 @@ impl WorkspaceRegistry for Service {
         let order = *order;
         let coordinates = WorkspaceKey::from_coordinates(&record.coordinates);
         let allocation = Allocation {
-            high_water: state.next_order,
             display_order: state
+                .allocation
                 .display_order
                 .iter()
                 .copied()
                 .filter(|position| *position != order)
                 .collect(),
+            ..state.allocation
         };
         drop(state);
         let domain = self.domain.clone();
@@ -335,7 +352,10 @@ impl WorkspaceRegistry for Service {
                 state.records.remove(&id);
                 state.coordinates.remove(&coordinates);
                 state.order.remove(&order);
-                state.display_order.retain(|position| *position != order);
+                state
+                    .allocation
+                    .display_order
+                    .retain(|position| *position != order);
                 revision.send_modify(|value| *value = value.wrapping_add(1));
                 drop(state);
                 drop(commit);
@@ -470,10 +490,7 @@ fn load_registry(domain: &Domain) -> Result<RegistryData> {
         .map_err(storage_error)?;
     let allocation = match allocation {
         Some(value) => value,
-        None if snapshot.is_empty() => Arc::new(Allocation {
-            high_water: 0,
-            display_order: Vec::new(),
-        }),
+        None if snapshot.is_empty() => return Ok(RegistryData::default()),
         None => {
             return Err(WorkspaceError::Corrupt(
                 "workspace allocation is missing".into(),
@@ -481,6 +498,14 @@ fn load_registry(domain: &Domain) -> Result<RegistryData> {
         }
     };
     let high_water = allocation.high_water;
+    if allocation
+        .default_order
+        .is_some_and(|position| position == 0 || position > high_water)
+    {
+        return Err(WorkspaceError::Corrupt(
+            "invalid default Workspace position".into(),
+        ));
+    }
     let display_order = &allocation.display_order;
     if display_order.len() > MAXIMUM_WORKSPACES
         || display_order
@@ -503,13 +528,18 @@ fn load_registry(domain: &Domain) -> Result<RegistryData> {
         ));
     }
     let mut state = RegistryData {
-        next_order: high_water,
+        allocation: Allocation {
+            display_order: Vec::new(),
+            ..*allocation
+        },
         ..RegistryData::default()
     };
     for (key, durable) in snapshot.entries() {
         let record = durable.record.clone();
         if durable.order == 0
             || durable.order > high_water
+            || (Some(durable.order) == allocation.default_order
+                && record.coordinates.location() != &ExecutionLocation::Local)
             || key != record.id.as_str()
             || state
                 .coordinates
@@ -532,7 +562,7 @@ fn load_registry(domain: &Domain) -> Result<RegistryData> {
             ));
         }
     }
-    state.display_order = state
+    state.allocation.display_order = state
         .order
         .keys()
         .rev()
@@ -660,6 +690,50 @@ impl Service {
         }
         drop(current);
         let commit = Arc::clone(&self.commit).lock_owned().await;
+        self.insert(commit, permit, coordinates, key, false).await
+    }
+
+    async fn initialize(
+        &self,
+        policy: &dyn DefaultWorkspacePolicy,
+    ) -> Result<Option<WorkspaceRecord>> {
+        let permit = self.admit(&ExecutionLocation::Local)?;
+        let current = self.state.read().await;
+        if !current.eligible_for_default() {
+            return Ok(current.default_record());
+        }
+        drop(current);
+
+        let commit = Arc::clone(&self.commit).lock_owned().await;
+        let current = self.state.read().await;
+        self.ensure_available()?;
+        if !current.eligible_for_default() {
+            return Ok(current.default_record());
+        }
+        drop(current);
+        let Some(path) = policy.create_directory().await? else {
+            return Ok(None);
+        };
+        let coordinates = self
+            .registration_coordinates(&ExecutionLocation::Local, &path)
+            .await?;
+        if policy.has_sessions().await? {
+            return Ok(None);
+        }
+        let key = WorkspaceKey::from_coordinates(&coordinates);
+        self.insert(commit, permit, coordinates, key, true)
+            .await
+            .map(|(record, _)| Some(record))
+    }
+
+    async fn insert(
+        &self,
+        commit: tokio::sync::OwnedMutexGuard<()>,
+        permit: ExecutionOperation,
+        coordinates: ExecutionCoordinates,
+        key: WorkspaceKey,
+        is_default: bool,
+    ) -> Result<(WorkspaceRecord, bool)> {
         let state = self.state.read().await;
         self.ensure_available()?;
         if let Some(id) = state.coordinates.get(&key) {
@@ -675,14 +749,23 @@ impl Service {
         record.created_at_ms = Some(unix_millis()?);
         record.validate()?;
         let order = state
-            .next_order
+            .allocation
+            .high_water
             .checked_add(1)
             .ok_or_else(|| WorkspaceError::InvalidInput("workspace order exhausted".into()))?;
-        let mut allocation = Allocation {
-            high_water: order,
-            display_order: state.display_order.clone(),
+        let default_order = if is_default {
+            Some(order)
+        } else {
+            state.allocation.default_order
         };
-        allocation.display_order.insert(0, order);
+        let mut display_order = Vec::with_capacity(state.records.len() + 1);
+        display_order.push(order);
+        display_order.extend_from_slice(&state.allocation.display_order);
+        let allocation = Allocation {
+            high_water: order,
+            default_order,
+            display_order,
+        };
         drop(state);
         let durable = DurableWorkspaceRecord {
             order,
@@ -698,7 +781,7 @@ impl Service {
                 // Reserve even an uncertain allocation locally; an error cannot prove
                 // that the durable write did not happen. No registration is published
                 // until its atomic registration batch has been acknowledged.
-                state.write().await.next_order = order;
+                state.write().await.allocation.high_water = order;
                 domain
                     .batch(vec![
                         domain
@@ -718,7 +801,8 @@ impl Service {
                 state.order.insert(order, id.clone());
                 state.coordinates.insert(key, id.clone());
                 state.records.insert(id, (order, record.clone()));
-                state.display_order.insert(0, order);
+                state.allocation.default_order = default_order;
+                state.allocation.display_order.insert(0, order);
                 revision.send_modify(|value| *value = value.wrapping_add(1));
                 Ok((record, true))
             })
@@ -747,6 +831,19 @@ impl Service {
 }
 #[async_trait]
 impl WorkspaceIngress for Service {
+    async fn initialize_default(
+        &self,
+        origin: CallOrigin,
+        policy: &dyn DefaultWorkspacePolicy,
+    ) -> Result<Option<WorkspaceRecord>> {
+        Self {
+            origin,
+            ..self.clone()
+        }
+        .initialize(policy)
+        .await
+    }
+
     async fn rename_distinct(
         &self,
         origin: CallOrigin,
@@ -880,13 +977,16 @@ rsi_persistence_testkit::payload_contract!(
     ),
     {
         let samples: Vec<Allocation> = vec![
-            Allocation {
-                high_water: 0,
-                display_order: vec![],
-            },
+            Allocation::default(),
             Allocation {
                 high_water: 9,
+                default_order: Some(3),
                 display_order: vec![7, 3],
+            },
+            Allocation {
+                high_water: 3,
+                default_order: Some(3),
+                display_order: vec![],
             },
         ];
 

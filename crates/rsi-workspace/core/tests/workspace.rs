@@ -640,6 +640,24 @@ struct FaultDomain {
     failure: std::sync::Mutex<Option<rsi_storage::StorageError>>,
 }
 impl FaultDomain {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            spec: rsi_storage_domain::DomainSpec {
+                id: "rsi.workspace".into(),
+                backend: "test".into(),
+                version: rsi_workspace::WORKSPACE_STORAGE_VERSION,
+                maximum_records: 16_385,
+                maximum_bytes: 128 * 1024 * 1024,
+                ..rsi_storage_domain::DomainSpec::default()
+            },
+            values: tokio::sync::Mutex::default(),
+            fail_registration: std::sync::atomic::AtomicBool::default(),
+            failure: std::sync::Mutex::default(),
+            pause: std::sync::atomic::AtomicBool::default(),
+            entered: tokio::sync::Notify::default(),
+            resume: tokio::sync::Notify::default(),
+        })
+    }
     fn ensure_available(&self) -> Result<(), rsi_storage::StorageError> {
         self.failure.lock().unwrap().clone().map_or(Ok(()), Err)
     }
@@ -761,6 +779,133 @@ async fn install_fault_storage(runtime: &Runtime, domain: Arc<FaultDomain>) {
         assert_eq!(fiber.snapshot().state, rsi_meta::FiberState::Active);
     }
 }
+struct FirstUse<'a> {
+    path: &'a std::path::Path,
+    checks: std::sync::atomic::AtomicUsize,
+    session_on: usize,
+}
+
+impl<'a> FirstUse<'a> {
+    fn new(path: &'a std::path::Path) -> Self {
+        Self {
+            path,
+            checks: std::sync::atomic::AtomicUsize::default(),
+            session_on: 0,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl rsi_workspace_protocol::DefaultWorkspacePolicy for FirstUse<'_> {
+    async fn has_sessions(&self) -> rsi_workspace_protocol::Result<bool> {
+        Ok(self
+            .checks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+            == self.session_on)
+    }
+    async fn create_directory(&self) -> rsi_workspace_protocol::Result<Option<std::path::PathBuf>> {
+        Ok((!self.has_sessions().await?).then(|| self.path.to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn first_use_follows_session_checks_and_survives_deletion_across_restart() {
+    use rsi_api_protocol::{ApiError, CallOrigin};
+    use rsi_workspace_protocol::{WorkspaceError, WorkspaceIngressContract};
+    use std::sync::atomic::Ordering;
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = Runtime::default();
+    provide_access(&runtime).await;
+    let domain = FaultDomain::new();
+    install_fault_storage(&runtime, domain.clone()).await;
+    let start = || async {
+        runtime
+            .root()
+            .apply(
+                linked("workspace", Arc::new(WorkspaceFactory)),
+                json!({"backend":"test"}),
+            )
+            .await
+            .unwrap()
+    };
+    let fiber = start().await;
+    let ingress = runtime
+        .root()
+        .lookup_local::<WorkspaceIngressContract>()
+        .unwrap();
+    let registry = ingress.scoped(CallOrigin::Local);
+    for session_on in [1, 2] {
+        let policy = FirstUse {
+            session_on,
+            ..FirstUse::new(temp.path())
+        };
+        assert!(
+            ingress
+                .initialize_default(CallOrigin::Local, &policy)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(policy.checks.load(Ordering::SeqCst), session_on);
+    }
+    let policy = FirstUse::new(temp.path());
+    let initialize = || ingress.initialize_default(CallOrigin::Local, &policy);
+    domain.fail_registration.store(true, Ordering::SeqCst);
+    assert_eq!(
+        initialize().await,
+        Err(WorkspaceError::Api(ApiError::Unavailable))
+    );
+    assert!(domain.values.lock().await.is_empty());
+    assert!(registry.list(None, 1).await.unwrap().records.is_empty());
+    let one = initialize().await.unwrap().unwrap();
+    assert_eq!(
+        domain.values.lock().await["allocation"],
+        json!({"high_water":2,"default_order":2,"display_order":[2]})
+    );
+    let other_path = temp.path().join("manual");
+    fs::create_dir(&other_path).unwrap();
+    let other = registry.get_or_create(&other_path).await.unwrap();
+    registry
+        .insert_before(&one.id, Some(&other.id))
+        .await
+        .unwrap();
+    registry.delete_registration(&other.id).await.unwrap();
+    assert!(fiber.dispose().await.is_clean());
+    let reopened = start().await;
+    let ingress = runtime
+        .root()
+        .lookup_local::<WorkspaceIngressContract>()
+        .unwrap();
+    let registry = ingress.scoped(CallOrigin::Local);
+    let seen = policy.checks.load(Ordering::SeqCst);
+    assert_eq!(
+        ingress
+            .initialize_default(CallOrigin::Local, &policy)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&one)
+    );
+    assert!(registry.delete_registration(&one.id).await.unwrap());
+    assert!(reopened.dispose().await.is_clean());
+
+    let last = start().await;
+    let ingress = runtime
+        .root()
+        .lookup_local::<WorkspaceIngressContract>()
+        .unwrap();
+    let registry = ingress.scoped(CallOrigin::Local);
+    let initialize = || ingress.initialize_default(CallOrigin::Local, &policy);
+    assert_eq!(initialize().await.unwrap(), None);
+    let manual = registry.get_or_create(temp.path()).await.unwrap();
+    assert_ne!(manual.id, one.id);
+    assert_eq!(initialize().await.unwrap(), None);
+    assert_eq!(policy.checks.load(Ordering::SeqCst), seen);
+    assert!(last.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -773,22 +918,10 @@ async fn registration_is_atomic_and_invalid_allocation_is_rejected() {
     }
     let runtime = Runtime::default();
     provide_access(&runtime).await;
-    let domain = Arc::new(FaultDomain {
-        spec: rsi_storage_domain::DomainSpec {
-            id: "rsi.workspace".into(),
-            backend: "test".into(),
-            version: rsi_workspace::WORKSPACE_STORAGE_VERSION,
-            maximum_records: 16_385,
-            maximum_bytes: 128 * 1024 * 1024,
-            ..rsi_storage_domain::DomainSpec::default()
-        },
-        values: tokio::sync::Mutex::new(std::collections::BTreeMap::default()),
-        fail_registration: std::sync::atomic::AtomicBool::new(true),
-        failure: std::sync::Mutex::new(None),
-        pause: std::sync::atomic::AtomicBool::default(),
-        entered: tokio::sync::Notify::default(),
-        resume: tokio::sync::Notify::default(),
-    });
+    let domain = FaultDomain::new();
+    domain
+        .fail_registration
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     install_fault_storage(&runtime, domain.clone()).await;
     let fiber = runtime
         .root()
@@ -924,6 +1057,8 @@ async fn assert_invalid_allocation(runtime: &Runtime, domain: &FaultDomain) {
     for bad in [
         Some(json!({"high_water":0})),
         Some(json!({"high_water":"2"})),
+        Some(json!({"high_water":2,"default_order":0})),
+        Some(json!({"high_water":2,"default_order":3})),
         Some(json!({"high_water":2,"display_order":[1,1]})),
         Some(json!({"high_water":2,"display_order":[0]})),
         Some(json!({"high_water":2,"display_order":[3]})),
@@ -1240,22 +1375,8 @@ async fn scoped_registry_filters_before_paging_and_seed_budget_and_rechecks_revo
     }
     values.insert(remote.id.to_string(), json!({"order":1026,"record":remote}));
     values.insert(local.id.to_string(), json!({"order":1027,"record":local}));
-    let domain = Arc::new(FaultDomain {
-        spec: rsi_storage_domain::DomainSpec {
-            id: "rsi.workspace".into(),
-            backend: "test".into(),
-            version: rsi_workspace::WORKSPACE_STORAGE_VERSION,
-            maximum_records: 16_385,
-            maximum_bytes: 128 * 1024 * 1024,
-            ..rsi_storage_domain::DomainSpec::default()
-        },
-        values: tokio::sync::Mutex::new(values),
-        fail_registration: std::sync::atomic::AtomicBool::new(false),
-        failure: std::sync::Mutex::new(None),
-        pause: std::sync::atomic::AtomicBool::default(),
-        entered: tokio::sync::Notify::default(),
-        resume: tokio::sync::Notify::default(),
-    });
+    let domain = FaultDomain::new();
+    *domain.values.lock().await = values;
     let resolver = Arc::new(access::Resolver::default());
     let runtime = Runtime::default();
     install_fault_storage(&runtime, domain.clone()).await;
@@ -1429,26 +1550,11 @@ impl FaultDomain {
     reason = "the same held commit proves retirement ownership for all mutations"
 )]
 async fn retirement_drains_abandoned_workspace_mutations_before_withdrawal() {
-    for operation in ["register", "delete", "move"] {
+    for operation in ["register", "delete", "move", "default"] {
         let directory = tempfile::tempdir().unwrap();
         let runtime = Runtime::default();
         provide_access(&runtime).await;
-        let domain = Arc::new(FaultDomain {
-            spec: rsi_storage_domain::DomainSpec {
-                id: "rsi.workspace".into(),
-                backend: "test".into(),
-                version: rsi_workspace::WORKSPACE_STORAGE_VERSION,
-                maximum_records: 16_385,
-                maximum_bytes: 128 * 1024 * 1024,
-                ..rsi_storage_domain::DomainSpec::default()
-            },
-            values: tokio::sync::Mutex::default(),
-            fail_registration: std::sync::atomic::AtomicBool::default(),
-            failure: std::sync::Mutex::default(),
-            pause: std::sync::atomic::AtomicBool::default(),
-            entered: tokio::sync::Notify::default(),
-            resume: tokio::sync::Notify::default(),
-        });
+        let domain = FaultDomain::new();
         install_fault_storage(&runtime, domain.clone()).await;
         let fiber = runtime
             .root()
@@ -1462,7 +1568,7 @@ async fn retirement_drains_abandoned_workspace_mutations_before_withdrawal() {
             .root()
             .lookup_local::<WorkspaceRegistryContract>()
             .unwrap();
-        let record = if operation == "register" {
+        let record = if matches!(operation, "register" | "default") {
             None
         } else {
             Some(registry.get_or_create(directory.path()).await.unwrap())
@@ -1487,6 +1593,10 @@ async fn retirement_drains_abandoned_workspace_mutations_before_withdrawal() {
         let worker = {
             let registry = registry.clone();
             let path = directory.path().to_owned();
+            let ingress = runtime
+                .root()
+                .lookup_local::<rsi_workspace_protocol::WorkspaceIngressContract>()
+                .unwrap();
             tokio::spawn(async move {
                 if let Some(record) = record {
                     if operation == "move" {
@@ -1498,6 +1608,14 @@ async fn retirement_drains_abandoned_workspace_mutations_before_withdrawal() {
                     } else {
                         registry.delete_registration(&record.id).await.map(|_| ())
                     }
+                } else if operation == "default" {
+                    ingress
+                        .initialize_default(
+                            rsi_api_protocol::CallOrigin::Local,
+                            &FirstUse::new(&path),
+                        )
+                        .await
+                        .map(|_| ())
                 } else {
                     registry.get_or_create(&path).await.map(|_| ())
                 }
@@ -1538,6 +1656,9 @@ async fn retirement_drains_abandoned_workspace_mutations_before_withdrawal() {
                 _ => 2,
             }
         );
+        if operation == "default" {
+            assert_eq!(durable["allocation"]["default_order"], json!(1));
+        }
         if operation == "move" {
             assert_eq!(durable["allocation"]["display_order"], json!([1, 2]));
         }
