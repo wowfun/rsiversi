@@ -16,7 +16,13 @@ within each group and independent of pin/archive state and later activity. Devic
 manual views may retain their own order; Workspace clients use this Host position.
 
 The separate `attention` operations expose at most 136 current-owner conversation
-candidates, each with at most 32 exact interaction targets. Pending interactions
+candidates, each with at most 32 exact interaction targets. Both the read and
+follow operations return the longest authorized prefix within the 256 KiB JSON
+page limit and the row limit. If even the first row cannot fit, it carries
+the longest prefix of complete targets that fits. Native request identifiers
+follow the [Session routing contract](../session-protocol/README.md).
+A page reports truncation if the source or the page omitted candidates or
+interaction targets. Pending interactions
 sort before running work, unknown ownership and unread idle activity. Reading
 positions use lossless decimal epoch and sequence coordinates. An external
 sequence counts settled live prompts in its replay epoch. A caller can

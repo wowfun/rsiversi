@@ -32,6 +32,19 @@ pub enum ActivityRequest {
         request: String,
     },
 }
+impl ActivityRequest {
+    /// Checks the opaque request ID at the receiving boundary using its broker's grammar.
+    pub fn has_valid_identity(&self) -> bool {
+        match self {
+            Self::Approval { request, .. } => {
+                (1..=rsi_approval_protocol::MAXIMUM_APPROVAL_FIELD_BYTES).contains(&request.len())
+            }
+            Self::Question { request, .. } => {
+                rsi_user_questions_protocol::validate_identity(request).is_ok()
+            }
+        }
+    }
+}
 /// One bounded native attention candidate.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

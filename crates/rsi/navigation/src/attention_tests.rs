@@ -250,7 +250,7 @@ async fn follow_wakes_for_visible_changes_and_coalesces_private_and_repeated_eve
             session: rsi_agent_session_protocol::SessionId::new(name).unwrap(),
             sequence,
             failed: false,
-        })
+        });
     };
     complete("private", 7);
     assert!(poll!(updates.next()).is_pending());
@@ -268,6 +268,130 @@ async fn follow_wakes_for_visible_changes_and_coalesces_private_and_repeated_eve
     assert!(poll!(updates.next()).is_pending());
     retiring.cancel();
     assert!(updates.next().await.is_none());
+}
+
+fn pending(index: usize, escapes: usize) -> rsi_session_protocol::SessionActivity {
+    use rsi_agent_session_protocol::{SessionId, TurnId};
+    rsi_session_protocol::SessionActivity {
+        session: SessionId::new(format!("{index:0256}")).unwrap(),
+        fact_seq: "1".into(),
+        status: ActivityStatus::Running,
+        requests: (0..32)
+            .map(|id| rsi_session_protocol::ActivityRequest::Approval {
+                turn: TurnId::new("t".repeat(256)).unwrap(),
+                request: format!("{id:02}{}", "\\".repeat(escapes)),
+            })
+            .collect(),
+        truncated: false,
+    }
+}
+
+#[tokio::test]
+async fn attention_keeps_the_last_whole_row_within_the_wire_limit() {
+    // Ten rows with maximum-width Session and Turn identities and escaped requests.
+    for (padding, expected) in [(0, 11), (15, 11), (16, 10), (196, 10), (197, 9)] {
+        let mut rows: Vec<_> = (0..10).map(|n| pending(n, 238)).collect();
+        for target in rows[9]
+            .requests
+            .iter_mut()
+            .take(padding / 16 + 1)
+            .enumerate()
+        {
+            let (index, rsi_session_protocol::ActivityRequest::Approval { request, .. }) = target
+            else {
+                unreachable!()
+            };
+            request.push_str(&"a".repeat((padding - index * 16).min(16)));
+        }
+        let owner = fixture_with(rows);
+        let page = owner.read(&CallOrigin::Local).await.unwrap();
+        page.validate().unwrap();
+        let bytes = serde_json::to_vec(&page).unwrap().len();
+        assert!(bytes <= MAXIMUM_PAGE_BYTES);
+        assert_eq!(
+            page.entries.len(),
+            expected,
+            "{padding} padding bytes, {bytes} encoded"
+        );
+        assert_eq!(page.truncated, expected < 11);
+        if matches!(padding, 15 | 196) {
+            assert_eq!(bytes, MAXIMUM_PAGE_BYTES);
+        }
+
+        assert!(
+            page.entries
+                .iter()
+                .take(expected.min(10))
+                .all(|entry| entry.status == Status::Waiting && entry.targets.len() == 32)
+        );
+    }
+}
+
+#[tokio::test]
+async fn maximum_width_sparse_attention_fits_without_dropping_targets() {
+    use rsi_agent_session_protocol::SessionId;
+    let owner = fixture();
+    let mut entries = owner
+        .residents((0..3).map(|n| pending(n, 254)).collect(), Vec::new())
+        .unwrap();
+    entries.extend((3..MAXIMUM_ENTRIES).map(|index| {
+        native_entry(
+            ConversationIdentity::Native(SessionId::new(format!("{index:0256}")).unwrap()),
+            Record {
+                completed: u64::MAX,
+                ..Record::default()
+            },
+            Status::Unknown,
+            Vec::new(),
+        )
+    }));
+    let page = owner.page(entries, false).unwrap();
+    page.validate().unwrap();
+    assert_eq!(page.entries.len(), MAXIMUM_ENTRIES);
+    assert!(!page.truncated);
+    assert!(serde_json::to_vec(&page).unwrap().len() <= MAXIMUM_PAGE_BYTES);
+}
+
+#[tokio::test]
+async fn approval_targets_preserve_composite_ids_and_a_prefix_of_an_oversized_first_row() {
+    use rsi_session_protocol::ActivityRequest;
+    let mut row = pending(1, 0);
+    let composite = format!("{}:{}", "t".repeat(256), "e".repeat(256));
+    for (n, target) in row.requests.iter_mut().enumerate() {
+        let ActivityRequest::Approval { request, .. } = target else {
+            unreachable!()
+        };
+        *request = if n == 0 {
+            composite.clone()
+        } else {
+            format!("{n:02}{}", "\0".repeat(4094))
+        };
+    }
+    let expected = row.requests.clone();
+    let page = fixture_with(vec![row])
+        .read(&CallOrigin::Local)
+        .await
+        .unwrap();
+    assert!(page.truncated);
+    assert_eq!(page.entries.len(), 1);
+    let encoded = serde_json::to_vec(&page).unwrap();
+    assert!(encoded.len() <= MAXIMUM_PAGE_BYTES);
+    let mut received: Page = serde_json::from_slice(&encoded).unwrap();
+    received.validate().unwrap();
+    let targets = &mut received.entries[0].targets;
+    assert!(!targets.is_empty() && targets.len() < 32);
+    for (target, request) in targets.iter().zip(&expected) {
+        assert_eq!(
+            *target,
+            Target::Native {
+                request: request.clone()
+            }
+        );
+    }
+    targets.push(Target::Native {
+        request: expected[targets.len()].clone(),
+    });
+    assert!(serde_json::to_vec(&received).unwrap().len() > MAXIMUM_PAGE_BYTES);
 }
 
 #[tokio::test]

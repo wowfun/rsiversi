@@ -76,6 +76,7 @@ impl ContainedEmitEventHandler<SessionActivityEvent> for Records {
                 if *sequence > record.completed {
                     record.completed = *sequence;
                     record.failed = *failed;
+                    drop(records);
                     self.changes.send_replace(());
                 }
             }
@@ -121,6 +122,18 @@ fn native_entry(
     }
 }
 
+fn fitting_prefix<T: serde::Serialize>(items: &[T], mut remaining: usize, complete: bool) -> usize {
+    for (index, item) in items.iter().enumerate() {
+        // A complete page ends with `false`, one byte longer than `true`.
+        let extra = usize::from(index != 0) + usize::from(complete && index + 1 == items.len());
+        let Ok(bytes) = measure_json(item, remaining.saturating_sub(extra)) else {
+            return index;
+        };
+        remaining -= bytes + extra;
+    }
+    items.len()
+}
+
 impl Attention {
     async fn read(&self, origin: &CallOrigin) -> Result<Page> {
         let scoped = self.session.scoped(origin.clone());
@@ -130,89 +143,108 @@ impl Attention {
             .residents()
             .await
             .map_err(|_| ApiError::Unavailable)?;
-        let mut truncated = native.truncated;
-        let mut entries = Vec::new();
-        let managed = {
-            let records = self.records.rows.lock().expect("reading records");
-            let mut managed = std::collections::BTreeSet::new();
-            for row in native.entries {
-                let id = ConversationIdentity::Native(row.session);
-                let record = records.get(&id).copied().unwrap_or_default();
-                managed.insert(id.clone());
-                let status = if !row.requests.is_empty() {
-                    Status::Waiting
-                } else {
-                    match row.status {
-                        ActivityStatus::Running => Status::Running,
-                        ActivityStatus::Unknown => Status::Unknown,
-                        ActivityStatus::Idle if record.reading().unread() => Status::Unread,
-                        ActivityStatus::Idle => continue,
-                    }
-                };
-                entries.push(native_entry(
-                    id,
-                    record,
-                    status,
-                    row.requests
-                        .into_iter()
-                        .map(|request| Target::Native { request })
-                        .collect(),
-                ));
-            }
-            for row in external {
-                let status = if (!row.connected && row.snapshot.status != ExternalStatus::Closed)
-                    || row.snapshot.status == ExternalStatus::Unknown
-                {
-                    Status::Unknown
-                } else if !row.permissions.is_empty() {
-                    Status::Waiting
-                } else if matches!(
-                    row.snapshot.status,
-                    ExternalStatus::Starting | ExternalStatus::Loading | ExternalStatus::Running
-                ) {
-                    Status::Running
-                } else {
-                    Status::Unread
-                };
-                let targets = if status == Status::Waiting {
-                    row.permissions
-                        .into_iter()
-                        .map(|permission| Target::External {
-                            generation: permission.generation,
-                            request: permission.id,
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let id = ConversationIdentity::External(row.snapshot.id);
-                let epoch = row.snapshot.epoch;
-                let sequence = revision(&row.sequence)?;
-                let saved = records.get(&id).filter(|record| record.epoch == epoch);
-                let reading = Reading {
-                    manual: saved.is_some_and(|record| record.manual),
-                    unseen: sequence > saved.map_or(0, |record| record.read),
-                    failed: row.failed,
-                };
-                if status == Status::Unread && !reading.unread() {
-                    continue;
-                }
-                entries.push(Entry {
-                    reading,
-                    position: Position {
-                        conversation: id,
-                        epoch: epoch.to_string(),
-                        sequence: row.sequence,
-                    },
-                    status,
-                    targets,
-                });
-            }
+        let mut entries = self.residents(native.entries, external)?;
+        let cold = self.cold_reminders(scoped.as_ref(), &entries).await?;
+        entries.extend(cold);
+        let page = self.page(entries, native.truncated)?;
+        super::finish_scope(origin, &[])?;
+        Ok(page)
+    }
 
-            managed
-        };
+    fn residents(
+        &self,
+        native: Vec<rsi_session_protocol::SessionActivity>,
+        external: Vec<rsi_acp_protocol::service::Resident>,
+    ) -> Result<Vec<Entry>> {
+        let mut entries = Vec::new();
+        let records = self.records.rows.lock().expect("reading records");
+        for row in native {
+            let id = ConversationIdentity::Native(row.session);
+            let record = records.get(&id).copied().unwrap_or_default();
+            let status = if row.requests.is_empty() {
+                match row.status {
+                    ActivityStatus::Running => Status::Running,
+                    ActivityStatus::Unknown => Status::Unknown,
+                    ActivityStatus::Idle if record.reading().unread() => Status::Unread,
+                    ActivityStatus::Idle => continue,
+                }
+            } else {
+                Status::Waiting
+            };
+            entries.push(native_entry(
+                id,
+                record,
+                status,
+                row.requests
+                    .into_iter()
+                    .map(|request| Target::Native { request })
+                    .collect(),
+            ));
+        }
+        for row in external {
+            let status = if (!row.connected && row.snapshot.status != ExternalStatus::Closed)
+                || row.snapshot.status == ExternalStatus::Unknown
+            {
+                Status::Unknown
+            } else if !row.permissions.is_empty() {
+                Status::Waiting
+            } else if matches!(
+                row.snapshot.status,
+                ExternalStatus::Starting | ExternalStatus::Loading | ExternalStatus::Running
+            ) {
+                Status::Running
+            } else {
+                Status::Unread
+            };
+            let targets = if status == Status::Waiting {
+                row.permissions
+                    .into_iter()
+                    .map(|permission| Target::External {
+                        generation: permission.generation,
+                        request: permission.id,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let id = ConversationIdentity::External(row.snapshot.id);
+            let epoch = row.snapshot.epoch;
+            let sequence = revision(&row.sequence)?;
+            let saved = records.get(&id).filter(|record| record.epoch == epoch);
+            let reading = Reading {
+                manual: saved.is_some_and(|record| record.manual),
+                unseen: sequence > saved.map_or(0, |record| record.read),
+                failed: row.failed,
+            };
+            if status == Status::Unread && !reading.unread() {
+                continue;
+            }
+            entries.push(Entry {
+                reading,
+                position: Position {
+                    conversation: id,
+                    epoch: epoch.to_string(),
+                    sequence: row.sequence,
+                },
+                status,
+                targets,
+            });
+        }
+
+        Ok(entries)
+    }
+
+    async fn cold_reminders(
+        &self,
+        scoped: &dyn rsi_session_protocol::SessionService,
+        entries: &[Entry],
+    ) -> Result<Vec<Entry>> {
+        let managed: std::collections::BTreeSet<_> = entries
+            .iter()
+            .map(|entry| &entry.position.conversation)
+            .collect();
         let mut after = None;
-        let mut cold_count = 0;
+        let mut cold = Vec::new();
         loop {
             use std::ops::Bound::{Excluded, Unbounded};
             let batch: Vec<_> = self
@@ -242,11 +274,10 @@ impl Attention {
             for session in visible {
                 let id = ConversationIdentity::Native(session);
                 if let Some(record) = records.get(&id).filter(|r| r.reading().unread()) {
-                    entries.push(native_entry(id, *record, Status::Unread, Vec::new()));
-                    cold_count += 1;
+                    cold.push(native_entry(id, *record, Status::Unread, Vec::new()));
                 }
             }
-            if batch.len() < 64 || cold_count > MAXIMUM_ENTRIES {
+            if batch.len() < 64 || cold.len() > MAXIMUM_ENTRIES {
                 break;
             }
             after = batch
@@ -254,44 +285,55 @@ impl Attention {
                 .next_back()
                 .map(ConversationIdentity::Native);
         }
-        entries.sort_by(|a, b| {
+        Ok(cold)
+    }
+
+    fn page(&self, mut entries: Vec<Entry>, mut truncated: bool) -> Result<Page> {
+        entries.sort_unstable_by(|a, b| {
             (&a.status, &a.position.conversation).cmp(&(&b.status, &b.position.conversation))
         });
         if entries.len() > MAXIMUM_ENTRIES {
             truncated = true;
             entries.truncate(MAXIMUM_ENTRIES);
         }
-        let mut remaining = MAXIMUM_PAGE_BYTES - 1024;
-        if let Some(end) =
-            entries
-                .iter()
-                .position(|row| match measure_json(row, remaining.saturating_sub(1)) {
-                    Ok(bytes) => {
-                        remaining -= bytes + 1;
-                        false
-                    }
-                    Err(_) => true,
-                })
-        {
-            entries.truncate(end);
-            truncated = true;
-        }
-        super::finish_scope(origin, &[])?;
-        Ok(Page {
+        let mut page = Page {
             host_epoch: self.epoch.clone(),
-            entries,
-            truncated,
-        })
+            entries: Vec::new(),
+            truncated: true,
+        };
+        // Even 136 maximum-width identities with no targets fit. Waiting rows sort first.
+        if entries
+            .first()
+            .is_some_and(|entry| entry.status == Status::Waiting)
+        {
+            let room = MAXIMUM_PAGE_BYTES - measure_json(&page, MAXIMUM_PAGE_BYTES)?;
+            let keep = fitting_prefix(&entries, room, !truncated);
+            if keep == 0 {
+                let complete = entries.len() == 1 && !truncated;
+                entries.truncate(1);
+                let first = &mut entries[0];
+                let mut targets = std::mem::take(&mut first.targets);
+                // A single escaped approval ID can occupy 24 KiB. Keep whole routing tuples.
+                let available = room - measure_json(first, room)?;
+                targets.truncate(fitting_prefix(&targets, available, complete));
+                first.targets = targets;
+                truncated = true;
+            } else if keep < entries.len() {
+                entries.truncate(keep);
+                truncated = true;
+            }
+        }
+        page.truncated = truncated;
+        page.entries = entries;
+        Ok(page)
     }
 
     async fn mark(&self, origin: CallOrigin, request: Mark) -> Result<Position> {
-        request.position.validate()?;
+        let (epoch, through) = request.position.coordinates()?;
         if request.host_epoch != self.epoch {
             return Err(ApiError::Invalid("attention Host changed".into()));
         }
         let mut position = request.position;
-        let through = revision(&position.sequence)?;
-        let epoch = revision(&position.epoch)?;
         let current = match &position.conversation {
             ConversationIdentity::Native(id) => {
                 self.session
@@ -337,9 +379,12 @@ impl Attention {
             } else {
                 records.remove(&position.conversation);
             }
+            drop(records);
             self.records.changes.send_replace(());
         }
-        position.sequence = through.max(record.read).to_string();
+        if record.read > through {
+            position.sequence = record.read.to_string();
+        }
         Ok(position)
     }
 }
@@ -375,8 +420,7 @@ impl rsi_api_protocol::ApiHandler for Follow {
                 let mut seconds = 1;
                 loop {
                     let page = owner.read(&context.origin).await?;
-                    let changed = last.as_ref() != Some(&page);
-                    if changed {
+                    if last.as_ref() != Some(&page) {
                         let json = budget.encode(&page, maximum)?;
                         last = Some(page);
                         yield ApiMessage { json, binary: None };
@@ -421,7 +465,10 @@ impl PluginFactory for AttentionFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let records = Arc::new(Records::default());
         plan.context()
-            .on_contained_emit::<SessionActivityEvent, _>(records.clone(), Default::default())?;
+            .on_contained_emit::<SessionActivityEvent, _>(
+                records.clone(),
+                rsi_meta::LocalEventOptions::default(),
+            )?;
         let owner = Arc::new(Attention {
             session: plan.local::<SessionIngressContract>()?,
             external: plan.local::<ExternalConversationsContract>()?,

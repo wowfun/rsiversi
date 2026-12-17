@@ -24,8 +24,8 @@ pub struct Position {
     pub sequence: String,
 }
 impl Position {
-    /// Rejects noncanonical and backend-incompatible coordinates.
-    pub fn validate(&self) -> Result<()> {
+    /// Parses the canonical epoch and sequence for this backend.
+    pub fn coordinates(&self) -> Result<(u64, u64)> {
         let epoch = revision(&self.epoch)?;
         let sequence = revision(&self.sequence)?;
         if matches!(self.conversation, ConversationIdentity::Native(_)) != (epoch == 0)
@@ -34,7 +34,7 @@ impl Position {
         {
             return Err(ApiError::Invalid("invalid attention position".into()));
         }
-        Ok(())
+        Ok((epoch, sequence))
     }
 }
 /// Target identity revalidated by the owning broker when opened or answered.
@@ -118,7 +118,7 @@ impl Page {
         }
         let mut seen = std::collections::BTreeSet::new();
         for entry in &self.entries {
-            entry.position.validate()?;
+            entry.position.coordinates()?;
             if !seen.insert(&entry.position.conversation)
                 || entry.targets.len() > 32
                 || (entry.status == Status::Waiting) == entry.targets.is_empty()
@@ -126,12 +126,9 @@ impl Page {
                 return Err(ApiError::Invalid("invalid attention targets".into()));
             }
             for target in &entry.targets {
-                let request = match (target, &entry.position.conversation) {
+                let valid = match (target, &entry.position.conversation) {
                     (Target::Native { request }, ConversationIdentity::Native(_)) => {
-                        match request {
-                            ActivityRequest::Approval { request, .. }
-                            | ActivityRequest::Question { request, .. } => request,
-                        }
+                        request.has_valid_identity()
                     }
                     (
                         Target::External {
@@ -139,13 +136,14 @@ impl Page {
                             request,
                         },
                         ConversationIdentity::External(_),
-                    ) if revision(generation)? > 0 => request,
+                    ) => {
+                        revision(generation)? > 0
+                            && (1..=256).contains(&request.len())
+                            && !request.chars().any(char::is_control)
+                    }
                     _ => return Err(ApiError::Invalid("attention backend mismatch".into())),
                 };
-                if request.is_empty()
-                    || request.len() > 256
-                    || request.chars().any(char::is_control)
-                {
+                if !valid {
                     return Err(ApiError::Invalid(
                         "invalid attention request identity".into(),
                     ));
@@ -294,7 +292,7 @@ impl Client {
     /// Changes the shared reminder through an observed cut.
     pub async fn mark(&self, request: Mark) -> Result<Position> {
         let position = &request.position;
-        position.validate()?;
+        let (_, through) = position.coordinates()?;
         if request.host_epoch != self.api.description().host_epoch {
             return Err(ApiError::Unavailable);
         }
@@ -308,10 +306,10 @@ impl Client {
             Ok(value) => value,
             Err(never) => match never {},
         };
-        result.validate()?;
+        let (_, observed) = result.coordinates()?;
         if result.conversation != position.conversation
             || result.epoch != position.epoch
-            || revision(&result.sequence)? < revision(&position.sequence)?
+            || observed < through
         {
             return Err(ApiError::OutcomeUnknown);
         }
