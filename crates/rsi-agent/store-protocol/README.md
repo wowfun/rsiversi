@@ -224,7 +224,9 @@ Invalid selection diagnostics identify the access or activity-cut operation and
 its cardinality and uniqueness requirements.
 
 Complete ordering membership is a separate single-snapshot query returning at
-most 1024 identities. Count overflow returns an explicit
+most 1024 unique identities in ascending order. The provider can collect
+these in any order. The complete seed groups coordinates in first-member
+order. Count overflow returns an explicit
 TooLarge result, never a truncated list masquerading as complete membership.
 These indexes are projections of durable coordinates and records, not execution
 or machine-use authority.
@@ -705,6 +707,6 @@ The saved child binds its preset and permission ceiling at creation.
 
 ## Store schema version
 
-`AGENT_STORE_SCHEMA_VERSION` is `74`, matching the 5-table (`18`-column)
+`AGENT_STORE_SCHEMA_VERSION` is `75`, matching the 5-table (`18`-column)
 compact SQLite catalog layout owned by `rsi-agent-store-sqlite`. Earlier
 schemas are refused during read-only preflight without automatic migration.

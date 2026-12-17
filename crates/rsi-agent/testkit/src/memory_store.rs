@@ -380,31 +380,24 @@ impl SessionStore for MemoryStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut members = state
+        let members = state
             .sessions
             .iter()
             .filter(|(_, session)| {
                 coordinates.is_none_or(|coordinates| session.header.coordinates() == coordinates)
                     && locations.contains(session.header.coordinates().location())
             })
-            .map(|(id, _)| id.clone())
             .take(MAXIMUM_ORDER_MEMBERS + 1)
-            .collect::<Vec<_>>();
-        members.sort();
-        StoreOrderSeed::from_members(
-            members
-                .into_iter()
-                .map(|id| {
-                    let coordinates = state.sessions[&id].header.coordinates().clone();
-                    (
-                        id.clone(),
-                        coordinates,
-                        state.sessions[&id].header.created_at_ms(),
-                        state.sessions[&id].last_activity_ms,
-                    )
-                })
-                .collect(),
-        )
+            .map(|(id, session)| {
+                (
+                    id.clone(),
+                    session.header.coordinates(),
+                    session.header.created_at_ms(),
+                    session.last_activity_ms,
+                )
+            })
+            .collect();
+        StoreOrderSeed::from_members(members)
     }
     async fn list_program_notices(
         &self,

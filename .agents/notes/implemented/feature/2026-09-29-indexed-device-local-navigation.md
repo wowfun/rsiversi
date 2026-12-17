@@ -33,6 +33,13 @@ gates for one finite enumeration. Store consumes only the mechanical selection,
 using location expression indexes alongside the existing coordinate indexes.
 Neither Store nor the serialized navigation cursor becomes an authorization owner.
 
+Membership needs a complete set only while manual ordering is viable. Maintaining
+two additional identity indexes for that occasional sort duplicates long directory
+keys and charges every new Session. A scoped scan can stop at the first extra row.
+Ordering the bounded result once in memory also covers mixed compact and catalog
+members. Activity and recent pages keep ordered indexes because their cursors
+must seek into histories of arbitrary length.
+
 Navigation uses activity/identity keyset paging with an explicit newer-activity indication.
 Manual order admits a complete snapshot of at most 1024 Sessions or 128 KiB,
 preserves hidden members, then paginates that order. A visibility-scoped catalog

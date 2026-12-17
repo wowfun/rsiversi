@@ -84,6 +84,28 @@ fn closed_free_pages(root: &Path) -> u64 {
 }
 
 #[cfg(any(unix, windows))]
+#[tokio::test]
+async fn membership_uses_one_read_statement_for_the_entire_location_selection() {
+    static CALLS: AtomicI64 = AtomicI64::new(0);
+    fn count(_: TraceEvent<'_>) {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "membership").await;
+    let locations = rsi_agent_store_protocol::ExecutionLocations::all();
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(count));
+    let rsi_agent_store_protocol::StoreOrderSeed::Available { members, .. } =
+        store.session_order_seed(&locations, None).await.unwrap()
+    else {
+        panic!("single member must fit")
+    };
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].session, id);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(any(unix, windows))]
 fn trace_readers(store: &SqliteStore, mask: TraceEventCodes, trace: Option<fn(TraceEvent<'_>)>) {
     for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
         connection.trace_v2(mask, trace).unwrap();

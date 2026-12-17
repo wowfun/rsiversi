@@ -701,19 +701,24 @@ impl BlankView<'_> {
         ids
     }
 
-    pub(super) fn order_seed(
-        &self,
-        mut members: Vec<(SessionId, ExecutionCoordinates, u64, u64)>,
+    pub(super) fn order_seed<'a>(
+        &'a self,
+        mut members: Vec<(
+            SessionId,
+            std::borrow::Cow<'a, ExecutionCoordinates>,
+            u64,
+            u64,
+        )>,
         locations: &ExecutionLocations,
         coordinates: Option<&ExecutionCoordinates>,
     ) -> Result<StoreOrderSeed> {
         let Some(state) = &self.0 else {
             return StoreOrderSeed::from_members(members);
         };
-        let from_catalog = members.len();
-        if coordinates.is_none()
-            && locations.selected().is_none()
-            && state.sessions.len() + from_catalog > MAXIMUM_ORDER_MEMBERS
+        if members.len() > MAXIMUM_ORDER_MEMBERS
+            || (coordinates.is_none()
+                && locations.selected().is_none()
+                && state.sessions.len() + members.len() > MAXIMUM_ORDER_MEMBERS)
         {
             return Ok(StoreOrderSeed::TooLarge);
         }
@@ -727,13 +732,10 @@ impl BlankView<'_> {
             let created = entry.header.created_at_ms();
             members.push((
                 entry.header.session_id().clone(),
-                entry.header.coordinates().clone(),
+                std::borrow::Cow::Borrowed(entry.header.coordinates()),
                 created,
                 created,
             ));
-        }
-        if from_catalog > 0 && members.len() > from_catalog {
-            members.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         }
         StoreOrderSeed::from_members(members)
     }

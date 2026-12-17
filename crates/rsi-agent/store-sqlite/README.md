@@ -200,7 +200,7 @@ their device and inode on Unix.
 
 The [current schema](../store-protocol/README.md#store-schema-version) stores
 recovery and scheduling state in five `STRICT` tables.
-- `sessions` (`7` cols, `WITHOUT ROWID`): `(session_id, coordinates_key, created_at_ms, last_activity_ms, header_json, meta_json, log_blob)`. `coordinates_key` uses compact canonical JSON (`{"l":"L"|"S:<target>","p":"<path>"}`) so index entries stay inline on 512-byte SQLite pages; `header_json` stays a direct bounded column for SQLite `BYTELENARG` size checks; `meta_json` (`<= 8 KiB`) stores compact JSON scalars (`fs`, `cs`, `lb`, `ls`, `p`, `t`, `ds`, `wd`, `ck`) so metadata, activity, readiness and checkpoint-head queries never touch `log_blob`.
+- `sessions` (`7` cols, `WITHOUT ROWID`): `(session_id, coordinates_key, created_at_ms, last_activity_ms, header_json, meta_json, log_blob)`. `coordinates_key` uses compact canonical JSON (`{"l":"L"|"S:<target>","p":"<path>"}`) to keep short keys inline on 512-byte SQLite pages. Longer paths can require overflow pages. `header_json` stays a direct bounded column for SQLite `BYTELENARG` size checks; `meta_json` (`<= 8 KiB`) stores compact JSON scalars (`fs`, `cs`, `lb`, `ls`, `p`, `t`, `ds`, `wd`, `ck`) so metadata, activity, readiness and checkpoint-head queries never touch `log_blob`.
 - `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` so historical Fact/control seeks resolve in `O(log P)` in memory followed by a primary-key point lookup.
 - `reference_edges` (`3` cols, `WITHOUT ROWID`): `(source_key, target_key, target_bytes)` plus `incoming_references(target_key, source_key)`. `source_key` encodes `{session_id}\x01{h|f|c}{seq:016x}` (using ASCII `0x01` / `char(1)` with `0x02` / `char(2)` exclusive upper bound so SQLite `substr()`/`instr()` never truncate on NUL); `target_key` encodes `0:{target_session_id}` (session) or `1:{sha256}` (CAS), preserving session-before-CAS lexical ordering and prefix-bounded session deletion.
 - `cas_objects` (`3` cols, `WITHOUT ROWID`): `(generation, sha256, byte_len)`. A digest identifies the current generation. Offline inspection streams this primary tree once in digest order and identifies malformed entries by their one-based position in that scan. SQLite checks `octet_length(sha256)` before returning a key. Inspection never uses a malformed digest as a file name or a paging key.
@@ -508,22 +508,22 @@ Windows native acceptance covers private publication, exclusive writer ownership
 CAS integrity, schema refusal and reopen; Unix-only process-crash and descriptor
 tests remain distinct.
 
-Schema 33 holds exact execution-coordinate and activity projections on each Session
-row. Global activity, location activity/membership, coordinate activity and coordinate membership each have a
-dedicated index. Append updates the projection in the same transaction as canonical
-records, using the Store protocol's closed activity whitelist. Activity and complete
-ordering-membership reads select bounded scalar metadata only; they do not decode
-Headers, validate dormant history or mount Sessions. Continuation uses an index
-range rather than a revision fence, and newest metadata shares its read transaction.
-An exact workspace must belong to the selected locations. Its canonical
-coordinate key supplies the full indexed equality constraint and the typed
-coordinates for matching rows. Location-only selections use the location
-expression indexes before page and complete-membership limits. Recent pages
-have a dedicated location/creation index. Multi-location activity, recent
-and complete-membership reads share one set of cursor, domain and limit
-parameters. They bound each index range before merging candidates, so sorting
-never consumes all matching history. Filtering a returned
-unrestricted page cannot provide the same budget or cursor contract.
+Every Session row carries its execution coordinates and activity projection.
+Append updates activity in the canonical transaction using the Store protocol's
+closed activity whitelist. Activity and complete membership reads select bounded
+scalar metadata without decoding Headers, validating history or mounting Sessions.
+Activity pages continue by an index range, and newest metadata shares the read
+transaction. An exact workspace must belong to the selected locations. The
+coordinate index supplies the equality constraint, so the reader can use the
+caller's typed coordinates for every match. Location-only filters use expression
+indexes. Multi-location activity and recent pages bound each ordered index range
+before merging candidates.
+
+One SQLite statement supplies complete catalog membership. The compact read
+guard spans the start of its snapshot. SQLite uses the same coordinate or
+location indexes, with one limit across all selected locations. A single overflow
+row rules out a complete result. The Store orders a complete set by identity after
+combining it with compact entries. No cursor crosses that snapshot.
 Exact activity summaries and validated activity cuts use one SQLite statement
 snapshot per identity batch. Summaries preserve request order and explicit
 absence without reading Headers. Cuts retain the validated Session proofs

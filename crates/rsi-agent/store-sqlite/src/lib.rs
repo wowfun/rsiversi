@@ -119,7 +119,7 @@ macro_rules! child_record {
     };
 }
 
-const EXPECTED_INDEXES: [(&str, &str); 19] = [
+const EXPECTED_INDEXES: [(&str, &str); 17] = [
     (
         "pending_records",
         concat!(
@@ -155,20 +155,12 @@ const EXPECTED_INDEXES: [(&str, &str); 19] = [
         "CREATE INDEX sessions_by_location_activity ON sessions(json_extract(coordinates_key,'$.l'),last_activity_ms DESC,session_id DESC)",
     ),
     (
-        "sessions_by_location_id",
-        "CREATE INDEX sessions_by_location_id ON sessions(json_extract(coordinates_key,'$.l'),session_id)",
-    ),
-    (
         "sessions_by_activity",
         "CREATE INDEX sessions_by_activity ON sessions(last_activity_ms DESC,session_id DESC)",
     ),
     (
         "sessions_by_coordinates_activity",
         "CREATE INDEX sessions_by_coordinates_activity ON sessions(coordinates_key,last_activity_ms DESC,session_id DESC)",
-    ),
-    (
-        "sessions_by_coordinates_id",
-        "CREATE INDEX sessions_by_coordinates_id ON sessions(coordinates_key,session_id)",
     ),
     (
         "sessions_by_created_at",

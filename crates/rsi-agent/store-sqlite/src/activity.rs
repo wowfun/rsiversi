@@ -10,7 +10,7 @@ use rsi_agent_store_protocol::{
     StoreActivityCut, StoreActivityPage, StoreActivityRow, StoreOrderSeed,
 };
 use serde::{Deserialize, Serialize};
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 fn selected_activity_sql(count: usize, columns: &str) -> String {
     const START: &str = "WITH requested(ordinal, id) AS (VALUES (0,?)";
@@ -298,37 +298,24 @@ impl SqliteStore {
         let locations = locations.clone();
         let owner = std::sync::Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
+            let (sql, parameters) =
+                membership_query(&locations, coordinates.as_ref(), MAXIMUM_ORDER_MEMBERS + 1)?;
+            let mut statement = connection.prepare_cached(&sql).map_err(sql_error)?;
+            let mut rows = statement
+                .query(rusqlite::params_from_iter(parameters))
                 .map_err(sql_error)?;
-            let seed = {
-                let key = coordinates.as_ref().map(coordinates_key).transpose()?;
-                let (sql, parameters) = ordered_query(
-                    &locations,
-                    coordinates.as_ref().zip(key.as_deref()),
-                    Ordering::Identity,
-                    None,
-                    MAXIMUM_ORDER_MEMBERS + 1,
-                )?;
-                let mut statement = transaction.prepare_cached(&sql).map_err(sql_error)?;
-                let mut rows = statement
-                    .query(rusqlite::params_from_iter(parameters))
-                    .map_err(sql_error)?;
-                let blanks = owner.blanks.view();
-                let mut members = Vec::new();
-                while let Some(row) = rows.next().map_err(sql_error)? {
-                    members.push((
-                        SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        row_coordinates(row, coordinates.as_ref())?,
-                        decode_u64("member creation", row.get(2).map_err(sql_error)?)?,
-                        decode_u64("member activity", row.get(3).map_err(sql_error)?)?,
-                    ));
-                }
-                blanks.order_seed(members, &locations, coordinates.as_ref())?
-            };
-            transaction.commit().map_err(sql_error)?;
-            Ok(seed)
+            let blanks = owner.blanks.view();
+            let mut members = Vec::new();
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                members.push((
+                    SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    row_coordinates(row, coordinates.as_ref())?,
+                    decode_u64("member creation", row.get(2).map_err(sql_error)?)?,
+                    decode_u64("member activity", row.get(3).map_err(sql_error)?)?,
+                ));
+            }
+            blanks.order_seed(members, &locations, coordinates.as_ref())
         })
         .await
     }
@@ -360,13 +347,14 @@ fn read_rows(
     Ok(result)
 }
 
-fn row_coordinates(
+fn row_coordinates<'a>(
     row: &rusqlite::Row<'_>,
-    coordinates: Option<&ExecutionCoordinates>,
-) -> Result<ExecutionCoordinates> {
+    coordinates: Option<&'a ExecutionCoordinates>,
+) -> Result<Cow<'a, ExecutionCoordinates>> {
     match coordinates {
-        Some(exact) => Ok(exact.clone()),
-        None => decode_coordinates_key(borrowed_text(row, 1, 128 * 1024).map_err(sql_error)?),
+        Some(exact) => Ok(Cow::Borrowed(exact)),
+        None => decode_coordinates_key(borrowed_text(row, 1, 128 * 1024).map_err(sql_error)?)
+            .map(Cow::Owned),
     }
 }
 
@@ -374,7 +362,7 @@ fn activity_row(
     row: &rusqlite::Row<'_>,
     coordinates: Option<&ExecutionCoordinates>,
 ) -> Result<StoreActivityRow> {
-    let coordinates = row_coordinates(row, coordinates)?;
+    let coordinates = row_coordinates(row, coordinates)?.into_owned();
     let meta = SessionCatalogMeta::decode(
         optional_borrowed_text(row, 4, MAXIMUM_SESSION_META_BYTES).map_err(sql_error)?,
     )?;
@@ -403,7 +391,40 @@ pub(super) enum Ordering<'a> {
     Activity,
     ActivityWithoutFacts,
     Created { edited_domain: Option<&'a str> },
-    Identity,
+}
+
+const MEMBER_COLUMNS: &str = "SELECT session_id, coordinates_key, created_at_ms, last_activity_ms";
+const LIVE_SESSIONS: &str = " FROM sessions WHERE NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || sessions.session_id)";
+
+// Only the complete set is observable. A single extra row rules it out.
+fn membership_query(
+    locations: &ExecutionLocations,
+    workspace: Option<&ExecutionCoordinates>,
+    limit: usize,
+) -> Result<(String, Vec<rusqlite::types::Value>)> {
+    let mut sql = format!("{MEMBER_COLUMNS}{LIVE_SESSIONS}");
+    let mut parameters = Vec::new();
+    if let Some(exact) = workspace {
+        if locations.contains(exact.location()) {
+            sql.push_str(" AND coordinates_key=?");
+            parameters.push(coordinates_key(exact)?.into());
+        } else {
+            sql.push_str(" AND 0");
+        }
+    } else if let Some(selected) = locations.selected() {
+        sql.push_str(" AND json_extract(coordinates_key,'$.l') IN (");
+        parameters.reserve(selected.len());
+        for location in selected {
+            if !parameters.is_empty() {
+                sql.push(',');
+            }
+            sql.push('?');
+            parameters.push(location_key(location).into());
+        }
+        sql.push(')');
+    }
+    write!(sql, " LIMIT {limit}").unwrap();
+    Ok((sql, parameters))
 }
 
 // Each selected index contributes at most `limit` candidates to the global merge.
@@ -419,13 +440,11 @@ pub(super) fn ordered_query(
             ("last_activity_ms", "last_activity_ms DESC, session_id DESC")
         }
         Ordering::Created { .. } => ("created_at_ms", "created_at_ms DESC, session_id DESC"),
-        Ordering::Identity => ("session_id", "session_id ASC"),
     };
     let limit = i64::try_from(limit).map_err(|_| StoreError::Invalid("page limit".into()))?;
     let mut parameters = Vec::with_capacity(4);
     parameters.push(limit.into());
-    let mut query =
-        String::from("SELECT session_id, coordinates_key, created_at_ms, last_activity_ms");
+    let mut query = String::from(MEMBER_COLUMNS);
     if matches!(
         ordering,
         Ordering::Activity | Ordering::ActivityWithoutFacts
@@ -436,7 +455,7 @@ pub(super) fn ordered_query(
         )
         .unwrap();
     }
-    query.push_str(" FROM sessions WHERE NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || sessions.session_id)");
+    query.push_str(LIVE_SESSIONS);
     if matches!(ordering, Ordering::ActivityWithoutFacts) {
         query.push_str(" AND COALESCE(json_extract(meta_json, '$.fs'), 0) = 0");
     }
@@ -573,6 +592,29 @@ mod tests {
                 )
                 .unwrap();
         }
+        let members = |scope: &ExecutionLocations, workspace: Option<&ExecutionCoordinates>| {
+            let (query, parameters) = membership_query(scope, workspace, 17).unwrap();
+            connection
+                .prepare(&query)
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(parameters), |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
+                .unwrap()
+        };
+        assert!(members(&local_only, Some(&ssh)).is_empty());
+        assert!(members(&ExecutionLocations::only(std::collections::BTreeSet::new()).unwrap(), None).is_empty());
+        assert_eq!(
+            members(&local_only, None),
+            ["first".to_owned(), "third".to_owned()].into()
+        );
+        assert_eq!(members(&both, Some(&ssh)), ["second".to_owned()].into());
+        assert_eq!(
+            members(&both, None),
+            members(&ExecutionLocations::all(), None)
+        );
         let key = coordinates_key(&ssh).unwrap();
         let selected = |scope| {
             read_rows(
@@ -698,7 +740,7 @@ mod tests {
                 name,
                 "sessions_by_location_activity"
                     | "sessions_by_location_created"
-                    | "sessions_by_location_id"
+                    | "sessions_by_coordinates_activity"
             ) {
                 connection.execute_batch(sql).unwrap();
             }
@@ -730,7 +772,7 @@ mod tests {
         transaction.commit().unwrap();
         let scope = ExecutionLocations::only(locations.into_iter().collect()).unwrap();
         let cursor = SessionId::new("s-1-05000").unwrap();
-        let (sql, parameters) = ordered_query(&scope, None, Ordering::Identity, None, 17).unwrap();
+        let (sql, parameters) = membership_query(&scope, None, 17).unwrap();
         let mut statement = connection.prepare_cached(&sql).unwrap();
         let ids = statement
             .query_map(rusqlite::params_from_iter(parameters), |row| {
@@ -740,8 +782,11 @@ mod tests {
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(ids.len(), 17);
-        assert_eq!(ids[0], "s-0-00001");
-        assert_eq!(ids[16], "s-0-00017");
+        assert_eq!(
+            ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            17
+        );
+        assert_eq!(statement.get_status(rusqlite::StatementStatus::Sort), 0);
         let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
         assert!(
             steps < 3000,

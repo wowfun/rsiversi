@@ -155,29 +155,30 @@ pub enum StoreOrderSeed {
     TooLarge,
 }
 impl StoreOrderSeed {
-    /// Builds a complete seed from ordered identities and coordinates in one snapshot.
+    /// Orders one complete snapshot by identity. Repeated coordinates share a group.
     ///
     /// # Panics
     /// Panics if the fixed membership bound can no longer fit a group index.
-    pub fn from_members(rows: Vec<(SessionId, ExecutionCoordinates, u64, u64)>) -> Result<Self> {
-        if rows.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
-            return Err(StoreError::Corrupt(
-                "order members are not strictly increasing".into(),
-            ));
-        }
+    pub fn from_members<C: std::borrow::Borrow<ExecutionCoordinates> + Ord>(
+        mut rows: Vec<(SessionId, C, u64, u64)>,
+    ) -> Result<Self> {
         if rows.len() > MAXIMUM_ORDER_MEMBERS {
             return Ok(Self::TooLarge);
         }
+        rows.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         let mut lookup = std::collections::BTreeMap::new();
         let mut groups = Vec::new();
-        let mut members = Vec::with_capacity(rows.len());
+        let mut members: Vec<StoreOrderMember> = Vec::with_capacity(rows.len());
         for (session, coordinates, created_at_ms, last_activity_ms) in rows {
+            if members.last().is_some_and(|last| last.session == session) {
+                return Err(StoreError::Corrupt("duplicate order member".into()));
+            }
             if created_at_ms == 0 || last_activity_ms == 0 {
                 return Err(StoreError::Corrupt("invalid member activity".into()));
             }
             let group = *lookup.entry(coordinates).or_insert_with_key(|coordinates| {
                 let index = u16::try_from(groups.len()).expect("bounded membership");
-                groups.push(coordinates.clone());
+                groups.push(C::borrow(coordinates).clone());
                 index
             });
             members.push(StoreOrderMember {
@@ -349,6 +350,40 @@ mod tests {
         assert_eq!(appended_activity(None, &[], &[original, link, edited]), 20);
         assert_eq!(appended_activity(None, &[], &[human(4, 30, "fresh")]), 30);
     }
+    #[test]
+    fn membership_orders_once_across_sources_and_rejects_duplicate_identities() {
+        use rsi_agent_session_protocol::ExecutionLocation;
+        let first = ExecutionCoordinates::new(ExecutionLocation::Local, "/z").unwrap();
+        let second = ExecutionCoordinates::new(ExecutionLocation::Local, "/a").unwrap();
+        let row = |id: &str, coords: &ExecutionCoordinates| {
+            (SessionId::new(id).unwrap(), coords.clone(), 1, 2)
+        };
+        let StoreOrderSeed::Available { groups, members } = StoreOrderSeed::from_members(vec![
+            row("b", &second),
+            row("c", &first),
+            row("a", &first),
+        ])
+        .unwrap() else {
+            panic!("expected a complete seed")
+        };
+        assert_eq!(groups, [first.clone(), second.clone()]);
+        assert_eq!(
+            members
+                .iter()
+                .map(|v| (v.session.as_str(), v.group))
+                .collect::<Vec<_>>(),
+            [("a", 0), ("b", 1), ("c", 0)]
+        );
+        assert!(matches!(
+            StoreOrderSeed::from_members(vec![
+                row("a", &first),
+                row("b", &second),
+                row("a", &second)
+            ]),
+            Err(StoreError::Corrupt(_))
+        ));
+    }
+
     #[test]
     fn complete_order_seed_enforces_cardinality_for_short_and_long_identities() {
         let coordinates = ExecutionCoordinates::new(
