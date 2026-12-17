@@ -1,4 +1,4 @@
-import { t } from "../../kernel/i18n.ts";
+import { localeStore, t } from "../../kernel/i18n.ts";
 import { formatTokenCount } from "../conversation/session-panel.ts";
 import type {
   LanguageModelDescriptionWire,
@@ -51,7 +51,7 @@ export interface SearchableModelPicker {
   update(
     models: readonly ModelRefWire[],
     selected: ModelRefWire | null,
-    describeCached: (ref: ModelRefWire) => LanguageModelDescriptionWire | undefined,
+    latest: LanguageModelDescriptionWire | null,
   ): void;
   reveal(): void;
   close(): void;
@@ -60,6 +60,7 @@ export interface SearchableModelPicker {
 
 export interface SearchableModelPickerOptions {
   doc: Document;
+  describeCached: (ref: ModelRefWire) => LanguageModelDescriptionWire | undefined;
   onSelect: (ref: ModelRefWire) => void;
 }
 
@@ -69,7 +70,7 @@ export interface SearchableModelPickerOptions {
  * zero extra buttons or comboboxes.
  */
 export function createSearchableModelPicker(options: SearchableModelPickerOptions): SearchableModelPicker {
-  const { doc, onSelect } = options;
+  const { doc, onSelect, describeCached } = options;
 
   const container = doc.createElement("div");
   container.className = "rsi-model-picker-enhanced";
@@ -92,7 +93,8 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
 
   let allModels: readonly ModelRefWire[] = [];
   let selectedRef: ModelRefWire | null = null;
-  let describeFn: (ref: ModelRefWire) => LanguageModelDescriptionWire | undefined = () => undefined;
+  let latestDescription: LanguageModelDescriptionWire | null = null;
+  let locale = localeStore.getSnapshot();
   let highlighted = 0;
   let navigated: ModelRefWire | undefined;
   let visible: readonly ModelRefWire[] = [];
@@ -114,13 +116,62 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     onSelect(entry);
   }
 
-  function renderList(): void {
-    searchInput.placeholder = t("composer.model.search");
-    searchInput.setAttribute("aria-label", t("composer.model.search"));
-    listbox.setAttribute("aria-label", t("composer.model.label"));
-    searchInput.removeAttribute("aria-activedescendant");
+  function renderBadges(btn: Element, entry: ModelRefWire) {
+    const badges = deriveModelCapabilityBadges(describeCached(entry));
+    if (badges.length) {
+      const badgeRow = doc.createElement("span");
+      badgeRow.className = "rsi-model-badges";
+      for (const badge of badges) {
+        const pill = doc.createElement("span");
+        pill.className = `rsi-cap-badge rsi-cap-${badge.kind}`;
+        pill.dataset.capability = badge.kind;
+        pill.textContent = badge.label;
+        badgeRow.append(pill);
+      }
+      btn.append(badgeRow);
+    }
+  }
+
+  function createOption(entry: ModelRefWire, index: number) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "rsi-model-candidate";
+    btn.setAttribute("role", "option");
+    btn.id = `rsi-model-option-${index}`;
+    btn.tabIndex = -1;
+    btn.dataset.deployment = entry.deployment;
+    btn.dataset.model = entry.model;
+
+    const topRow = doc.createElement("span");
+    topRow.className = "rsi-model-candidate-title";
+    const name = doc.createElement("span");
+    name.textContent = entry.model;
+    const deployment = doc.createElement("span");
+    deployment.className = "rsi-model-candidate-provider";
+    deployment.textContent = entry.deployment;
+    topRow.append(name, deployment);
+    btn.append(topRow);
+    btn.onclick = () => {
+      if (btn.parentNode === listbox) choose(entry);
+    };
+    return btn;
+  }
+
+  function matches(route: ModelRefWire | null | undefined, entry: ModelRefWire) {
+    return route?.deployment === entry.deployment && route.model === entry.model;
+  }
+
+  function renderList(refresh = false, changed?: ModelRefWire): void {
+    const previous = visible;
+    if (!searchInput.parentNode || refresh) {
+      searchInput.placeholder = t("composer.model.search");
+      searchInput.setAttribute("aria-label", searchInput.placeholder);
+      listbox.setAttribute("aria-label", t("composer.model.label"));
+    }
     visible = filterModelCandidates(allModels, searchInput.value);
-    listbox.replaceChildren();
+    if (!visible.length) searchInput.removeAttribute("aria-activedescendant");
+    if (!previous.length || !visible.length) listbox.replaceChildren();
+    while (listbox.childElementCount > visible.length) listbox.lastElementChild!.remove();
     container.hidden = allModels.length === 0;
     if (container.hidden) {
       container.replaceChildren();
@@ -141,48 +192,23 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     let selected = 0;
     let cursor: number | undefined;
     visible.forEach((entry, index) => {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "rsi-model-candidate";
-      btn.setAttribute("role", "option");
-      btn.id = `rsi-model-option-${index}`;
-      btn.tabIndex = -1;
-      const active = selectedRef?.deployment === entry.deployment && selectedRef.model === entry.model;
-      if (active) selected = index;
-      if (navigated?.deployment === entry.deployment && navigated.model === entry.model) cursor = index;
-      btn.setAttribute("aria-selected", String(active));
-      btn.classList.toggle("is-active", active);
-      btn.dataset.deployment = entry.deployment;
-      btn.dataset.model = entry.model;
-
-      const topRow = doc.createElement("span");
-      topRow.className = "rsi-model-candidate-title";
-      const name = doc.createElement("span");
-      name.textContent = entry.model;
-      const deployment = doc.createElement("span");
-      deployment.className = "rsi-model-candidate-provider";
-      deployment.textContent = entry.deployment;
-      topRow.append(name, deployment);
-      btn.append(topRow);
-
-      const badges = deriveModelCapabilityBadges(describeFn(entry));
-      if (badges.length) {
-        const badgeRow = doc.createElement("span");
-        badgeRow.className = "rsi-model-badges";
-        for (const badge of badges) {
-          const pill = doc.createElement("span");
-          pill.className = `rsi-cap-badge rsi-cap-${badge.kind}`;
-          pill.dataset.capability = badge.kind;
-          pill.textContent = badge.label;
-          badgeRow.append(pill);
-        }
-        btn.append(badgeRow);
+      const fresh = entry !== previous[index];
+      const btn = fresh ? createOption(entry, index) : listbox.children[index]!;
+      if (fresh) {
+        if (index < previous.length) listbox.children[index]!.replaceWith(btn);
+        else listbox.append(btn);
+        renderBadges(btn, entry);
+      } else if (refresh || matches(changed, entry)) {
+        btn.querySelector(".rsi-model-badges")?.remove();
+        renderBadges(btn, entry);
       }
 
-      btn.onclick = () => {
-        if (btn.parentNode === listbox) choose(entry);
-      };
-      listbox.append(btn);
+      const active = matches(selectedRef, entry);
+      if (active) selected = index;
+      if (matches(navigated, entry)) cursor = index;
+      if (fresh || btn.getAttribute("aria-selected") !== String(active)) {
+        btn.setAttribute("aria-selected", String(active));
+      }
     });
     if (cursor === undefined) navigated = undefined;
     highlight(cursor ?? selected);
@@ -214,11 +240,16 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     container,
     searchInput,
     listbox,
-    update(models, selected, describeCached) {
+    update(models, selected, latest) {
+      const language = localeStore.getSnapshot();
+      const refresh = language !== locale || models !== allModels;
+      if (!refresh && latest === latestDescription && selected === selectedRef) return;
+      const changed = latest !== latestDescription ? latest?.model : undefined;
+      locale = language;
+      latestDescription = latest;
       allModels = models;
       selectedRef = selected;
-      describeFn = describeCached;
-      renderList();
+      renderList(refresh, changed);
     },
     close() {
       searchInput.value = "";
@@ -226,6 +257,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       highlighted = 0;
       allModels = [];
       selectedRef = null;
+      latestDescription = null;
       visible = [];
       navigated = undefined;
       listbox.replaceChildren();

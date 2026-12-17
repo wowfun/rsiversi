@@ -1459,6 +1459,9 @@ never sends the draft. IME composition keeps its own confirmation keys.
 Model choices are at least 34 CSS pixels high. The choice list scrolls
 independently. When the menu fits above the trigger, its effort and scope
 settings remain fully visible without scrolling the surrounding menu.
+The picker reuses visible options while changing effort, scope or selection.
+Updating a cached profile refreshes its badges without replacing unrelated
+options. Filtering the current catalog uses no Host requests.
 On touchscreens the search field uses at least 16 px type, and both the
 field and each choice offer a 44 px minimum target height.
 

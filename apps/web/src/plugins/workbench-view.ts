@@ -338,6 +338,7 @@ export function mountWorkbenchApp(
   modelMenu.append(modelStatus);
   const searchableModelPicker = createSearchableModelPicker({
     doc,
+    describeCached: ref => controller.setup.cachedDescription(modelRouteKey(ref)),
     onSelect: ref => {
       applyComposerModelChange(ref, null);
     },
@@ -394,10 +395,9 @@ export function mountWorkbenchApp(
   scopeSelect.addEventListener("change", () => {
     const val = scopeSelect.value;
     modelScope = val === "turn" || val === "default" ? val : "session";
-    if (modelScope !== "turn") {
+    if (modelScope !== "turn" && controller.store.getSnapshot().turnModelOverride) {
       controller.setTurnModelOverride(null);
     }
-    renderModelOptions();
   });
 
   const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus());
@@ -1895,11 +1895,7 @@ export function mountWorkbenchApp(
       modelStatus.hidden = !modelStatus.textContent;
       effortModel = selected ? configuredModels.find(route =>
         route.deployment === selected.deployment && route.model === selected.model) : undefined;
-      searchableModelPicker.update(
-        configuredModels,
-        effortModel ?? null,
-        ref => controller.setup.cachedDescription(modelRouteKey(ref)),
-      );
+      searchableModelPicker.update(configuredModels, effortModel ?? null, setupSnap.latestDescription);
       configureModelBtn.hidden = !empty || !setupSnap.allowed;
       configureModelBtn.textContent = t("composer.model.configure");
       modelFields[0]!.textContent = t("composer.effort.label");

@@ -2201,14 +2201,40 @@ test("blank permissions do not span composers or allow submission during prepara
   picker.dispose();
 });
 
+test("scope, selection and matching search keep model options and cached badges", () => {
+  const {doc} = createFakeDoc();
+  const models = [{deployment:"lab", model:"x"}, {deployment:"lab", model:"y"}];
+  let description = null;
+  let reads = 0;
+  const cached = ref => { reads++; return ref === models[0] ? description : undefined; };
+  const picker = createSearchableModelPicker({doc, onSelect:() => {}, describeCached:cached});
+  const show = index => picker.update(models, models[index], description);
+  show(0);
+  const [first, second] = picker.listbox.children;
+  show(1);
+  picker.searchInput.value = "lab";
+  picker.searchInput.dispatchEvent({type:"input"});
+  assert.equal(reads, 2);
+  assert.equal(picker.listbox.children[0], first);
+  assert.equal(picker.listbox.children[1], second);
+  assert.equal(first.getAttribute("aria-selected"), "false");
+  assert.equal(second.getAttribute("aria-selected"), "true");
+  description = {model:models[0], profile:{context_window_tokens:128000}};
+  show(1);
+  assert.equal(reads, 3, "a profile update reads only its own row");
+  assert(first.querySelector(".rsi-model-badges"));
+  assert.equal(picker.listbox.children[1], second);
+  picker.dispose();
+});
+
 test("model search follows the selected and navigated routes through catalog changes", () => {
   const {doc} = createFakeDoc();
   const picked = [];
-  const picker = createSearchableModelPicker({doc, onSelect: model => picked.push(model)});
+  const picker = createSearchableModelPicker({doc, onSelect: model => picked.push(model), describeCached:() => undefined});
   const a = {deployment:"a", model:"a/b"};
   const b = {deployment:"a/a", model:"b"};
   const c = {deployment:"c", model:"b"};
-  const update = models => picker.update(models, {...b}, () => undefined);
+  const update = models => picker.update(models, {...b}, null);
   const press = key => picker.searchInput.dispatchEvent({type:"keydown",key});
   const active = () => picker.searchInput.getAttribute("aria-activedescendant");
   update([a,b,c]);
@@ -2321,11 +2347,11 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert.equal(filterModelCandidates([{ deployment: "ds", model: "deepseek-chat" }, { deployment: "oai", model: "gpt-5" }], "deep").length, 1);
 
   const picked = [];
-  const picker = createSearchableModelPicker({ doc, onSelect: ref => picked.push(ref) });
-  picker.update([], null, () => undefined);
+  const picker = createSearchableModelPicker({ doc, onSelect: ref => picked.push(ref), describeCached: () => undefined });
+  picker.update([], null, null);
   assert.equal(picker.container.hidden, true);
   assert.equal(picker.listbox.childElementCount, 0);
-  picker.update([{ deployment: "ds", model: "deepseek-chat" }], null, () => undefined);
+  picker.update([{ deployment: "ds", model: "deepseek-chat" }], null, null);
   assert.equal(picker.container.hidden, false);
   picker.listbox.querySelector(".rsi-model-candidate").click();
   assert.deepEqual(picked, [{ deployment: "ds", model: "deepseek-chat" }]);
