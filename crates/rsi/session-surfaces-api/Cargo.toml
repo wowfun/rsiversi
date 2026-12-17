@@ -10,7 +10,7 @@ publish = false
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-ui-protocol = { path = "../ui-protocol" }
 rsi-workspace-protocol = { path = "../../rsi-workspace/protocol" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 

@@ -14,7 +14,8 @@ use rsi_ui_protocol::{
 use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Maximum active surfaces per `SessionId`.
 pub const MAXIMUM_SURFACES_PER_SESSION: usize = 8;
@@ -138,14 +139,14 @@ pub struct MountSurfaceRequest {
 }
 
 impl MountSurfaceRequest {
-    /// Validates structural, semantic, and exact encoded-byte bounds.
-    pub fn validate(&self) -> Result<(), ValidationError> {
+    /// Validates the request and returns its exact encoded length for publication.
+    pub fn validate(&self) -> Result<usize, ValidationError> {
         if !name_valid(&self.surface_id) || self.surface_id.starts_with('.') {
             return Err(ValidationError(
                 "surface_id must be 1..=128 ASCII [A-Za-z0-9._-] without leading dot".into(),
             ));
         }
-        match &self.payload {
+        let maximum = match &self.payload {
             SurfacePayload::Declarative { view, actions } => {
                 view.validate()
                     .map_err(|e| ValidationError(e.to_string()))?;
@@ -170,8 +171,7 @@ impl MountSurfaceRequest {
                         )));
                     }
                 }
-                bounded(self, MAXIMUM_DECLARATIVE_SURFACE_BYTES)
-                    .map_err(|e| ValidationError(e.to_string()))
+                MAXIMUM_DECLARATIVE_SURFACE_BYTES
             }
             SurfacePayload::SandboxEsm {
                 title,
@@ -201,26 +201,18 @@ impl MountSurfaceRequest {
                 bounded(props, MAXIMUM_SANDBOX_PROPS_BYTES).map_err(|e| {
                     ValidationError(format!("sandbox_esm props exceed 64 KiB: {e}"))
                 })?;
-                let mut seen = BTreeSet::new();
-                for cap in capabilities {
-                    if !seen.insert(*cap) {
+                for (i, cap) in capabilities.iter().enumerate() {
+                    if capabilities[..i].contains(cap) {
                         return Err(ValidationError(
                             "duplicate capability in sandbox_esm surface".into(),
                         ));
                     }
                 }
-                bounded(self, MAXIMUM_SANDBOX_SURFACE_BYTES)
-                    .map_err(|e| ValidationError(e.to_string()))
+                MAXIMUM_SANDBOX_SURFACE_BYTES
             }
-        }
-    }
-
-    /// Maximum legal byte size for this surface kind.
-    pub const fn max_envelope_bytes(&self) -> usize {
-        match &self.payload {
-            SurfacePayload::Declarative { .. } => MAXIMUM_DECLARATIVE_SURFACE_BYTES,
-            SurfacePayload::SandboxEsm { .. } => MAXIMUM_SANDBOX_SURFACE_BYTES,
-        }
+        };
+        rsi_api_protocol::measure_json(self, maximum)
+            .map_err(|_| ValidationError("surface exceeds maximum envelope size".into()))
     }
 }
 
@@ -325,7 +317,7 @@ pub struct SessionSurfacesSnapshot {
     /// Monotonic per-Session publication sequence (`0` when empty).
     pub sequence: u64,
     /// Deterministically ordered active surfaces (`<= 8`).
-    pub surfaces: Vec<PublishedSurface>,
+    pub surfaces: Vec<Arc<PublishedSurface>>,
 }
 
 /// Wire request for `session-surfaces/get/1` and `session-surfaces/observe/1`.
@@ -398,44 +390,44 @@ pub fn operations() -> [OperationSpec; 3] {
 
 /// Finite `session-surfaces/get/1` operation descriptor.
 pub fn get_operation() -> OperationSpec {
-    OperationSpec {
-        protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("session-surfaces", "get", 1).expect("constant operation"),
-        access: OperationAccess::Authenticated,
-        class: OperationClass::Data,
-        effect: OperationEffect::Read,
-        encoding: RequestEncoding::Json,
-        maximum_request_bytes: 1024,
-        maximum_response_bytes: MAXIMUM_SNAPSHOT_RESPONSE_BYTES,
-    }
+    operation(
+        "get",
+        OperationClass::Data,
+        1024,
+        MAXIMUM_SNAPSHOT_RESPONSE_BYTES,
+    )
 }
 
 /// Streaming `session-surfaces/observe/1` operation descriptor.
 pub fn observe_operation() -> OperationSpec {
-    OperationSpec {
-        protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("session-surfaces", "observe", 1).expect("constant operation"),
-        access: OperationAccess::Authenticated,
-        class: OperationClass::Subscription,
-        effect: OperationEffect::Read,
-        encoding: RequestEncoding::Json,
-        maximum_request_bytes: 1024,
-        maximum_response_bytes: MAXIMUM_SNAPSHOT_RESPONSE_BYTES,
-    }
+    operation(
+        "observe",
+        OperationClass::Subscription,
+        1024,
+        MAXIMUM_SNAPSHOT_RESPONSE_BYTES,
+    )
 }
 
 /// Finite `session-surfaces/read-workspace-text/1` operation descriptor (`<= 64 KiB` text).
 pub fn read_workspace_text_operation() -> OperationSpec {
+    operation("read-workspace-text", OperationClass::Data, 4096, 96 * 1024)
+}
+
+fn operation(
+    name: &str,
+    class: OperationClass,
+    maximum_request_bytes: usize,
+    maximum_response_bytes: usize,
+) -> OperationSpec {
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("session-surfaces", "read-workspace-text", 1)
-            .expect("constant operation"),
+        id: OperationId::new("session-surfaces", name, 1).expect("constant operation"),
         access: OperationAccess::Authenticated,
-        class: OperationClass::Data,
+        class,
         effect: OperationEffect::Read,
         encoding: RequestEncoding::Json,
-        maximum_request_bytes: 4096,
-        maximum_response_bytes: 96 * 1024,
+        maximum_request_bytes,
+        maximum_response_bytes,
     }
 }
 

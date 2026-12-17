@@ -26,7 +26,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 use tokio::sync::watch;
@@ -90,7 +90,7 @@ impl SurfaceError {
 
 #[derive(Debug)]
 struct StoredSurface {
-    published: PublishedSurface,
+    published: Arc<PublishedSurface>,
     _reservation: ByteReservation,
 }
 
@@ -120,16 +120,18 @@ impl SessionSurfaceState {
         }
     }
 
-    fn snapshot(&self, session_id: &SessionId) -> SessionSurfacesSnapshot {
-        SessionSurfacesSnapshot {
-            session_id: session_id.as_str().to_owned(),
-            sequence: self.sequence,
-            surfaces: self
-                .surfaces
-                .values()
-                .map(|entry| entry.published.clone())
-                .collect(),
-        }
+    fn publish(&mut self, session_id: &SessionId) {
+        self.sequence = self.sequence.saturating_add(1);
+        self.watch_tx
+            .send_replace(Arc::new(SessionSurfacesSnapshot {
+                session_id: session_id.as_str().to_owned(),
+                sequence: self.sequence,
+                surfaces: self
+                    .surfaces
+                    .values()
+                    .map(|entry| Arc::clone(&entry.published))
+                    .collect(),
+            }));
     }
 
     fn is_idle(&self) -> bool {
@@ -141,6 +143,7 @@ impl SessionSurfaceState {
 struct InnerState {
     closed: bool,
     total_surfaces: usize,
+    last_revision: u64,
     sessions: BTreeMap<SessionId, SessionSurfaceState>,
 }
 
@@ -173,33 +176,25 @@ impl Drop for SurfaceObserverSubscription {
 pub struct SessionSurfaces {
     budget: ByteBudget,
     allow_sandbox_esm: bool,
-    next_revision: AtomicU64,
     state: Mutex<InnerState>,
 }
 
 impl Default for SessionSurfaces {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SessionSurfaces {
-    /// Constructs a `SessionSurfaces` owner with the standard `8 MiB` Host `ByteBudget`.
-    #[must_use]
-    pub fn new() -> Self {
         Self::with_budget_and_policy(
             ByteBudget::new(HOST_SURFACE_BUDGET_BYTES).expect("valid 8 MiB budget"),
             true,
         )
     }
+}
 
+impl SessionSurfaces {
     /// Constructs a `SessionSurfaces` owner with custom `ByteBudget` and `sandbox_esm` gate.
     #[must_use]
     pub fn with_budget_and_policy(budget: ByteBudget, allow_sandbox_esm: bool) -> Self {
         Self {
             budget,
             allow_sandbox_esm,
-            next_revision: AtomicU64::new(1),
             state: Mutex::new(InnerState::default()),
         }
     }
@@ -226,7 +221,7 @@ impl SessionSurfaces {
         effect_id: Option<&EffectId>,
         request: MountSurfaceRequest,
     ) -> Result<MountSurfaceReceipt, SurfaceError> {
-        request.validate().map_err(|e| SurfaceError::Invalid {
+        let measured = request.validate().map_err(|e| SurfaceError::Invalid {
             code: "invalid_surface",
             message: e.0,
         })?;
@@ -237,39 +232,6 @@ impl SessionSurfaces {
             });
         }
 
-        // R22: Check idempotent `(SessionId, EffectId)` replay BEFORE reserving `ByteBudget`
-        // so replaying an already-committed effect succeeds even under full 8 MiB budget pressure.
-        if let Some(eff) = effect_id {
-            let guard = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.closed {
-                return Err(SurfaceError::Closed);
-            }
-            if let Some(existing_session) = guard.sessions.get(session_id)
-                && let Some((_, cached)) = existing_session.replay.iter().find(|(id, _)| id == eff)
-            {
-                let mut replay_receipt = cached.clone();
-                replay_receipt.attached_observers =
-                    existing_session.observers.load(Ordering::Acquire);
-                return Ok(replay_receipt);
-            }
-        }
-
-        // S1: Measure and reserve exact ByteBudget BEFORE mutating state, retaining `ByteReservation`
-        // directly without allocating a duplicate serialized `RetainedBytes` buffer!
-        let max_bytes = request.max_envelope_bytes();
-        let measured = rsi_api_protocol::measure_json(&request, max_bytes).map_err(|_| {
-            SurfaceError::Invalid {
-                code: "invalid_surface",
-                message: "surface exceeds maximum envelope size".into(),
-            }
-        })?;
-        let reservation = self.budget.reserve(measured).map_err(|_| {
-            SurfaceError::Capacity("8 MiB Host session-surfaces ByteBudget exhausted".into())
-        })?;
-
         let mut guard = self
             .state
             .lock()
@@ -278,8 +240,9 @@ impl SessionSurfaces {
             return Err(SurfaceError::Closed);
         }
 
+        let current = guard.sessions.get(session_id);
         if let Some(eff) = effect_id
-            && let Some(existing_session) = guard.sessions.get(session_id)
+            && let Some(existing_session) = current
             && let Some((_, cached)) = existing_session.replay.iter().find(|(id, _)| id == eff)
         {
             let mut replay_receipt = cached.clone();
@@ -287,34 +250,28 @@ impl SessionSurfaces {
             return Ok(replay_receipt);
         }
 
-        let is_replacement = guard
-            .sessions
-            .get(session_id)
-            .is_some_and(|s| s.surfaces.contains_key(&request.surface_id));
-
-        if !is_replacement {
+        if !current.is_some_and(|s| s.surfaces.contains_key(&request.surface_id)) {
             if guard.total_surfaces >= MAXIMUM_HOST_SURFACES {
                 return Err(SurfaceError::Capacity(format!(
                     "Host limit of {MAXIMUM_HOST_SURFACES} active surfaces reached"
                 )));
             }
-            if guard
-                .sessions
-                .get(session_id)
-                .is_some_and(|s| s.surfaces.len() >= MAXIMUM_SURFACES_PER_SESSION)
-            {
+            if current.is_some_and(|s| s.surfaces.len() >= MAXIMUM_SURFACES_PER_SESSION) {
                 return Err(SurfaceError::Capacity(format!(
                     "Session limit of {MAXIMUM_SURFACES_PER_SESSION} active surfaces reached"
                 )));
             }
         }
 
-        // R18: Strictly monotonic Host-wide revision so unmount/re-mount or idle session pruning
-        // never reuses an earlier revision (preventing ABA revision collisions).
-        let next_revision = self
-            .next_revision
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| r.checked_add(1))
-            .map_err(|_| SurfaceError::Capacity("surface revision counter exhausted".into()))?;
+        let reservation = self
+            .budget
+            .reserve(measured)
+            .map_err(|_| SurfaceError::Capacity("Host session surface budget exhausted".into()))?;
+        let next_revision = guard
+            .last_revision
+            .checked_add(1)
+            .ok_or_else(|| SurfaceError::Capacity("surface revision counter exhausted".into()))?;
+        guard.last_revision = next_revision;
 
         let InnerState {
             total_surfaces,
@@ -335,17 +292,15 @@ impl SessionSurfaces {
         let old = session.surfaces.insert(
             request.surface_id.clone(),
             StoredSurface {
-                published,
+                published: Arc::new(published),
                 _reservation: reservation,
             },
         );
         if old.is_none() {
             *total_surfaces += 1;
         }
-        // Explicitly drop old StoredSurface before computing snapshot so its ByteBudget is released immediately.
         drop(old);
 
-        session.sequence = session.sequence.saturating_add(1);
         let attached_observers = session.observers.load(Ordering::Acquire);
         let receipt = MountSurfaceReceipt {
             surface_id: request.surface_id,
@@ -359,9 +314,7 @@ impl SessionSurfaces {
             }
             session.replay.push_back((eff.clone(), receipt.clone()));
         }
-        // R17: `send_replace` retains the latest snapshot even when `receiver_count() == 0`.
-        let snap = Arc::new(session.snapshot(session_id));
-        let _ = session.watch_tx.send_replace(snap);
+        session.publish(session_id);
         Ok(receipt)
     }
 
@@ -424,10 +377,8 @@ impl SessionSurfaces {
         };
         let removed_rev = removed.published.revision;
         drop(removed);
-        *total_surfaces = total_surfaces.saturating_sub(1);
-        session.sequence = session.sequence.saturating_add(1);
-        let snap = Arc::new(session.snapshot(session_id));
-        let _ = session.watch_tx.send_replace(snap);
+        *total_surfaces -= 1;
+        session.publish(session_id);
         if session.is_idle() {
             sessions.remove(session_id);
         }
@@ -453,23 +404,25 @@ impl SessionSurfaces {
             .sessions
             .get(session_id)
             .and_then(|s| s.surfaces.get(surface_id))
-            .map(|entry| entry.published.clone())
+            .map(|entry| (*entry.published).clone())
     }
 
     /// Reads the current live snapshot for `session_id` (empty if none are mounted).
     #[must_use]
-    pub fn get(&self, session_id: &SessionId) -> SessionSurfacesSnapshot {
+    pub fn get(&self, session_id: &SessionId) -> Arc<SessionSurfacesSnapshot> {
         let guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.sessions.get(session_id).map_or_else(
-            || SessionSurfacesSnapshot {
-                session_id: session_id.as_str().to_owned(),
-                sequence: 0,
-                surfaces: Vec::new(),
+            || {
+                Arc::new(SessionSurfacesSnapshot {
+                    session_id: session_id.as_str().to_owned(),
+                    sequence: 0,
+                    surfaces: Vec::new(),
+                })
             },
-            |s| s.snapshot(session_id),
+            |s| Arc::clone(&s.watch_tx.borrow()),
         )
     }
 
@@ -511,11 +464,8 @@ impl SessionSurfaces {
         };
         let removed_count = session.surfaces.len();
         session.surfaces.clear();
-        guard.total_surfaces = guard.total_surfaces.saturating_sub(removed_count);
-        session.sequence = session.sequence.saturating_add(1);
-        let _ = session
-            .watch_tx
-            .send_replace(Arc::new(session.snapshot(session_id)));
+        guard.total_surfaces -= removed_count;
+        session.publish(session_id);
     }
 
     /// Closes the owner and releases all retained surface buffers.
@@ -576,7 +526,7 @@ impl PluginFactory for SessionSurfacesFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let owner = Arc::new(SessionSurfaces::new());
+        let owner = Arc::new(SessionSurfaces::default());
         let surfaces_supply = plan
             .context()
             .provide_local::<SessionSurfacesContract>(owner.clone())?;

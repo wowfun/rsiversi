@@ -8,6 +8,10 @@ non-durable Session surfaces owned by [`rsi-session-surfaces`](../session-surfac
 access to the named Session through `SessionReadContract` on initial call, active
 stream delivery, device revocation, and Session retirement.
 
+The mount validator returns the encoded byte count of the accepted request.
+The Host uses this count for the reservation. Shared in-process publications
+encode as the same ordered array of surface objects on the wire.
+
 Declarative surfaces carry a validated [`rsi_ui_protocol::UiView`](../ui-protocol/README.md)
 (`<= 128 KiB` complete surface envelope, `<= 32` named actions, `<= 64 KiB`
 encoded action bindings) paired with closed Host-mediated actions

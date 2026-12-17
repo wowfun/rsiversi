@@ -62,10 +62,12 @@ fn sample_declarative(id: &str, title: &str) -> MountSurfaceRequest {
     }
 }
 
+type SessionEntry = (Arc<SessionHeader>, Arc<SessionLifecycle>);
+
 #[derive(Debug)]
 struct StubSessionReads {
     allowed_devices: Mutex<BTreeSet<DeviceId>>,
-    headers: Mutex<BTreeMap<SessionId, (Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
+    headers: Mutex<BTreeMap<SessionId, SessionEntry>>,
 }
 
 impl StubSessionReads {
@@ -129,6 +131,60 @@ impl SessionReads for StubSessionReads {
 }
 
 #[test]
+fn immutable_snapshots_share_unchanged_surfaces_and_preserve_wire_shape() {
+    let owner = Arc::new(SessionSurfaces::default());
+    let id = SessionId::new("cards").unwrap();
+    let a = sample_declarative("a", "One");
+    let b = sample_declarative("b", "Two");
+    let bytes = serde_json::to_vec(&a).unwrap().len() + serde_json::to_vec(&b).unwrap().len();
+    owner.mount(&id, None, b).unwrap();
+    owner.mount(&id, None, a).unwrap();
+    let before = owner.get(&id);
+    assert_eq!(owner.retained_bytes(), bytes);
+    assert!(Arc::ptr_eq(&before, &owner.get(&id)));
+    owner
+        .mount(&id, None, sample_declarative("b", "New"))
+        .unwrap();
+    let after = owner.get(&id);
+    assert!(Arc::ptr_eq(&before.surfaces[0], &after.surfaces[0]));
+    assert_eq!(
+        (before.surfaces[1].revision, after.surfaces[1].revision),
+        (1, 3)
+    );
+    let mut sub = owner.subscribe(&id).unwrap();
+    assert!(Arc::ptr_eq(&after, &sub.receiver_mut().borrow_and_update()));
+    let wire = serde_json::to_value(after.as_ref()).unwrap();
+    assert_eq!(wire["surfaces"][0]["surface_id"], "a");
+    assert_eq!(wire["surfaces"][1]["revision"], 3);
+    assert_eq!(
+        serde_json::from_value::<SessionSurfacesSnapshot>(wire).unwrap(),
+        *after
+    );
+}
+
+#[test]
+fn simultaneous_effect_replays_need_room_for_one_publication() {
+    let id = SessionId::new("concurrent").unwrap();
+    let effect = EffectId::new("one").unwrap();
+    let request = sample_declarative("status", "Live");
+    let size = serde_json::to_vec(&request).unwrap().len();
+    let owner = SessionSurfaces::with_budget_and_policy(ByteBudget::new(size).unwrap(), false);
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let input = request.clone();
+                start.wait();
+                let receipt = owner.mount(&id, Some(&effect), input).unwrap();
+                assert_eq!(receipt.revision, 1);
+            });
+        }
+    });
+    assert_eq!(owner.get(&id).sequence, 1);
+    assert_eq!(owner.retained_bytes(), size);
+}
+
+#[test]
 fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
     // 0. Verify `serde_json::from_value::<MountSurfaceRequest>` (exact path used by `ui_mount` ToolExecutor!)
     //    accepts flattened `"kind": "declarative"` / `"sandbox_esm"` with defaulted `Button::value`,
@@ -150,7 +206,10 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
         }
     }))
     .expect("serde_json::from_value must accept flattened declarative ui_mount request");
-    json_decl.validate().unwrap();
+    assert_eq!(
+        json_decl.validate().unwrap(),
+        serde_json::to_vec(&json_decl).unwrap().len()
+    );
 
     let json_sbx: MountSurfaceRequest = serde_json::from_value(json!({
         "surface_id": "kv_cache_monitor",
@@ -162,7 +221,16 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
         "module_js": "export function render(root) { root.textContent = 'ok'; }"
     }))
     .expect("serde_json::from_value must accept flattened sandbox_esm ui_mount request");
-    json_sbx.validate().unwrap();
+    assert_eq!(
+        json_sbx.validate().unwrap(),
+        serde_json::to_vec(&json_sbx).unwrap().len()
+    );
+    let mut duplicate = json_sbx;
+    let SurfacePayload::SandboxEsm { capabilities, .. } = &mut duplicate.payload else {
+        unreachable!()
+    };
+    capabilities.push(capabilities[0]);
+    assert!(duplicate.validate().is_err());
 
     assert!(
         serde_json::from_value::<MountSurfaceRequest>(json!({
@@ -175,7 +243,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
         "unknown top-level fields must still be rejected"
     );
 
-    let owner = Arc::new(SessionSurfaces::new());
+    let owner = Arc::new(SessionSurfaces::default());
     let s1 = SessionId::new("sess-1").unwrap();
     let eff1 = EffectId::new("eff-1").unwrap();
     let eff2 = EffectId::new("eff-2").unwrap();
@@ -210,7 +278,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
     assert_eq!(owner.retained_bytes(), first_bytes);
 
     // 4. Duplicate `surface_id` with a new `EffectId` replaces in place and increments `revision -> 2`!
-    let _sub = owner.subscribe(&s1).unwrap();
+    let observer = owner.subscribe(&s1).unwrap();
     let r2 = owner
         .mount(
             &s1,
@@ -237,7 +305,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
 
     // R17 & R18: Drop observer, unmount `metrics` (pruning idle session `s1`), re-mount `metrics` with 0 observers,
     // verify `revision` is strictly > 2 (never resets to 1!), and verify a newly attached observer immediately sees it!
-    drop(_sub);
+    drop(observer);
     owner
         .unmount(
             &s1,
@@ -262,7 +330,6 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
         "R17: subscribing after an unobserved mount must immediately yield the authoritative live surface"
     );
     assert_eq!(late_initial.surfaces[0].revision, r_reincarnated.revision);
-    let _sub = sub_late;
 
     // 6. Forked session `s_fork` starts completely empty!
     let s_fork = SessionId::new("sess-fork").unwrap();
@@ -300,7 +367,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
     ));
 
     // 8. Session retirement releases all surfaces and returns `ByteBudget` to 0!
-    drop(_sub);
+    drop(sub_late);
     for sess_idx in 1..=4 {
         owner.release_session(&SessionId::new(format!("sess-{sess_idx}")).unwrap());
     }
@@ -359,7 +426,7 @@ fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fence() {
 async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_immediately() {
     let execution = Execution::native(tokio::runtime::Handle::current());
     let registry = ApiRegistry::new(execution.clone());
-    let surfaces = Arc::new(SessionSurfaces::new());
+    let surfaces = Arc::new(SessionSurfaces::default());
     let reads = Arc::new(StubSessionReads::new());
     let s1 = SessionId::new("sess-live").unwrap();
 
@@ -518,7 +585,7 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
         read_workspace_text_operation,
     };
 
-    let owner = Arc::new(SessionSurfaces::new());
+    let owner = Arc::new(SessionSurfaces::default());
     let s1 = SessionId::new("sess-sbx").unwrap();
 
     // 1. Valid `sandbox_esm` charges complete `module_js + style_css + props + envelope` to ByteBudget!

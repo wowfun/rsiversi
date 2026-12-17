@@ -397,7 +397,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         registry: StubWorkspaceRegistry::new(ws_rec.clone()),
     });
     let reads = Arc::new(StubSessionReads::new());
-    let surfaces = Arc::new(SessionSurfaces::new());
+    let surfaces = Arc::new(SessionSurfaces::default());
     let s1 = SessionId::new("sess-grad-1").unwrap();
 
     reads.insert_local(&s1, &ws_str);
@@ -863,7 +863,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         owner_policy,
         ws_ingress,
         reads,
-        Arc::new(SessionSurfaces::new()),
+        Arc::new(SessionSurfaces::default()),
     )
     .unwrap();
 

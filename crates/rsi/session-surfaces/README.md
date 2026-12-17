@@ -8,6 +8,15 @@ materializing or publishing any surface, bounded to at most `8` active surfaces
 per `SessionId` and `32` active surfaces across the Host. Excess mounts fail
 upfront with `Capacity` while preserving all existing surfaces.
 
+The Host validates each mount before taking the publication lock. The
+[accepted size](../session-surfaces-api/README.md), replay decision and
+revision belong to one publication. The lock covers the replay lookup,
+reservation and state update. A replay takes no second reservation.
+Readers and late observers share the latest immutable snapshot. Publishing
+a change shares every unchanged surface with the preceding snapshot.
+The budget covers active surfaces. A reader can still hold an earlier
+snapshot while encoding its response.
+
 Declarative surfaces reuse [`rsi-ui-protocol`](../ui-protocol/README.md)'s
 closed `UiView` (`<= 128 KiB` complete envelope, `<= 256` elements, `<= 32`
 actions, `<= 64 KiB` action bindings) with closed Host actions (`prefill_prompt`,
