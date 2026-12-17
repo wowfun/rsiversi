@@ -151,6 +151,16 @@ The selected attachment merges Turn usage at the same cut as its transcript. Ear
 extend the same counts without a second history read. Live terminal Facts
 supply the same fields as historical Turn evidence. The Chat model discards
 diagnostic messages and partial output bodies when recording a failure.
+The workbench consumes [live surface](../../../crates/rsi/session-surfaces-api/README.md)
+and [workspace plugin](../../../crates/rsi/workspace-plugins-api/README.md)
+snapshots directly. Only the current attachment or workspace can publish its
+matching snapshot. A missing list or unsupported plugin location supplies
+no live controls. Stream end, failure and disconnect retire its controls.
+A new finite inventory can restore workspace plugins when observation is
+unavailable. An unavailable or obsolete read cannot restore the previous
+approval. A workspace identity supplied for a text read travels unchanged
+to the Host.
+
 Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser

@@ -8708,7 +8708,10 @@ async function checkPlugins(page, locale, compact) {
       const panel = document.getElementById('rsi-plugins-workspace');
       const original = panel.firstElementChild;
       for (const title of ['First update', 'Latest update']) {
-        watch.handlers.onItem({workspace_id:watch.req.workspace_id, plugins:workspacePlugins.map(p => ({...p, title}))});
+        watch.handlers.onItem({
+          workspace_id:watch.req.workspace_id, supported_location:true,
+          plugins:workspacePlugins.map(p => ({...p, title})),
+        });
       }
       if (panel.firstElementChild !== original) throw new Error('Hidden Workspace tab rebuilt its inventory');
     });

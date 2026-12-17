@@ -250,6 +250,12 @@ export interface DiscoveredWorkspacePluginWire {
   loaded?: LoadedWorkspacePluginWire;
 }
 
+interface WorkspacePluginsSnapshot {
+  workspace_id: string;
+  supported_location: boolean;
+  plugins: DiscoveredWorkspacePluginWire[];
+}
+
 export type GraduateSurfaceOutcome =
   | { status: "graduated"; pluginId: string }
   | { status: "conflict_exists"; pluginId: string }
@@ -996,7 +1002,7 @@ export class WorkbenchController {
   #pendingStreamAttach?: { run: () => void; cancel: () => void };
   #interactionRead = 0;
   #workspacePluginRead?: AbortController;
-  #workspacePluginWatch?: { stop?: () => void };
+  #workspacePluginWatch?: () => void;
   #prefillSeq = 0;
   #recentRead?: AbortController;
   #ownerRead?: AbortController;
@@ -1062,6 +1068,8 @@ export class WorkbenchController {
       connected,
       canArchive: connected && s.canArchive,
       liveSurfaces: connected ? s.liveSurfaces : [],
+      workspacePlugins: connected ? s.workspacePlugins : [],
+      mountedWorkspacePlugins: connected ? s.mountedWorkspacePlugins : [],
     }));
     if (!connected) {
       this.#recentRead?.abort();
@@ -1131,25 +1139,21 @@ export class WorkbenchController {
     }));
   }
 
-  async refreshSessionSurfaces(
-    sessionIdOverride?: string,
-    expectedSeq = this.#selectionSeq,
-  ): Promise<void> {
-    const snap = this.store.getSnapshot();
-    const sessionId = sessionIdOverride ?? snap.activeSessionId;
-    if (!sessionId) return;
+  #publishSurfaces(sessionId: string, snapshot?: SessionSurfacesSnapshotWire): void {
+    if (snapshot && snapshot.session_id !== sessionId) return;
+    const surfaces = Array.isArray(snapshot?.surfaces) ? snapshot.surfaces : [];
+    this.store.setState(s => surfaces.length || s.liveSurfaces.length ? {...s, liveSurfaces:surfaces} : s);
+  }
+
+  async #refreshSessionSurfaces(sessionId: string, seq: number): Promise<void> {
     try {
-      const res = await this.mux.call<SessionSurfacesSnapshotWire>(
+      const snapshot = await this.mux.call<SessionSurfacesSnapshotWire>(
         `/api/v2/${SESSION_SURFACES_API}/session-surfaces/get/1/read`,
-        { session_id: sessionId },
+        {session_id:sessionId}, this.#attachAbort?.signal,
       );
-      if (expectedSeq !== this.#selectionSeq) return;
-      const unwrapped = ((res as unknown as { body?: SessionSurfacesSnapshotWire })?.body ?? res) as SessionSurfacesSnapshotWire;
-      if (Array.isArray(unwrapped?.surfaces)) {
-        this.store.setState(s => ({ ...s, liveSurfaces: unwrapped.surfaces }));
-      }
+      if (seq === this.#selectionSeq && !this.#stopSurfaces) this.#publishSurfaces(sessionId, snapshot);
     } catch {
-      // Optional on mock transports without session-surfaces registered.
+      // Live cards are optional on a finite connection.
     }
   }
 
@@ -1161,65 +1165,41 @@ export class WorkbenchController {
     if (!activeSessionId) {
       throw new Error("no_active_session");
     }
-    if (expectedWorkspaceId && activeWorkspaceId && expectedWorkspaceId !== activeWorkspaceId) {
+    if (expectedWorkspaceId !== undefined && activeWorkspaceId && expectedWorkspaceId !== activeWorkspaceId) {
       throw new Error("workspace_mismatch");
     }
-    const effectiveWorkspaceId = expectedWorkspaceId ?? activeWorkspaceId ?? undefined;
-    const res = await this.mux.call<{ path: string; text: string; truncated: boolean }>(
+    return this.mux.call(
       `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`,
-      {
-        session_id: activeSessionId,
-        path,
-        ...(effectiveWorkspaceId && /^[0-9a-f]{64}$/.test(effectiveWorkspaceId)
-          ? { expected_workspace_id: effectiveWorkspaceId }
-          : {}),
-      },
+      {session_id:activeSessionId, path, expected_workspace_id:expectedWorkspaceId ?? activeWorkspaceId ?? undefined},
+      this.#attachAbort?.signal,
     );
-    const unwrapped = ((res as unknown as { body?: { path: string; text: string; truncated: boolean } })?.body ?? res) as {
-      path: string;
-      text: string;
-      truncated: boolean;
-    };
-    return {
-      path: String(unwrapped?.path ?? path),
-      text: String(unwrapped?.text ?? ""),
-      truncated: Boolean(unwrapped?.truncated ?? false),
-    };
   }
 
   #stopWorkspacePlugins(): void {
     const watch = this.#workspacePluginWatch;
     this.#workspacePluginWatch = undefined;
-    watch?.stop?.();
+    watch?.();
     this.#workspacePluginRead?.abort();
     this.#workspacePluginRead = undefined;
   }
 
-  #applyWorkspacePluginsSnapshot(wsId: string, raw: unknown): void {
-    if (this.store.getSnapshot().activeWorkspaceId !== wsId) return;
-    const unwrapped = (((raw as { body?: unknown })?.body ?? raw) ?? {}) as {
-      workspace_id?: string;
-      supported_location?: boolean;
-      plugins?: DiscoveredWorkspacePluginWire[];
-    };
-    if (typeof unwrapped.workspace_id === "string" && unwrapped.workspace_id !== wsId) {
-      return;
-    }
-    const supported = Boolean(unwrapped.supported_location ?? true);
-    const discovered = Array.isArray(unwrapped.plugins) ? unwrapped.plugins : [];
+  #applyWorkspacePluginsSnapshot(wsId: string, snapshot?: WorkspacePluginsSnapshot): void {
+    const state = this.store.getSnapshot();
+    if (state.activeWorkspaceId !== wsId || (snapshot && snapshot.workspace_id !== wsId)) return;
+    const supported = snapshot ? snapshot.supported_location === true : state.workspacePluginsSupported;
+    const discovered = supported && Array.isArray(snapshot?.plugins) ? snapshot.plugins : [];
+    if (!discovered.length && !state.workspacePlugins.length && supported === state.workspacePluginsSupported) return;
     const loaded: LoadedWorkspacePluginWire[] = [];
     for (const item of discovered) {
-      if (
-        item.approval_state === "approved" &&
-        item.loaded &&
-        typeof item.loaded.plugin_id === "string"
-      ) {
-        loaded.push(item.loaded);
+      const plugin = item.loaded;
+      if (item.approval_state === "approved" && item.plugin_id && item.content_sha256 &&
+        plugin?.workspace_id === wsId && plugin.plugin_id === item.plugin_id &&
+        plugin.content_sha256 === item.content_sha256) {
+        loaded.push(plugin);
       }
     }
-    this.store.setState(s => ({
-      ...s, workspacePluginsSupported: supported, workspacePlugins: discovered, mountedWorkspacePlugins: loaded,
-    }));
+    this.store.setState({...state, workspacePluginsSupported:supported,
+      workspacePlugins:discovered, mountedWorkspacePlugins:loaded});
   }
 
   #watchWorkspacePlugins(): void {
@@ -1231,14 +1211,15 @@ export class WorkbenchController {
       void this.refreshWorkspacePlugins(wsId);
       return;
     }
-    const watch: { stop?: () => void } = {};
-    this.#workspacePluginWatch = watch;
     const ended = () => {
       if (this.#workspacePluginWatch !== watch) return;
       this.#workspacePluginWatch = undefined;
-      if (this.mux.connected) void this.refreshWorkspacePlugins(wsId);
+      if (this.mux.connected) {
+        this.#applyWorkspacePluginsSnapshot(wsId);
+        void this.refreshWorkspacePlugins(wsId);
+      }
     };
-    watch.stop = this.mux.subscribe<unknown>(
+    const watch = this.mux.subscribe<WorkspacePluginsSnapshot>(
       `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/observe/1/stream`,
       { workspace_id: wsId },
       {
@@ -1250,6 +1231,7 @@ export class WorkbenchController {
         onError: ended, onEnd: ended,
       },
     );
+    this.#workspacePluginWatch = watch;
   }
 
   async refreshWorkspacePlugins(wsId = this.store.getSnapshot().activeWorkspaceId): Promise<void> {
@@ -1259,7 +1241,7 @@ export class WorkbenchController {
     const read = new AbortController();
     this.#workspacePluginRead = read;
     try {
-      const snapshot = await this.mux.call(
+      const snapshot = await this.mux.call<WorkspacePluginsSnapshot>(
         `/api/v2/${WORKSPACE_PLUGINS_API}/workspace-plugins/list/1/read`, {workspace_id:wsId}, read.signal,
       );
       if (!read.signal.aborted) this.#applyWorkspacePluginsSnapshot(wsId, snapshot);
@@ -2145,7 +2127,7 @@ export class WorkbenchController {
                   if (entry?.historicalSurface || signals.sawTurnTerminal) {
                     this.#ensureSurfacesSubscription(sessionId, seq);
                     if (!this.#stopSurfaces) {
-                      void this.refreshSessionSurfaces(sessionId, seq);
+                      void this.#refreshSessionSurfaces(sessionId, seq);
                     }
                   }
                   if (signals.sawTurnTerminal && (this.#recentRead || !this.#touchListedSessionActivity(sessionId))) {
@@ -2167,7 +2149,7 @@ export class WorkbenchController {
         this.#ensureSurfacesSubscription(sessionId, seq);
       } else {
         void this.refreshInteractions(sessionId, seq);
-        void this.refreshSessionSurfaces(sessionId, seq);
+        void this.#refreshSessionSurfaces(sessionId, seq);
       }
     };
 
@@ -2208,33 +2190,23 @@ export class WorkbenchController {
     ) {
       return;
     }
-    this.#stopSurfaces = this.mux.subscribe<
-      SessionSurfacesSnapshotWire | { body: SessionSurfacesSnapshotWire }
-    >(
+    const ended = () => {
+      if (this.#stopSurfaces !== stop) return;
+      this.#stopSurfaces = undefined;
+      this.#publishSurfaces(sessionId);
+    };
+    const stop = this.mux.subscribe<SessionSurfacesSnapshotWire>(
       `/api/v2/${SESSION_SURFACES_API}/session-surfaces/observe/1/stream`,
-      { session_id: sessionId },
+      {session_id:sessionId},
       {
-        onItem: wrapper => {
-          if (seq !== this.#selectionSeq) return;
-          const snap = ((wrapper as { body?: SessionSurfacesSnapshotWire })?.body ??
-            wrapper) as SessionSurfacesSnapshotWire;
-          if (Array.isArray(snap?.surfaces)) {
-            this.store.setState(s => ({ ...s, liveSurfaces: snap.surfaces }));
-          }
+        onItem: snapshot => {
+          if (this.#stopSurfaces === stop) this.#publishSurfaces(sessionId, snapshot);
         },
-        onError: () => {
-          if (seq !== this.#selectionSeq) return;
-          this.#stopSurfaces = undefined;
-          this.store.setState(s =>
-            s.liveSurfaces.length === 0 ? s : { ...s, liveSurfaces: [] },
-          );
-        },
-        onEnd: () => {
-          if (seq !== this.#selectionSeq) return;
-          this.#stopSurfaces = undefined;
-        },
+        onError: ended,
+        onEnd: ended,
       },
     );
+    this.#stopSurfaces = stop;
   }
 
   async readChildHistory(root: string, target: string | Subagent, before: number | null, signal: AbortSignal) {

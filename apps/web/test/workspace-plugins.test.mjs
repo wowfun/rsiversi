@@ -231,6 +231,77 @@ test("a workspace listing preserves a registration and its draft made while the 
   } finally { controller.dispose(); }
 });
 
+test("a retired observation clears workspace approvals before fallback or reconnect", async () => {
+  const id = "a".repeat(64);
+  let status, observer, reads = 0;
+  const late = Promise.withResolvers();
+  const mux = {
+    connected:true, close() {}, onStatusChange(handler) { status = handler; },
+    subscribe(path, _request, handlers) {
+      if (path.includes("/workspace-plugins/observe/")) observer = handlers;
+      return () => {};
+    },
+    async call(path) {
+      if (path.includes("/workspace/list/")) return {records:[
+        {id, coordinates:{location:{kind:"local"}, path:"/repo"}},
+      ]};
+      if (path.includes("/workspace-plugins/list/")) { reads++; return late.promise; }
+      return {};
+    },
+  };
+  const controller = new WorkbenchController(mux);
+  const inventory = plugins => ({workspace_id:id, supported_location:true, plugins});
+  const loaded = {workspace_id:id, plugin_id:"one", content_sha256:"b".repeat(64), slot:"transcript_card",
+    payload:{kind:"declarative", view:{title:"Status", elements:[]}}};
+  const plugin = {plugin_id:loaded.plugin_id, content_sha256:loaded.content_sha256, slot:loaded.slot,
+    kind:loaded.payload.kind, title:"Status", approval_state:"approved", loaded};
+  const state = () => controller.store.getSnapshot();
+  try {
+    await controller.refreshWorkspaces();
+    const empty = state();
+    observer.onItem(inventory([]));
+    assert.equal(state(), empty);
+    for (const mismatch of [
+      {...plugin, plugin_id:"other"},
+      {...plugin, loaded:{...loaded, workspace_id:"c".repeat(64)}},
+      {...plugin, loaded:{...loaded, content_sha256:"c".repeat(64)}},
+      {...plugin, content_sha256:undefined, loaded:{...loaded,content_sha256:undefined}},
+      {...plugin, approval_state:"disabled"},
+    ]) {
+      observer.onItem(inventory([mismatch]));
+      assert.deepEqual(state().mountedWorkspacePlugins, []);
+    }
+    observer.onItem(inventory([plugin]));
+    observer.onItem(inventory({}));
+    assert.deepEqual(state().workspacePlugins, []);
+    observer.onItem({...inventory([plugin]),supported_location:false});
+    assert.equal(state().workspacePluginsSupported, false);
+    assert.deepEqual(state().workspacePlugins, []);
+    assert.deepEqual(state().mountedWorkspacePlugins, []);
+    observer.onItem(inventory([plugin]));
+    assert.deepEqual(state().mountedWorkspacePlugins, [loaded]);
+    const ended = observer;
+    observer.onEnd();
+    assert.equal(reads, 1);
+    assert.deepEqual(state().workspacePlugins, []);
+    assert.deepEqual(state().mountedWorkspacePlugins, []);
+    mux.connected = false;
+    status(false);
+    mux.connected = true;
+    status(true);
+    late.resolve(inventory([plugin]));
+    await new Promise(resolve => setImmediate(resolve));
+    ended.onItem(inventory([plugin]));
+    assert.deepEqual(state().mountedWorkspacePlugins, []);
+    observer.onItem(inventory([plugin]));
+    assert.deepEqual(state().mountedWorkspacePlugins, [loaded]);
+    mux.connected = false;
+    status(false);
+    assert.deepEqual(state().mountedWorkspacePlugins, []);
+    assert.deepEqual(state().workspacePlugins, []);
+  } finally { controller.dispose(); }
+});
+
 test("an unavailable plugin observer falls back once and reconnects to the selected workspace", async () => {
   const id = "a".repeat(64);
   const remote = "b".repeat(64);
@@ -352,8 +423,8 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
         binaryBytes: new Uint8Array(0),
       };
     },
-    async call(path, req) {
-      calls.push({ path, req });
+    async call(path, req, signal) {
+      calls.push({ path, req, signal });
       if (path.includes("workspace-plugins/load/")) {
         throw new Error("Unexpected N+1 workspace-plugins/load/1 RPC");
       }
@@ -531,9 +602,13 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
     c => c.path === `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`,
   );
   assert.equal(readWire.req.expected_workspace_id, wsB);
+  assert.equal(readWire.signal.aborted, false);
+  await assert.rejects(() => controller.readWorkspaceText("notes.txt", ""), /workspace_mismatch/);
+  assert.equal(calls.at(-1), readWire);
 
   // 6. R42: Out-of-order slow Workspace A scan cannot clobber Workspace B or newer Workspace A scan!
   controller.selectWorkspace(wsA, "blank");
+  assert.equal(readWire.signal.aborted, true);
   let resolveStaleA;
   slowFirstScanAResolver = new Promise(r => {
     resolveStaleA = r;

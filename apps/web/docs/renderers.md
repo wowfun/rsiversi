@@ -379,7 +379,9 @@ A new revision with the same module, title and capabilities can update the
 existing frame's properties and style. A theme change also updates the frame.
 Only the current card can invoke an action, confirm an overwrite or dismiss
 the surface. Removing or replacing a card retires its controls even if its
-Session or workspace remains selected.
+Session or workspace remains selected. The [runtime](runtime.md) retires
+live cards when their stream ends. A plugin payload must belong to the
+approved entry and workspace to mount. Historical summaries remain read-only.
 
 Ephemeral `sandbox_esm` [`SessionSurfaces`](../../../crates/rsi/session-surfaces/README.md)
 mount `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="/plugin-sandbox.html#instance=<id>&nonce=<128bit_hex>">`

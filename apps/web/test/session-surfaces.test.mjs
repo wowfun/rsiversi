@@ -200,6 +200,20 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
   assert.equal(controller.store.getSnapshot().liveSurfaces.length, 1);
   assert.equal(controller.store.getSnapshot().liveSurfaces[0].surface_id, "first_turn_card");
 
+  const handlers = surfaceSubscriptions[1].handlers;
+  const current = controller.store.getSnapshot();
+  handlers.onItem({session_id:"another", sequence:2, surfaces:[]});
+  assert.equal(controller.store.getSnapshot(), current);
+  handlers.onItem({session_id:"sess_draft_1", sequence:2, surfaces:"not an array"});
+  assert.deepEqual(controller.store.getSnapshot().liveSurfaces, []);
+  handlers.onItem({session_id:"sess_draft_1", sequence:3, surfaces:current.liveSurfaces});
+  assert.deepEqual(controller.store.getSnapshot().liveSurfaces, current.liveSurfaces);
+  handlers.onEnd();
+  const ended = controller.store.getSnapshot();
+  assert.deepEqual(ended.liveSurfaces, []);
+  handlers.onItem({session_id:"sess_draft_1", sequence:3, surfaces:current.liveSurfaces});
+  assert.equal(controller.store.getSnapshot(), ended);
+
   // Switching to a cold session clears liveSurfaces and projects read-only `historicalSurface` metadata onto tool entries!
   await controller.selectSession("sess_cold");
   assert.equal(controller.store.getSnapshot().liveSurfaces.length, 0);
