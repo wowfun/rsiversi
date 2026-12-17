@@ -71,9 +71,10 @@ and retained jobs keep their original generation. A failed candidate leaves the
 committed selection and current execution intact. Projection subscribers receive
 the bounded rejection diagnostic while the old generation continues; it is
 transient status and is cleared on adoption or return to the selected source.
-After idle eviction or process restart, preparation uses the current plugins,
-validates retained state for still-declared Domains, and initializes newly declared
-Domains. Removed Domains remain in history. Completed Tools are never replayed. Dropping an unsubmitted token
+After idle eviction, a continuation or Program can still hold the exact committed
+selection. [Cold resolution](../../kernel/README.md) reuses it when present and
+otherwise prepares the current plugins. Preparation validates retained state for
+still-declared Domains and initializes newly declared Domains. Removed Domains remain in history. Completed Tools are never replayed. Dropping an unsubmitted token
 releases its pin and has no Store or workspace semantics.
 Cold hydration rechecks the prepared Domain cut and loads Turn state before
 publication. These reads remain cancellable; abandoning hydration settles its

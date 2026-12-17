@@ -460,7 +460,11 @@ fn pin(
     }
     let domains = DomainCatalog::new(definitions).unwrap();
     let handle = domains.bind(&definition).unwrap();
-    let pin = AgentCompositionPin::new(
+    (catalog_pin(digit, domains), handle)
+}
+
+fn catalog_pin(digit: char, domains: DomainCatalog) -> AgentCompositionPin {
+    AgentCompositionPin::new(
         AgentPresetId::new("test-agent").unwrap(),
         digit.to_string().repeat(64),
         Arc::new(SourceOnlyTools),
@@ -469,8 +473,7 @@ fn pin(
         rsi_agent_composition_protocol::ContributionCatalog::default(),
         Arc::new(()),
     )
-    .unwrap();
-    (pin, handle)
+    .unwrap()
 }
 #[allow(clippy::trivially_copy_pass_by_ref, clippy::unnecessary_wraps)] // Exact Domain codec function-pointer signature.
 fn accept_state(_: &bool) -> Result<(), String> {
@@ -1588,6 +1591,41 @@ async fn lost_generation_ack_requires_canonical_proof_before_installing_the_pin(
             run.stop().await;
         }
     }
+}
+
+#[tokio::test]
+async fn cold_resume_prepares_one_cut_and_checks_each_declared_state_once() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let definition = DomainDefinition::new(
+        DomainIdentity::new("fixture.counted", 1).unwrap(),
+        &false,
+        |value| {
+            CHECKS.fetch_add(1, Ordering::Relaxed);
+            accept_state(value)
+        },
+        DomainReferencePolicy::None,
+    )
+    .unwrap();
+    let domains = DomainCatalog::new([definition.registration()]).unwrap();
+    let source = Arc::new(Source::new(catalog_pin('a', domains)));
+    let store = Arc::new(MemoryStore::new());
+    let run = Run::start(store.clone(), source).await;
+    run.kernel
+        .finish_turn(&run.claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    let session = run.claim.session_id();
+    let before = (
+        store.history_read_counts().1,
+        CHECKS.load(Ordering::Relaxed),
+    );
+    run.kernel.prepare_resume(session).await.unwrap();
+    let after = (
+        store.history_read_counts().1,
+        CHECKS.load(Ordering::Relaxed),
+    );
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+    run.stop().await;
 }
 
 #[tokio::test]

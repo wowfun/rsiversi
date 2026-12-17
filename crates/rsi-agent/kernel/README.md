@@ -784,10 +784,14 @@ one per resident Session and 256 overall. Completions and later ready batches
 continue while another Session waits. Shutdown drains accepted suffixes as well
 as already selected batches; the ordinary timeout leaves its owned drain alive.
 
-Cold composition reads the current Domain cut and its committed generation
-selection, prepares current plugins, and passes the bounded opaque state seed
-into composition. This order also applies to cold resource/projection reads.
-The resulting catalog validates retained states for its declared Domains. The Kernel never decodes an integration's manifest
+Cold resume and cold resource/projection reads obtain immutable Header metadata
+and prepare history for the current Domain cut. The committed selection on that
+cut selects a matching retained pin first. Only a new composition needs an opaque
+seed built from the snapshots. Resume checks still-declared states during
+adoption. Read-only resolution checks them against the selected catalog without
+adopting it. Each path checks the codec and canonical references once per
+retained state for that read. Hydration independently admits the cut it publishes.
+The Kernel never decodes an integration's manifest
 or installs Tools after the catalog is sealed. A new fork selects the current
 composition and applies the existing per-Domain fork policy; integrations whose
 catalog must stay with their selected generation reset to their initial state.

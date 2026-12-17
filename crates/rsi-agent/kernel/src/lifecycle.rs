@@ -1005,24 +1005,8 @@ impl AgentKernel {
     pub(super) async fn pin_cold_composition(
         &self,
         header: &SessionHeader,
+        page: &rsi_agent_store_protocol::StoreDomainStatePage,
     ) -> TurnResult<AgentCompositionPin> {
-        self.pin_cold_composition_at(header, None).await
-    }
-
-    pub(super) async fn pin_cold_composition_at(
-        &self,
-        header: &SessionHeader,
-        captured: Option<&rsi_agent_store_protocol::StoreDomainStatePage>,
-    ) -> TurnResult<AgentCompositionPin> {
-        let owned;
-        let page = if let Some(page) = captured {
-            page
-        } else {
-            owned = observation::read_domain_states_bounded(&self.inner, header.session_id(), None)
-                .await
-                .map_err(turn_store_error)?;
-            &owned
-        };
         let selection = &page
             .generation
             .as_ref()
@@ -1030,6 +1014,12 @@ impl AgentKernel {
                 TurnError::Invalid("Session has no committed executable generation".into())
             })?
             .selection;
+        if let Some(pin) = self.retained_cold_composition(header, selection)? {
+            return Ok(pin);
+        }
+        let selected = header
+            .for_preset(selection.preset().unwrap_or(header.agent_preset_id()))
+            .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let states = page
             .states
             .iter()
@@ -1037,35 +1027,13 @@ impl AgentKernel {
             .collect();
         let seed = rsi_agent_composition_protocol::AgentGenerationSeed::new(states)
             .map_err(turn_composition_error)?;
-        let composition = if let Some(pin) = self.retained_cold_composition(header, selection)? {
-            pin
-        } else {
-            let selected = header
-                .for_preset(selection.preset().unwrap_or(header.agent_preset_id()))
-                .map_err(|error| TurnError::Invalid(error.to_string()))?;
-            self.inner
-                .composition
-                .pin_session(&selected, Some(&seed))
-                .await
-                .map_err(turn_composition_error)?
-                .for_session_preset(header.agent_preset_id())
-        };
-        // Only current owners interpret retained state. Removed owners are history-only;
-        // the output catalog describes the current executable set and is replaced on adoption.
-        for snapshot in seed.states() {
-            if composition
-                .domains()
-                .baseline()
-                .iter()
-                .any(|state| state.identity().id() == snapshot.identity().id())
-            {
-                composition
-                    .domains()
-                    .validate_snapshot(snapshot)
-                    .map_err(|error| turn_composition_error(error.into()))?;
-            }
-        }
-        Ok(composition)
+        Ok(self
+            .inner
+            .composition
+            .pin_session(&selected, Some(&seed))
+            .await
+            .map_err(turn_composition_error)?
+            .for_session_preset(header.agent_preset_id()))
     }
 
     fn retained_cold_composition(
@@ -1145,14 +1113,14 @@ impl AgentKernel {
                 }
                 ResumeState::Cold => {}
             }
-            let header = read_validated_header_bounded(&self.inner, session_id)
+            let header = read_header_bounded(&self.inner, session_id)
                 .await
                 .map_err(turn_store_error)?;
             let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
                 .await
                 .map_err(turn_store_error)?;
             let composition = match async {
-                let composition = self.pin_cold_composition_at(&header, Some(&page)).await?;
+                let composition = self.pin_cold_composition(&header, &page).await?;
                 let seq = page
                     .durable_control_seq
                     .checked_add(1)

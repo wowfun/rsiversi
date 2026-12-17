@@ -586,7 +586,7 @@ pub(super) fn adoption_states(
             composition
                 .domains()
                 .validate_snapshot(&state.snapshot)
-                .map_err(|error| TurnError::Composition(error.to_string()))?;
+                .map_err(|error| turn_composition_error(error.into()))?;
         }
         let snapshot = match existing {
             Some(state) if initial.identity() != &outputs => state.snapshot.clone(),

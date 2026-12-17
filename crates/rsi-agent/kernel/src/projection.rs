@@ -295,7 +295,13 @@ impl AgentKernel {
                 ProjectionSource::Resident(header, pin) => return Ok((header, pin)),
                 ProjectionSource::Stored(row) => Arc::new(row.header),
             };
-            let prepared = self.pin_cold_composition(&header).await;
+            let prepared = async {
+                let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
+                    .await
+                    .map_err(turn_store_error)?;
+                self.pin_projection_composition(&header, &page).await
+            }
+            .await;
             // Even failed cold resolution yields to a concurrently published resident pin.
             match select_generation(&self.inner, session_id)? {
                 Selection::Resident(header, pin) => return Ok((header, pin)),
@@ -303,6 +309,24 @@ impl AgentKernel {
                 Selection::Cold => return Ok((header, prepared?)),
             }
         }
+    }
+
+    async fn pin_projection_composition(
+        &self,
+        header: &SessionHeader,
+        page: &rsi_agent_store_protocol::StoreDomainStatePage,
+    ) -> TurnResult<AgentCompositionPin> {
+        let pin = self.pin_cold_composition(header, page).await?;
+        // Read-only projections have no adoption step. Only declared owners interpret history.
+        let domains = pin.domains();
+        for state in &page.states {
+            if domains.contains(state.snapshot.identity().id()) {
+                domains
+                    .validate_snapshot(&state.snapshot)
+                    .map_err(|error| turn_composition_error(error.into()))?;
+            }
+        }
+        Ok(pin)
     }
 
     async fn projection_selection(&self, session_id: &SessionId) -> TurnResult<ProjectionSource> {
@@ -370,7 +394,7 @@ impl AgentKernel {
         let pin = match pin {
             Some(pin) if pin.selection() == selection => pin,
             _ => {
-                let prepared = self.pin_cold_composition_at(&header, Some(&page)).await;
+                let prepared = self.pin_projection_composition(&header, &page).await;
                 // Cold resolution can race a successful resume using an already retained pin.
                 loop {
                     match select_generation(&self.inner, session_id)? {
