@@ -42,7 +42,12 @@ Host-owned `Close` chrome, terminates the frame on any post-bootstrap navigation
 auto-resurrects historical frames on reload, remains runtime-disabled on Desktop,
 and gates confined `session-surfaces/read-workspace-text/1` (`<= 64 KiB` no-follow
 UTF-8 under the `SessionHeader` workspace lease) behind a one-time per-mount
-operator confirmation on non-graduated surfaces.
+operator confirmation on non-graduated surfaces. Before opening a file the
+Host checks the requested [workspace identity](../session-surfaces-api/README.md)
+by comparing the registered location and canonical path with the Session's
+coordinates, then admits the local read as one execution operation. The worker retains both
+the operation permit and the Session lease until the read settles. A retiring
+Session cannot start a queued read or publish its result.
 
 `SessionSurfaceToolsFactory` registers `ui_mount` and `ui_unmount` in Agent
 scope (excluded from Plan-mode `DEFAULT_ALLOWED_TOOLS`):

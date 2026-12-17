@@ -17,7 +17,9 @@ use rsi_session_surfaces::{
     SurfacePayload, SurfaceSlot, UnmountSurfaceRequest,
 };
 use rsi_session_surfaces_api::{
-    SessionSurfacesSnapshot, SessionSurfacesTargetRequest, get_operation, observe_operation,
+    ReadWorkspaceTextReply, ReadWorkspaceTextRequest, SandboxCapability, SessionSurfacesSnapshot,
+    SessionSurfacesTargetRequest, SurfaceDomainError, get_operation, observe_operation,
+    read_workspace_text_operation,
 };
 use rsi_ui_protocol::{UiElement, UiView};
 use serde_json::json;
@@ -27,6 +29,70 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+
+#[derive(Debug)]
+struct ReadAccess(Arc<tokio::sync::Semaphore>);
+
+impl ReadAccess {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(Arc::new(tokio::sync::Semaphore::new(1))))
+    }
+}
+
+impl rsi_execution::ExecutionResolver for ReadAccess {
+    fn visibility(
+        &self,
+        _: &CallOrigin,
+    ) -> rsi_api_protocol::Result<rsi_execution::ExecutionVisibility> {
+        panic!("a local file read does not enumerate targets")
+    }
+
+    fn admit_for(
+        &self,
+        _: &CallOrigin,
+        location: &rsi_execution::ExecutionLocation,
+        kind: rsi_execution::ExecutionAdmissionKind,
+    ) -> rsi_api_protocol::Result<rsi_execution::ExecutionOperation> {
+        assert_eq!(*location, rsi_execution::ExecutionLocation::Local);
+        assert_eq!(kind, rsi_execution::ExecutionAdmissionKind::Operation);
+        let permit = self
+            .0
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::Capacity)?;
+        Ok(rsi_execution::ExecutionOperation::new(permit))
+    }
+
+    fn lease(
+        &self,
+        _: CallOrigin,
+        _: &rsi_execution::ExecutionLocation,
+    ) -> rsi_api_protocol::Result<rsi_execution::ExecutionLease> {
+        panic!("a confined local read uses operation admission directly")
+    }
+}
+
+async fn workspace_text(
+    registry: &ApiRegistry,
+    session: &SessionId,
+    path: &str,
+    expected_workspace_id: Option<rsi_workspace_protocol::WorkspaceId>,
+) -> rsi_api_protocol::Result<ReadWorkspaceTextReply> {
+    let spec = read_workspace_text_operation();
+    let call = registry.admit(&spec.call(), CallOrigin::Local)?;
+    let input = call.input_budget().encode(
+        &ReadWorkspaceTextRequest {
+            session_id: session.as_str().into(),
+            path: path.into(),
+            expected_workspace_id,
+        },
+        spec.maximum_request_bytes,
+    )?;
+    let ApiOutput::Reply(message) = call.invoke(input).await? else {
+        panic!("expected workspace read reply");
+    };
+    Ok(serde_json::from_slice(message.json.as_bytes()).unwrap())
+}
 
 fn sample_declarative(id: &str, title: &str) -> MountSurfaceRequest {
     MountSurfaceRequest {
@@ -445,7 +511,9 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
         revoked: CancellationToken::new(),
     });
 
-    let api = SessionSurfacesApi::register(&registry, surfaces.clone(), reads, None, None).unwrap();
+    let api =
+        SessionSurfacesApi::register(&registry, surfaces.clone(), reads, ReadAccess::new(), None)
+            .unwrap();
 
     let req = SessionSurfacesTargetRequest {
         session_id: s1.as_str().into(),
@@ -579,11 +647,6 @@ async fn observe_and_get_authorize_session_access_detach_reattach_and_revoke_imm
 
 #[tokio::test]
 async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
-    use rsi_session_surfaces_api::{
-        ReadWorkspaceTextReply, ReadWorkspaceTextRequest, SandboxCapability, SurfaceDomainError,
-        read_workspace_text_operation,
-    };
-
     let owner = Arc::new(SessionSurfaces::default());
     let s1 = SessionId::new("sess-sbx").unwrap();
 
@@ -653,98 +716,59 @@ async fn sandbox_esm_budget_caps_and_confined_workspace_read_text_enforced() {
     let reads = Arc::new(StubSessionReads::new());
 
     let _gate = reads.insert_session(&s1, ws.path().to_str().unwrap());
-    let api = SessionSurfacesApi::register(&registry, owner, reads, None, None).unwrap();
-    let read_spec = read_workspace_text_operation();
+    let api =
+        SessionSurfacesApi::register(&registry, owner, reads, ReadAccess::new(), None).unwrap();
+    let small = workspace_text(&registry, &s1, "notes.txt", None)
+        .await
+        .unwrap();
+    assert_eq!(small.text, "hello confined world");
+    assert!(!small.truncated);
+    let expected = rsi_workspace_protocol::WorkspaceId::from_bytes([1; 32]);
+    assert!(matches!(
+        workspace_text(&registry, &s1, "notes.txt", Some(expected)).await,
+        Err(ApiError::Unavailable)
+    ));
 
-    // Small file read
-    let inv = registry
-        .admit(&read_spec.call(), CallOrigin::Local)
+    let big = workspace_text(&registry, &s1, "big.txt", None)
+        .await
         .unwrap();
-    let bytes = inv
-        .input_budget()
-        .encode(
-            &ReadWorkspaceTextRequest {
-                session_id: s1.as_str().into(),
-                path: "notes.txt".into(),
-                expected_workspace_id: None,
-            },
-            read_spec.maximum_request_bytes,
-        )
-        .unwrap();
-    let ApiOutput::Reply(rep) = inv.invoke(bytes).await.unwrap() else {
-        panic!("expected reply");
-    };
-    let parsed: ReadWorkspaceTextReply = serde_json::from_slice(rep.json.as_bytes()).unwrap();
-    assert_eq!(parsed.text, "hello confined world");
-    assert!(!parsed.truncated);
+    assert!(big.truncated);
+    assert_eq!(big.text, big_utf8[..65535]);
 
-    // >64 KiB multi-byte UTF-8 truncation at valid char boundary
-    let inv_big = registry
-        .admit(&read_spec.call(), CallOrigin::Local)
+    let escaped = "\u{1f}".repeat(64 * 1024);
+    std::fs::write(ws.path().join("escaped.txt"), &escaped).unwrap();
+    let read = workspace_text(&registry, &s1, "escaped.txt", None)
+        .await
         .unwrap();
-    let bytes_big = inv_big
-        .input_budget()
-        .encode(
-            &ReadWorkspaceTextRequest {
-                session_id: s1.as_str().into(),
-                path: "big.txt".into(),
-                expected_workspace_id: None,
-            },
-            read_spec.maximum_request_bytes,
-        )
-        .unwrap();
-    let ApiOutput::Reply(rep_big) = inv_big.invoke(bytes_big).await.unwrap() else {
-        panic!("expected reply");
-    };
-    let parsed_big: ReadWorkspaceTextReply =
-        serde_json::from_slice(rep_big.json.as_bytes()).unwrap();
-    assert!(parsed_big.truncated);
-    assert!(parsed_big.text.len() <= 64 * 1024);
-    assert_eq!(parsed_big.text.len() % 3, 0);
+    assert_eq!(read.text, escaped);
+    assert!(!read.truncated);
 
-    // Traversal `../notes.txt` rejected
-    let inv_trav = registry
-        .admit(&read_spec.call(), CallOrigin::Local)
-        .unwrap();
-    let bytes_trav = inv_trav
-        .input_budget()
-        .encode(
-            &ReadWorkspaceTextRequest {
-                session_id: s1.as_str().into(),
-                path: "../notes.txt".into(),
-                expected_workspace_id: None,
-            },
-            read_spec.maximum_request_bytes,
-        )
-        .unwrap();
-    let Err(ApiError::Domain(dom_bytes)) = inv_trav.invoke(bytes_trav).await else {
-        panic!("expected domain error");
-    };
-    let dom_err: SurfaceDomainError = serde_json::from_slice(dom_bytes.as_bytes()).unwrap();
-    assert_eq!(dom_err.code, "invalid_path");
-
-    // Symlink rejected
     #[cfg(unix)]
     {
-        let inv_sym = registry
-            .admit(&read_spec.call(), CallOrigin::Local)
+        let escaped_path = format!("{}file", ("\u{1f}".repeat(203) + "/").repeat(5));
+        assert_eq!(escaped_path.len(), 1024);
+        let target = ws.path().join(&escaped_path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, &escaped).unwrap();
+        let reply = workspace_text(&registry, &s1, &escaped_path, None)
+            .await
             .unwrap();
-        let bytes_sym = inv_sym
-            .input_budget()
-            .encode(
-                &ReadWorkspaceTextRequest {
-                    session_id: s1.as_str().into(),
-                    path: "escape_link.txt".into(),
-                    expected_workspace_id: None,
-                },
-                read_spec.maximum_request_bytes,
-            )
-            .unwrap();
-        let Err(ApiError::Domain(sym_bytes)) = inv_sym.invoke(bytes_sym).await else {
-            panic!("expected symlink domain error");
+        assert_eq!(reply.path, escaped_path);
+        assert_eq!(reply.text, escaped);
+    }
+
+    std::fs::write(ws.path().join("broken.txt"), [b'x', 0xe4]).unwrap();
+    for (path, code) in [
+        ("../notes.txt", "invalid_path"),
+        ("broken.txt", "not_utf8"),
+        #[cfg(unix)]
+        ("escape_link.txt", "symlink_rejected"),
+    ] {
+        let Err(ApiError::Domain(bytes)) = workspace_text(&registry, &s1, path, None).await else {
+            panic!("expected {code} for {path}");
         };
-        let sym_err: SurfaceDomainError = serde_json::from_slice(sym_bytes.as_bytes()).unwrap();
-        assert_eq!(sym_err.code, "symlink_rejected");
+        let error: SurfaceDomainError = serde_json::from_slice(bytes.as_bytes()).unwrap();
+        assert_eq!(error.code, code);
     }
 
     api.close().await;
@@ -759,7 +783,9 @@ async fn retirement_invalidates_a_queued_surface_snapshot_before_reattachment() 
     let reads = Arc::new(StubSessionReads::new());
     let session = SessionId::new("unread").unwrap();
     let gate = reads.insert_session(&session, "/tmp");
-    let api = SessionSurfacesApi::register(&registry, owner.clone(), reads, None, None).unwrap();
+    let api =
+        SessionSurfacesApi::register(&registry, owner.clone(), reads, ReadAccess::new(), None)
+            .unwrap();
     let effect = EffectId::new("publish").unwrap();
     let publish = || {
         owner
@@ -798,4 +824,53 @@ async fn retirement_invalidates_a_queued_surface_snapshot_before_reattachment() 
     drop(closing);
     assert_eq!(owner.get(&session).surfaces[0].revision, revision);
     api.close().await;
+}
+
+#[test]
+fn queued_workspace_read_retains_admission_and_stops_when_the_session_retires() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let ws = tempfile::tempdir().unwrap();
+        let registry = ApiRegistry::new(Execution::native(tokio::runtime::Handle::current()));
+        let reads = Arc::new(StubSessionReads::new());
+        let id = SessionId::new("queued").unwrap();
+        let gate = reads.insert_session(&id, ws.path().to_str().unwrap());
+        let access = ReadAccess::new();
+        let api = SessionSurfacesApi::register(
+            &registry,
+            Arc::new(SessionSurfaces::default()),
+            reads,
+            access.clone(),
+            None,
+        )
+        .unwrap();
+        let (release, occupied) = tokio::sync::oneshot::channel();
+        let holder = tokio::task::spawn_blocking(move || occupied.blocking_recv());
+        let request = workspace_text(&registry, &id, "missing", None);
+        tokio::pin!(request);
+        tokio::select! {
+            reply = &mut request => panic!("read bypassed the blocked worker: {reply:?}"),
+            admitted = tokio::time::timeout(Duration::from_secs(2), async {
+                while access.0.available_permits() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            }) => admitted.expect("read did not retain its operation slot"),
+        }
+        assert!(matches!(
+            workspace_text(&registry, &id, "missing", None).await,
+            Err(ApiError::Capacity)
+        ));
+        let closing = SessionLifecycle::close_many(&[gate]).unwrap();
+        assert!(futures_util::FutureExt::now_or_never(closing[0].drained()).is_none());
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        assert!(matches!(request.await, Err(ApiError::Unavailable)));
+        closing[0].drained().await;
+        assert_eq!(access.0.available_permits(), 1);
+        api.close().await;
+    });
 }

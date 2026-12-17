@@ -17,6 +17,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Maximum decoded UTF-8 text returned by one confined workspace read.
+pub const MAXIMUM_WORKSPACE_READ_TEXT_BYTES: usize = 64 * 1024;
 /// Maximum active surfaces per `SessionId`.
 pub const MAXIMUM_SURFACES_PER_SESSION: usize = 8;
 /// Maximum active surfaces across the entire Host.
@@ -410,7 +412,13 @@ pub fn observe_operation() -> OperationSpec {
 
 /// Finite `session-surfaces/read-workspace-text/1` operation descriptor (`<= 64 KiB` text).
 pub fn read_workspace_text_operation() -> OperationSpec {
-    operation("read-workspace-text", OperationClass::Data, 4096, 96 * 1024)
+    const ENVELOPE_BYTES: usize = 8 * 1024;
+    operation(
+        "read-workspace-text",
+        OperationClass::Data,
+        ENVELOPE_BYTES,
+        6 * MAXIMUM_WORKSPACE_READ_TEXT_BYTES + ENVELOPE_BYTES,
+    )
 }
 
 fn operation(

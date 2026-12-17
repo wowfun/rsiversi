@@ -19,5 +19,11 @@ encoded action bindings) paired with closed Host-mediated actions
 `transcript_card`). Each snapshot carries a monotonic per-Session `sequence` and
 a strictly monotonic Host-scoped surface `revision` (never reused after unmount
 or idle pruning). `session-surfaces/read-workspace-text/1` accepts an optional
-`expected_workspace_id` fence to reject cross-workspace reads. Cold history reads
-and Host restarts never synthesize live surfaces on this API.
+`expected_workspace_id` fence. The Host rejects a mismatched registration
+and returns `Unavailable` if it cannot resolve a supplied identity. The 8 KiB
+request envelope accommodates a 1024-byte path even when every byte needs
+a JSON escape. The reply
+carries at most 64 KiB of UTF-8 text, ending at a character boundary. Its
+encoded bound allows six JSON bytes per text byte plus 8 KiB for the escaped
+relative path and envelope. Cold history reads and Host restarts never
+synthesize live surfaces on this API.
