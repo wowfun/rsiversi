@@ -166,10 +166,31 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(ids[0], ids[2]);
     assert.notEqual(ids[0], ids[1]);
     await resize('narrow');
-    assert(await chips.evaluateAll(items => items.every(el => {
-      const thumb = el.querySelector('.rsi-attachment-thumb').getBoundingClientRect();
-      return el.scrollWidth <= el.clientWidth && thumb.width >= 44 && thumb.height >= 44;
-    })));
+    assert(await chips.evaluateAll(items => {
+      const width = items[0].parentElement.clientWidth;
+      const span = items.at(-1).getBoundingClientRect().right - items[0].getBoundingClientRect().left;
+      return span <= width && items.every(el => {
+        const preview = el.querySelector('.rsi-attachment-thumb');
+        const remove = el.querySelector('.rsi-chip-remove');
+        const a = preview.getBoundingClientRect();
+        const b = remove.getBoundingClientRect();
+        const name = preview.querySelector('img').alt;
+        return el.scrollWidth <= el.clientWidth && a.width === 64 && a.height === 64 &&
+          b.width >= 44 && b.height >= 44 && a.right <= b.left &&
+          preview.title.includes(name) && preview.getAttribute('aria-label').includes(name) &&
+          remove.getAttribute('aria-label').includes(name);
+      });
+    }), 'three named previews and separate removal targets fit in one narrow view');
+    const lastPreview = chips.last().locator('.rsi-attachment-thumb');
+    await lastPreview.press('Enter');
+    const viewer = page.locator('dialog.rsi-image-lightbox');
+    await viewer.waitFor();
+    assert.equal(await viewer.locator('img').getAttribute('alt'), 'alias.png');
+    await page.keyboard.press('Escape');
+    await viewer.waitFor({state:'hidden'});
+    assert(await lastPreview.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await chips.last().locator('.rsi-chip-remove').evaluate(el => el === document.activeElement));
     await page.screenshot({path:join(serviceReport, 'attachments-narrow.png')});
     await resize('wide');
     const sentImages = page.locator('.rsi-sent-image-thumb img');

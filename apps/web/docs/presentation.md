@@ -961,8 +961,12 @@ the next file, the previous file at the end, or the prompt when none remain.
 Pending files share a single horizontally scrollable row so they cannot push
 the prompt and Send out of view. A vertical mouse wheel also moves through
 overflowing files. Appending a file reveals it unless a file control has focus.
-The full filename stays available in the remove button's accessible name
-and on hover. Changing the right dock preserves these composer controls.
+Pending images use 64 by 64 pixel previews with a separate, always visible
+remove button. The preview and remove controls both name the file for assistive
+technology. Files, quotes and tokens use the same close icon. Hovering
+over an image preview also shows its name and size. Files
+without previews display their name and size in the row. Changing the right
+dock preserves these composer controls.
 
 The terminal pane provides interactive multi-tab VT100 emulation (up to 8 live
 tabs per Session) over a typed-array screen grid with 1,000-row scrollback,

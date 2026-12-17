@@ -2552,10 +2552,23 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.rsi-chip:has(.rsi-attachment-thumb) { border-radius: 14px; padding-inline-start: 3px; }
+.rsi-attachments {
+  gap: 4px;
+  align-items: center;
+}
+.rsi-chip:has(.rsi-attachment-thumb) {
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: 14px;
+}
 .rsi-token-remove,
 .rsi-quote-chip-remove,
 .rsi-chip-remove {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  outline-offset: -3px;
   flex: none;
   min-width: 24px;
   min-height: 24px;
@@ -2566,6 +2579,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   padding: 0 2px;
   font: inherit;
 }
+
+.rsi-token-remove .rsi-icon,
+.rsi-quote-chip-remove .rsi-icon,
+.rsi-chip-remove .rsi-icon { width: 14px; height: 14px; }
 
 .rsi-autocomplete {
   display: flex;
@@ -5192,10 +5209,16 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow: hidden;
   cursor: zoom-in;
 }
+.rsi-attachment-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 12px;
+  outline-offset: -3px;
+}
 .rsi-attachment-thumb img {
   display: block;
-  width: 44px;
-  height: 44px;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
 }
 .rsi-sent-image-thumb img {
@@ -5800,14 +5823,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   border-inline-start: 3px solid var(--rsi-accent);
 }
 .rsi-quote-chip > span { color: var(--rsi-text-muted); }
-.rsi-token-remove,
-.rsi-quote-chip-remove {
-  display: inline-grid;
-  place-items: center;
-  border-radius: 50%;
-}
-.rsi-token-remove .rsi-icon,
-.rsi-quote-chip-remove .rsi-icon { width: 14px; height: 14px; }
 .rsi-quote-selection-btn {
   position: absolute;
   z-index: 20;

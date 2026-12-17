@@ -1977,15 +1977,21 @@ export function mountWorkbenchApp(
       chip.className = "rsi-chip";
       chip.dataset.fileId = att.id;
       const thumb = attachmentThumbnail(att, "rsi-attachment-thumb");
-      if (thumb) chip.append(thumb);
-      const labelSpan = doc.createElement("span");
       const size = att.bytes < 1024 ? `${att.bytes} B` : `${Math.ceil(att.bytes / 1024)} KiB`;
-      labelSpan.title = att.name;
-      labelSpan.textContent = `${att.name} (${size})`;
+      const label = `${att.name} (${size})`;
+      if (thumb) {
+        thumb.title = label;
+        chip.append(thumb);
+      } else {
+        const text = doc.createElement("span");
+        text.title = att.name;
+        text.textContent = label;
+        chip.append(text);
+      }
       const rmBtn = doc.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "rsi-chip-remove";
-      rmBtn.textContent = "×";
+      rmBtn.append(icon(doc, "close"));
       rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.name }));
       rmBtn.addEventListener("click", () => {
         if (doc.activeElement === rmBtn) {
@@ -1994,7 +2000,7 @@ export function mountWorkbenchApp(
         }
         controller.removePendingAttachment(att);
       });
-      chip.append(labelSpan, rmBtn);
+      chip.append(rmBtn);
       attachmentStrip.insertBefore(chip, next);
     }
     if (files.length > listedFiles.length && !attachmentStrip.contains(doc.activeElement)) {
