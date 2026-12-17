@@ -78,6 +78,7 @@ export function mountWorkspaceFiles(
 ) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
+  const listeners = {signal: lifetime.signal};
   const contextMenu = createFileContextMenu(doc);
   const {mux} = controller;
   const files = workspaceFiles(mux, target);
@@ -106,7 +107,7 @@ export function mountWorkspaceFiles(
   const createButtons = (["file", "directory"] as const).map(kind => {
     const action = kind === "file" ? button(t("files.newFile"), "file-plus") : button(t("files.newFolder"), "folder-plus");
     action.dataset.fileToolbarAction = kind === "file" ? "new-file" : "new-folder";
-    action.addEventListener("click", () => promptChange({kind, parent: ""}), {signal: lifetime.signal});
+    action.addEventListener("click", () => promptChange({kind, parent: ""}), listeners);
     navTop.append(action);
     return action;
   });
@@ -529,12 +530,12 @@ export function mountWorkspaceFiles(
       { x: rect.left, y: rect.bottom + 4, opener: previewActionsBtn },
       buildActionsForEntry(entry),
     );
-  }, {signal: lifetime.signal});
+  }, listeners);
 
   toggle.addEventListener("click", () => {
     showNavigator(Boolean(tree.hidden));
     if (!tree.hidden) focusSelection();
-  });
+  }, listeners);
   tree.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     if (inlinePrompt) {
@@ -553,8 +554,8 @@ export function mountWorkspaceFiles(
     event.preventDefault();
     showNavigator(false);
     toggle.focus();
-  });
-  back.addEventListener("click", () => closePreviewPane());
+  }, listeners);
+  back.addEventListener("click", closePreviewPane, listeners);
 
   async function loadParser(kind: "xls" | "delimited", signal: AbortSignal) {
     const response = await fetch(`assets/preview-${kind}.js`, { signal });
@@ -589,55 +590,55 @@ export function mountWorkspaceFiles(
     return entry;
   }
 
+  const rowEntries = new WeakMap<Element, TreeEntry>();
+
   tree.addEventListener("click", event => {
-    const targetEl = event.target instanceof Element ? event.target : null;
-    if (!targetEl) return;
-    const menuTrigger = targetEl.closest<HTMLButtonElement>("button[data-file-menu-path]");
-    if (menuTrigger) {
+    const button = event.target instanceof Element ? event.target.closest("button") : null;
+    const row = button?.parentElement;
+    if (!button || !row) return;
+    const entry = rowEntries.get(row);
+    if (!entry) return;
+    if (button === row.lastElementChild) {
       event.preventDefault();
       event.stopPropagation();
-      const rect = menuTrigger.getBoundingClientRect();
-      contextMenu.open(
-        { x: rect.left, y: rect.bottom + 4, opener: menuTrigger },
-        buildActionsForEntry({
-          path: menuTrigger.dataset.fileMenuPath!,
-          name: menuTrigger.dataset.fileMenuName!,
-          kind: (menuTrigger.dataset.fileMenuKind as TreeEntry["kind"]) ?? "file",
-        }),
-      );
-      return;
+      const rect = button.getBoundingClientRect();
+      contextMenu.open({x: rect.left, y: rect.bottom + 4, opener: button}, buildActionsForEntry(entry));
+    } else {
+      void open({path: entry.path, name: entry.name, button});
     }
-    const file = targetEl.closest<HTMLButtonElement>("button[value]");
-    if (file) void open({path: file.value, name: file.dataset.fileName ?? "", button: file});
-  }, {signal: lifetime.signal});
+  }, listeners);
 
   tree.addEventListener("dragstart", event => {
-    const file = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[value]") : null;
-    if (!file || !event.dataTransfer) return;
-    const cached = viewerPool.get(file.value);
+    const file = event.target;
+    if (!(file instanceof HTMLButtonElement) || !event.dataTransfer) return;
+    const entry = rowEntries.get(file.parentElement!);
+    if (!entry) return;
+    const cached = viewerPool.get(entry.path);
     transfers.beginDrag(file, event.dataTransfer, {
       sessionId: target,
-      path: workspacePathText(file.value) ?? "path_hex:" + file.value,
-      name: file.dataset.fileName!,
+      path: workspacePathText(entry.path) ?? "path_hex:" + entry.path,
+      name: entry.name,
       mime: cached?.mime,
       bytes: cached?.bytes,
     });
-  }, {signal: lifetime.signal});
+  }, listeners);
 
   tree.addEventListener("contextmenu", event => {
-    const targetEl = event.target instanceof Element ? event.target : null;
-    const row = targetEl?.closest<HTMLElement>("[data-entry-path]");
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>(".rsi-file-row") : null;
     if (!row) return;
     event.preventDefault();
     contextMenu.open(
-      { x: event.clientX, y: event.clientY, opener: row.querySelector("[data-file-menu-path]") },
-      buildActionsForEntry({
-        path: row.dataset.entryPath!,
-        name: row.dataset.entryName!,
-        kind: (row.dataset.entryKind as TreeEntry["kind"]) ?? "file",
-      }),
+      {x: event.clientX, y: event.clientY, opener: row.lastElementChild as HTMLButtonElement},
+      buildActionsForEntry(rowEntries.get(row)!),
     );
-  }, {signal: lifetime.signal});
+  }, listeners);
+
+  tree.addEventListener("toggle", event => {
+    const details = event.target;
+    if (!(details instanceof HTMLDetailsElement)) return;
+    if (details.open) directory(details, rowEntries.get(details.parentElement!)!.path);
+    else directories.get(details)?.dispose();
+  }, {capture: true, signal: lifetime.signal});
 
   function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview) {
     const {frame} = view;
@@ -743,51 +744,41 @@ export function mountWorkspaceFiles(
     }
   }
 
-  function createRowMenuButton(name: string, path: string, kind: TreeEntry["kind"]): HTMLButtonElement {
-    const trigger = button("⋯");
-    trigger.className = "rsi-btn-ghost rsi-file-row-menu";
-    trigger.title = t("files.actions");
-    trigger.setAttribute("aria-label", `${t("files.actions")}: ${name}`);
-    trigger.dataset.fileMenuPath = path;
-    trigger.dataset.fileMenuName = name;
-    trigger.dataset.fileMenuKind = kind;
-    return trigger;
-  }
-
-  function createEntryRow(name: string, path: string, kind: TreeEntry["kind"]): HTMLLIElement {
+  function createEntryRow(entry: TreeEntry) {
+    const {name, path, kind} = entry;
     const row = doc.createElement("li");
     row.className = "rsi-file-row";
-    row.dataset.entryPath = path;
-    row.dataset.entryName = name;
-    row.dataset.entryKind = kind;
+    rowEntries.set(row, entry);
     if (kind === "directory") {
       const details = doc.createElement("details");
       const summary = doc.createElement("summary");
       summary.className = "rsi-file-dir-summary";
+      summary.title = name;
       summary.append(
         createFileTypeIcon(doc, { kind: "folder", size: 16 }),
         doc.createTextNode(name),
       );
       details.append(summary);
-      details.addEventListener("toggle", () => {
-        if (!details.open) directories.get(details)?.dispose();
-        else if (tree.contains(details)) directory(details, path);
-      });
-      row.append(details, createRowMenuButton(name, path, kind));
+      row.append(details);
     } else {
       const file = doc.createElement("button");
       file.type = "button";
       file.className = "rsi-btn-ghost rsi-file-entry-btn";
       file.value = path;
-      file.dataset.fileName = name;
+      file.title = name;
       file.draggable = true;
       if (selected?.path === path) {
         selected.button = file;
         file.setAttribute("aria-current", "true");
       }
       file.append(createFileTypeIcon(doc, { path: name, size: 16 }), doc.createTextNode(name));
-      row.append(file, createRowMenuButton(name, path, kind));
+      row.append(file);
     }
+    const trigger = button("⋯");
+    trigger.className = "rsi-btn-ghost rsi-file-row-menu";
+    trigger.title = t("files.actions");
+    trigger.setAttribute("aria-label", `${t("files.actions")}: ${name}`);
+    row.append(trigger);
     return row;
   }
 
@@ -819,7 +810,7 @@ export function mountWorkspaceFiles(
       overscanPx: 400,
       getFocusTarget: el => el.querySelector<HTMLElement>("button, summary"),
       renderItem: (entry, existing) => {
-        if (existing?.dataset.entryKind === entry.kind) {
+        if (existing && rowEntries.get(existing)!.kind === entry.kind) {
           if (entry.kind === "file") {
             const btn = existing.firstElementChild!;
             if (selected?.path === entry.path) btn.setAttribute("aria-current", "true");
@@ -827,7 +818,7 @@ export function mountWorkspaceFiles(
           }
           return existing;
         }
-        return createEntryRow(entry.name, entry.path, entry.kind);
+        return createEntryRow(entry);
       },
       onUnmountItem: (_, row) => releaseRow(row),
     });
@@ -900,7 +891,7 @@ export function mountWorkspaceFiles(
         more.remove();
       },
     });
-    more.addEventListener("click", () => void load(retryReset));
+    more.addEventListener("click", () => void load(retryReset), {signal});
     observe();
   }
 
@@ -935,7 +926,7 @@ export function mountWorkspaceFiles(
     showActionStatus("");
     const message = await launcher.launch(path);
     if (message && !lifetime.signal.aborted) showActionStatus(t(message));
-  });
+  }, listeners);
 
   const stopPermission = permission.subscribe(syncCreationActions);
   syncFiles();
@@ -974,15 +965,15 @@ export function mountWorkspaceFiles(
       try {
         const { body } = await completeWorkspacePaths(mux, target, query, request.signal);
         if (request.signal.aborted) return;
-        for (const item of body.items) matches.append(createEntryRow(item.display_path, item.path, item.kind));
+        for (const item of body.items) matches.append(createEntryRow({name: item.display_path, path: item.path, kind: item.kind}));
         searchStatus.textContent = body.incomplete ? t("files.truncated") : body.items.length ? "" : t("files.noMatches");
       } catch (error) {
         if (!request.signal.aborted) searchStatus.textContent = error instanceof Error ? error.message : String(error);
       }
     }, 150);
   }
-  search.addEventListener("input", queryFiles);
-  search.addEventListener("compositionend", queryFiles);
+  search.addEventListener("input", queryFiles, listeners);
+  search.addEventListener("compositionend", queryFiles, listeners);
 
   function syncFiles() {
     syncCreationActions();

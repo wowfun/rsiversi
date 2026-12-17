@@ -80,7 +80,8 @@ async function checkFilePrompts(browser, origin, locale) {
     }, path);
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     await page.locator('.rsi-file-list summary').filter({hasText:'docs'}).click();
-    const opener = page.locator('[data-file-menu-name$=".jpg"]');
+    const label = locale === 'en' ? 'File actions' : '文件操作';
+    const opener = page.getByRole('button', {name:label + ': ' + path.slice(5), exact:true});
     const form = page.locator('.rsi-file-inline-form');
     const create = page.locator('[data-file-toolbar-action="new-file"]');
     const field = form.getByRole('textbox');
@@ -3465,6 +3466,12 @@ window.__E2E__ = {
     const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
     await docs.click();
     await notes.waitFor();
+    await docs.click({button:'right'});
+    await page.keyboard.press('Escape');
+    const docsActions = page.getByRole('button', {
+      name:locale === 'en' ? 'File actions: docs' : '文件操作: docs', exact:true,
+    });
+    assert(await docsActions.evaluate(button => button === document.activeElement));
     assert.deepEqual(await watchPaths(), ['', 'docs']);
     await docs.click();
     await page.waitForFunction(() => window.__E2E__.fileWatches.size === 1);
@@ -3735,7 +3742,17 @@ window.__E2E__ = {
     assert.deepEqual(await watchPaths(), ['', 'docs']);
     assert.deepEqual(await buttonsDisabled(), [false, false]);
     await iconFile.waitFor();
+    const oldFiles = await preview.elementHandle();
+    const beforeClose = await revealCalls();
     await fileInspector.locator('[data-action="close-inspector"]').click();
+    await oldFiles.evaluate(pane => {
+      if (pane.isConnected) throw new Error("Files still mounted");
+      pane.querySelector('.rsi-file-nav-header button:last-child').click();
+      pane.querySelector('header button:last-child').click();
+    });
+    await oldFiles.dispose();
+    assert.deepEqual(await watchPaths(), [], 'closed navigator cannot restart a watch');
+    assert.deepEqual(await revealCalls(), beforeClose, 'closed navigator cannot open the file manager');
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     await page.locator('.rsi-file-list summary').first().waitFor();
     await reveal.waitFor();

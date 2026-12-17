@@ -463,7 +463,9 @@ An invalidation during a directory read schedules one
 follow-up. Collapsing or unmounting a directory releases its subtree.
 Reconnecting the same Session restores ended observations and refreshes
 the affected views. Closing the panel or switching Session stops all reads
-and streams.
+and streams and retires its controls. Queued events from the old navigator
+cannot launch a local app, restart a search or recreate directory watches.
+
 A file action uses still-observed bytes or a fresh authorized read.
 The Mux binary view uses an ordinary `ArrayBuffer` and can start after
 a frame header. The Files pane hands that view directly to the browser

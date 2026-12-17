@@ -5,7 +5,7 @@ import json
 
 @contextmanager
 def preview(name, script, click, until, frame):
-    click(f'[data-file-name="{name}"]')
+    click(f'.rsi-file-entry-btn[title="{name}"]')
     element = until(lambda: script("return document.querySelector('.rsi-file-viewer iframe:not([hidden])')"))
     frame(element)
     try:

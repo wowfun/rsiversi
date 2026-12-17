@@ -83,7 +83,9 @@ No split position is written to storage.
 The Workspace Files navigator keeps search and two labelled, single-line
 icon buttons for creating a file or folder in one row. Its toolbar and
 row actions have 44 pixel touch targets. It exposes right-click and visible-button `file-actions`
-context menus. Files offer original-byte Download, Save As when the
+context menus. Escape returns focus to the same row's action button, including
+when its folder contains other actions. Truncated file and folder names
+are available on hover. Files offer original-byte Download, Save As when the
 browser can choose a destination, and Copy Image for raster files when
 the clipboard accepts image items. Save As asks for the destination
 before reading. Cancellation is silent. Errors appear in the Files pane,

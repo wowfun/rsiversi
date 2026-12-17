@@ -111,7 +111,7 @@ try {
   async function menu(name, action) {
     const directory = nav.locator('details').filter({has: page.getByText(folder, {exact:true})}).first();
     if (name !== folder && !await directory.evaluate(el => el.open)) await directory.locator('summary').first().click();
-    await nav.locator('[data-file-menu-name="' + name + '"]').click();
+    await nav.getByRole('button', {name:'File actions: ' + name, exact:true}).click();
     await page.locator('[data-file-action="' + action + '"]').click();
   }
   const form = nav.locator('form');
