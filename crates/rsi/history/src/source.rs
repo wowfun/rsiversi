@@ -156,6 +156,10 @@ impl Batch {
     }
 }
 
+fn text_digest(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
 pub(super) fn document(
     source: &ReferenceSource,
     record: ReferenceRecord,
@@ -164,20 +168,48 @@ pub(super) fn document(
     encoded: usize,
 ) -> Result<Document> {
     let text = text.into();
-    let selection = ReferenceSelection {
-        record,
-        through_seq: through,
-        start: 0,
-        end: text.len(),
-        text_sha256: hex::encode(Sha256::digest(text.as_bytes())),
-        scanned_bytes: encoded,
-    };
-    let metadata_json = serde_json::to_string(&(source, selection)).map_err(invalid)?;
+    let digest = (text.len() > 4096).then(|| text_digest(&text));
+    let metadata_json =
+        serde_json::to_string(&(source, record, through, text.len(), encoded, digest))
+            .map_err(invalid)?;
     Ok(Document {
         metadata_json,
         text,
     })
 }
+
+pub(super) fn indexed_selection(
+    metadata: &[u8],
+    text: &str,
+    expected: &ReferenceSource,
+) -> Result<(ReferenceSource, ReferenceSelection)> {
+    type Coordinate = (
+        ReferenceSource,
+        ReferenceRecord,
+        u64,
+        usize,
+        usize,
+        Option<String>,
+    );
+    let (source, record, through_seq, end, scanned_bytes, digest): Coordinate =
+        serde_json::from_slice(metadata).map_err(invalid)?;
+    if &source != expected {
+        return Err(invalid("cached source identity mismatch"));
+    }
+    if end != text.len() {
+        return Err(invalid("invalid cached body length"));
+    }
+    let selection = ReferenceSelection {
+        record,
+        through_seq,
+        start: 0,
+        end,
+        text_sha256: digest.unwrap_or_else(|| text_digest(text)),
+        scanned_bytes,
+    };
+    Ok((source, selection))
+}
+
 fn observed(source: &ReferenceSource) -> Result<(ConversationId, u64)> {
     match source {
         ReferenceSource::Observed { owner, id, epoch } if owner == "acp" => {
@@ -516,7 +548,7 @@ impl ProductHistorySearch {
                 std::borrow::Cow::Owned(self.observed_original(&hit.source, selected, stop).await?)
             }
         };
-        if hex::encode(Sha256::digest(text.as_bytes())) != selected.text_sha256 {
+        if text_digest(&text) != selected.text_sha256 {
             return Err(invalid("indexed candidate does not match the original"));
         }
         let start = text.floor_char_boundary(offset);
@@ -789,8 +821,10 @@ mod tests {
         };
         assert!(next.append_original(&source, fields(9), 8192).unwrap());
         assert_eq!(
-            serde_json::from_str::<(ReferenceSource, ReferenceSelection)>(
-                &next.documents[0].metadata_json
+            indexed_selection(
+                next.documents[0].metadata_json.as_bytes(),
+                &next.documents[0].text,
+                &source,
             )
             .unwrap()
             .1

@@ -315,8 +315,13 @@ async fn index_and_select_observed(
         17,
         "128 KiB inline plus 15 full frames and 896 KiB fit exactly"
     );
-    let (_, mut selected): (ReferenceSource, ReferenceSelection) =
-        serde_json::from_str(&batch.documents[16].metadata_json).unwrap();
+    let document = &batch.documents[16];
+    let (_, mut selected) = source::indexed_selection(
+        document.metadata_json.as_bytes(),
+        &document.text,
+        &source.identity,
+    )
+    .unwrap();
     assert_eq!(
         owner
             .observed_original(&source.identity, &selected, stop)
@@ -325,6 +330,20 @@ async fn index_and_select_observed(
         "record 17"
     );
     assert_eq!(selected.record.content_index, 1);
+    let (identity, changed) = source::indexed_selection(
+        document.metadata_json.as_bytes(),
+        "record 18",
+        &source.identity,
+    )
+    .unwrap();
+    let hit = crate::Hit {
+        source: identity,
+        original: changed,
+        preview: "record 18".into(),
+    };
+    hit.validate().unwrap();
+    assert!(owner.read_original(&hit, 0, stop).await.is_err());
+
     selected.record.kind = ReferenceContentKind::Assistant;
     assert!(
         owner

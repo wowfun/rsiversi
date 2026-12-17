@@ -1,6 +1,6 @@
 use super::*;
 use crate::authority::Principal;
-use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceSelection};
+use rsi_agent_session_protocol::MAXIMUM_REFERENCE_TEXT_BYTES;
 use rsi_history_api::{Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
 use rusqlite::Row;
 
@@ -35,17 +35,7 @@ pub(super) struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    fn preview(&self, len: usize) -> Result<String> {
-        let bytes = self
-            .row
-            .get_ref(3)
-            .map_err(sql)?
-            .as_bytes()
-            .map_err(invalid)?;
-        if bytes.len() != len || len > MAXIMUM_REFERENCE_TEXT_BYTES {
-            return Err(invalid("invalid cached body length"));
-        }
-        let text = std::str::from_utf8(bytes).map_err(invalid)?;
+    fn preview(&self, text: &str) -> Result<String> {
         if text.len() <= 240 {
             return Ok(text.to_owned());
         }
@@ -74,7 +64,7 @@ impl Candidate<'_> {
         let marked = matched.get_ref(0).map_err(sql)?.as_str().map_err(invalid)?;
         let at = marked.find('\u{1f}').unwrap_or_default();
         let mut preview = excerpt(marked, at).replace('\u{1f}', "");
-        preview.truncate(preview.floor_char_boundary(len));
+        preview.truncate(preview.floor_char_boundary(text.len()));
         Ok(preview)
     }
 
@@ -88,15 +78,20 @@ impl Candidate<'_> {
         if metadata.len() > 16384 {
             return Err(invalid("invalid cached hit length"));
         }
-        let (source, original): (ReferenceSource, ReferenceSelection) =
-            serde_json::from_slice(metadata).map_err(invalid)?;
-        if &source != expected {
-            return Err(invalid("cached source identity mismatch"));
+        let bytes = self
+            .row
+            .get_ref(3)
+            .map_err(sql)?
+            .as_bytes()
+            .map_err(invalid)?;
+        if bytes.len() > MAXIMUM_REFERENCE_TEXT_BYTES {
+            return Err(invalid("invalid cached body length"));
         }
-        let preview = self.preview(original.end)?;
-        // A JSON control character expands to at most six bytes. The remaining
-        // fields are already encoded, apart from the fixed Hit object keys.
-        let charge = metadata.len() + 64 + preview.len() * 6;
+        let text = std::str::from_utf8(bytes).map_err(invalid)?;
+        let (source, original) = crate::source::indexed_selection(metadata, text, expected)?;
+        let preview = self.preview(text)?;
+        // Allow for the full digest, Hit and selection keys, and JSON escaping.
+        let charge = metadata.len() + 256 + preview.len() * 6;
         let hit = Hit {
             source,
             original,

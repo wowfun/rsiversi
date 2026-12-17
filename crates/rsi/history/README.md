@@ -47,12 +47,15 @@ its confirmed horizon; repairing durable truth belongs to the source owner.
 The index has a 1 GiB page ceiling and bounded SQLite VM work. It uses DELETE
 journaling with `PRAGMA synchronous = NORMAL` (rebuildable derived cache) and a compact two-table layout (`state(key, value)` STRICT WITHOUT
 ROWID for generation/revision, catalog scopes and source coverage alongside the
-`documents` FTS5 table, `user_version = 5`, 20 total SQLite columns including
+`documents` FTS5 table, `user_version = 6`, 20 total SQLite columns including
 FTS5 hidden and shadow tables); no second writer or database is permitted in its
 dedicated directory.
-The index stores each field once in the FTS body. Its metadata is the
-source identity and original selection, including the digest of the full field.
-Search and Query derive up to 240 characters of plain text around a matching
+The index stores each field once in the FTS body. Each row binds the source
+identity, record coordinate, observed cutoff, UTF-8 byte length and encoded
+original size. Search and Query construct a full-field selection for an admitted
+match. Fields up to 4096 bytes need no stored digest. The reader computes it
+from the complete field. Larger fields carry their digest from indexing to
+avoid repeatedly hashing up to 1 MiB per result. Search and Query derive up to 240 characters of plain text around a matching
 term after filtering on the admitted source keys. An exact term can be located
 directly in the body. FTS5 locates matches that need tokenizer normalization,
 such as case or diacritic folding. A change to the excerpt does not change the coordinates

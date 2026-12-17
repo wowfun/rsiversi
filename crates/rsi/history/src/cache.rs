@@ -260,7 +260,7 @@ fn open(path: &Path) -> Result<Connection> {
         .map_err(sql)?;
     Ok(connection)
 }
-const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=5;";
+const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=6;";
 
 fn schema(connection: &Connection) -> Result<CacheMeta> {
     let transaction = connection.unchecked_transaction().map_err(sql)?;
@@ -300,7 +300,7 @@ fn valid(connection: &Connection) -> Result<CacheMeta> {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(sql)?;
-    if version != 5 {
+    if version != 6 {
         return Err(invalid("obsolete history cache"));
     }
     // Inspect only bounded schema metadata, never the FTS contents on startup.
@@ -1057,7 +1057,14 @@ mod tests {
             assert!(!more);
             assert!(hits[0].preview.contains("Café"));
             assert!(hits[0].preview.chars().count() <= 240);
-            assert_eq!(hits[0].original.end, body.len());
+            let original = &hits[0].original;
+            assert_eq!(original.end, body.len());
+            assert_eq!(
+                original.text_sha256,
+                hex::encode(Sha256::digest(body.as_bytes()))
+            );
+            assert_eq!(original.scanned_bytes, body.len() + 128);
+            assert_eq!((original.record.sequence, original.through_seq), (1, 1));
         }
         let other = ReferenceSource::Observed {
             owner: "acp".into(),
@@ -1065,6 +1072,31 @@ mod tests {
             epoch: 2,
         };
         assert!(lookup("Café", &other).is_err());
+        let metadata: String = db
+            .connection
+            .query_row("SELECT metadata FROM documents", [], |row| row.get(0))
+            .unwrap();
+        assert!(metadata.contains(&hex::encode(Sha256::digest(body.as_bytes()))));
+        let short = "a".repeat(4096);
+        let field = crate::source::document(
+            &source,
+            rsi_agent_session_protocol::ReferenceRecord {
+                sequence: 2,
+                kind: rsi_agent_session_protocol::ReferenceContentKind::Assistant,
+                content_index: 1,
+            },
+            &short,
+            3,
+            4567,
+        )
+        .unwrap();
+        let digest = hex::encode(Sha256::digest(short.as_bytes()));
+        assert!(!field.metadata_json.contains(&digest));
+        let (_, selected) =
+            crate::source::indexed_selection(field.metadata_json.as_bytes(), &field.text, &source)
+                .unwrap();
+        assert_eq!(selected.text_sha256, digest);
+        assert_eq!((selected.through_seq, selected.scanned_bytes), (3, 4567));
         db.connection
             .execute("UPDATE documents SET body='Café'", [])
             .unwrap();
@@ -1435,10 +1467,10 @@ mod tests {
             .await
             .unwrap();
         initial.close().await;
-        // Version 4 has the same tables but stores a full Hit as metadata.
+        // Version 5 has the same tables but stores a full selection as metadata.
         {
             let legacy = Connection::open(path.join("history.sqlite3")).unwrap();
-            legacy.execute_batch("PRAGMA user_version=4;").unwrap();
+            legacy.execute_batch("PRAGMA user_version=5;").unwrap();
         }
         let cache = Cache::open(path.clone()).await.unwrap();
         let (version, visible_cols, total_cols) = cache
@@ -1467,7 +1499,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert_eq!(
             visible_cols, 7,
             "history.sqlite3 must have 7 table/virtual columns (state=2 + documents FTS5=5)"

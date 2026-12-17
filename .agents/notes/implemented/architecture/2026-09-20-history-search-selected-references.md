@@ -17,7 +17,10 @@ Use an independently leased SQLite FTS5 cache outside the Agent Store root, with
 native Header/cursor and external observation epoch/cursor checkpoints. Index
 only direct human text, visible assistant text and explicitly exported Tool text;
 exclude reasoning and provider request data. Treat FTS results as candidate source
-coordinates, re-read through the source owner, and check workspace scope separately
+coordinates. Defer the selection digest for fields that fit one SQLite page.
+That keeps a page of matches cheap to reconstruct while avoiding repeated
+multi-megabyte hashing for long results. The authoritative reread checks the
+entire selected field regardless of the excerpt. Check workspace scope separately
 for searching, reading and freezing a reference. Never manufacture native Facts
 from external observations.
 
