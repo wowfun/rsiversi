@@ -115,7 +115,9 @@ Product paths keep the ordinary spelling of the temporary directory. On
 Windows the fixture uses extended local drive paths for filesystem walks
 and teardown so that deep session files contribute to byte and field counts
 and are removed with the home. Measure allocation with metadata access only,
-including live files that deny content reads. A failed cleanup fails the run.
+including live files that deny content reads. Both drivers use the
+[Desktop fixture's home cleanup](../desktop-product/README.md).
+A failed cleanup fails the run.
 The browser profile and reference source tree are outside both homes. On
 Windows and Linux both homes start with an existing Documents directory.
 The supplied Linux XDG user-directory setting is excluded from product-owned disk usage. Set

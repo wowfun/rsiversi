@@ -30,6 +30,27 @@ class DiagnosticsTest(unittest.TestCase):
             self.assertFalse(home.exists())
             self.assertTrue(report.is_dir())
 
+    def test_home_cleanup_retries_only_transient_sharing_violations(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1]), *sys.path]):
+            from product_home import create_product_home
+
+        locked = PermissionError('file in use')
+        locked.winerror = 32
+        owner, _ = create_product_home(tempfile.gettempdir())
+        with owner, patch('time.sleep') as sleep:
+            with patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=[locked, None]):
+                owner.cleanup()
+                sleep.assert_called_once()
+            sleep.reset_mock()
+            with patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    owner.cleanup()
+                sleep.assert_not_called()
+            with patch.object(tempfile.TemporaryDirectory, 'cleanup', side_effect=locked):
+                with self.assertRaises(PermissionError):
+                    owner.cleanup()
+                self.assertEqual(sleep.call_count, 10)
+
     def test_cleanup_runs_every_phase_and_preserves_a_primary_failure(self):
         for primary in [None, RuntimeError('primary product failure')]:
             calls = []
