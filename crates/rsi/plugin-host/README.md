@@ -31,9 +31,17 @@ explicit handles:
    unconditionally denying system configuration, profile-leaf, credential,
    device-admin, and native-addon mutations with `ApiError::Unauthorized`.
 3. `ScopedReaderHandle`: read/stream-only principal carrying an independent
-   revocation `CancellationToken` and explicit `SessionId` allowlist. Mutations
-   and unauthorized sessions are rejected before `ApiDispatch::admit`, and
-   revocation terminates active subscription streams within `< 50ms`.
+   revocation `CancellationToken` and explicit `SessionId` allowlist. A read
+   requires one top-level `session_id` in a bounded JSON request. The scoped
+   reader checks only that field. Other fields belong to the operation's
+   decoder. Mutations and unauthorized sessions are rejected before
+   admission. Revocation terminates active streams within `< 50ms`.
+
+An already disconnected peer cannot start a reverse call. After dispatch,
+the [API registry](../../rsi-api/README.md) owns each admitted mutation to
+completion. Losing its waiter reports `OutcomeUnknown` to the caller. Read
+waiters and active streams terminate on caller revocation or peer disconnect,
+including when an item is already queued.
 
 ## Six-Counter Drain State Machine (`DrainCounters`)
 

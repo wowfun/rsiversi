@@ -1,59 +1,50 @@
 //! Isolated reverse-call principal handles (`RequestScopedHandle`, `BackgroundOwnerHandle`, `ScopedReaderHandle`).
 
-use futures_util::{StreamExt as _, stream};
+use futures_util::future::OptionFuture;
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
-    ApiDispatch, ApiError, ApiMessage, ApiOutput, ApiStream, AuthenticatedDevice, CallOrigin,
-    CallShape, DeviceId, OperationAccess, OperationCall, Result, RetainedBytes,
+    ApiDispatch, ApiError, ApiInvocation, ApiMessage, ApiOutput, ApiStream, AuthenticatedDevice,
+    CallOrigin, CallShape, DeviceId, OperationCall, RequestEncoding, Result,
 };
-use serde_json::Value;
+use serde::Deserialize;
 use std::{collections::BTreeSet, fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
-fn is_owner_only_configuration_mutation(call: &OperationCall, access: OperationAccess) -> bool {
-    if access == OperationAccess::Local {
-        return true;
-    }
-    let protocol = call.key.protocol.name.as_str();
-    if matches!(
-        protocol,
-        "rsi.configuration.api" | "rsi.device.api" | "rsi.native.addons" | "rsi.native-addons.api"
-    ) && call.shape == CallShape::Mutation
-    {
-        return true;
-    }
-    if protocol == "rsi.settings.api" && call.shape == CallShape::Mutation {
-        return true;
-    }
-    if matches!(
-        call.key.id.domain(),
-        "provider-credentials"
-            | "providers"
-            | "profile-leaf"
-            | "host-profiles"
-            | "mcp"
-            | "mcp-ssh"
-            | "ssh-targets"
-            | "exa"
-            | "agent-presets"
-            | "device"
-            | "native-addons"
-    ) && call.shape == CallShape::Mutation
-    {
-        return true;
-    }
-    false
+fn is_owner_only_configuration_mutation(call: &OperationCall) -> bool {
+    call.shape == CallShape::Mutation
+        && (matches!(
+            call.key.protocol.name.as_str(),
+            "rsi.configuration.api"
+                | "rsi.device.api"
+                | "rsi.native.addons"
+                | "rsi.native-addons.api"
+                | "rsi.settings.api"
+        ) || matches!(
+            call.key.id.domain(),
+            "provider-credentials"
+                | "providers"
+                | "profile-leaf"
+                | "host-profiles"
+                | "mcp"
+                | "mcp-ssh"
+                | "ssh-targets"
+                | "exa"
+                | "agent-presets"
+                | "device"
+                | "native-addons"
+        ))
 }
 
-fn extract_target_session_id(input: &[u8]) -> Option<SessionId> {
-    let value: Value = serde_json::from_slice(input).ok()?;
-    let obj = value.as_object()?;
-    let candidate = obj
-        .get("session_id")
-        .or_else(|| obj.get("session"))
-        .or_else(|| obj.get("id"))
-        .and_then(Value::as_str)?;
-    SessionId::new(candidate).ok()
+#[derive(Deserialize)]
+struct SessionTarget {
+    session_id: SessionId,
+}
+
+fn restricted_error(error: ApiError) -> ApiError {
+    match error {
+        ApiError::UnknownOperation => ApiError::Unauthorized,
+        other => other,
+    }
 }
 
 /// Request-scoped reverse-call handle bound to an incoming caller's authentic identity.
@@ -105,25 +96,23 @@ impl RequestScopedHandle {
         if self.cancelled.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        if let CallOrigin::Device(dev) = &self.origin
-            && dev.revoked.is_cancelled()
-        {
+        if !self.is_owner && is_owner_only_configuration_mutation(operation) {
+            // A local route is hidden from devices even when the write would also be forbidden.
+            self.dispatch.operation(&operation.key, &self.origin)?;
             return Err(ApiError::Unauthorized);
         }
-        let spec = self.dispatch.operation(&operation.key, &self.origin)?;
-        if !self.is_owner && is_owner_only_configuration_mutation(operation, spec.access) {
-            return Err(ApiError::Unauthorized);
-        }
-        dispatch_with_disconnect_fence(
-            self.dispatch.as_ref(),
-            operation,
-            self.origin.clone(),
-            self.browser_owner.clone(),
-            payload,
-            &self.cancelled,
-            peer_disconnected,
-        )
-        .await
+        let invocation = self
+            .dispatch
+            .admit_with_browser_owner(operation, self.origin.clone(), self.browser_owner.clone())
+            .map_err(|error| match (&self.origin, error) {
+                (CallOrigin::Device(dev), ApiError::Unauthorized)
+                    if !dev.revoked.is_cancelled() =>
+                {
+                    ApiError::UnknownOperation
+                }
+                (_, error) => error,
+            })?;
+        invoke(invocation, payload, &self.cancelled, peer_disconnected).await
     }
 }
 
@@ -164,27 +153,18 @@ impl BackgroundOwnerHandle {
         if self.device.revoked.is_cancelled() {
             return Err(ApiError::ShuttingDown);
         }
-        let origin = CallOrigin::Device(self.device.clone());
-        let spec = self
-            .dispatch
-            .operation(&operation.key, &origin)
-            .map_err(|err| match err {
-                ApiError::UnknownOperation => ApiError::Unauthorized,
-                other => other,
-            })?;
-        if is_owner_only_configuration_mutation(operation, spec.access) {
+        if is_owner_only_configuration_mutation(operation) {
             return Err(ApiError::Unauthorized);
         }
-        dispatch_with_disconnect_fence(
-            self.dispatch.as_ref(),
-            operation,
-            origin,
-            Some(self.browser_owner.clone()),
-            payload,
-            &self.device.revoked,
-            peer_disconnected,
-        )
-        .await
+        let invocation = self
+            .dispatch
+            .admit_with_browser_owner(
+                operation,
+                CallOrigin::Device(self.device.clone()),
+                Some(self.browser_owner.clone()),
+            )
+            .map_err(restricted_error)?;
+        invoke(invocation, payload, &self.device.revoked, peer_disconnected).await
     }
 }
 
@@ -239,103 +219,79 @@ impl ScopedReaderHandle {
         payload: &[u8],
         peer_disconnected: Option<&CancellationToken>,
     ) -> Result<ApiOutput> {
-        if self.device.revoked.is_cancelled() {
-            return Err(ApiError::Unauthorized);
-        }
-        if operation.shape == CallShape::Mutation {
-            return Err(ApiError::Unauthorized);
-        }
-        let Some(target_session) = extract_target_session_id(payload) else {
-            return Err(ApiError::Unauthorized);
-        };
-        if !self.allowed_sessions.contains(&target_session) {
+        if self.device.revoked.is_cancelled() || operation.shape == CallShape::Mutation {
             return Err(ApiError::Unauthorized);
         }
         let origin = CallOrigin::Device(self.device.clone());
         let spec = self
             .dispatch
             .operation(&operation.key, &origin)
-            .map_err(|err| match err {
-                ApiError::UnknownOperation => ApiError::Unauthorized,
-                other => other,
-            })?;
-        if spec.access == OperationAccess::Local {
+            .map_err(restricted_error)?;
+        // Serde also decodes a struct from a positional array. Only a named field grants access.
+        if spec.encoding != RequestEncoding::Json
+            || payload.len() > spec.maximum_request_bytes
+            || !payload.trim_ascii_start().starts_with(b"{")
+        {
             return Err(ApiError::Unauthorized);
         }
-        let output = dispatch_with_disconnect_fence(
-            self.dispatch.as_ref(),
+        let target: SessionTarget =
+            serde_json::from_slice(payload).map_err(|_| ApiError::Unauthorized)?;
+        if !self.allowed_sessions.contains(&target.session_id) {
+            return Err(ApiError::Unauthorized);
+        }
+        let invocation = self.dispatch.admit_with_browser_owner(
             operation,
             origin,
             self.browser_owner.clone(),
-            payload,
-            &self.device.revoked,
-            peer_disconnected,
-        )
-        .await?;
-        Ok(match output {
-            ApiOutput::Reply(reply) => ApiOutput::Reply(reply),
-            ApiOutput::Stream(inner) => {
-                let revoked = self.device.revoked.clone();
-                let gated = stream::unfold(
-                    (inner, revoked, false),
-                    |(mut inner, revoked, done)| async move {
-                        if done {
-                            return None;
-                        }
-                        if revoked.is_cancelled() {
-                            return Some((Err(ApiError::Unauthorized), (inner, revoked, true)));
-                        }
-                        tokio::select! {
-                            biased;
-                            () = revoked.cancelled() => Some((Err(ApiError::Unauthorized), (inner, revoked, true))),
-                            next = inner.next() => next.map(|item| (item, (inner, revoked, false))),
-                        }
-                    },
-                );
-                ApiOutput::Stream(ApiStream::new(gated))
-            }
-        })
+        )?;
+        invoke(invocation, payload, &self.device.revoked, peer_disconnected).await
     }
 }
 
-async fn dispatch_with_disconnect_fence(
-    dispatch: &dyn ApiDispatch,
-    operation: &OperationCall,
-    origin: CallOrigin,
-    browser_owner: Option<DeviceId>,
+async fn read_cancelled(caller: &CancellationToken, peer: Option<&CancellationToken>) -> ApiError {
+    tokio::select! {
+        biased;
+        () = caller.cancelled() => ApiError::Unauthorized,
+        Some(()) = OptionFuture::from(peer.map(CancellationToken::cancelled)) => ApiError::ShuttingDown,
+    }
+}
+
+async fn invoke(
+    invocation: Box<dyn ApiInvocation>,
     payload: &[u8],
     caller_cancel: &CancellationToken,
     peer_disconnected: Option<&CancellationToken>,
 ) -> Result<ApiOutput> {
-    let invocation = dispatch.admit_with_browser_owner(operation, origin, browser_owner)?;
-    let is_mutation = operation.shape == CallShape::Mutation;
-    let input: RetainedBytes = invocation.input_budget().copy(payload)?;
-    let mut fut = invocation.invoke(input);
-    let disconnected = async {
-        match peer_disconnected {
-            Some(token) => token.cancelled().await,
-            None => std::future::pending::<()>().await,
-        }
-    };
-    tokio::select! {
-        biased;
-        result = &mut fut => result,
-        () = disconnected => {
-            if is_mutation {
-                // Mutation has already entered invoke(): keep domain work alive on its own task/owner
-                // and surface OutcomeUnknown so callers reconcile rather than replaying side effects.
-                tokio::spawn(async move {
-                    let _ = fut.await;
-                });
-                Err(ApiError::Backend("plugin peer disconnected".into()).after_dispatch(true))
-            } else {
-                Err(ApiError::ShuttingDown)
-            }
-        }
-        () = caller_cancel.cancelled(), if !is_mutation => {
-            Err(ApiError::Unauthorized)
-        }
+    if peer_disconnected.is_some_and(CancellationToken::is_cancelled) {
+        return Err(ApiError::ShuttingDown);
     }
+    if payload.len() > invocation.spec().maximum_request_bytes {
+        return Err(ApiError::Invalid("request exceeds registered bound".into()));
+    }
+    let mutation = invocation.spec().shape() == CallShape::Mutation;
+    let input = invocation.input_budget().copy(payload)?;
+    let reply = invocation.invoke(input);
+    if mutation {
+        return tokio::select! {
+            biased;
+            result = reply => result,
+            Some(()) = OptionFuture::from(peer_disconnected.map(CancellationToken::cancelled)) =>
+                Err(ApiError::OutcomeUnknown),
+        };
+    }
+    let output = tokio::select! {
+        biased;
+        error = read_cancelled(caller_cancel, peer_disconnected) => return Err(error),
+        result = reply => result?,
+    };
+    let ApiOutput::Stream(stream) = output else {
+        return Ok(output);
+    };
+    let caller = caller_cancel.clone();
+    let peer = peer_disconnected.cloned();
+    Ok(ApiOutput::Stream(ApiStream::guarded(stream, async move {
+        read_cancelled(&caller, peer.as_ref()).await
+    })))
 }
 
 /// Helper to read all finite JSON bytes from [`ApiOutput::Reply`].

@@ -58,7 +58,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 struct EchoApiHandler {
     calls: Arc<AtomicUsize>,
-    pause: Option<Arc<Notify>>,
+    pause: Option<(CancellationToken, Arc<Notify>)>,
 }
 
 #[async_trait]
@@ -69,10 +69,11 @@ impl ApiHandler for EchoApiHandler {
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> rsi_api_protocol::Result<ApiOutput> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(pause) = &self.pause {
+        if let Some((disconnect, pause)) = &self.pause {
+            disconnect.cancel();
             pause.notified().await;
         }
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let parsed: Value =
             serde_json::from_slice(&input).unwrap_or_else(|_| json!({"raw": input.len()}));
         let principal = match &context.origin {
@@ -243,6 +244,20 @@ async fn multi_principal_authority_and_reader_revocation() {
         CancellationToken::new(),
     );
     assert!(owner_handle.is_owner());
+    let peer = CancellationToken::new();
+    let ApiOutput::Stream(mut unread) = owner_handle
+        .invoke(&session_stream_spec.call(), b"{}", Some(&peer))
+        .await
+        .unwrap()
+    else {
+        panic!("expected stream");
+    };
+    peer.cancel();
+    assert_eq!(
+        unread.next().await.unwrap().unwrap_err(),
+        ApiError::ShuttingDown
+    );
+    assert!(unread.next().await.is_none());
     let reply = expect_reply_message(
         owner_handle
             .invoke(&config_spec.call(), br#"{"slot":"api_key"}"#, None)
@@ -362,6 +377,21 @@ async fn multi_principal_authority_and_reader_revocation() {
             .unwrap_err(),
         ApiError::Unauthorized
     );
+    for payload in [
+        r#"["allowed-session"]"#,
+        r#"{"nested":{"session_id":"allowed-session"}}"#,
+        r#"{"id":"allowed-session"}"#,
+        r#"{"session":"allowed-session"}"#,
+        r#"{"session_id":"forbidden-session","session_id":"allowed-session"}"#,
+    ] {
+        assert_eq!(
+            reader_handle
+                .invoke(&session_read_spec.call(), payload.as_bytes(), None)
+                .await
+                .unwrap_err(),
+            ApiError::Unauthorized
+        );
+    }
     assert!(
         reader_handle
             .invoke(
@@ -485,12 +515,13 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
     );
     let side_effects = Arc::new(AtomicUsize::new(0));
     let pause = Arc::new(Notify::new());
-    let _reg = registry
+    let peer_disconnected = CancellationToken::new();
+    let registration = registry
         .register(
             mutation_spec.clone(),
             Arc::new(EchoApiHandler {
                 calls: side_effects.clone(),
-                pause: Some(pause.clone()),
+                pause: Some((peer_disconnected.clone(), pause.clone())),
             }),
         )
         .unwrap();
@@ -505,12 +536,6 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         Some(owner_id),
         CancellationToken::new(),
     );
-    let peer_disconnected = CancellationToken::new();
-    let disconnect_trigger = peer_disconnected.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(15)).await;
-        disconnect_trigger.cancel();
-    });
     let err = handle
         .invoke(
             &mutation_spec.call(),
@@ -520,8 +545,16 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         .await
         .unwrap_err();
     assert_eq!(err, ApiError::OutcomeUnknown);
-    pause.notify_waiters();
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(side_effects.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        handle
+            .invoke(&mutation_spec.call(), b"{}", Some(&peer_disconnected))
+            .await
+            .unwrap_err(),
+        ApiError::ShuttingDown,
+    );
+    pause.notify_one();
+    registration.close().await;
     assert_eq!(
         side_effects.load(Ordering::SeqCst),
         1,
