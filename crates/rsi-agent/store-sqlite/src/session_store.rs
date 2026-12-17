@@ -2708,17 +2708,13 @@ impl SessionStore for SqliteStore {
                     return Ok(());
                 }
                 let entry = controls.pending_message(&state, &[], message, &rec)?;
-                if entry.encoded_message_bytes <= remaining {
-                    remaining -= entry.encoded_message_bytes;
+                if entry.take_page_bytes(&mut remaining)? {
                     if requested {
                         mailbox.selected = Some(entry.clone());
                     }
                     mailbox.pending.push(entry);
-                } else {
-                    remaining = 0;
-                    if requested {
-                        mailbox.selected = Some(entry);
-                    }
+                } else if requested {
+                    mailbox.selected = Some(entry);
                 }
                 Ok(())
             })?;
@@ -2727,7 +2723,7 @@ impl SessionStore for SqliteStore {
             {
                 mailbox.selected = controls.read_settled(&state, &[], &id)?;
             }
-            mailbox.validate()?;
+            mailbox.validate_index()?;
             Ok(mailbox)
         })
         .await

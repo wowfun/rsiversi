@@ -990,25 +990,8 @@ impl MailboxProjection<'_> {
         record: AgentControlRecord,
         slot: Option<QueueSlot>,
     ) -> Result<()> {
-        let session_id = header.session_id();
-        let seq = record.seq();
-        let timestamp = record.timestamp_ms();
-        let AgentControlRecordBody::MessageAccepted {
-            message,
-            delivery,
-            bound_turn_id,
-            root_session_id,
-            target,
-            wake_required,
-        } = record.into_body()
-        else {
-            return Err(StoreError::Corrupt("queue acceptance is absent".into()));
-        };
-        if header
-            .fork_origin()
-            .map_or(session_id, |origin| &origin.root_session_id)
-            != &root_session_id
-        {
+        let message = StoreAgentMessage::from_acceptance(record, slot)?;
+        if header.agent_root_id() != &message.root_session_id {
             return Err(StoreError::Corrupt(
                 "canonical Agent message names a foreign root".into(),
             ));
@@ -1020,27 +1003,10 @@ impl MailboxProjection<'_> {
                 "canonical pending mailbox exceeds its count bound".into(),
             ));
         }
-        let queue_slot =
-            slot.unwrap_or_else(|| QueueSlot::initial(&message.message_id, timestamp, seq));
-        let encoded_message_bytes = message
-            .encoded_len()
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        let id = message.message_id.clone();
+        let id = message.message.message_id.clone();
         let entry = PendingReplay {
             ready_order: None,
-            message: StoreAgentMessage {
-                queue_slot,
-                delivery,
-                bound_turn_id,
-                accepted_timestamp_ms: timestamp,
-                encoded_message_bytes,
-                message,
-                root_session_id,
-                target,
-                wake_required,
-                accepted_control_seq: seq,
-                state: StoreAgentMessageState::Pending,
-            },
+            message,
         };
         if self.expected_messages.insert(id, entry).is_some() {
             return Err(StoreError::Corrupt(
@@ -1120,11 +1086,6 @@ pub(super) fn validate_pending_message(
     expected: &StoreAgentMessage,
     ready_order: Option<(u64, u64)>,
 ) -> Result<()> {
-    if expected.encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
-        return Err(StoreError::Corrupt(
-            "Agent message exceeds mailbox byte capacity".into(),
-        ));
-    }
     let expected_has_options =
         expected.message.options != rsi_agent_session_protocol::MessageOptions::default();
     let (timestamp, seq) = expected
@@ -1175,8 +1136,7 @@ pub(super) fn validate_settled_message(
 ) -> Result<()> {
     let inherited = (expected.queue_slot.control_seq != expected.accepted_control_seq)
         .then_some(&expected.queue_slot);
-    if expected.encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES
-        || settled.settled_control_seq != seq
+    if settled.settled_control_seq != seq
         || settled.discarded_reason != reason
         || settled.message_id != expected.message.message_id.as_str()
         || settled.accepted_control_seq != expected.accepted_control_seq

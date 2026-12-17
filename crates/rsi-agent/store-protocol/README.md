@@ -477,9 +477,13 @@ it never materializes the valid 64-message worst case at once, returns the Fact
 and control tails observed by that snapshot, and lets callers reserve its fixed
 page bound before I/O. Message admission
 and status reads use that index rather than replaying an unbounded control
-history. Each returned entry carries the exact encoded message length computed
-by the Store while it reads or indexes the payload. The mailbox page takes at
-most half the atomic batch byte budget. This payload inspection page does not
+history. A single accepted message must fit a mailbox page. Its enclosing
+control's checked length bounds the message. Only if that bound is too
+large must the Store measure the inner value separately. The payload
+inspection page charges the exact compact JSON bytes of each pending
+message in order and stops at the first that does not fit. Its bound is
+half the atomic batch byte limit. Exact status, claim and replay do not
+retain page accounting on individual entries. This inspection page does not
 limit the metadata selection used for claiming. A descendant
 status snapshot reads one subtree's immutable membership, parent/path/task,
 control watermarks, the last settlement control sequence, and open-Turn,

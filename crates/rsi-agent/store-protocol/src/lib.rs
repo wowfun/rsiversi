@@ -915,8 +915,6 @@ pub struct StoreAgentMessage {
     pub accepted_timestamp_ms: u64,
     /// Exact accepted message payload.
     pub message: AgentMessage,
-    /// Exact compact JSON byte length computed at the Store-owned payload boundary.
-    pub encoded_message_bytes: usize,
     /// Root which owns the target Agent tree.
     pub root_session_id: SessionId,
     /// Current delivery horizon.
@@ -958,6 +956,70 @@ pub fn message_promotion_order(
 }
 
 impl StoreAgentMessage {
+    /// Reads one checked acceptance. The message is a JSON subtree of the
+    /// control, so the control length normally proves it fits a page.
+    pub fn from_acceptance(
+        record: AgentControlRecord,
+        slot: Option<rsi_agent_session_protocol::QueueSlot>,
+    ) -> Result<Self> {
+        let accepted_control_seq = record.seq();
+        let accepted_timestamp_ms = record.timestamp_ms();
+        let length = record.encoded_len();
+        let rsi_agent_session_protocol::AgentControlRecordBody::MessageAccepted {
+            message,
+            delivery,
+            bound_turn_id,
+            root_session_id,
+            target,
+            wake_required,
+        } = record.into_body()
+        else {
+            return Err(StoreError::Corrupt(
+                "mailbox acceptance is not a message control".into(),
+            ));
+        };
+        if length > MAXIMUM_STORE_MAILBOX_PAGE_BYTES
+            && message
+                .encoded_len()
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?
+                > MAXIMUM_STORE_MAILBOX_PAGE_BYTES
+        {
+            return Err(StoreError::Corrupt(
+                "Agent message exceeds mailbox byte capacity".into(),
+            ));
+        }
+        Ok(Self {
+            queue_slot: slot.unwrap_or_else(|| {
+                rsi_agent_session_protocol::QueueSlot::initial(
+                    &message.message_id,
+                    accepted_timestamp_ms,
+                    accepted_control_seq,
+                )
+            }),
+            delivery,
+            bound_turn_id,
+            accepted_timestamp_ms,
+            message,
+            root_session_id,
+            target,
+            wake_required,
+            accepted_control_seq,
+            state: StoreAgentMessageState::Pending,
+        })
+    }
+
+    /// Includes the exact message in an inspection prefix or closes that
+    /// prefix. A later smaller message cannot fill a gap in acceptance order.
+    pub fn take_page_bytes(&self, remaining: &mut usize) -> Result<bool> {
+        let bytes = self
+            .message
+            .encoded_len()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let fits = bytes <= *remaining;
+        *remaining = remaining.saturating_sub(bytes);
+        Ok(fits)
+    }
+
     /// Ensures a bound next-Step steer cannot be consumed by another Turn.
     pub fn validate_claim_turn(&self, turn_id: &TurnId) -> Result<()> {
         if self.target == MessageTarget::NextStep
@@ -1015,11 +1077,6 @@ impl StoreAgentMessage {
         self.message
             .validate()
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        if self.encoded_message_bytes == 0 {
-            return Err(StoreError::Corrupt(
-                "mailbox message has no encoded-byte length".into(),
-            ));
-        }
         if self.accepted_control_seq == 0 || self.accepted_control_seq > durable_control_seq {
             return Err(StoreError::Corrupt(
                 "mailbox acceptance exceeds the durable control watermark".into(),
@@ -1240,8 +1297,9 @@ impl StoreAgentMailboxSummary {
 }
 
 impl StoreAgentMailbox {
-    /// Revalidates bounds, ordering, identities, and indexed state.
-    pub fn validate(&self) -> Result<()> {
+    /// Checks count, ordering, identities and indexed state after the provider
+    /// has admitted the payload prefix with [`StoreAgentMessage::take_page_bytes`].
+    pub fn validate_index(&self) -> Result<()> {
         if self.pending_count > MAXIMUM_PENDING_AGENT_MESSAGES
             || self.pending.len() > self.pending_count
             || (self.pending_count > 0 && self.pending.is_empty())
@@ -1252,12 +1310,8 @@ impl StoreAgentMailbox {
         }
         let mut previous = 0_u64;
         let mut identities = BTreeSet::new();
-        let mut encoded_bytes = 0_usize;
         for entry in &self.pending {
             entry.validate(self.durable_control_seq)?;
-            encoded_bytes = encoded_bytes
-                .checked_add(entry.encoded_message_bytes)
-                .ok_or_else(|| StoreError::Corrupt("mailbox byte count overflowed".into()))?;
             if !matches!(entry.state, StoreAgentMessageState::Pending)
                 || entry.accepted_control_seq <= previous
                 || !identities.insert(&entry.message.message_id)
@@ -1267,11 +1321,6 @@ impl StoreAgentMailbox {
                 ));
             }
             previous = entry.accepted_control_seq;
-        }
-        if encoded_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
-            return Err(StoreError::Corrupt(
-                "indexed mailbox page exceeds its encoded-byte bound".into(),
-            ));
         }
         if let Some(selected) = &self.selected {
             selected.validate(self.durable_control_seq)?;
@@ -3704,6 +3753,40 @@ mod tests {
             .unwrap(),
         ));
         assert!(two_terminals.validate().is_err());
+    }
+
+    #[test]
+    fn inspection_charges_exact_message_bytes_without_the_control_envelope() {
+        use rsi_agent_session_protocol::{AgentControlRecordBody, AgentMessageSource};
+        let message = AgentMessage {
+            message_id: MessageId::new("pending").unwrap(),
+            source: AgentMessageSource::Human { attribution: None },
+            content: vec![AgentMessageContent::Text {
+                text: "猫\\\"\n".into(),
+            }],
+            options: MessageOptions::default(),
+        };
+        let bytes = serde_json::to_vec(&message).unwrap().len();
+        let acceptance = AgentControlRecord::new(
+            1,
+            1,
+            AgentControlRecordBody::MessageAccepted {
+                message,
+                root_session_id: SessionId::new("root").unwrap(),
+                delivery: MessageDelivery::NextStep,
+                bound_turn_id: None,
+                target: MessageTarget::NextStep,
+                wake_required: false,
+            },
+        )
+        .unwrap();
+        let pending = StoreAgentMessage::from_acceptance(acceptance, None).unwrap();
+        let mut exact = bytes;
+        assert!(pending.take_page_bytes(&mut exact).unwrap());
+        assert_eq!(exact, 0);
+        let mut short = bytes - 1;
+        assert!(!pending.take_page_bytes(&mut short).unwrap());
+        assert_eq!(short, 0);
     }
 
     #[test]

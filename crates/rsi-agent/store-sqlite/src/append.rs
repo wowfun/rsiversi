@@ -9,12 +9,11 @@ use super::session_log::{
 };
 use super::{
     AgentControlRecord, AgentControlRecordBody, AgentMessage, AppendBatch, AtomicAgentCommit,
-    AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_MAILBOX_PAGE_BYTES,
-    MessageDiscardReason, MessageId, MessageTarget, Path, Result, SessionFact, SessionFactBody,
-    SessionHeader, SessionId, StepId, StoreActiveActivation, StoreAgentMessage,
-    StoreAgentMessageState, StoreError, StoreFactTurnRole, StoreSessionWatermarks, Transaction,
-    TurnId, encode_json, params, read_session_header_row, sql_error, sqlite_u64,
-    validate_message_claim_fact,
+    AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES, MessageDiscardReason, MessageId,
+    MessageTarget, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId, StepId,
+    StoreActiveActivation, StoreAgentMessage, StoreAgentMessageState, StoreError,
+    StoreFactTurnRole, StoreSessionWatermarks, Transaction, TurnId, encode_json, params,
+    read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery, QueueSlot};
 use std::borrow::Cow;
@@ -1109,51 +1108,16 @@ fn build_store_agent_message(
             "mailbox acceptance sequence differs from its control".into(),
         ));
     }
-    let accepted_timestamp_ms = acceptance.timestamp_ms();
-    let AgentControlRecordBody::MessageAccepted {
-        message,
-        delivery,
-        bound_turn_id,
-        root_session_id,
-        ..
-    } = acceptance.into_body()
-    else {
-        return Err(StoreError::Corrupt(
-            "mailbox acceptance is not a message control".into(),
-        ));
-    };
-    if message_id != message.message_id.as_str() {
+    let mut entry = StoreAgentMessage::from_acceptance(acceptance, slot.cloned())?;
+    if message_id != entry.message.message_id.as_str() {
         return Err(StoreError::Corrupt(
             "mailbox identity differs from its acceptance".into(),
         ));
     }
-    let encoded_message_bytes = message
-        .encoded_len()
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    if encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
-        return Err(StoreError::Corrupt(
-            "Agent message exceeds mailbox byte capacity".into(),
-        ));
-    }
-    Ok(StoreAgentMessage {
-        queue_slot: slot.cloned().unwrap_or_else(|| {
-            QueueSlot::initial(
-                &message.message_id,
-                accepted_timestamp_ms,
-                accepted_control_seq,
-            )
-        }),
-        delivery,
-        bound_turn_id,
-        accepted_timestamp_ms,
-        message,
-        encoded_message_bytes,
-        root_session_id,
-        target,
-        wake_required: target == MessageTarget::NextTurn,
-        accepted_control_seq,
-        state,
-    })
+    entry.target = target;
+    entry.wake_required = target == MessageTarget::NextTurn;
+    entry.state = state;
+    Ok(entry)
 }
 
 pub(super) fn ensure_changed(changed: usize, mismatch: &str) -> Result<()> {

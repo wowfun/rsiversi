@@ -163,12 +163,6 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         );
         transaction.rollback().unwrap();
     }
-    let mut oversized = expected;
-    oversized.encoded_message_bytes = MAXIMUM_STORE_MAILBOX_PAGE_BYTES + 1;
-    assert!(matches!(
-        check(&base_state.index.settled_messages[0], &oversized),
-        Err(StoreError::Corrupt(_))
-    ));
 }
 
 async fn summary_mailbox() -> (tempfile::TempDir, SqliteStore, SessionId) {

@@ -1932,16 +1932,12 @@ impl SessionStore for MemoryStore {
         let mut pending = session.pending().collect::<Vec<_>>();
         pending.sort_by_key(|entry| entry.accepted_control_seq);
         let pending_count = pending.len();
-        let mut encoded_bytes = 0_usize;
+        let mut remaining = MAXIMUM_STORE_MAILBOX_PAGE_BYTES;
         let mut bounded = Vec::new();
         for entry in pending {
-            let projected = encoded_bytes
-                .checked_add(entry.encoded_message_bytes)
-                .ok_or_else(|| StoreError::Corrupt("mailbox byte count overflowed".into()))?;
-            if projected > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
+            if remaining == 0 || !entry.take_page_bytes(&mut remaining)? {
                 break;
             }
-            encoded_bytes = projected;
             bounded.push(entry.clone());
         }
         let mailbox = StoreAgentMailbox {
@@ -1952,7 +1948,7 @@ impl SessionStore for MemoryStore {
             durable_control_seq,
             durable_fact_seq,
         };
-        mailbox.validate()?;
+        mailbox.validate_index()?;
         Ok(mailbox)
     }
 
@@ -2849,11 +2845,8 @@ fn apply_message_update(
         }
         AgentControlRecordBody::MessageAccepted {
             message,
-            delivery,
-            bound_turn_id,
             root_session_id,
-            target,
-            wake_required,
+            ..
         } => {
             let header = &state
                 .sessions
@@ -2889,41 +2882,18 @@ fn apply_message_update(
                         slot, successor_id, ..
                     } if successor_id == &message.message_id => Some(slot.clone()),
                     _ => None,
-                })
-                .unwrap_or_else(|| {
-                    rsi_agent_session_protocol::QueueSlot::initial(
-                        &message.message_id,
-                        record.timestamp_ms(),
-                        record.seq(),
-                    )
                 });
+            let entry = StoreAgentMessage::from_acceptance(record.clone(), queue_slot)?;
             let session = state
                 .sessions
                 .get_mut(session_id)
                 .expect("appending session");
             session
                 .queue_slots
-                .insert(queue_slot.id.clone(), message.message_id.clone());
+                .insert(entry.queue_slot.id.clone(), message.message_id.clone());
             if session
                 .messages
-                .insert(
-                    message.message_id.clone(),
-                    StoreAgentMessage {
-                        queue_slot,
-                        delivery: *delivery,
-                        bound_turn_id: bound_turn_id.clone(),
-                        accepted_timestamp_ms: record.timestamp_ms(),
-                        message: message.clone(),
-                        encoded_message_bytes: message
-                            .encoded_len()
-                            .map_err(|error| StoreError::Invalid(error.to_string()))?,
-                        root_session_id: root_session_id.clone(),
-                        target: *target,
-                        wake_required: *wake_required,
-                        accepted_control_seq: record.seq(),
-                        state: StoreAgentMessageState::Pending,
-                    },
-                )
+                .insert(message.message_id.clone(), entry)
                 .is_some()
             {
                 return Err(StoreError::Corrupt(

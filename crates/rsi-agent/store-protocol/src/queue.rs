@@ -191,7 +191,6 @@ mod tests {
             delivery: MessageDelivery::NextTurn,
             bound_turn_id: None,
             accepted_timestamp_ms: 1,
-            encoded_message_bytes: 128,
             root_session_id: SessionId::new("root").unwrap(),
             target: MessageTarget::NextTurn,
             wake_required: true,

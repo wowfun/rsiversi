@@ -316,7 +316,10 @@ with the existing bounded control-frame cache.
 
 Point reads of controls within a Session snapshot keep only the current
 decoded frame and its control offsets. A mailbox read or atomic append
-shares that reader across its selections. Switching frames drops the prior
+shares that reader across its selections. Canonical replay and point reads
+derive the initial mailbox entry from the same typed acceptance. Only the
+inspection page tracks remaining bytes under the
+[mailbox contract](../store-protocol/README.md). Switching frames drops the prior
 bytes. Each selection checks the requested byte bound and the index
 watermark and decodes only its own body. Staged controls are borrowed
 directly. The reader and open log file never outlive the operation.
