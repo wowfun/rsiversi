@@ -817,14 +817,18 @@ const mockMux = {
       return {target:req.target, body:{active_turn_id:null, tree:{descendants:[]}}};
     }
     if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
+      const current_model = {
+        selection:{model:{deployment:"deepseek-prod",model:"deepseek-reasoner"},reasoning_effort:"high"},
+        availability:{status:"unavailable",reason:"from meter"},
+      };
       const progress = window.__E2E__.metricPages?.shift();
       if (progress) {
         await progress.ready;
-        return {target:req.target,body:{complete:false, watermark:4096,
+        return {target:req.target,body:{current_model, complete:false, watermark:4096,
           summary:{through_seq:progress.through, attempts:1, reported_attempts:1, tokens:{input_tokens:10,output_tokens:2}}}};
       }
       const turns = window.__E2E__.completedTurns ?? 2;
-      return {target:req.target,body:{complete:true, summary:{
+      return {target:req.target,body:{current_model, complete:true, summary:{
         attempts:turns, reported_attempts:turns, failed_attempts:0,
         timing:{turns, timed_attempts:turns, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
         tokens:{input_tokens:100*turns, output_tokens:20*turns, cache_read_tokens:80*turns, reasoning_tokens:4*turns},
@@ -876,7 +880,7 @@ const mockMux = {
       }
       if (target === "usage-fixture") {
         return {target,coordinates:req.input.include_coordinates ? {location:{kind:"local"},path:"/repo/a"} : undefined,
-          body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,last_terminal_turn:"two",entries:[
+          body:{is_root:true,durable_control_seq:5,durable_seq:16,running:false,last_terminal_turn:"two",entries:[
           {fact_seq:1,role:"user",turn_id:"one",text:"Find the smallest file."},
           {fact_seq:5,effect_id:"a",role:"assistant",turn_id:"one",text:"The smallest file is notes.txt."},
           {fact_seq:8,role:"user",turn_id:"two",text:"How long is it?"},
@@ -7699,6 +7703,9 @@ async function checkUsageControls(context, origin, locale) {
       c.path.endsWith('/session/metrics/1/read') && c.req.target === 'usage-fixture').length);
     await page.waitForFunction(() => window.__E2E__.metricPages.length === 2);
     const first = await metrics();
+    await page.waitForFunction(() => window.__E2E__.controller.store.getSnapshot().sessionModelUnavailableReason === "from meter");
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.endsWith('/session/model-selection/1/read') && c.req.target === 'usage-fixture').length), 0);
     assert.equal(await usage.isVisible(), false, "a partial scan must not expose a subset as the total");
     await details.press('Enter');
     await contextUsage.waitFor();

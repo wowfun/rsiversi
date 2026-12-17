@@ -217,6 +217,15 @@ After an uncertain submission, retrying unchanged text, attachments and frozen
 references reuses the original request, including delivery and model options.
 Replacing or removing a reference creates a fresh input.
 
+A published history page supplies the durable command predecessor. The
+control stream advances it. When opening that page starts a usage read, the
+first [metrics reply](../../../crates/rsi/session-protocol/README.md) supplies
+the current model and availability even if usage reduction is incomplete.
+Only the same selection and model edit may accept the result. Drafts, a
+missing predecessor, an absent meter or a failed initial read use the
+dedicated model-selection read. Model changes still read back a fresh
+selection and predecessor.
+
 Model observation accepts only the selected Session in both the reply target
 and the page. It displays conversation output only. A single header tracks
 page order and the last complete revision under the

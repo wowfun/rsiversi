@@ -1860,7 +1860,8 @@ The meter refreshes when the selected session reports a completed turn,
 including one delivered in its initial history page. Changes to token totals
 alone update the open details while keeping the context reading in place.
 Use one [bounded metrics read](../../../crates/rsi/session/README.md) by
-default. If it returns a partial scan, withhold totals. Only expanded Session
+default. For a published conversation whose control version is already
+known, the [initial read](runtime.md) also supplies the model selector. If it returns a partial scan, withhold totals. Only expanded Session
 details request the next part, one read at a time while the scan advances.
 Closing details lets the current read finish and stops further requests.
 Reopening can resume an incomplete scan. A new completed turn supersedes the

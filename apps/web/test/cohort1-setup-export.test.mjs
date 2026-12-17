@@ -300,6 +300,57 @@ test("the picker reads one model snapshot and preserves its selection across cat
   assert.deepEqual(sessionReads,["model-selection/1/read"]);
 });
 
+test("opening a settled session takes its model from the first meter page and keeps the latest control", async () => {
+  for (const mode of ["partial", "failed", "switched", "edited"]) {
+    const reading = Promise.withResolvers();
+    const selection = model => ({model:{deployment:"fixture", model}, reasoning_effort:null});
+    const model = name => ({selection:selection(name), availability:{status:"unavailable", reason:"offline"}});
+    const separate = [];
+    let observed, expected;
+    const controller = new WorkbenchController({
+      connected:true, onStatusChange() {}, close() {},
+      async call(path, req) {
+        if (path.includes("/conversation-history/")) return {target:req.target, body:{
+          entries:[], durable_control_seq:7, durable_seq:12, last_terminal_turn:"turn", running:false,
+        }};
+        if (path.includes("/metrics/")) return reading.promise;
+        if (path.includes("/model-selection/")) {
+          separate.push(req.target);
+          return {body:{revision:{kind:"durable",control_seq:7}, current_model:model(req.target)}};
+        }
+        if (path.includes("/select-model/")) expected = req.input.expected_revision;
+        return {};
+      },
+      subscribe(path, _req, handlers) {
+        if (path.includes("/session/observe/")) observed = handlers.onItem;
+        return () => {};
+      },
+    });
+    let meter;
+    controller.store.subscribe(() => {
+      const s = controller.store.getSnapshot();
+      if (!meter && s.activeSessionId === "first" && s.historyLoaded) meter = controller.readSessionMetrics("first");
+    });
+    await controller.selectSession("first");
+    assert.deepEqual(separate, []);
+    observed({body:{kind:"control", durable_control_seq:8}});
+    if (mode === "switched") await controller.selectSession("second");
+    if (mode === "edited") await controller.selectSessionModel(selection("first"));
+    if (mode === "failed") reading.reject(new Error("meter unavailable"));
+    else reading.resolve({target:"first",body:{
+      session_id:"first",complete:false,summary:{through_seq:2},current_model:model("meter"),
+    }});
+    await meter;
+    const state = controller.store.getSnapshot();
+    assert.deepEqual(state.sessionModelSelection, selection(mode === "partial" ? "meter" : mode === "switched" ? "second" : "first"));
+    assert.equal(state.sessionModelUnavailableReason, "offline");
+    assert.deepEqual(separate, mode === "partial" ? [] : [state.activeSessionId]);
+    if (mode === "partial") await controller.selectSessionModel(selection("first"));
+    if (mode === "partial" || mode === "edited") assert.deepEqual(expected, {kind:"durable",control_seq:8});
+    controller.dispose();
+  }
+});
+
 test("history resumes both streams and later controls advance the model predecessor without waking views", async () => {
   let observe, expected;
   const modelRead = Promise.withResolvers();

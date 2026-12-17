@@ -28,6 +28,7 @@ import {
   type AgentPresetRow,
   type LanguageModelDescriptionWire,
   type ModelSelectionWire,
+  type ModelRefWire,
   type PermissionMode,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
@@ -128,6 +129,13 @@ export type DraftReference = {
   | {pending: AbortController; raw?: never}
   | {pending?: never; raw: CapturedReference}
 );
+
+interface SessionModelRead {
+  selection: ModelSelectionWire;
+  availability:
+    | { status: "available"; description: LanguageModelDescriptionWire }
+    | { status: "unavailable"; reason: string };
+}
 
 export const MAXIMUM_MESSAGE_REFERENCES = 4;
 
@@ -1046,6 +1054,7 @@ export class WorkbenchController {
   #composerKey = "workspace:";
   #inactiveComposers = new Map<string, ComposerDraft>();
   #modelEdit = 0;
+  #modelFromMeterSeq?: number;
   #commandRevision: CommandRevisionWire | null = null;
   readonly #modelRequests = new Map<string, {
     request_id: string;
@@ -2014,7 +2023,8 @@ export class WorkbenchController {
 
     const startLiveSubscriptions = () => {
       if (seq !== this.#selectionSeq) return;
-      void this.refreshSessionModelAndRevision(sessionId, seq);
+      // Publishing history lets a visible meter claim the initial model read.
+      if (this.#modelFromMeterSeq !== seq) void this.refreshSessionModelAndRevision(sessionId, seq);
       if (this.mux.connected) {
         const target = sessionId;
         let readInteractionLists = false;
@@ -2719,12 +2729,23 @@ export class WorkbenchController {
 
   async readSessionMetrics(sessionId: string, signal?: AbortSignal, continueScan?: () => boolean): Promise<SessionMetrics> {
     const snapshot: SessionMetrics = { sessionId };
+    const state = this.store.getSnapshot();
+    const seq = this.#selectionSeq;
+    const edit = this.#modelEdit;
+    const catalog = state.activeSessionId === sessionId && !state.sessionModelSelection
+      && this.#commandRevision?.kind === "durable"
+      ? this.setup.store.getSnapshot().configuredModels : null;
+    if (catalog) this.#modelFromMeterSeq = seq;
     let metrics: MetricsRead | undefined;
     let through = 0;
     for (;;) {
-      const response = await this.mux.call<{body?: MetricsRead}>(`/api/v2/${SESSION_API}/session/metrics/1/read`,
+      const response = await this.mux.call<{body: MetricsRead & {current_model: SessionModelRead}}>(`/api/v2/${SESSION_API}/session/metrics/1/read`,
         {target: sessionId, input: null}, signal).catch(() => null);
       metrics = response?.body;
+      if (catalog && through === 0 && !signal?.aborted && seq === this.#selectionSeq && edit === this.#modelEdit) {
+        if (response?.body.current_model) this.#applySessionModel(response.body.current_model, catalog);
+        else void this.refreshSessionModelAndRevision(sessionId, seq);
+      }
       if (metrics?.complete !== false || signal?.aborted || !continueScan?.()) break;
       const next = metrics.summary?.through_seq;
       if (!isCount(next) || next <= through) break;
@@ -3701,6 +3722,17 @@ export class WorkbenchController {
     return next;
   }
 
+  #applySessionModel({selection, availability}: SessionModelRead, catalog: ModelRefWire[]): void {
+    if (this.setup.store.getSnapshot().configuredModels === catalog && availability.status === "available") {
+      this.setup.rememberDescription(availability.description);
+    }
+    this.store.setState(s => ({
+      ...s,
+      sessionModelSelection: selection,
+      sessionModelUnavailableReason: availability.status === "unavailable" ? availability.reason : null,
+    }));
+  }
+
   async refreshSessionModelAndRevision(
     sessionId: string,
     expectedSeq = this.#selectionSeq,
@@ -3709,26 +3741,11 @@ export class WorkbenchController {
     const edit = this.#modelEdit;
     const target = sessionId;
     try {
-      const { body } = await this.mux.call<{ body: {
-        revision: CommandRevisionWire;
-        current_model: {
-          selection: ModelSelectionWire;
-          availability:
-            | { status: "available"; description: LanguageModelDescriptionWire }
-            | { status: "unavailable"; reason: string };
-        };
-      } }>(`/api/v2/${SESSION_API}/session/model-selection/1/read`, { target, input: null });
+      const {body} = await this.mux.call<{body:{revision:CommandRevisionWire; current_model:SessionModelRead}}>(
+        `/api/v2/${SESSION_API}/session/model-selection/1/read`, {target, input:null});
       if (expectedSeq !== this.#selectionSeq || edit !== this.#modelEdit) return false;
-      const { selection, availability } = body.current_model;
-      if (this.setup.store.getSnapshot().configuredModels === catalog && availability.status === "available") {
-        this.setup.rememberDescription(availability.description);
-      }
       this.#observeRevision(body.revision);
-      this.store.setState(s => ({
-        ...s,
-        sessionModelSelection: selection,
-        sessionModelUnavailableReason: availability.status === "unavailable" ? availability.reason : null,
-      }));
+      this.#applySessionModel(body.current_model, catalog);
       return true;
     } catch {
       return false;
