@@ -1283,9 +1283,10 @@ export function mountWorkbenchApp(
     () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
   const connBadge = doc.createElement("span");
   connBadge.className = "rsi-status-dot";
-  function showConnection(connected: boolean) {
+  function showConnection() {
+    const {connected, signInRequired} = controller.store.getSnapshot();
     connBadge.classList.toggle("is-online", connected);
-    connBadge.title = t(connected ? "status.connected" : "status.reconnecting");
+    connBadge.title = t(connected ? "status.connected" : signInRequired ? "status.signInRequired" : "status.reconnecting");
   }
   const newBtn = doc.createElement("button");
   newBtn.type = "button";
@@ -1308,14 +1309,17 @@ export function mountWorkbenchApp(
     logoutBtn.disabled = true;
     logoutStatus.hidden = true;
     try {
-      const deviceId = controller.mux.deviceId ??
-        (await controller.mux.bootstrapIdentity().catch(() => undefined))?.deviceId;
-      const headers: Record<string, string> = { "x-rsi-csrf": "1" };
-      if (deviceId) headers["x-rsi-expected-device"] = deviceId;
-      const response = await fetch("/api/v2/logout", {method:"POST", credentials:"same-origin", headers});
-      if (response.ok) {
-        location.replace("/");
-        return;
+      const deviceId = controller.mux.deviceId;
+      if (deviceId) {
+        const response = await fetch("/api/v2/logout", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {"x-rsi-csrf":"1", "x-rsi-expected-device":deviceId},
+        });
+        if (response.ok) {
+          location.replace("/");
+          return;
+        }
       }
     } catch { /* The listener may have received the request before the connection closed. */ }
     logoutBtn.disabled = false;
@@ -1375,7 +1379,7 @@ export function mountWorkbenchApp(
 
     const brandBar = doc.createElement("div");
     brandBar.className = "rsi-brand-bar";
-    showConnection(state.connected);
+    showConnection();
     brandBar.append(sidebarMark.element, sidebarName.element, connBadge);
 
     if (!desktopMenu) brandBar.append(navigationToggle(true));
@@ -2010,7 +2014,8 @@ export function mountWorkbenchApp(
   };
 
   const renderErrorBanner = () => {
-    const err = controller.store.getSnapshot().lastError;
+    const {lastError, signInRequired} = controller.store.getSnapshot();
+    const err = signInRequired ? t("status.signInRequired") : lastError;
     errorBanner.replaceChildren();
     if (!err) {
       errorBanner.hidden = true;
@@ -2019,12 +2024,14 @@ export function mountWorkbenchApp(
     errorBanner.hidden = false;
     const msg = doc.createElement("span");
     msg.textContent = err;
+    errorBanner.append(msg);
+    if (signInRequired) return;
     const dismissBtn = doc.createElement("button");
     dismissBtn.type = "button";
     dismissBtn.className = "rsi-btn-ghost";
     dismissBtn.textContent = t("status.dismissError");
     dismissBtn.addEventListener("click", () => controller.clearError());
-    errorBanner.append(msg, dismissBtn);
+    errorBanner.append(dismissBtn);
   };
 
   const iconButton = (glyph: WorkbenchIcon, label: string, invoke?: () => void) => {
@@ -3449,7 +3456,7 @@ export function mountWorkbenchApp(
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }
-    if (next.connected !== prevModel.connected) showConnection(next.connected);
+    if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) showConnection();
     if (
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
@@ -3483,7 +3490,7 @@ export function mountWorkbenchApp(
       if (!next.turnModelOverride && prevModel.turnModelOverride && modelScope === "turn") modelScope = "session";
       renderModelOptions();
     }
-    if (next.lastError !== prevModel.lastError) {
+    if (next.lastError !== prevModel.lastError || next.signInRequired !== prevModel.signInRequired) {
       renderErrorBanner();
     }
     const historyControlsChanged = sessionChanged || next.viewMode !== prevModel.viewMode ||

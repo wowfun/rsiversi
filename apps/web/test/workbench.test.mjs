@@ -48,7 +48,7 @@ test("upload completion cannot recreate released image previews", async t => {
   let count = 0;
   t.mock.method(globalThis, "fetch", () => ++count === 1 ? Response.json(first) : pending.promise);
   const controller = new WorkbenchController({
-    hostEpoch:"fixture", onStatusChange() {}, close() {},
+    bootstrapIdentity: async () => ({hostEpoch:"fixture", deviceId:"device"}), onStatusChange() {}, close() {},
   });
   const draft = controller.store.getSnapshot().draft;
   await controller.attachFile(new File(["one"], first.name));
@@ -68,7 +68,7 @@ test("sending during an upload retains the draft and publishes the completed fil
   t.mock.method(globalThis, "fetch", () => response.promise);
   const sent = [];
   const controller = new WorkbenchController({
-    hostEpoch:"fixture", onStatusChange:() => () => {}, close() {},
+    bootstrapIdentity: async () => ({hostEpoch:"fixture", deviceId:"device"}), onStatusChange:() => () => {}, close() {},
     async call(path, request) {
       if (path.includes("/session/submit/")) sent.push(request.input);
       return {};

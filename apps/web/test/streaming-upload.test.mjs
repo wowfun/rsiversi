@@ -3,10 +3,13 @@ import test from "node:test";
 import { publishFileAttachment } from "../src/kernel/streaming-upload.ts";
 
 const id = "a".repeat(64);
+const identity = {hostEpoch:"a".repeat(32), deviceId:"b".repeat(32)};
 
 test("the composer streams empty files and uses portable UTF-8 leaf names", async t => {
   let posted;
   t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(init.headers["x-rsi-expected-device"], identity.deviceId);
+    assert.equal(init.headers["x-rsi-host-epoch"], identity.hostEpoch);
     const name = decodeURIComponent(init.headers["x-rsi-upload-name"]);
     posted = init.body;
     return Response.json({id, name, bytes: posted.size});
@@ -20,7 +23,7 @@ test("the composer streams empty files and uses portable UTF-8 leaf names", asyn
     ["CON" + " ".repeat(252) + "x", "_CON"], ["CON." + "a".repeat(251), "_CON." + "a".repeat(250)],
   ]) {
     const file = new File([], name);
-    assert.deepEqual(await publishFileAttachment(file, "epoch"), {id, name: expected, bytes: 0});
+    assert.deepEqual(await publishFileAttachment(file, identity), {id, name: expected, bytes: 0});
     assert.equal(posted, file);
   }
 });
@@ -31,6 +34,6 @@ test("a publication receipt must identify the file the composer sent", async t =
   const file = new File(["x"], "x.txt");
   for (receipt of [null, {}, {id, name:"x.txt"}, {id, name:"x.txt", bytes:0},
     {id:"wrong", name:"x.txt", bytes:1}, {id, name:"other.txt", bytes:1}]) {
-    await assert.rejects(publishFileAttachment(file, "epoch"), /Invalid FileRef/);
+    await assert.rejects(publishFileAttachment(file, identity), /Invalid FileRef/);
   }
 });

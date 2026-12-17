@@ -26,13 +26,10 @@ function sanitizeLeafUploadName(rawName = ""): string {
 
 export async function publishFileAttachment(
   file: Blob & { name?: string },
-  hostEpoch: string,
+  {hostEpoch, deviceId}: {hostEpoch: string; deviceId: string},
   sessionId?: string | null,
   signal?: AbortSignal,
 ): Promise<PublishedFileRef> {
-  if (!hostEpoch) {
-    throw new Error("Missing host_epoch for /api/v2/media/publish-file");
-  }
   if (file.size > MAXIMUM_STREAMING_FILE_BYTES) {
     throw new Error(
       `Attachment exceeds 32 MiB limit (${file.size} bytes > ${MAXIMUM_STREAMING_FILE_BYTES} bytes)`,
@@ -43,6 +40,7 @@ export async function publishFileAttachment(
     "x-rsi-csrf": "1",
     "x-rsi-wire-version": "2",
     "x-rsi-host-epoch": hostEpoch,
+    "x-rsi-expected-device": deviceId,
     "x-rsi-upload-name": encodeURIComponent(uploadName),
     "content-type": "application/octet-stream",
   };

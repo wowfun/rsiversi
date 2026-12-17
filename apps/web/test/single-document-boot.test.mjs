@@ -3,7 +3,7 @@ import test from "node:test";
 import {getEventListeners} from "node:events";
 import { MuxClient } from "../src/kernel/mux-client.ts";
 
-function sockets(t) {
+function sockets(t, accept = () => true) {
   const originalWebSocket = globalThis.WebSocket;
   const originalLocation = globalThis.location;
   const opened = [];
@@ -15,7 +15,7 @@ function sockets(t) {
       super();
       this.protocols = protocols;
       opened.push(this);
-      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+      queueMicrotask(() => this.dispatchEvent(new Event(accept() ? "open" : "error")));
     }
     send(frame) { this.sent.push(frame); }
     receive(data) { this.dispatchEvent(new MessageEvent("message", {data})); }
@@ -172,45 +172,53 @@ test("end-handler errors reach the sink once, including after a delayed item", a
   }
 });
 
-test("MuxClient.seedIdentity skips identity reads on initial connect and renegotiates on reconnect", async t => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => { globalThis.fetch = originalFetch; });
-  const {mux, opened} = sockets(t);
-  const fetchCalls = [];
-  const originalEpoch = "a".repeat(32);
-  const nextEpoch = "b".repeat(32);
-  const seedDevice = "1".repeat(32);
-  const actualDevice = "2".repeat(32);
-  let current = originalEpoch;
-  globalThis.fetch = async (url, init) => {
-    const epoch = init.headers["x-rsi-host-epoch"];
-    if (String(url).includes("connection/describe")) {
-      fetchCalls.push("describe");
-      return Response.json({ wire_version:2, endpoint_id:"3".repeat(32), host_epoch:current });
-    }
-    if (String(url).includes("connection/caller")) {
-      fetchCalls.push(epoch === current ? "caller" : "stale");
-      if (epoch !== current) return Response.json({code:"epoch_stale"}, {status:409});
-      return Response.json({kind:"device", device_id:actualDevice});
-    }
-    throw new Error(`Unexpected fetch: ${url}`);
-  };
-
-  mux.seedIdentity({deviceId:seedDevice, hostEpoch:originalEpoch});
+test("a reconnect reuses the document device and refreshes only a rejected epoch", async t => {
+  const {mux, opened} = sockets(t, () => opened.length !== 3);
+  const deviceId = "1".repeat(32);
+  const hostEpoch = "a".repeat(32);
+  const next = "b".repeat(32);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, {headers}) => {
+    calls.push([url, headers["x-rsi-expected-device"]]);
+    return Response.json({wire_version:2, host_epoch:next});
+  });
+  mux.seedIdentity({deviceId, hostEpoch});
   await mux.connect();
-  assert.deepEqual(fetchCalls, []);
-  assert.deepEqual(opened[0].protocols, [`rsi-mux-v2.${seedDevice}.${originalEpoch}`]);
-
   mux.close();
   await mux.connect();
-  assert.deepEqual(fetchCalls.splice(0), ["caller"]);
-  assert.deepEqual(opened[1].protocols, [`rsi-mux-v2.${actualDevice}.${originalEpoch}`]);
-
   mux.close();
-  current = nextEpoch;
+  await assert.rejects(mux.connect(), /handshake/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(opened.map(ws => ws.protocols[0]), Array(3).fill(`rsi-mux-v2.${deviceId}.${hostEpoch}`));
   await mux.connect();
-  assert.deepEqual(fetchCalls, ["stale", "describe", "caller"]);
-  assert.deepEqual(opened[2].protocols, [`rsi-mux-v2.${actualDevice}.${nextEpoch}`]);
+  assert.deepEqual(calls, [["/api/v2/rsi-api-protocol/6/connection/describe/1/read", deviceId]]);
+  assert.deepEqual(opened.at(-1).protocols, [`rsi-mux-v2.${deviceId}.${next}`]);
+});
+
+test("a replaced cookie cannot rebind the workbench on fallback, epoch refresh or retry", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {mux, opened} = sockets(t, () => false);
+  const deviceId = "1".repeat(32);
+  const hostEpoch = "a".repeat(32);
+  mux.seedIdentity({deviceId, hostEpoch});
+  const calls = [];
+  const status = [];
+  mux.onStatusChange((...args) => status.push(args));
+  t.mock.method(globalThis, "fetch", async (url, {headers}) => {
+    calls.push([url, headers["x-rsi-expected-device"]]);
+    return Response.json({code:"unauthorized"}, {status:401});
+  });
+  await assert.rejects(mux.call("/setup/mutation"), {kind:"unauthorized"});
+  await assert.rejects(mux.connect(), /handshake/);
+  await assert.rejects(mux.connect(), {kind:"unauthorized"});
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(status, [[false, true]]);
+  assert.equal(opened.length, 1);
+  assert.equal(mux.deviceId, deviceId);
+  assert.deepEqual(calls, [
+    ["/setup/mutation", deviceId],
+    ["/api/v2/rsi-api-protocol/6/connection/describe/1/read", deviceId],
+  ]);
 });
 
 test("the caller retry supplies the accepted epoch even if the Host changed after discovery", async t => {

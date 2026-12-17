@@ -464,6 +464,7 @@ export const MAX_TERMINAL_TABS = 8;
 export interface WorkbenchModelState {
   queue: InputQueue;
   connected: boolean;
+  signInRequired: boolean;
   workspaces: WorkspaceItem[];
   activeWorkspaceId: string | null;
   activeWorkspace?: WorkspaceCoordinates;
@@ -962,6 +963,7 @@ export class WorkbenchController {
   readonly hostOwner = createStore<boolean | null>(null);
   readonly store = createStore<WorkbenchModelState>({
     connected: false,
+    signInRequired: false,
     workspaces: [],
     activeWorkspaceId: null,
     sessions: [],
@@ -1057,15 +1059,16 @@ export class WorkbenchController {
     this.mux = mux;
     this.setup = new SetupController(mux);
     this.preferences = clientPreferences(mux, lastError => this.store.setState(s => ({...s, lastError})), bootPreferences);
-    this.mux.onStatusChange(connected => this.#connectionChanged(connected));
+    this.mux.onStatusChange((connected, signInRequired) => this.#connectionChanged(connected, signInRequired));
     if (typeof window !== "undefined") window.addEventListener("pagehide", this.#leaveDocument);
   }
 
-  #connectionChanged(connected: boolean): void {
+  #connectionChanged(connected: boolean, signInRequired = false): void {
     const prevConnected = this.store.getSnapshot().connected;
     this.store.setState(s => ({
       ...s,
       connected,
+      signInRequired,
       canArchive: connected && s.canArchive,
       liveSurfaces: connected ? s.liveSurfaces : [],
       workspacePlugins: connected ? s.workspacePlugins : [],
@@ -2619,12 +2622,7 @@ export class WorkbenchController {
     const previews = this.#attachmentPreviews ??= new Map<string, string>();
     draft.media.setState(s => ({ ...s, uploading: s.uploading + 1 }));
     try {
-      const hostEpoch = this.mux.hostEpoch ?? (await this.mux.ensureHostEpoch());
-      const uploaded = await publishFileAttachment(
-        file,
-        hostEpoch,
-        activeSessionId,
-      );
+      const uploaded = await publishFileAttachment(file, await this.mux.bootstrapIdentity(), activeSessionId);
       if (previews === this.#attachmentPreviews && !previews.has(uploaded.id) && (
         file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(uploaded.name)
       )) {

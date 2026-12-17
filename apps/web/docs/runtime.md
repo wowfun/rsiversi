@@ -85,12 +85,17 @@ Inside `/` (and the authenticated `/document/` alias), the workbench connects di
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
 multiplexed `rsi-mux-v2` WebSocket frames (`/api/v2/mux`). HTTP calls refresh
 `x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`,
-surfacing `500 outcome_unknown` without replaying mutations. When reconnecting,
-a browser reads the current device from `connection/caller` with its last
-known Host epoch. Only a missing or stale epoch needs `connection/describe`.
-The mux handshake uses the epoch accepted by the caller read and the
-device identity in the [API contract](../../../crates/rsi-api/protocol/README.md).
-It never substitutes a local caller or alternate identity field.
+surfacing `500 outcome_unknown` without replaying mutations. The document keeps the
+credential device from authenticated boot, or the first device returned by
+`connection/caller` if boot supplied none. The mux handshake reuses this
+device and the last Host epoch. A rejected handshake invalidates the attempted
+epoch so the next attempt refreshes it with `connection/describe`. Fallback
+calls, epoch refresh, file publication and Sign Out pin the same device
+through the [HTTP listener](../../../crates/rsi-api/http/README.md).
+A replacement cookie in another tab cannot rebind this workbench. When
+identity or epoch negotiation returns 401 the workbench stops automatic
+reconnects and tells the user to save unsent text before reloading.
+A new document can use the new login.
 
 `/api/v2/mux` carries JSON envelopes as WebSocket Text frames (zero browser
 `TextEncoder`/`TextDecoder` overhead) and raw binary attachments as bounded
