@@ -1,6 +1,4 @@
-use crate::{
-    Commit, CommitModules, ModuleGraphOffer, Observe, ObserveModules, Offer, malformed, operation,
-};
+use crate::{Commit, ModuleGraphOffer, Observe, ObserveModules, Offer, malformed, operation};
 use futures_util::StreamExt as _;
 use rsi_api_protocol::{ApiClient, ApiError, ApiOutput, ApiStream, Result};
 use std::sync::Arc;
@@ -36,8 +34,11 @@ impl AssetsClient {
     }
     /// Consumes the exact pending offer once; a missing response is unresolved.
     pub async fn commit(&self, request: &Commit) -> Result<()> {
+        self.settle(request, false).await
+    }
+    async fn settle(&self, request: &Commit, modules: bool) -> Result<()> {
         request.validate()?;
-        match self.call(true, false, request).await? {
+        match self.call(true, modules, request).await? {
             ApiOutput::Reply(reply)
                 if reply.binary.is_none() && reply.json.as_bytes() == b"true" =>
             {
@@ -58,16 +59,8 @@ impl AssetsClient {
         Ok(ModuleGraphObservation { stream })
     }
     /// Consumes the exact pending `ModuleGraphOffer` once; a missing response is unresolved.
-    pub async fn commit_modules(&self, request: &CommitModules) -> Result<()> {
-        request.validate()?;
-        match self.call(true, true, request).await? {
-            ApiOutput::Reply(reply)
-                if reply.binary.is_none() && reply.json.as_bytes() == b"true" =>
-            {
-                Ok(())
-            }
-            _ => Err(ApiError::OutcomeUnknown),
-        }
+    pub async fn commit_modules(&self, request: &Commit) -> Result<()> {
+        self.settle(request, true).await
     }
 }
 /// Dropping this stream releases remote generation ownership through the transport.

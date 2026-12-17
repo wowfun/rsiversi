@@ -22,9 +22,18 @@ first `ModuleGraphOffer` sets `reload_required = true`. Otherwise each stream
 item leases and offers one complete `WebBootManifest` (`<= 256 KiB` inside a
 `<= 512 KiB` `ModuleGraphOffer` response envelope preflighted before generation
 publication) before any module or stylesheet fetch, coalescing intermediate
-publications while an offer is pending until `CommitModules` (`<= 1 KiB`)
+publications while an offer is pending until `commit-modules/1` (`<= 1 KiB`)
 accepts (`displayed = pending`) or rejects (dropping `pending` while keeping
 `displayed` leased). No model field selects executable URLs.
+
+Both commit operations use the same `Commit` body. Each pool holds one
+record per (original credential or Local, application), including both leases.
+Inserting a record admits the observation. The stream owns the record until
+drop. A commit accepts or discards its pending lease before replying and
+wakes that observer. Only a new publication can produce another offer.
+The [API driver](../../rsi-api/README.md) polls on demand and owns delivery
+and cancellation. Offers use the validated generation and charge the shared
+pool for the encoded response as it is written.
 
 Dropping observation, device revocation, registration retirement and owner
 closure cancel the producer and release both leases immediately. Commit requests

@@ -14,13 +14,14 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-rsi-meta = { path = "../../rsi-meta/core" }
+async-stream.workspace = true
 rsi-web-assets = { path = "../web-assets" }
 async-trait.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-meta = { path = "../../rsi-meta/core" }
+tokio-util.workspace = true
 rsi-api = { path = "../../rsi-api/core" }
 rsi-host = { path = "../../rsi-host/core" }
 rsi-api-http = { path = "../../rsi-api/http" }

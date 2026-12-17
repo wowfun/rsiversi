@@ -361,10 +361,10 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
         version: current.version - 1,
     };
     let latest = temp.path().join("bundle-current");
-    let stale = temp.path().join("bundle-previous");
+    let previous_bundle = temp.path().join("bundle-previous");
     let receiptless = temp.path().join("receiptless-previous");
     write_web_bundle_dir(&latest, current.version);
-    write_web_bundle_dir(&stale, previous.version);
+    write_web_bundle_dir(&previous_bundle, previous.version);
     std::fs::create_dir_all(&receiptless).unwrap();
     std::fs::write(
         receiptless.join("index.html"),
@@ -373,7 +373,11 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     .unwrap();
     for (path, desktop_bridge, diagnostic) in [
         (latest.clone(), previous.clone(), "Reinstall or update"),
-        (stale, current.clone(), "Update the Web or Desktop package"),
+        (
+            previous_bundle,
+            current.clone(),
+            "Update the Web or Desktop package",
+        ),
         (
             receiptless,
             current.clone(),

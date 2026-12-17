@@ -209,7 +209,7 @@ impl PluginFactory for WebApiFactory {
         let context = plan.context();
         let service = self.service.clone();
         let execution = context.runtime().execution().clone();
-        let registry = Arc::new(ApiRegistry::new(execution.clone()));
+        let registry = Arc::new(ApiRegistry::new(execution));
         let retiring = registry.clone();
         plan.defer(
             "retire Serve Web API registry",
@@ -220,13 +220,9 @@ impl PluginFactory for WebApiFactory {
                 })
             }),
         )?;
-        let assets = WebAssetsApi::register(
-            registry.as_ref(),
-            execution,
-            self.assets.clone(),
-            self.modules.clone(),
-        )
-        .map_err(failure)?;
+        let assets =
+            WebAssetsApi::register(registry.as_ref(), self.assets.clone(), self.modules.clone())
+                .map_err(failure)?;
         plan.defer(
             "join Serve Web asset leases",
             Box::new(move || {

@@ -1,150 +1,157 @@
-use crate::{
-    Commit, CommitModules, ModuleGraphOffer, Observe, ObserveModules, Offer, malformed, operations,
-};
+use crate::{Commit, ModuleGraphOffer, Observe, ObserveModules, Offer, malformed, operations};
 use async_trait::async_trait;
-use futures_util::Stream;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistration,
-    ApiResponseCapacity, ApiStream, CallOrigin, Result, RetainedBytes,
+    ApiResponseCapacity, ApiStream, ByteBudget, CallOrigin, DeviceId, Result, RetainedBytes,
 };
-use rsi_meta::Execution;
 use rsi_web_assets::{AssetError, BundleLease, ModuleGraphLease, WebAssetControl, WebModuleGraph};
 use std::{
-    collections::BTreeMap,
-    pin::Pin,
-    sync::{Arc, Mutex, Weak},
-    task::{Context, Poll},
+    collections::{BTreeMap, btree_map::Entry},
+    sync::{Arc, Mutex},
 };
-use tokio::sync::{Notify, Semaphore, mpsc};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio::sync::watch;
 
-type Key = (String, String);
-
-#[derive(Debug, Default)]
-struct BundleLeases {
-    displayed: Option<BundleLease>,
-    pending: Option<BundleLease>,
-}
+const MAXIMUM_OBSERVERS: usize = 16;
+type Key = (Option<DeviceId>, String);
+type Pool<L> = Arc<Mutex<BTreeMap<Key, Leases<L>>>>;
 
 #[derive(Debug)]
-struct BundleObserver {
-    leases: Mutex<BundleLeases>,
-    settled: Notify,
-    stop: CancellationToken,
+struct Leases<L> {
+    displayed: Option<L>,
+    pending: Option<L>,
+    settled: watch::Sender<bool>,
 }
 
-#[derive(Debug, Default)]
-struct ModuleLeases {
-    displayed: Option<ModuleGraphLease>,
-    displayed_core_sha256: Option<String>,
-    pending: Option<ModuleGraphLease>,
+struct Observation<L> {
+    pool: Pool<L>,
+    key: Key,
+    settled: watch::Receiver<bool>,
 }
 
-#[derive(Debug)]
-struct ModuleObserver {
-    leases: Mutex<ModuleLeases>,
-    settled: Notify,
-    stop: CancellationToken,
-}
-
-#[derive(Debug)]
-struct ModuleGraphOwner {
-    graph: Arc<WebModuleGraph>,
-    observers: Mutex<BTreeMap<Key, Weak<ModuleObserver>>>,
-    slots: Arc<Semaphore>,
-}
-
-#[derive(Debug)]
-struct State {
-    assets: Arc<WebAssetControl>,
-    modules: Option<ModuleGraphOwner>,
-    execution: Execution,
-    observers: Mutex<BTreeMap<Key, Weak<BundleObserver>>>,
-    slots: Arc<Semaphore>,
-    tasks: TaskTracker,
-    stop: CancellationToken,
-}
-
-/// Registration and producer owner; retirement joins every complete lease holder.
-#[derive(Debug)]
-pub struct WebAssetsApi {
-    registrations: Vec<ApiRegistration>,
-    state: Arc<State>,
-}
-
-impl WebAssetsApi {
-    /// Registers the four asset and module-graph operations against explicit asset owners.
-    pub fn register(
-        registrar: &dyn ApiRegistrar,
-        execution: Execution,
-        assets: Arc<WebAssetControl>,
-        modules: Option<Arc<WebModuleGraph>>,
-    ) -> Result<Self> {
-        let state = Arc::new(State {
-            assets,
-            modules: modules.map(|graph| ModuleGraphOwner {
-                graph,
-                observers: Mutex::default(),
-                slots: Arc::new(Semaphore::new(16)),
-            }),
-            execution,
-            observers: Mutex::default(),
-            slots: Arc::new(Semaphore::new(16)),
-            tasks: TaskTracker::new(),
-            stop: CancellationToken::new(),
-        });
-        let mut registrations = Vec::new();
-        for spec in operations() {
-            let kind = match spec.id.name() {
-                "observe" => HandlerKind::ObserveBundle,
-                "commit" => HandlerKind::CommitBundle,
-                "observe-modules" => HandlerKind::ObserveModules,
-                "commit-modules" => HandlerKind::CommitModules,
-                _ => unreachable!("closed WebAssetsApi operation set"),
-            };
-            registrations.push(registrar.register(
-                spec,
-                Arc::new(Handler {
-                    state: state.clone(),
-                    kind,
-                }),
-            )?);
+impl<L> Observation<L> {
+    fn start(pool: &Pool<L>, key: Key, displayed: Option<L>) -> Result<Self> {
+        let mut entries = pool.lock().expect("asset observations poisoned");
+        if entries.len() == MAXIMUM_OBSERVERS {
+            return Err(ApiError::Capacity);
         }
+        let Entry::Vacant(entry) = entries.entry(key.clone()) else {
+            return Err(ApiError::Capacity);
+        };
+        let (settled, receiver) = watch::channel(false);
+        entry.insert(Leases {
+            displayed,
+            pending: None,
+            settled,
+        });
         Ok(Self {
-            registrations,
-            state,
+            pool: pool.clone(),
+            key,
+            settled: receiver,
         })
     }
 
-    /// Fences admission, cancels observations and joins producers before returning.
-    pub async fn close(mut self) {
-        self.state.stop.cancel();
-        for registration in std::mem::take(&mut self.registrations) {
-            registration.close().await;
-        }
-        self.state.tasks.close();
-        self.state.tasks.wait().await;
+    fn offer(&self, lease: L) {
+        self.pool
+            .lock()
+            .expect("asset observations poisoned")
+            .get_mut(&self.key)
+            .expect("live observation")
+            .pending = Some(lease);
+    }
+
+    async fn accepted(&mut self) -> bool {
+        self.settled
+            .changed()
+            .await
+            .expect("live observation owns its sender");
+        *self.settled.borrow()
     }
 }
 
-impl Drop for WebAssetsApi {
+impl<L> Drop for Observation<L> {
     fn drop(&mut self) {
-        self.state.stop.cancel();
+        self.pool
+            .lock()
+            .expect("asset observations poisoned")
+            .remove(&self.key);
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum HandlerKind {
-    ObserveBundle,
-    CommitBundle,
-    ObserveModules,
-    CommitModules,
+fn commit<L>(
+    pool: &Pool<L>,
+    credential: Option<DeviceId>,
+    request: Commit,
+    revision: fn(&L) -> &str,
+) -> Result<()> {
+    let mut entries = pool.lock().expect("asset observations poisoned");
+    let leases = entries
+        .get_mut(&(credential, request.application))
+        .ok_or(ApiError::Unavailable)?;
+    let pending = leases
+        .pending
+        .take_if(|lease| revision(lease) == request.revision)
+        .ok_or(ApiError::Unavailable)?;
+    if request.accept {
+        leases.displayed = Some(pending);
+    }
+    leases.settled.send_replace(request.accept);
+    Ok(())
+}
+
+/// The registry owns delivery and drops the observation together with its source.
+#[derive(Debug)]
+pub struct WebAssetsApi {
+    registrations: [ApiRegistration; 4],
+}
+
+impl WebAssetsApi {
+    /// Registers the asset and module-graph operations against the listener's owners.
+    pub fn register(
+        registrar: &dyn ApiRegistrar,
+        assets: Arc<WebAssetControl>,
+        modules: Option<Arc<WebModuleGraph>>,
+    ) -> Result<Self> {
+        let [observe, commit, observe_modules, commit_modules] = operations();
+        let bundles = Arc::new(Handler::Bundles {
+            assets,
+            pool: Pool::default(),
+        });
+        let modules = Arc::new(Handler::Modules {
+            graph: modules,
+            pool: Pool::default(),
+        });
+        Ok(Self {
+            registrations: [
+                registrar.register(observe, bundles.clone())?,
+                registrar.register(commit, bundles)?,
+                registrar.register(observe_modules, modules.clone())?,
+                registrar.register(commit_modules, modules)?,
+            ],
+        })
+    }
+
+    /// Withdraws observation and commit admission and drains both pools.
+    pub async fn close(self) {
+        let [observe, commit, modules, commit_modules] = self.registrations;
+        tokio::join!(
+            observe.close(),
+            commit.close(),
+            modules.close(),
+            commit_modules.close()
+        );
+    }
 }
 
 #[derive(Debug)]
-struct Handler {
-    state: Arc<State>,
-    kind: HandlerKind,
+enum Handler {
+    Bundles {
+        assets: Arc<WebAssetControl>,
+        pool: Pool<BundleLease>,
+    },
+    Modules {
+        graph: Option<Arc<WebModuleGraph>>,
+        pool: Pool<ModuleGraphLease>,
+    },
 }
 
 #[async_trait]
@@ -155,420 +162,140 @@ impl ApiHandler for Handler {
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
-        match self.kind {
-            HandlerKind::CommitBundle => {
-                let capacity = output.into_finite()?;
+        let credential = context.credential_id.or(match context.origin {
+            CallOrigin::Local => None,
+            CallOrigin::Device(device) => Some(device.id),
+        });
+        match output {
+            ApiResponseCapacity::Finite(capacity) => {
                 let request: Commit =
                     serde_json::from_slice(input.as_bytes()).map_err(|_| malformed())?;
                 request.validate()?;
-                self.state.commit_bundle(&context, &request)?;
+                match self {
+                    Self::Bundles { pool, .. } => {
+                        commit(pool, credential, request, BundleLease::revision)
+                    }
+                    Self::Modules { pool, .. } => {
+                        commit(pool, credential, request, ModuleGraphLease::revision)
+                    }
+                }?;
                 Ok(ApiOutput::Reply(ApiMessage {
                     json: capacity.encode(&true)?,
                     binary: None,
                 }))
             }
-            HandlerKind::ObserveBundle => {
-                let request: Observe =
-                    serde_json::from_slice(input.as_bytes()).map_err(|_| malformed())?;
-                request.validate()?;
-                self.state.observe_bundle(context, &request, output)
-            }
-            HandlerKind::CommitModules => {
-                let capacity = output.into_finite()?;
-                let request: CommitModules =
-                    serde_json::from_slice(input.as_bytes()).map_err(|_| malformed())?;
-                request.validate()?;
-                self.state.commit_modules(&context, &request)?;
-                Ok(ApiOutput::Reply(ApiMessage {
-                    json: capacity.encode(&true)?,
-                    binary: None,
-                }))
-            }
-            HandlerKind::ObserveModules => {
-                let request: ObserveModules =
-                    serde_json::from_slice(input.as_bytes()).map_err(|_| malformed())?;
-                request.validate()?;
-                self.state.observe_modules(context, &request, output)
-            }
+            ApiResponseCapacity::Subscription { budget, maximum } => match self {
+                Self::Bundles { assets, pool } => {
+                    let request: Observe =
+                        serde_json::from_slice(input.as_bytes()).map_err(|_| malformed())?;
+                    request.validate()?;
+                    let observer =
+                        Observation::start(pool, (credential, request.application), None)?;
+                    Ok(ApiOutput::Stream(bundle_offers(
+                        assets.clone(),
+                        observer,
+                        budget,
+                        maximum,
+                    )))
+                }
+                Self::Modules { graph, pool } => {
+                    let request: ObserveModules =
+                        serde_json::from_slice(input.as_bytes()).map_err(|_| malformed())?;
+                    request.validate()?;
+                    let graph = graph.as_ref().ok_or(ApiError::Unavailable)?;
+                    module_offers(graph.clone(), pool, credential, request, budget, maximum)
+                }
+            },
         }
     }
 }
 
-fn key(context: &ApiContext, application: &str) -> Key {
-    let caller = if let Some(cred) = &context.credential_id {
-        cred.as_str().to_owned()
-    } else {
-        match &context.origin {
-            CallOrigin::Local => "local".into(),
-            CallOrigin::Device(device) => device.id.as_str().into(),
-        }
-    };
-    (caller, application.into())
-}
-
-impl State {
-    fn commit_bundle(&self, context: &ApiContext, request: &Commit) -> Result<()> {
-        let observer = self
-            .observers
-            .lock()
-            .expect("Web observers poisoned")
-            .get(&key(context, &request.application))
-            .and_then(Weak::upgrade)
-            .ok_or(ApiError::Unavailable)?;
-        let mut leases = observer.leases.lock().expect("Web leases poisoned");
-        if observer.stop.is_cancelled() || self.stop.is_cancelled() {
-            return Err(ApiError::ShuttingDown);
-        }
-        if leases
-            .pending
-            .as_ref()
-            .is_none_or(|lease| lease.revision() != request.revision)
-        {
-            return Err(ApiError::Unavailable);
-        }
-        let pending = leases.pending.take();
-        if request.accept {
-            leases.displayed = pending;
-        }
-        observer.settled.notify_one();
-        Ok(())
-    }
-
-    fn observe_bundle(
-        self: &Arc<Self>,
-        context: ApiContext,
-        request: &Observe,
-        output: ApiResponseCapacity,
-    ) -> Result<ApiOutput> {
-        if !matches!(output, ApiResponseCapacity::Subscription { .. }) {
-            return Err(ApiError::Unavailable);
-        }
-        let slot = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-        let observer = Arc::new(BundleObserver {
-            leases: Mutex::default(),
-            settled: Notify::new(),
-            stop: self.stop.child_token(),
-        });
-        let observer_key = key(&context, &request.application);
-        {
-            let mut observers = self.observers.lock().expect("Web observers poisoned");
-            if self.stop.is_cancelled() {
-                return Err(ApiError::ShuttingDown);
-            }
-            if observers
-                .get(&observer_key)
-                .and_then(Weak::upgrade)
-                .is_some()
-            {
-                return Err(ApiError::Capacity);
-            }
-            observers.insert(observer_key.clone(), Arc::downgrade(&observer));
-        }
-        let (sender, receiver) = mpsc::channel(1);
-        let stream = Forwarded {
-            receiver,
-            stop: observer.stop.clone(),
-        };
-        let state = self.clone();
-        let token = self.tasks.token();
-        self.execution.spawn_detached(async move {
-            let (_slot, _token) = (slot, token);
-            let revoked = match context.origin {
-                CallOrigin::Local => CancellationToken::new(),
-                CallOrigin::Device(device) => device.revoked,
-            };
-            let result = tokio::select! { biased;
-                () = observer.stop.cancelled() => Err(ApiError::ShuttingDown),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                result = state.produce_bundle(&observer, &sender, output) => result,
-            };
-            observer.stop.cancel();
-            *observer.leases.lock().expect("Web leases poisoned") = BundleLeases::default();
-            state
-                .observers
-                .lock()
-                .expect("Web observers poisoned")
-                .remove(&observer_key);
-            if let Err(error) = result {
-                let _ = sender.try_send(Err(error));
-            }
-        });
-        Ok(ApiOutput::Stream(ApiStream::new(stream)))
-    }
-
-    async fn produce_bundle(
-        &self,
-        observer: &BundleObserver,
-        sender: &mpsc::Sender<Result<ApiMessage>>,
-        output: ApiResponseCapacity,
-    ) -> Result<()> {
-        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
-            return Err(ApiError::Unavailable);
-        };
-        let mut changed = self.assets.changes();
+fn bundle_offers(
+    assets: Arc<WebAssetControl>,
+    mut observer: Observation<BundleLease>,
+    budget: ByteBudget,
+    maximum: usize,
+) -> ApiStream {
+    ApiStream::new(async_stream::try_stream! {
+        let mut changed = assets.changes();
+        changed.mark_changed();
         let mut previous = String::new();
         loop {
-            if observer
-                .leases
-                .lock()
-                .expect("Web leases poisoned")
-                .pending
-                .is_some()
-            {
-                observer.settled.notified().await;
-                continue;
-            }
+            changed.changed().await.map_err(|_| ApiError::Unavailable)?;
             let revision = changed.borrow_and_update().clone();
-            if revision == previous {
-                changed.changed().await.map_err(|_| ApiError::Unavailable)?;
-                continue;
-            }
-            let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
-            let capacity = budget.reserve(maximum)?;
-            let lease = match self.assets.acquire(&revision) {
+            if revision == previous { continue; }
+            let lease = match assets.acquire(&revision) {
                 Ok(lease) => lease,
                 Err(AssetError::Conflict) => continue,
-                Err(_) => return Err(ApiError::Unavailable),
+                Err(_) => Err(ApiError::Unavailable)?,
             };
-            let offer = Offer {
-                revision: revision.clone(),
-                catalog: lease.catalog().cloned(),
-            };
-            let json = capacity.encode(&offer)?;
-            observer.leases.lock().expect("Web leases poisoned").pending = Some(lease);
-            previous = revision;
-            permit.send(Ok(ApiMessage { json, binary: None }));
+            let offer = Offer { revision, catalog: lease.catalog() };
+            let json = budget.encode(&offer, maximum)?;
+            previous = offer.revision;
+            observer.offer(lease);
+            yield ApiMessage { json, binary: None };
+            observer.accepted().await;
         }
-    }
+    })
+}
 
-    fn commit_modules(&self, context: &ApiContext, request: &CommitModules) -> Result<()> {
-        let owner = self.modules.as_ref().ok_or(ApiError::Unavailable)?;
-        let observer = owner
-            .observers
-            .lock()
-            .expect("Module observers poisoned")
-            .get(&key(context, &request.application))
-            .and_then(Weak::upgrade)
-            .ok_or(ApiError::Unavailable)?;
-        let mut leases = observer.leases.lock().expect("Module leases poisoned");
-        if observer.stop.is_cancelled() || self.stop.is_cancelled() {
-            return Err(ApiError::ShuttingDown);
-        }
-        if leases
-            .pending
-            .as_ref()
-            .is_none_or(|lease| lease.revision() != request.revision)
-        {
-            return Err(ApiError::Unavailable);
-        }
-        let pending = leases.pending.take();
-        if request.accept {
-            leases.displayed_core_sha256 = pending.as_ref().map(|l| l.core_sha256().to_owned());
-            leases.displayed = pending;
-        }
-        observer.settled.notify_one();
-        Ok(())
-    }
-
-    fn observe_modules(
-        self: &Arc<Self>,
-        context: ApiContext,
-        request: &ObserveModules,
-        output: ApiResponseCapacity,
-    ) -> Result<ApiOutput> {
-        if !matches!(output, ApiResponseCapacity::Subscription { .. }) {
-            return Err(ApiError::Unavailable);
-        }
-        let owner = self.modules.as_ref().ok_or(ApiError::Unavailable)?;
-        let slot = owner
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-
-        let mut initial_leases = ModuleLeases {
-            displayed: None,
-            displayed_core_sha256: request.displayed_core_sha256.clone(),
-            pending: None,
-        };
-        let mut stale_initial_revision = false;
-        if let Some(disp_rev) = &request.displayed_revision {
-            match owner.graph.acquire_retained_lease(disp_rev) {
-                Ok(lease) => {
-                    if initial_leases.displayed_core_sha256.is_none() {
-                        initial_leases.displayed_core_sha256 = Some(lease.core_sha256().to_owned());
-                    }
-                    initial_leases.displayed = Some(lease);
+fn module_offers(
+    graph: Arc<WebModuleGraph>,
+    pool: &Pool<ModuleGraphLease>,
+    credential: Option<DeviceId>,
+    request: ObserveModules,
+    budget: ByteBudget,
+    maximum: usize,
+) -> Result<ApiOutput> {
+    let mut force_reload = false;
+    let mut displayed_core = request.displayed_core_sha256;
+    let mut previous = String::new();
+    let displayed = if let Some(revision) = request.displayed_revision {
+        match graph.acquire_retained_lease(&revision) {
+            Ok(lease) => {
+                let core = displayed_core.get_or_insert_with(|| lease.core_sha256().to_owned());
+                if core == lease.core_sha256() {
+                    previous = revision;
                 }
-                Err(AssetError::Conflict) => {
-                    stale_initial_revision = true;
-                }
-                Err(_) => return Err(ApiError::Unavailable),
+                Some(lease)
             }
+            Err(AssetError::Conflict) => {
+                force_reload = true;
+                None
+            }
+            Err(_) => return Err(ApiError::Unavailable),
         }
-
-        let observer = Arc::new(ModuleObserver {
-            leases: Mutex::new(initial_leases),
-            settled: Notify::new(),
-            stop: self.stop.child_token(),
-        });
-        let observer_key = key(&context, &request.application);
-        {
-            let mut observers = owner.observers.lock().expect("Module observers poisoned");
-            if self.stop.is_cancelled() {
-                return Err(ApiError::ShuttingDown);
-            }
-            if observers
-                .get(&observer_key)
-                .and_then(Weak::upgrade)
-                .is_some()
-            {
-                return Err(ApiError::Capacity);
-            }
-            observers.insert(observer_key.clone(), Arc::downgrade(&observer));
-        }
-
-        let (sender, receiver) = mpsc::channel(1);
-        let stream = Forwarded {
-            receiver,
-            stop: observer.stop.clone(),
-        };
-        let state = self.clone();
-        let token = self.tasks.token();
-        self.execution.spawn_detached(async move {
-            let (_slot, _token) = (slot, token);
-            let revoked = match context.origin {
-                CallOrigin::Local => CancellationToken::new(),
-                CallOrigin::Device(device) => device.revoked,
-            };
-            let result = tokio::select! { biased;
-                () = observer.stop.cancelled() => Err(ApiError::ShuttingDown),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                result = state.produce_modules(&observer, stale_initial_revision, &sender, output) => result,
-            };
-            observer.stop.cancel();
-            *observer.leases.lock().expect("Module leases poisoned") = ModuleLeases::default();
-            if let Some(owner) = &state.modules {
-                owner
-                    .observers
-                    .lock()
-                    .expect("Module observers poisoned")
-                    .remove(&observer_key);
-            }
-            if let Err(error) = result {
-                let _ = sender.try_send(Err(error));
-            }
-        });
-        Ok(ApiOutput::Stream(ApiStream::new(stream)))
-    }
-
-    async fn produce_modules(
-        &self,
-        observer: &ModuleObserver,
-        mut force_reload_once: bool,
-        sender: &mpsc::Sender<Result<ApiMessage>>,
-        output: ApiResponseCapacity,
-    ) -> Result<()> {
-        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
-            return Err(ApiError::Unavailable);
-        };
-        let owner = self.modules.as_ref().ok_or(ApiError::Unavailable)?;
-        let mut changed = owner.graph.changes();
-        let mut previous = {
-            let leases = observer.leases.lock().expect("Module leases poisoned");
-            if !force_reload_once
-                && let Some(disp) = &leases.displayed
-                && let Some(current) = owner.graph.current()
-                && current.revision() == disp.revision()
-                && leases
-                    .displayed_core_sha256
-                    .as_deref()
-                    .is_none_or(|c| c == current.core_sha256())
-            {
-                disp.revision().to_owned()
-            } else {
-                String::new()
-            }
-        };
-
-        loop {
-            if observer
-                .leases
-                .lock()
-                .expect("Module leases poisoned")
-                .pending
-                .is_some()
-            {
-                observer.settled.notified().await;
-                continue;
-            }
-            let _ = changed.borrow_and_update();
-            let current_rev = owner
-                .graph
-                .current()
-                .map(|c| c.revision().to_owned())
-                .ok_or(ApiError::Unavailable)?;
-            if !force_reload_once && current_rev == previous {
+    } else {
+        None
+    };
+    let mut observer = Observation::start(pool, (credential, request.application), displayed)?;
+    Ok(ApiOutput::Stream(ApiStream::new(
+        async_stream::try_stream! {
+            let mut changed = graph.changes();
+            changed.mark_changed();
+            loop {
                 changed.changed().await.map_err(|_| ApiError::Unavailable)?;
-                continue;
-            }
-            let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
-            let capacity = budget.reserve(maximum)?;
-            let (gen_arc, lease) = match owner.graph.acquire_current_lease() {
-                Ok(pair) => pair,
-                Err(_) => return Err(ApiError::Unavailable),
-            };
-            let displayed_core = observer
-                .leases
-                .lock()
-                .expect("Module leases poisoned")
-                .displayed_core_sha256
-                .clone();
-            let reload_required = force_reload_once
-                || displayed_core
-                    .as_deref()
-                    .is_some_and(|core| core != gen_arc.core_sha256());
-            let manifest = gen_arc.boot_manifest();
-            let offer = ModuleGraphOffer {
-                revision: gen_arc.revision().to_owned(),
-                core_sha256: gen_arc.core_sha256().to_owned(),
-                reload_required,
-                manifest,
-            };
-            offer.validate()?;
-            let json = capacity.encode(&offer)?;
-            {
-                let mut leases = observer.leases.lock().expect("Module leases poisoned");
-                if leases.displayed_core_sha256.is_none() {
-                    leases.displayed_core_sha256 = Some(gen_arc.core_sha256().to_owned());
+                let (generation, lease) = graph.acquire_current_lease().map_err(|_| ApiError::Unavailable)?;
+                if generation.revision() == previous { continue; }
+                let reload_required = force_reload
+                    || displayed_core.as_deref().is_some_and(|core| core != generation.core_sha256());
+                let offer = ModuleGraphOffer {
+                    revision: generation.revision().to_owned(),
+                    core_sha256: generation.core_sha256().to_owned(),
+                    reload_required,
+                    manifest: generation.boot_manifest(),
+                };
+                let json = budget.encode(&offer, maximum)?;
+                previous = offer.revision;
+                drop(offer.manifest);
+                drop(generation);
+                observer.offer(lease);
+                yield ApiMessage { json, binary: None };
+                if observer.accepted().await || displayed_core.is_none() {
+                    displayed_core = Some(offer.core_sha256);
                 }
-                leases.pending = Some(lease);
+                force_reload = false;
             }
-            force_reload_once = false;
-            previous = gen_arc.revision().to_owned();
-            permit.send(Ok(ApiMessage { json, binary: None }));
-        }
-    }
-}
-
-struct Forwarded {
-    receiver: mpsc::Receiver<Result<ApiMessage>>,
-    stop: CancellationToken,
-}
-impl Stream for Forwarded {
-    type Item = Result<ApiMessage>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(cx)
-    }
-}
-impl Drop for Forwarded {
-    fn drop(&mut self) {
-        self.stop.cancel();
-    }
+        },
+    )))
 }

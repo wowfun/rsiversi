@@ -34,11 +34,11 @@ impl Observe {
 /// Complete generation already retained by the observation owner.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Offer {
+pub struct Offer<C = RendererCatalog> {
     /// Exact SHA-256 used in every renderer file URL.
     pub revision: String,
     /// Validated executable admission; absent for a static-only bundle.
-    pub catalog: Option<RendererCatalog>,
+    pub catalog: Option<C>,
 }
 impl Offer {
     /// Validates the closed wire metadata before any module resolution.
@@ -129,28 +129,6 @@ impl ModuleGraphOffer {
             return Err(malformed());
         }
         self.manifest.validate().map_err(|_| malformed())
-    }
-}
-
-/// Settles exactly one outstanding `ModuleGraphOffer` after DOM hot-swap or rollback.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CommitModules {
-    /// Observing application's nonce; origin comes from the trusted transport.
-    pub application: String,
-    /// Exact offered generation revision.
-    pub revision: String,
-    /// True only after successful DOM mount/hot-swap; false after rollback.
-    pub accept: bool,
-}
-impl CommitModules {
-    /// Checks request identities without granting ownership.
-    pub fn validate(&self) -> Result<()> {
-        application(&self.application)?;
-        if !digest_valid(&self.revision) {
-            return Err(malformed());
-        }
-        Ok(())
     }
 }
 

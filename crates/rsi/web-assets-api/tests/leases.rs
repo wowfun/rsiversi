@@ -8,9 +8,7 @@ use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use rsi_web_assets::{
     WebAssetControl, WebAssetControlContract, WebAssetsFactory, WebModuleGraph, WorkbenchSource,
 };
-use rsi_web_assets_api::{
-    Commit, CommitModules, ModuleGraphOffer, Observe, ObserveModules, Offer, WebAssetsApi,
-};
+use rsi_web_assets_api::{Commit, ModuleGraphOffer, Observe, ObserveModules, Offer, WebAssetsApi};
 use sha2::{Digest as _, Sha256};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -93,13 +91,7 @@ impl Fixture {
             .lookup_local::<WebAssetControlContract>()
             .unwrap();
         let registry = ApiRegistry::new(runtime.execution().clone());
-        let api = WebAssetsApi::register(
-            &registry,
-            runtime.execution().clone(),
-            assets.clone(),
-            Some(graph.clone()),
-        )
-        .unwrap();
+        let api = WebAssetsApi::register(&registry, assets.clone(), Some(graph.clone())).unwrap();
         Self {
             root,
             runtime,
@@ -146,6 +138,30 @@ impl Fixture {
             panic!()
         };
         stream
+    }
+    async fn observe_modules(
+        &self,
+        origin: CallOrigin,
+        displayed_revision: Option<String>,
+        displayed_core_sha256: Option<String>,
+    ) -> rsi_api_protocol::Result<ApiStream> {
+        let request = ObserveModules {
+            application: APPLICATION.into(),
+            displayed_revision,
+            displayed_core_sha256,
+        };
+        let ApiOutput::Stream(stream) = self.call_spec(2, origin, &request).await? else {
+            panic!("expected module stream");
+        };
+        Ok(stream)
+    }
+    async fn commit_modules(&self, origin: CallOrigin, revision: String, accept: bool) {
+        let request = Commit {
+            application: APPLICATION.into(),
+            revision,
+            accept,
+        };
+        self.call_spec(3, origin, &request).await.unwrap();
     }
     async fn publish(&self, version: u8) -> String {
         let path = self.root.path().join(format!("{version}"));
@@ -232,6 +248,49 @@ async fn exact_commit_releases_old_lazy_imports_and_never_accepts_another_origin
     drop(stream);
     fixture.close().await;
 }
+#[tokio::test]
+async fn shared_browser_owner_cannot_commit_a_peers_offer_and_close_releases_unread_leases() {
+    let fixture = Fixture::new().await;
+    let [observe, ..] = rsi_web_assets_api::operations();
+    let invocation = fixture
+        .registry
+        .admit_with_browser_owner(
+            &observe.call(),
+            device(3),
+            Some(DeviceId::from_bytes([7; 16])),
+        )
+        .unwrap();
+    let bytes = invocation
+        .input_budget()
+        .encode(
+            &Observe {
+                application: APPLICATION.into(),
+            },
+            observe.maximum_request_bytes,
+        )
+        .unwrap();
+    let ApiOutput::Stream(mut stream) = invocation.invoke(bytes).await.unwrap() else {
+        panic!("expected bundle observation");
+    };
+    let first = next(&mut stream).await;
+    assert!(matches!(
+        fixture.commit(device(7), &first.revision, true).await,
+        Err(ApiError::Unavailable)
+    ));
+    fixture
+        .commit(device(3), &first.revision, true)
+        .await
+        .unwrap();
+    fixture.publish(b'b').await;
+    assert!(fixture.exists(&first.revision));
+    fixture.close().await;
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(ApiError::ShuttingDown))
+    ));
+    assert!(stream.next().await.is_none());
+}
+
 #[tokio::test]
 async fn failed_mount_preserves_displayed_generation_until_observer_revocation() {
     let fixture = Fixture::new().await;
@@ -353,23 +412,11 @@ async fn module_graph_observation_pins_displayed_rolls_back_failed_mounts_and_re
     let gen1 = fixture.graph.current().unwrap();
     let rev1 = gen1.revision().to_owned();
     let core1 = gen1.core_sha256().to_owned();
-
-    // 1. Connecting with `displayed_revision == current` pins `rev1` immediately without emitting a redundant offer.
-    let ApiOutput::Stream(mut stream) = fixture
-        .call_spec(
-            2,
-            origin.clone(),
-            &ObserveModules {
-                application: APPLICATION.into(),
-                displayed_revision: Some(rev1.clone()),
-                displayed_core_sha256: Some(core1.clone()),
-            },
-        )
+    drop(gen1);
+    let mut stream = fixture
+        .observe_modules(origin.clone(), Some(rev1.clone()), Some(core1))
         .await
-        .unwrap()
-    else {
-        panic!("expected module stream");
-    };
+        .unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(30), stream.next())
             .await
@@ -396,24 +443,15 @@ async fn module_graph_observation_pins_displayed_rolls_back_failed_mounts_and_re
     let (json, _) = boot.split_once("</script>").unwrap();
     let embedded: rsi_web_assets::WebBootManifest = serde_json::from_str(json).unwrap();
     assert_eq!(embedded.desktop_bridge.version, 6);
-    assert_eq!(embedded.desktop_bridge, offer2.manifest.desktop_bridge);
+    assert_eq!(embedded, offer2.manifest);
     assert!(offer2.reload_required);
     assert!(
         fixture.graph.has_retained_revision(&rev1),
         "displayed rev1 must stay leased in retiring while offer2 is pending"
     );
     fixture
-        .call_spec(
-            3,
-            origin.clone(),
-            &CommitModules {
-                application: APPLICATION.into(),
-                revision: offer2.revision.clone(),
-                accept: false,
-            },
-        )
-        .await
-        .unwrap();
+        .commit_modules(origin.clone(), offer2.revision, false)
+        .await;
     assert!(
         fixture.graph.has_retained_revision(&rev1),
         "rejecting offer2 must retain rev1 as displayed"
@@ -431,40 +469,17 @@ async fn module_graph_observation_pins_displayed_rolls_back_failed_mounts_and_re
     let offer3 = next_module_offer(&mut stream).await;
     assert_eq!(offer3.revision, pub3.revision);
     assert!(offer3.reload_required);
-    fixture
-        .call_spec(
-            3,
-            origin.clone(),
-            &CommitModules {
-                application: APPLICATION.into(),
-                revision: offer3.revision.clone(),
-                accept: true,
-            },
-        )
-        .await
-        .unwrap();
+    fixture.commit_modules(origin, offer3.revision, true).await;
     assert!(
         !fixture.graph.has_retained_revision(&rev1),
         "accepting offer3 must release retiring rev1 lease"
     );
     drop(stream);
 
-    // 4. Reconnecting observer presenting now-unretained `rev1` immediately receives `reload_required: true`!
-    let ApiOutput::Stream(mut stale_stream) = fixture
-        .call_spec(
-            2,
-            device(10),
-            &ObserveModules {
-                application: APPLICATION.into(),
-                displayed_revision: Some(rev1),
-                displayed_core_sha256: Some(pub3.core_sha256),
-            },
-        )
+    let mut stale_stream = fixture
+        .observe_modules(device(10), Some(rev1), Some(pub3.core_sha256))
         .await
-        .unwrap()
-    else {
-        panic!("expected module stream");
-    };
+        .unwrap();
     let stale_offer = next_module_offer(&mut stale_stream).await;
     assert_eq!(stale_offer.revision, pub3.revision);
     assert!(
@@ -473,40 +488,32 @@ async fn module_graph_observation_pins_displayed_rolls_back_failed_mounts_and_re
     );
     drop(stale_stream);
 
-    // 5. Enforce 16-slot concurrent `observe-modules/1` cap per listener!
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn every_module_slot_is_available_and_excess_observers_do_not_evict() {
+    let fixture = Fixture::new().await;
     let mut mod_streams = Vec::new();
     for idx in 0..16 {
-        let ApiOutput::Stream(s) = fixture
-            .call_spec(
-                2,
-                device(30 + idx),
-                &ObserveModules {
-                    application: APPLICATION.into(),
-                    displayed_revision: None,
-                    displayed_core_sha256: None,
-                },
-            )
-            .await
-            .unwrap()
-        else {
-            panic!()
-        };
-        mod_streams.push(s);
+        mod_streams.push(
+            fixture
+                .observe_modules(device(30 + idx), None, None)
+                .await
+                .unwrap(),
+        );
     }
     assert!(matches!(
-        fixture
-            .call_spec(
-                2,
-                device(99),
-                &ObserveModules {
-                    application: APPLICATION.into(),
-                    displayed_revision: None,
-                    displayed_core_sha256: None,
-                },
-            )
-            .await,
+        fixture.observe_modules(device(99), None, None).await,
         Err(ApiError::Capacity)
     ));
+    let expected = fixture.graph.current().unwrap();
+    for stream in &mut mod_streams {
+        assert_eq!(
+            next_module_offer(stream).await.revision,
+            expected.revision()
+        );
+    }
     drop(mod_streams);
     fixture.close().await;
 }
