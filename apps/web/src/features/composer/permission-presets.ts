@@ -75,6 +75,7 @@ export function createPermissionPresets(
       return;
     }
     const dialog = confirmFullAccess(doc, false, confirmed => {
+      if (confirming?.dialog !== dialog) return;
       confirming = undefined;
       if (confirmed && current === currentTarget()) void commit(current, mode);
     });
@@ -92,7 +93,9 @@ export function createPermissionPresets(
     const detail = doc.createElement("span");
     detail.className = "rsi-permission-desc";
     option.append(label, detail);
-    option.onclick = () => choose(mode, option.ariaChecked === "true");
+    option.onclick = () => {
+      if (option.parentNode === menu) choose(mode, option.ariaChecked === "true");
+    };
     menu.append(option);
     return {option, mode, label, labelKey, detail, detailKey};
   }
@@ -172,7 +175,10 @@ export function createPermissionPresets(
       const changed = next !== session || (!next && draft !== composer);
       const close = changed || !current || next?.owner.getSnapshot() === false;
       if (close && menu.matches(":popover-open")) menu.hidePopover();
-      if (confirming && (close || confirming.policy !== current)) confirming.dialog.close();
+      if (confirming && (close || confirming.policy !== current)) {
+        confirming.dialog.close();
+        confirming = undefined;
+      }
       session = next;
       composer = draft;
       render();
@@ -182,6 +188,7 @@ export function createPermissionPresets(
       session = undefined;
       composer = undefined;
       confirming?.dialog.remove();
+      confirming = undefined;
     },
   };
 }

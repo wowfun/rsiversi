@@ -481,8 +481,11 @@ An unavailable chooser leaves the slash input intact.
 A non-owner sees the effective sandbox as a read-only label even in a narrow
 composer. It has no menu affordance. An owner changes it at the displayed revision. Full
 access requires explicit confirmation with Cancel focused. Escape, a different
-Session or a replacement of the displayed revision cancels a pending choice. The displayed
-mode, Session panel and workspace editing controls share the saved projection.
+Session or a replacement of the displayed revision cancels a pending choice.
+A dismissed menu or dialog cannot submit to another composer, even if the
+original composer is restored before a queued close event arrives. A
+subsequent confirmation has its own lifetime.
+The displayed mode, Session panel and workspace editing controls share the saved projection.
 A permission update preserves the panel's other controls and keyboard focus.
 Submissions leave the sandbox override unset so the Host applies the current
 policy. An attached terminal reports its own OS sandbox independently.

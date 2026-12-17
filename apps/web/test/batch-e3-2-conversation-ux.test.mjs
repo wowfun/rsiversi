@@ -2173,10 +2173,14 @@ test("blank permissions do not span composers or allow submission during prepara
   risk.close("confirm");
   assert.deepEqual(saves, []);
   picker.menu.showPopover();
+  const oldChoice = picker.menu.children[0];
   picker.bind(undefined, a);
   assert(!picker.menu.matches(":popover-open"));
 
   picker.menu.showPopover();
+  oldChoice.click();
+  assert.deepEqual(saves, [], "a discarded menu cannot write to a new draft");
+  assert(picker.menu.matches(":popover-open"));
   picker.menu.children[0].click();
   assert.deepEqual(saves, [{mode:"read-only", revision:null}]);
   assert(picker.button.disabled);

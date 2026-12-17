@@ -374,6 +374,37 @@ async function checkSidebarBrowser(browser, origin, locale) {
   }
 }
 
+async function checkPermissionLifetime(page) {
+  const result = await page.evaluate(async () => {
+    const {createPermissionPresets} = await import('/document/assets/features/composer/permission-presets.js');
+    const writes = [];
+    const picker = createPermissionPresets(document, async mode => { writes.push(mode); return true; }, () => {});
+    document.body.append(picker.button, picker.menu);
+    const a = {}, b = {};
+    const confirmAccess = draft => {
+      picker.bind(undefined, draft);
+      picker.button.click();
+      picker.menu.querySelector('[data-permission-preset="danger-full-access"]').click();
+      return document.querySelector('dialog.rsi-risk-dialog[open]');
+    };
+
+    const first = confirmAccess(a);
+    const closed = new Promise(resolve => first.addEventListener('close', resolve, {once:true}));
+    first.close('confirm');
+    // A native close event arrives after synchronous navigation and reopening.
+    picker.bind(undefined, b);
+    const second = confirmAccess(a);
+    await closed;
+    picker.bind(undefined, b);
+    const cancelled = !second.open;
+    picker.dispose();
+    picker.menu.remove();
+    picker.button.remove();
+    return {cancelled, writes};
+  });
+  assert.deepEqual(result, {cancelled:true, writes:[]});
+}
+
 async function checkWorkbench(locale) {
   let serverOrigin = '';
   const harnessJs = Buffer.from(
@@ -1227,6 +1258,7 @@ window.__E2E__ = {
 
     await page.goto(`${serverOrigin}/workbench`);
     await page.waitForFunction(() => Boolean(window.__E2E__));
+    await checkPermissionLifetime(page);
     assert.equal(await page.locator('.rsi-window-bar').count(),0,'Windows Web keeps ordinary browser controls');
     assert.equal(await page.locator('.rsi-topbar [data-action=new-session]').count(),0);
 
