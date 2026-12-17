@@ -414,33 +414,33 @@ mod tests {
         assert!(
             matches!(fact.body(), SessionFactBody::InputMessageClaimed { content, .. } if content.as_ptr() == original)
         );
-        let domain = DomainStateCommit::new(
-            Some(DomainRequestId::new("request").unwrap()),
-            DomainMutationSource::Turn { turn_id: turn },
-            vec![
-                DomainStateUpdate::new(
-                    DomainRevision::new(1),
-                    DomainSnapshot::new(
-                        DomainIdentity::new("fixture.state", 1).unwrap(),
-                        DomainStateValue::new(true.into()).unwrap(),
-                    ),
-                )
-                .unwrap(),
-            ],
-        )
-        .unwrap();
+        let domain = |complete: bool| {
+            DomainStateCommit::turn_request(
+                DomainRequestId::new("request").unwrap(),
+                turn.clone(),
+                vec![
+                    DomainStateUpdate::new(
+                        DomainRevision::new(1),
+                        DomainSnapshot::new(
+                            DomainIdentity::new("fixture.state", 1).unwrap(),
+                            DomainStateValue::new(true.into()).unwrap(),
+                        ),
+                    )
+                    .unwrap(),
+                ],
+                complete.then_some(&fact),
+            )
+            .unwrap()
+        };
         for complete in [false, true] {
-            let bound = if complete {
-                domain.clone().with_facts([&fact]).unwrap()
-            } else {
-                domain.clone()
-            };
             append.controls.truncate(1);
             append.controls.push(
                 AgentControlRecord::new(
                     2,
                     1,
-                    AgentControlRecordBody::DomainStateCommitted { commit: bound },
+                    AgentControlRecordBody::DomainStateCommitted {
+                        commit: domain(complete),
+                    },
                 )
                 .unwrap(),
             );
@@ -459,7 +459,9 @@ mod tests {
             AgentControlRecord::new(
                 1,
                 1,
-                AgentControlRecordBody::DomainStateCommitted { commit: domain },
+                AgentControlRecordBody::DomainStateCommitted {
+                    commit: domain(false),
+                },
             )
             .unwrap(),
         ];

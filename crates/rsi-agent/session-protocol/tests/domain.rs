@@ -238,7 +238,6 @@ fn input_only_commits_bind_provenance_and_cannot_be_emptied() {
             serde_json::from_value::<DomainStateCommit>(encoded.clone()).unwrap(),
             commit
         );
-        assert!(commit.with_command_inputs(vec![]).is_err());
         let mut removed = encoded.clone();
         removed["command_inputs"] = serde_json::json!([]);
         assert!(serde_json::from_value::<DomainStateCommit>(removed).is_err());
@@ -392,7 +391,6 @@ fn mixed_domain_receipts_bind_fact_bodies_but_not_allocated_positions() {
     )
     .unwrap();
     let first = fact(2, 3, "a");
-    let bound = commit.clone().with_facts([&first]).unwrap();
     let request = |turn, facts: &[&SessionFact]| {
         DomainStateCommit::turn_request(
             DomainRequestId::new("mixed").unwrap(),
@@ -401,43 +399,50 @@ fn mixed_domain_receipts_bind_fact_bodies_but_not_allocated_positions() {
             facts.iter().copied(),
         )
     };
-    assert_eq!(request(turn.clone(), &[&first]).unwrap(), bound);
+    let bound = request(turn.clone(), &[&first]).unwrap();
     assert_eq!(request(turn.clone(), &[]).unwrap(), commit);
     assert!(request(TurnId::new("another-turn").unwrap(), &[&first]).is_err());
-    let moved = commit.clone().with_facts([&fact(20, 99, "a")]).unwrap();
+    let moved = request(turn.clone(), &[&fact(20, 99, "a")]).unwrap();
     assert_eq!(bound.request_sha256(), moved.request_sha256());
     assert_ne!(bound.fact_span(), moved.fact_span());
     assert_ne!(bound.request_sha256(), commit.request_sha256());
     assert_ne!(
         bound.request_sha256(),
-        commit
-            .clone()
-            .with_facts([&fact(2, 3, "b")])
+        request(turn.clone(), &[&fact(2, 3, "b")])
             .unwrap()
             .request_sha256()
     );
     let mut stream = DomainFactSpanBuilder::default();
     stream.push(&first).unwrap();
     assert_eq!(Some(&stream.finish().unwrap()), bound.fact_span());
-    assert!(commit.clone().with_facts([]).unwrap().fact_span().is_none());
+    assert!(commit.fact_span().is_none());
+    assert!(DomainFactSpanBuilder::default().finish().is_err());
     let gap = fact(4, 3, "b");
     let mut consumed = 0;
     let invalid = std::iter::once(&first)
         .chain(std::iter::repeat(&gap))
         .inspect(|_| consumed += 1);
-    assert!(commit.with_facts(invalid).is_err());
+    assert!(
+        DomainStateCommit::turn_request(
+            DomainRequestId::new("mixed").unwrap(),
+            turn.clone(),
+            commit.updates().to_vec(),
+            invalid,
+        )
+        .is_err()
+    );
     assert_eq!(consumed, 2);
-    assert!(DomainFactSpan::from_facts([&first, &fact(4, 3, "b")]).is_err());
     let contiguous: Vec<_> = (1..=MAXIMUM_FACTS_PER_READ as u64 + 1)
         .map(|seq| fact(seq, 3, "bounded"))
         .collect();
     assert_eq!(
-        DomainFactSpan::from_facts(&contiguous[..MAXIMUM_FACTS_PER_READ])
+        DomainFactSpan::for_turn(&turn, &contiguous[..MAXIMUM_FACTS_PER_READ])
+            .unwrap()
             .unwrap()
             .count(),
         MAXIMUM_FACTS_PER_READ as u64
     );
-    assert!(DomainFactSpan::from_facts(&contiguous).is_err());
+    assert!(DomainFactSpan::for_turn(&turn, &contiguous).is_err());
     assert_eq!(
         serde_json::from_value::<DomainStateCommit>(serde_json::to_value(&bound).unwrap()).unwrap(),
         bound
@@ -445,7 +450,13 @@ fn mixed_domain_receipts_bind_fact_bodies_but_not_allocated_positions() {
     let mut tampered = serde_json::to_value(&bound).unwrap();
     tampered["fact_span"]["bodies_sha256"] = "0".repeat(64).into();
     assert!(serde_json::from_value::<DomainStateCommit>(tampered).is_err());
+}
+
+#[test]
+fn durable_fact_spans_require_bounded_coordinates_and_lowercase_digests() {
+    use rsi_agent_session_protocol::DomainFactSpan;
     for span in [
+        serde_json::json!({"first_seq":1,"count":1,"bodies_sha256":"F".repeat(64)}),
         serde_json::json!({"first_seq":0,"count":1,"bodies_sha256":"0".repeat(64)}),
         serde_json::json!({"first_seq":1,"count":513,"bodies_sha256":"0".repeat(64)}),
         serde_json::json!({"first_seq":u64::MAX,"count":2,"bodies_sha256":"0".repeat(64)}),

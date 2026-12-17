@@ -1,7 +1,7 @@
 use rsi_agent_session_protocol::{
     AgentControlRecord, AgentControlRecordBody, DomainIdentity, DomainMutationSource,
     DomainRequestId, DomainRevision, DomainSnapshot, DomainStateCommit, DomainStateUpdate,
-    DomainStateValue, SessionFact, SessionFactBody, SessionHeader, TurnOutcome,
+    DomainStateValue, SessionFact, SessionFactBody, SessionHeader, TurnId, TurnOutcome,
 };
 use rsi_agent_store_protocol::{AtomicAgentCommit, AtomicSessionAppend, SessionStore, StoreError};
 use std::sync::Arc;
@@ -10,7 +10,6 @@ use std::sync::Arc;
 /// # Panics
 /// Panics if the Store loses atomic Fact anchors or misorders a control page.
 pub async fn assert_control_fact_order(store: &dyn SessionStore, header: SessionHeader) {
-    use rsi_agent_session_protocol::TurnId;
     let turn = TurnId::new("anchor-turn").unwrap();
     let accepted = SessionFact::new(
         1,
@@ -57,15 +56,7 @@ pub async fn assert_control_fact_order(store: &dyn SessionStore, header: Session
         },
     )
     .unwrap();
-    let change = bind_fact(
-        &control(
-            3,
-            Some("mixed"),
-            DomainMutationSource::Turn { turn_id: turn },
-            vec![update("a", 2, false)],
-        ),
-        &event,
-    );
+    let change = turn_control(3, "mixed", turn, vec![update("a", 2, false)], &event);
     store
         .commit_agent(atomic(&header, 1, 2, false, vec![event], vec![change]))
         .await
@@ -395,16 +386,24 @@ pub async fn assert_generation_store_contract(
     store.validate_session(header.session_id()).await.unwrap();
 }
 
-fn bind_fact(control: &AgentControlRecord, fact: &SessionFact) -> AgentControlRecord {
-    let AgentControlRecordBody::DomainStateCommitted { commit } = control.body() else {
-        unreachable!("domain fixture control")
-    };
+fn turn_control(
+    seq: u64,
+    request: &str,
+    turn_id: TurnId,
+    updates: Vec<DomainStateUpdate>,
+    fact: &SessionFact,
+) -> AgentControlRecord {
+    let commit = DomainStateCommit::turn_request(
+        DomainRequestId::new(request).unwrap(),
+        turn_id,
+        updates,
+        [fact],
+    )
+    .unwrap();
     AgentControlRecord::new(
-        control.seq(),
-        control.timestamp_ms(),
-        AgentControlRecordBody::DomainStateCommitted {
-            commit: commit.clone().with_facts([fact]).unwrap(),
-        },
+        seq,
+        seq,
+        AgentControlRecordBody::DomainStateCommitted { commit },
     )
     .unwrap()
 }
@@ -504,20 +503,12 @@ pub async fn assert_domain_store_contract(
         first.states[0].snapshot.state().value(),
         &serde_json::Value::Bool(false)
     );
-    let origin = DomainMutationSource::Turn {
-        turn_id: accepted
-            .body()
-            .turn_id()
-            .expect("turn-owned fixture fact")
-            .clone(),
-    };
-    let wrong = bind_fact(
-        &control(
-            2,
-            Some("wrong-revision"),
-            origin.clone(),
-            vec![update("a", 1, true), update("b", 9, false)],
-        ),
+    let turn = accepted.body().turn_id().expect("turn-owned fixture fact");
+    let wrong = turn_control(
+        2,
+        "wrong-revision",
+        turn.clone(),
+        vec![update("a", 1, true), update("b", 9, false)],
         &event,
     );
     assert!(matches!(
@@ -559,13 +550,11 @@ pub async fn assert_domain_store_contract(
             .is_none()
     );
 
-    let accepted_control = bind_fact(
-        &control(
-            2,
-            Some("replace-both"),
-            origin.clone(),
-            vec![update("a", 1, true), update("b", 1, false)],
-        ),
+    let accepted_control = turn_control(
+        2,
+        "replace-both",
+        turn.clone(),
+        vec![update("a", 1, true), update("b", 1, false)],
         &event,
     );
     let changed_fact = SessionFact::new(
@@ -733,7 +722,14 @@ pub async fn assert_domain_store_contract(
             .unwrap(),
         Some(accepted_control)
     );
-    let duplicate_request = control(3, Some("replace-both"), origin, vec![update("a", 2, false)]);
+    let duplicate_request = control(
+        3,
+        Some("replace-both"),
+        DomainMutationSource::Turn {
+            turn_id: turn.clone(),
+        },
+        vec![update("a", 2, false)],
+    );
     assert!(matches!(
         store
             .commit_agent(atomic(

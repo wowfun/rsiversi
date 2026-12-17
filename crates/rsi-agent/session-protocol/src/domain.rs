@@ -471,14 +471,6 @@ pub struct DomainFactSpan {
 }
 
 impl DomainFactSpan {
-    /// Binds a bounded contiguous nonempty sequence without copying Fact bodies.
-    pub fn from_facts<'a>(facts: impl IntoIterator<Item = &'a crate::SessionFact>) -> Result<Self> {
-        let mut builder = DomainFactSpanBuilder::default();
-        for fact in facts {
-            builder.push(fact)?;
-        }
-        builder.finish()
-    }
     /// Binds a possibly empty sequence from one Turn without retaining its Facts.
     pub fn for_turn<'a>(
         turn_id: &crate::TurnId,
@@ -759,7 +751,7 @@ impl DomainStateCommit {
                 actual: bytes,
             });
         }
-        let commit = Self {
+        let mut commit = Self {
             request_id,
             source,
             updates,
@@ -776,7 +768,8 @@ impl DomainStateCommit {
                 "only a Turn domain request binds Facts".into(),
             ));
         }
-        commit.seal()
+        commit.request_sha256 = commit.request_digest()?;
+        Ok(commit)
     }
 
     fn validate_removed(&self) -> Result<()> {
@@ -811,26 +804,6 @@ impl DomainStateCommit {
     pub fn removed(&self) -> &[DomainIdentity] {
         &self.removed
     }
-    /// Binds all accompanying Facts of a Turn-origin request to its durable receipt.
-    pub fn with_facts<'a>(
-        mut self,
-        facts: impl IntoIterator<Item = &'a crate::SessionFact>,
-    ) -> Result<Self> {
-        let DomainMutationSource::Turn { turn_id } = &self.source else {
-            return Err(SessionError::Invalid(
-                "only a Turn domain request binds Facts".into(),
-            ));
-        };
-        self.fact_span = DomainFactSpan::for_turn(turn_id, facts)?;
-        self.seal()
-    }
-    /// Binds exact command-produced messages to the same atomic control publication.
-    pub fn with_command_inputs(mut self, inputs: Vec<crate::CommandMessage>) -> Result<Self> {
-        self.command_inputs = inputs;
-        self.validate_command_inputs()?;
-        self.seal()
-    }
-
     fn validate_command_inputs(&self) -> Result<()> {
         let inputs = &self.command_inputs;
         if self.updates.is_empty() && inputs.is_empty() && !self.source.is_generation() {
@@ -862,15 +835,25 @@ impl DomainStateCommit {
         Ok(())
     }
 
-    fn seal(mut self) -> Result<Self> {
-        self.request_sha256 = request_digest(
-            &self.source,
-            &self.updates,
-            &self.removed,
-            self.fact_span.as_ref(),
-            &self.command_inputs,
-        )?;
-        Ok(self)
+    fn request_digest(&self) -> Result<String> {
+        #[derive(Serialize)]
+        struct Payload<'a> {
+            source: &'a DomainMutationSource,
+            updates: &'a [DomainStateUpdate],
+            removed: &'a [DomainIdentity],
+            facts_sha256: Option<&'a str>,
+            command_inputs: &'a [crate::CommandMessage],
+        }
+        payload_digest(
+            b"rsi-agent-domain-request-v3\0",
+            &Payload {
+                source: &self.source,
+                updates: &self.updates,
+                removed: &self.removed,
+                facts_sha256: self.fact_span.as_ref().map(DomainFactSpan::bodies_sha256),
+                command_inputs: &self.command_inputs,
+            },
+        )
     }
     /// Exact ordered inputs that must be accepted in this same transaction.
     pub fn command_inputs(&self) -> &[crate::CommandMessage] {
@@ -941,33 +924,6 @@ impl<'de> Deserialize<'de> for DomainStateCommit {
         }
         Ok(commit)
     }
-}
-
-fn request_digest(
-    source: &DomainMutationSource,
-    updates: &[DomainStateUpdate],
-    removed: &[DomainIdentity],
-    fact_span: Option<&DomainFactSpan>,
-    command_inputs: &[crate::CommandMessage],
-) -> Result<String> {
-    #[derive(schemars::JsonSchema, Serialize)]
-    struct Payload<'a> {
-        source: &'a DomainMutationSource,
-        updates: &'a [DomainStateUpdate],
-        removed: &'a [DomainIdentity],
-        facts_sha256: Option<&'a str>,
-        command_inputs: &'a [crate::CommandMessage],
-    }
-    payload_digest(
-        b"rsi-agent-domain-request-v3\0",
-        &Payload {
-            source,
-            updates,
-            removed,
-            facts_sha256: fact_span.map(DomainFactSpan::bodies_sha256),
-            command_inputs,
-        },
-    )
 }
 
 fn payload_digest(domain: &[u8], payload: &impl Serialize) -> Result<String> {

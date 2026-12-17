@@ -3427,7 +3427,7 @@ mod tests {
                 options: MessageOptions::default(),
             },
         };
-        let commit = DomainStateCommit::new(
+        let commit = DomainStateCommit::new_with_command_inputs(
             Some(invocation.request_id.clone()),
             DomainMutationSource::Command { invocation },
             vec![
@@ -3440,9 +3440,8 @@ mod tests {
                 )
                 .unwrap(),
             ],
+            vec![input.clone()],
         )
-        .unwrap()
-        .with_command_inputs(vec![input.clone()])
         .unwrap();
         let mut wire = serde_json::to_value(&commit).unwrap();
         wire["command_inputs"][0]["message"]["content"][0]["text"] = "Substituted".into();
