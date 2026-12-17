@@ -128,6 +128,18 @@ impl ProjectionEntry {
             Content::Failed { .. } => None,
         }
     }
+    fn encoded_len(&self) -> Result<usize> {
+        match &self.content {
+            // Producer identifiers are unescaped ASCII. The validated value already
+            // owns its exact JSON size, even when it contains arbitrary strings.
+            Content::Value { value } => Ok(
+                br#"{"producer":"","content":{"kind":"value","value":}}"#.len()
+                    + self.producer.as_str().len()
+                    + value.0.encoded_len(),
+            ),
+            Content::Failed { .. } => crate::compact_json_len(self),
+        }
+    }
     /// Borrows a failed producer's bounded diagnostic.
     pub fn failure(&self) -> Option<&str> {
         match &self.content {
@@ -168,11 +180,10 @@ pub struct SessionProjectionSnapshot {
     cursor: ProjectionCursor,
     generation_rejection: Option<String>,
     generation_rebuilding: bool,
-    #[serde(serialize_with = "serialize_entries")]
     #[schemars(with = "Vec<ProjectionEntry>")]
     entries: Arc<[ProjectionEntry]>,
     #[serde(skip)]
-    body_bytes: usize,
+    initial_bytes: usize,
 }
 impl SessionProjectionSnapshot {
     /// Validates unique producer identity and the complete encoded envelope.
@@ -206,15 +217,20 @@ impl SessionProjectionSnapshot {
         let generation_sha256 = generation_sha256.into();
         crate::validate_sha256("projection Header", &header_sha256)?;
         crate::validate_sha256("projection generation", &generation_sha256)?;
-        let mut identities = BTreeSet::new();
-        if entries.len() > MAXIMUM_SESSION_PROJECTIONS
-            || entries
-                .iter()
-                .any(|entry| !identities.insert(entry.producer()))
-        {
+        if entries.len() > MAXIMUM_SESSION_PROJECTIONS {
             return Err(SessionError::Invalid(
-                "projection producers exceed their count or identity bound".into(),
+                "too many projection producers".into(),
             ));
+        }
+        let mut identities = BTreeSet::new();
+        let mut content_bytes = entries.len().saturating_sub(1); // Commas inside the array.
+        for entry in &entries {
+            if !identities.insert(entry.producer()) {
+                return Err(SessionError::Invalid(
+                    "duplicate projection producer".into(),
+                ));
+            }
+            content_bytes += entry.encoded_len()?;
         }
         let mut snapshot = Self {
             session_id,
@@ -224,11 +240,10 @@ impl SessionProjectionSnapshot {
             cursor,
             generation_rejection: None,
             generation_rebuilding: false,
-            entries: entries.into(),
-            body_bytes: 0,
+            entries: Arc::default(),
+            initial_bytes: 0,
         };
-        let bytes = crate::compact_json_len(&snapshot)?;
-        snapshot.body_bytes = bytes - 9; // Excludes null rejection and false rebuild status.
+        let bytes = crate::compact_json_len(&snapshot)? + content_bytes;
         if bytes > MAXIMUM_SESSION_PROJECTION_BYTES {
             return Err(SessionError::TooLarge {
                 kind: "projection snapshot",
@@ -236,6 +251,8 @@ impl SessionProjectionSnapshot {
                 actual: bytes,
             });
         }
+        snapshot.initial_bytes = bytes;
+        snapshot.entries = entries.into();
         Ok(snapshot)
     }
     /// Returns the selected Session identity.
@@ -297,16 +314,13 @@ impl SessionProjectionSnapshot {
     }
     /// Counts canonical bytes for retained snapshot admission without encoding a second copy.
     pub fn encoded_len(&self) -> Result<usize> {
-        Ok(self.body_bytes
-            + crate::compact_json_len(&self.generation_rejection)?
-            + if self.generation_rebuilding { 4 } else { 5 })
+        // The initial status is null and false. Switching to true saves one byte.
+        let bytes = self.initial_bytes - usize::from(self.generation_rebuilding);
+        match &self.generation_rejection {
+            Some(reason) => Ok(bytes - "null".len() + crate::compact_json_len(reason)?),
+            None => Ok(bytes),
+        }
     }
-}
-fn serialize_entries<S: serde::Serializer>(
-    entries: &Arc<[ProjectionEntry]>,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    entries.as_ref().serialize(serializer)
 }
 impl<'de> Deserialize<'de> for SessionProjectionSnapshot {
     fn deserialize<D: serde::Deserializer<'de>>(

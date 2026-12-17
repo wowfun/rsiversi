@@ -489,8 +489,11 @@ and either draft revision or a simultaneous durable Fact/control horizon. Each
 registered producer contributes one complete value or one bounded failure. There
 are at most 64 unique producers, each value fits 64 KiB of canonical JSON, each
 failure fits 4 KiB of diagnostic text, and the complete envelope fits 5 MiB.
-Decode validates all of those bounds and identities. Consumers advance both
-durable cursors monotonically; a durable view never regresses to a draft.
+Decode validates those bounds and identities. Snapshot admission uses the
+exact canonical length of each validated value without serializing it again.
+Only the surrounding fields and failed entries need measuring at assembly.
+Consumers advance both durable cursors monotonically. A durable view never
+regresses to a draft.
 The optional bounded `generation_rejection` is current resident replacement
 status, not durable history or a producer value at that cut. It can change without
 advancing either cursor and clears after adoption or return to the selected source.

@@ -136,3 +136,56 @@ fn projection_cursors_track_both_durable_horizons_and_never_return_to_a_draft() 
         .can_follow(durable)
     );
 }
+
+#[test]
+fn retained_length_matches_the_wire_at_the_value_and_producer_limits() {
+    use rsi_agent_session_protocol::{
+        AgentPresetId, MAXIMUM_AGENT_IDENTIFIER_BYTES, MAXIMUM_PROJECTION_VALUE_BYTES,
+        MAXIMUM_SESSION_PROJECTIONS,
+    };
+    let value =
+        ProjectionValue::new(json!("x".repeat(MAXIMUM_PROJECTION_VALUE_BYTES - 2))).unwrap();
+    let width = MAXIMUM_AGENT_IDENTIFIER_BYTES;
+    let entries = (0..MAXIMUM_SESSION_PROJECTIONS)
+        .map(|n| {
+            ProjectionEntry::value(
+                ContributionId::new(format!("{n:0width$}")).unwrap(),
+                value.clone(),
+            )
+        })
+        .collect();
+    for entries in [
+        vec![],
+        vec![
+            ProjectionEntry::value(
+                ContributionId::new("one").unwrap(),
+                ProjectionValue::new(json!({"中文":[null, 1e-4, "\t\"\n\\"]})).unwrap(),
+            ),
+            ProjectionEntry::failed(
+                ContributionId::new("two:failure").unwrap(),
+                "escaped \" \\ 文",
+            )
+            .unwrap(),
+        ],
+        entries,
+    ] {
+        let snapshot = SessionProjectionSnapshot::with_preset(
+            SessionId::new("session").unwrap(),
+            "a".repeat(64),
+            "b".repeat(64),
+            Some(AgentPresetId::new("standard").unwrap()),
+            ProjectionCursor::Draft { revision: u64::MAX },
+            entries,
+        )
+        .unwrap();
+        for reason in [None, Some("x".to_string())] {
+            let changed = snapshot.clone().with_generation_rejection(reason).unwrap();
+            let wire = serde_json::to_vec(&changed).unwrap();
+            assert_eq!(changed.encoded_len().unwrap(), wire.len());
+            assert_eq!(
+                serde_json::from_slice::<SessionProjectionSnapshot>(&wire).unwrap(),
+                changed
+            );
+        }
+    }
+}
