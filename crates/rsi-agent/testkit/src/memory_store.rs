@@ -2496,7 +2496,7 @@ fn apply_atomic_memory_append(
 ) -> Result<StoreSessionWatermarks> {
     // The test Store retains logical Facts. Production SQLite resolves this
     // same suffix one body at a time instead of collecting expanded payloads.
-    if order.has_references() {
+    if order.reference_count() != 0 {
         let facts = order
             .facts(&append)
             .map(|item| match item {
@@ -2507,7 +2507,7 @@ fn apply_atomic_memory_append(
                         .get(&append.session_id)
                         .and_then(|s| s.messages.get(claim.message_id))
                         .ok_or_else(|| StoreError::Corrupt("claim acceptance is absent".into()))?;
-                    entry.validate_claim_turn(claim.turn_id)?;
+                    // The claim control checks the binding after preceding promotions.
                     claim.materialize(entry.message.clone()).map(Arc::new)
                 }
             })

@@ -403,7 +403,7 @@ impl AtomicSessionAppend {
         validate_control_sequence(self.expected_control_seq, &self.controls)
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
         self.validate_terminal_boundary()?;
-        if !order.has_references()
+        if order.reference_count() == 0
             && let Some(mut check) = StoreDomainFactCheck::new(&self.controls)
         {
             for fact in &self.facts {

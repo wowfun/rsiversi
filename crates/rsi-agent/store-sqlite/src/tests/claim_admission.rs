@@ -2,6 +2,10 @@ use super::*;
 use rsi_agent_session_protocol::{AgentMessageContent, AgentPath, MessageDelivery, MessageOptions};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
+fn commit(append: AtomicSessionAppend) -> AtomicAgentCommit {
+    super::settlement::commit(vec![append])
+}
+
 #[tokio::test]
 async fn mailbox_claim_checks_the_append_without_rereading_its_fact() {
     static FACT_READS: AtomicU64 = AtomicU64::new(0);
@@ -16,11 +20,6 @@ async fn mailbox_claim_checks_the_append_without_rereading_its_fact() {
             text: "input".repeat(32_000),
         }],
         options: MessageOptions::default(),
-    };
-    let commit = |append| AtomicAgentCommit {
-        sessions: vec![append],
-        required_active_activations: vec![],
-        quiescent_descendants_of: None,
     };
     store
         .commit_agent(commit(accepted_append(header, &message)))
@@ -97,6 +96,24 @@ async fn mailbox_claim_checks_the_append_without_rereading_its_fact() {
     );
 }
 
+fn discard_before_claim(
+    append: &AtomicSessionAppend,
+    message_id: &MessageId,
+) -> AtomicSessionAppend {
+    let mut discarded = append.clone();
+    discarded
+        .controls
+        .push(control(4, discarded.controls[1].body().clone()));
+    discarded.controls[1] = control(
+        3,
+        AgentControlRecordBody::MessageDiscarded {
+            message_id: message_id.clone(),
+            reason: MessageDiscardReason::Cancelled,
+        },
+    );
+    discarded
+}
+
 #[tokio::test]
 async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
     let root = private_tempdir();
@@ -110,11 +127,6 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
             text: "canonical".repeat(20_000),
         }],
         options: MessageOptions::default(),
-    };
-    let commit = |append| AtomicAgentCommit {
-        sessions: vec![append],
-        required_active_activations: vec![],
-        quiescent_descendants_of: None,
     };
     store
         .commit_agent(commit(accepted_append(header, &message)))
@@ -155,6 +167,11 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
     )
     .unwrap();
     assert!(store.commit_agent(commit(wrong)).await.is_err());
+    let discarded = discard_before_claim(&append, &message.message_id);
+    assert!(matches!(
+        store.commit_agent(commit(discarded)).await,
+        Err(StoreError::Corrupt(reason)) if reason.contains("no pending")
+    ));
     let marks = store.read_watermarks(&session).await.unwrap();
     assert_eq!((marks.durable_fact_seq, marks.durable_control_seq), (0, 1));
     assert_eq!(
@@ -196,13 +213,17 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
 #[tokio::test]
 async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
     static ACTIVATION_IO: AtomicU64 = AtomicU64::new(0);
+    static PENDING_READS: AtomicU64 = AtomicU64::new(0);
     fn trace(event: TraceEvent<'_>) {
         if let TraceEvent::Stmt(statement, _) = event
-            && statement
-                .expanded_sql()
-                .is_some_and(|sql| sql.contains("'aa:mixed-claims'"))
+            && let Some(sql) = statement.expanded_sql()
         {
-            ACTIVATION_IO.fetch_add(1, Ordering::Relaxed);
+            if sql.contains("'aa:mixed-claims'") {
+                ACTIVATION_IO.fetch_add(1, Ordering::Relaxed);
+            }
+            if sql.starts_with("SELECT") && sql.contains("'pm:mixed-claims") {
+                PENDING_READS.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     let root = private_tempdir();
@@ -229,10 +250,7 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
     acceptance
         .controls
         .push(AgentControlRecord::new(2, 1, next.controls[0].body().clone()).unwrap());
-    store
-        .commit_agent(super::settlement::commit(vec![acceptance]))
-        .await
-        .unwrap();
+    store.commit_agent(commit(acceptance)).await.unwrap();
 
     let mut claim = claim_append(&id, &first, 3, true);
     let later = claim_append(&id, &second, 4, true);
@@ -258,14 +276,16 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
         .unwrap()
         .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
         .unwrap();
-    store
-        .commit_agent(super::settlement::commit(vec![claim]))
-        .await
-        .unwrap();
+    store.commit_agent(commit(claim)).await.unwrap();
     assert_eq!(
         ACTIVATION_IO.load(Ordering::Relaxed),
         1,
         "one insert with the final Turn binding"
+    );
+    assert_eq!(
+        PENDING_READS.load(Ordering::Relaxed),
+        2,
+        "one lookup per claim"
     );
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
@@ -287,6 +307,156 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
         );
     }
     assert_eq!(page.facts.len(), 4);
+}
+
+fn control(seq: u64, body: AgentControlRecordBody) -> AgentControlRecord {
+    AgentControlRecord::new(seq, seq, body).unwrap()
+}
+
+fn finish_steered_turn(
+    id: &SessionId,
+    first: &AgentMessage,
+    message_id: &MessageId,
+) -> AtomicSessionAppend {
+    use rsi_agent_session_protocol::AgentControlRecordBody as Body;
+    let mut start = claim_append(id, first, 3, true);
+    start.controls.push(control(
+        4,
+        Body::MessageAccepted {
+            message: AgentMessage {
+                message_id: message_id.clone(),
+                ..first.clone()
+            },
+            root_session_id: id.clone(),
+            delivery: MessageDelivery::Steer,
+            bound_turn_id: Some(TurnId::new("turn").unwrap()),
+            target: MessageTarget::NextStep,
+            wake_required: false,
+        },
+    ));
+    start.controls.push(control(
+        5,
+        Body::ActivationSettled {
+            activation_id: ActivationId::new("activation").unwrap(),
+            outcome: rsi_agent_session_protocol::ActivationOutcome::Completed { result: None },
+        },
+    ));
+    start
+}
+
+fn claim_steer(id: &SessionId, message_id: &MessageId, promote_first: bool) -> AtomicSessionAppend {
+    use rsi_agent_session_protocol::AgentControlRecordBody as Body;
+    let turn_id = TurnId::new("next-turn").unwrap();
+    let activation_id = ActivationId::new("next-run").unwrap();
+    let step_id = StepId::new("next-step").unwrap();
+    let promote = Body::MessagePromoted {
+        message_id: message_id.clone(),
+    };
+    let claim = Body::MessageClaimed {
+        message_id: message_id.clone(),
+        turn_id: turn_id.clone(),
+        step_id: step_id.clone(),
+        activation_id: activation_id.clone(),
+        claimed_fact_seq: 6,
+    };
+    let (first, second) = if promote_first {
+        (promote, claim)
+    } else {
+        (claim, promote)
+    };
+    AtomicSessionAppend {
+        session_id: id.clone(),
+        expected_fact_seq: 3,
+        expected_control_seq: 5,
+        header: None,
+        facts: vec![
+            Arc::new(
+                SessionFact::new(
+                    4,
+                    6,
+                    SessionFactBody::MessageTurnAccepted {
+                        turn_id: turn_id.clone(),
+                        activation_id: activation_id.clone(),
+                        message_ids: vec![message_id.clone()],
+                        reasoning_effort: None,
+                        model: None,
+                        sandbox: SandboxMode::WorkspaceWrite,
+                        require_approval: false,
+                    },
+                )
+                .unwrap(),
+            ),
+            Arc::new(
+                SessionFact::new(5, 6, SessionFactBody::StepStarted { turn_id, step_id }).unwrap(),
+            ),
+        ],
+        controls: vec![
+            control(
+                6,
+                Body::ActivationStarted {
+                    activation_id,
+                    root_session_id: id.clone(),
+                    parent_session_id: None,
+                    path: AgentPath::root(),
+                },
+            ),
+            control(7, first),
+            control(8, second),
+        ],
+    }
+}
+
+#[tokio::test]
+async fn referenced_steer_follows_promotions_in_control_order() {
+    let root = private_tempdir();
+    let sqlite = SqliteStore::open(root.path()).unwrap();
+    let memory = rsi_agent_testkit::MemoryStore::new();
+    let header = test_header("promoted-claim");
+    let id = header.session_id().clone();
+    let first = AgentMessage {
+        message_id: MessageId::new("first").unwrap(),
+        source: AgentMessageSource::Human { attribution: None },
+        content: vec![AgentMessageContent::Text {
+            text: "input".into(),
+        }],
+        options: MessageOptions::default(),
+    };
+    let message_id = MessageId::new("steer").unwrap();
+    let start = finish_steered_turn(&id, &first, &message_id);
+    let stores: [&dyn SessionStore; 2] = [&memory, &sqlite];
+    for store in stores {
+        store
+            .commit_agent(commit(accepted_append(header.clone(), &first)))
+            .await
+            .unwrap();
+        store.commit_agent(commit(start.clone())).await.unwrap();
+        assert!(
+            store
+                .commit_agent(commit(claim_steer(&id, &message_id, false)))
+                .await
+                .is_err()
+        );
+        store
+            .commit_agent(commit(claim_steer(&id, &message_id, true)))
+            .await
+            .unwrap();
+        let entry = store
+            .read_agent_message(&id, &message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.target, MessageTarget::NextTurn);
+        assert_eq!(entry.queue_slot.control_seq, 4);
+        assert!(matches!(
+            entry.state,
+            StoreAgentMessageState::Claimed {
+                claimed_fact_seq: 6,
+                ..
+            }
+        ));
+    }
+    drop(sqlite);
+    SqliteStore::verify(root.path()).unwrap();
 }
 
 pub(super) fn claim_append(

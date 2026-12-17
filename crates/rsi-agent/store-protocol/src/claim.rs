@@ -30,13 +30,20 @@ impl StoreFactAppend<'_> {
 /// Locations of referenced inputs in a validated Session append.
 /// Keep this order with its original append until publication.
 #[derive(Debug, Default)]
-pub struct StoreClaimOrder(Vec<(u64, usize)>);
+pub struct StoreClaimOrder(Vec<ClaimPosition>);
+
+#[derive(Debug)]
+struct ClaimPosition {
+    seq: u64,
+    control: u16,
+    promoted: bool,
+}
 
 impl StoreClaimOrder {
-    /// Whether the Store must reconstruct any bodies from canonical acceptances.
+    /// Number of bodies reconstructed from canonical acceptances.
     #[must_use]
-    pub fn has_references(&self) -> bool {
-        !self.0.is_empty()
+    pub fn reference_count(&self) -> usize {
+        self.0.len()
     }
 
     /// Borrows the matching append in Fact order, independent of control order.
@@ -53,10 +60,10 @@ impl StoreClaimOrder {
         let mut seq = append.expected_fact_seq;
         (0..append.facts.len() + self.0.len()).map(move |_| {
             seq += 1;
-            let Some(&(_, index)) = references.next_if(|(at, _)| *at == seq) else {
+            let Some(position) = references.next_if(|at| at.seq == seq) else {
                 return StoreFactAppend::Inline(supplied.next().expect("contiguous Fact suffix"));
             };
-            let control = &append.controls[index];
+            let control = &append.controls[usize::from(position.control)];
             let AgentControlRecordBody::MessageClaimed {
                 message_id,
                 turn_id,
@@ -72,6 +79,7 @@ impl StoreClaimOrder {
                 step_id,
                 seq,
                 timestamp_ms: control.timestamp_ms(),
+                promoted: position.promoted,
             })
         })
     }
@@ -103,35 +111,45 @@ impl AtomicSessionAppend {
             }
         }
         let mut messages = BTreeSet::new();
+        let mut promoted = BTreeSet::new();
         let mut claims = Vec::new();
         for (index, control) in self.controls.iter().enumerate() {
-            if let AgentControlRecordBody::MessageClaimed {
-                message_id,
-                claimed_fact_seq,
-                ..
-            } = control.body()
-            {
-                if !messages.insert(message_id) {
-                    return Err(StoreError::Invalid("atomic claim repeats a message".into()));
+            match control.body() {
+                AgentControlRecordBody::MessagePromoted { message_id } => {
+                    promoted.insert(message_id);
                 }
-                if supplied_inputs
-                    .get(message_id)
-                    .is_some_and(|seq| seq != claimed_fact_seq)
-                {
-                    return Err(StoreError::Invalid(
-                        "claim differs from its supplied input coordinate".into(),
-                    ));
+                AgentControlRecordBody::MessageClaimed {
+                    message_id,
+                    claimed_fact_seq,
+                    ..
+                } => {
+                    if !messages.insert(message_id) {
+                        return Err(StoreError::Invalid("atomic claim repeats a message".into()));
+                    }
+                    if supplied_inputs
+                        .get(message_id)
+                        .is_some_and(|seq| seq != claimed_fact_seq)
+                    {
+                        return Err(StoreError::Invalid(
+                            "claim differs from its supplied input coordinate".into(),
+                        ));
+                    }
+                    claims.push(ClaimPosition {
+                        seq: *claimed_fact_seq,
+                        control: u16::try_from(index).expect("bounded control suffix"),
+                        promoted: promoted.contains(message_id),
+                    });
                 }
-                claims.push((*claimed_fact_seq, index));
+                _ => {}
             }
         }
-        claims.sort_unstable();
-        if claims.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        claims.sort_unstable_by_key(|at| at.seq);
+        if claims.windows(2).any(|pair| pair[0].seq == pair[1].seq) {
             return Err(StoreError::Invalid("atomic claim repeats a Fact".into()));
         }
-        claims.retain(|(seq, _)| {
+        claims.retain(|at| {
             self.facts
-                .binary_search_by_key(seq, |fact| fact.seq())
+                .binary_search_by_key(&at.seq, |fact| fact.seq())
                 .is_err()
         });
         let count = self.facts.len() + claims.len();
@@ -149,8 +167,8 @@ impl AtomicSessionAppend {
         if previous > end
             || claims
                 .first()
-                .is_some_and(|(seq, _)| *seq <= self.expected_fact_seq)
-            || claims.last().is_some_and(|(seq, _)| *seq > end)
+                .is_some_and(|at| at.seq <= self.expected_fact_seq)
+            || claims.last().is_some_and(|at| at.seq > end)
         {
             return Err(StoreError::Invalid(
                 "atomic Fact suffix is not contiguous".into(),
@@ -171,6 +189,8 @@ pub struct StoreInputClaim<'a> {
     pub step_id: &'a StepId,
     /// Caller-chosen Fact sequence.
     pub seq: u64,
+    /// An earlier control in the append promotes this input to the next Turn.
+    pub promoted: bool,
     /// Caller-chosen claim time.
     pub timestamp_ms: u64,
 }

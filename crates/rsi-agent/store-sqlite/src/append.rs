@@ -273,14 +273,19 @@ fn admit_session_append(
 }
 
 struct PendingFact<'a> {
-    seq: u64,
     meta: FactEntryMeta,
     body: StagedFactBody<'a>,
 }
 
 enum StagedFactBody<'a> {
     Inline(&'a SessionFact),
-    Reference(Vec<u8>),
+    Reference(usize),
+}
+
+struct StagedClaim {
+    line: Vec<u8>,
+    slot: Option<QueueSlot>,
+    target: MessageTarget,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -305,27 +310,42 @@ pub(super) fn apply_atomic_sqlite_append(
     let suffix = order.facts(&append);
     let durable_fact_seq =
         append.expected_fact_seq + u64::try_from(suffix.len()).expect("bounded Fact suffix");
-    let mut domain_facts = if order.has_references() {
+    let mut domain_facts = if order.reference_count() != 0 {
         rsi_agent_store_protocol::StoreDomainFactCheck::new(&append.controls)
     } else {
         None
     };
 
     let mut pending_facts = Vec::with_capacity(suffix.len());
+    let mut claims = Vec::with_capacity(order.reference_count());
 
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     for item in suffix {
         let materialized;
-        let (fact, acceptance) = match item {
-            rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => (fact.as_ref(), None),
-            rsi_agent_store_protocol::StoreFactAppend::Claimed(ref claim) => {
+        let (fact, acceptance, body) = match item {
+            rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => {
+                (fact.as_ref(), None, StagedFactBody::Inline(fact))
+            }
+            rsi_agent_store_protocol::StoreFactAppend::Claimed(claim) => {
                 let entry = controls
                     .read_pending(&state, &[], claim.message_id)?
                     .ok_or_else(|| StoreError::Corrupt("claim acceptance is not pending".into()))?;
-                entry.validate_claim_turn(claim.turn_id)?;
+                let target = if claim.promoted {
+                    // The promotion control still enforces eligibility in sequence.
+                    MessageTarget::NextTurn
+                } else {
+                    entry.validate_claim_turn(claim.turn_id)?;
+                    entry.target
+                };
                 let acceptance = entry.accepted_control_seq;
                 materialized = claim.materialize(entry.message)?;
-                (&materialized, Some(acceptance))
+                let body = StagedFactBody::Reference(claims.len());
+                claims.push(StagedClaim {
+                    line: session_log::fact_line(&materialized, Some(acceptance))?,
+                    slot: (entry.queue_slot.control_seq != acceptance).then_some(entry.queue_slot),
+                    target,
+                });
+                (&materialized, Some(acceptance), body)
             }
         };
 
@@ -342,22 +362,10 @@ pub(super) fn apply_atomic_sqlite_append(
         }
         references.fact(fact)?;
 
-        let body = match item {
-            rsi_agent_store_protocol::StoreFactAppend::Inline(caller) => {
-                StagedFactBody::Inline(caller)
-            }
-            rsi_agent_store_protocol::StoreFactAppend::Claimed(_) => {
-                StagedFactBody::Reference(session_log::fact_line(fact, acceptance)?)
-            }
-        };
         if let Some(domain_facts) = &mut domain_facts {
             domain_facts.push(fact)?;
         }
-        pending_facts.push(PendingFact {
-            seq: fact.seq(),
-            meta,
-            body,
-        });
+        pending_facts.push(PendingFact { meta, body });
     }
     if let Some(domain_facts) = domain_facts {
         domain_facts.finish()?;
@@ -416,6 +424,7 @@ pub(super) fn apply_atomic_sqlite_append(
             header: &mut header,
             facts: &append.facts,
             pending_facts: &mut pending_facts,
+            claims: &mut claims,
             controls: &mut controls,
             minimum_claimed_fact_seq,
             after_fact_seq: durable_fact_seq,
@@ -447,12 +456,13 @@ pub(super) fn apply_atomic_sqlite_append(
         active.flush(transaction, &append.session_id)?;
     }
     let mut all_records = Vec::with_capacity(pending_facts.len() + append.controls.len());
-    for PendingFact { seq, meta, body } in pending_facts {
+    for (index, PendingFact { meta, body }) in pending_facts.into_iter().enumerate() {
+        let seq = minimum_claimed_fact_seq + u64::try_from(index).expect("bounded Fact suffix");
         let line = match body {
             StagedFactBody::Inline(fact) => {
                 session_log::fact_line(fact, meta.acceptance_control_seq())?
             }
-            StagedFactBody::Reference(line) => line,
+            StagedFactBody::Reference(at) => std::mem::take(&mut claims[at].line),
         };
         all_records.push(RawLogRecord::fact(seq, meta, line));
     }
@@ -506,6 +516,7 @@ struct ControlIndexer<'a, 'connection, 'fact> {
     control_staged: &'a [AgentControlRecord],
     facts: &'a [std::sync::Arc<SessionFact>],
     pending_facts: &'a mut [PendingFact<'fact>],
+    claims: &'a mut [StagedClaim],
     controls: &'a mut session_log::ControlReader<'fact>,
     minimum_claimed_fact_seq: u64,
     after_fact_seq: u64,
@@ -747,46 +758,66 @@ impl ControlIndexer<'_, '_, '_> {
         step_id: &StepId,
         claimed_fact_seq: u64,
     ) -> Result<()> {
-        let pending_row = self.take_pending(message_id)?;
-        // fact_suffix validated a contiguous range including every claim.
+        // Store admission proved the claim occupies this contiguous Fact slot.
         let index = usize::try_from(claimed_fact_seq - self.minimum_claimed_fact_seq)
             .expect("bounded Fact suffix");
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
         let pending = &mut self.pending_facts[index];
-        if let StagedFactBody::Inline(fact) = pending.body {
-            let entry = self.controls.pending_message(
-                self.state,
-                self.control_staged,
-                message_id.as_str(),
-                &pending_row,
-            )?;
-            entry.validate_claim_turn(turn_id)?;
-            validate_message_claim_fact(
-                &entry.message,
-                turn_id,
-                step_id,
-                self.minimum_claimed_fact_seq,
-                Some(fact),
-            )?;
-            pending.meta.2 = entry.accepted_control_seq;
-        }
-        self.state
-            .index
-            .settled_messages
-            .push(pending_row.into_settled(message_id, self.record.seq(), None));
+        let (slot, target) = match pending.body {
+            StagedFactBody::Inline(fact) => {
+                let row = pending_for_settlement(self.transaction, &key)?;
+                let entry = self.controls.pending_message(
+                    self.state,
+                    self.control_staged,
+                    message_id.as_str(),
+                    &row,
+                )?;
+                entry.validate_claim_turn(turn_id)?;
+                validate_message_claim_fact(
+                    &entry.message,
+                    turn_id,
+                    step_id,
+                    self.minimum_claimed_fact_seq,
+                    Some(fact),
+                )?;
+                pending.meta.2 = entry.accepted_control_seq;
+                (row.slot, entry.target)
+            }
+            StagedFactBody::Reference(at) => {
+                let claim = &mut self.claims[at];
+                (claim.slot.take(), claim.target)
+            }
+        };
+        let accepted = pending.meta.2;
+        self.settle_message(&key, message_id, accepted, slot, target, None)?;
         self.project_activation()
     }
 
-    fn take_pending(&self, message_id: &MessageId) -> Result<PendingMessageRecord<'static>> {
-        let key = pm_key(self.session_id.as_str(), message_id.as_str());
-        let pending = read_pending_row(self.transaction, &key)?.ok_or_else(|| {
-            StoreError::Corrupt("mailbox settlement has no pending indexed message".into())
-        })?;
-        self.transaction
+    fn settle_message(
+        &mut self,
+        key: &str,
+        message_id: &MessageId,
+        accepted_control_seq: u64,
+        slot: Option<QueueSlot>,
+        target: MessageTarget,
+        discarded_reason: Option<MessageDiscardReason>,
+    ) -> Result<()> {
+        let removed = self
+            .transaction
             .prepare_cached("DELETE FROM store_records WHERE record_key = ?1")
             .map_err(sql_error)?
             .execute([key])
             .map_err(sql_error)?;
-        Ok(pending)
+        ensure_changed(removed, MISSING_PENDING)?;
+        self.state.index.settled_messages.push(SettledMessageEntry {
+            message_id: message_id.to_string(),
+            accepted_control_seq,
+            slot,
+            target: (target == MessageTarget::NextStep).then_some(target),
+            settled_control_seq: self.record.seq(),
+            discarded_reason,
+        });
+        Ok(())
     }
 
     fn insert_message_discarded(
@@ -795,7 +826,8 @@ impl ControlIndexer<'_, '_, '_> {
         reason: MessageDiscardReason,
         following: &[AgentControlRecord],
     ) -> Result<()> {
-        let pending_row = self.take_pending(message_id)?;
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
+        let pending_row = pending_for_settlement(self.transaction, &key)?;
         if reason == MessageDiscardReason::Replaced {
             let predecessor = self.controls.pending_message(
                 self.state,
@@ -815,30 +847,21 @@ impl ControlIndexer<'_, '_, '_> {
                 following.first(),
             )?;
         }
-        self.state
-            .index
-            .settled_messages
-            .push(pending_row.into_settled(message_id, self.record.seq(), Some(reason)));
-        Ok(())
+        self.settle_message(
+            &key,
+            message_id,
+            pending_row.ac,
+            pending_row.slot,
+            mailbox_target(pending_row.rc.is_some()),
+            Some(reason),
+        )
     }
 }
 
-impl PendingMessageRecord<'_> {
-    fn into_settled(
-        self,
-        message_id: &MessageId,
-        settled_control_seq: u64,
-        discarded_reason: Option<MessageDiscardReason>,
-    ) -> SettledMessageEntry {
-        SettledMessageEntry {
-            message_id: message_id.to_string(),
-            accepted_control_seq: self.ac,
-            slot: self.slot,
-            target: (self.rc.is_none()).then_some(MessageTarget::NextStep),
-            settled_control_seq,
-            discarded_reason,
-        }
-    }
+const MISSING_PENDING: &str = "mailbox settlement has no pending indexed message";
+
+fn pending_for_settlement(db: &Connection, key: &str) -> Result<PendingMessageRecord<'static>> {
+    read_pending_row(db, key)?.ok_or_else(|| StoreError::Corrupt(MISSING_PENDING.into()))
 }
 
 pub(super) fn read_pending_entry<'a>(

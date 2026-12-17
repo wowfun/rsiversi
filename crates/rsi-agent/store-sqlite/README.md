@@ -337,7 +337,10 @@ Program counterpart selection must still reject a second match.
 Atomic append stages Facts in contiguous sequence order with their index
 metadata. Claim controls use the Fact sequence to address the corresponding
 slot even when control order differs. Its metadata holds the acceptance
-coordinate. An inline input borrows the caller's Fact until the matching
+coordinate. A referenced claim takes its queue position and target from
+the same pending row that selects the acceptance. Settlement deletes
+the pending key at the claim control so preceding admissions see the
+original occupancy. An inline input borrows the caller's Fact until the matching
 control checks the body and records that coordinate. The Store checks
 durable tail metadata when loading the catalog row.
 Sealing transfers the frame's metadata into the index.
