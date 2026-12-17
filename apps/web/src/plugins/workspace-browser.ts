@@ -82,31 +82,25 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return names;
   }
 
-  const FLAT_ROW_PITCH_PX = 34;
+  const coarsePointer = doc.defaultView?.matchMedia?.("(pointer: coarse)");
+  let flatRowPitch: number;
   const FLAT_ROW_POOL_LIMIT = 96;
-  interface FlatRowBinding {
+  interface SessionRow {
     item: SessionSummaryItem;
-    sessionId: string;
-    isActive: boolean;
-    hasDescription: boolean;
-    titleText: string;
-    titleNode: Text;
-    tooltipText: string;
-    archiveSessionId: string;
-    archiveTitle: string;
-    archiveAriaLabel: string;
     row: HTMLButtonElement;
-    titleEl: HTMLSpanElement;
-    badgeEl: HTMLSpanElement | null;
-    archiveBtn: HTMLButtonElement | null;
+    title: Text;
+    active: boolean;
+    badge?: HTMLSpanElement;
+    pin?: HTMLButtonElement;
+    archive?: HTMLButtonElement;
   }
   const flatRowPool: HTMLElement[] = [];
-  const flatRowBindings = new WeakMap<HTMLElement, FlatRowBinding>();
-  let flatSnapshotActiveId: string | null = null;
-  let flatSnapshotCanArchive = false;
+  const flatRows = new WeakMap<HTMLElement, SessionRow>();
 
   function clearFlatVirtual(): void {
-    flatVirtual?.dispose();
+    if (!flatVirtual) return;
+    coarsePointer?.removeEventListener("change", render);
+    flatVirtual.dispose();
     flatVirtual = null;
     flatContainer = null;
     flatRowPool.length = 0;
@@ -115,7 +109,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   function fillFlatList(): void {
     if (groupBy !== "flat" || !root.isConnected) return;
     const {recentNext, recentError} = controller.store.getSnapshot();
-    if (recentNext && !recentError && root.scrollHeight - root.scrollTop - root.clientHeight <= FLAT_ROW_PITCH_PX * 10) {
+    if (recentNext && !recentError && root.scrollHeight - root.scrollTop - root.clientHeight <= flatRowPitch * 10) {
       void controller.refreshRecentSessions("next", 256);
     }
   }
@@ -178,171 +172,148 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function updateSelection() {
     const {activeSessionId, activeWorkspaceId} = controller.store.getSnapshot();
-    flatSnapshotActiveId = activeSessionId;
     const row = activeSessionId ? root.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(activeSessionId)}"]`)
       : activeWorkspaceId && root.querySelector<HTMLElement>(`[data-action="workspace-draft"][data-workspace-id="${CSS.escape(activeWorkspaceId)}"]`);
     if (row) markCurrent(row);
   }
 
-  function createFlatRowElement(initialItem: SessionSummaryItem): HTMLElement {
-    const wrapper = doc.createElement("div");
-    wrapper.className = "rsi-session-flat-row";
+  function createSessionRow(wrapper: HTMLElement, item: SessionSummaryItem): SessionRow {
     const row = doc.createElement("button");
     row.type = "button";
     row.className = "rsi-session-item";
-    row.setAttribute("role", "treeitem");
-    row.setAttribute("aria-selected", "false");
-    const titleEl = doc.createElement("span");
-    titleEl.className = "rsi-session-title";
-    const titleNode = doc.createTextNode("");
-    titleEl.append(titleNode);
-    row.append(titleEl);
+    const label = doc.createElement("span");
+    label.className = "rsi-session-title";
+    const title = doc.createTextNode("");
+    label.append(title);
+    row.append(label);
     wrapper.append(row);
-    const binding: FlatRowBinding = {
-      item: initialItem,
-      sessionId: "",
-      isActive: false,
-      hasDescription: false,
-      titleText: "",
-      titleNode,
-      tooltipText: "",
-      archiveSessionId: "",
-      archiveTitle: "",
-      archiveAriaLabel: "",
-      row,
-      titleEl,
-      badgeEl: null,
-      archiveBtn: null,
-    };
-    flatRowBindings.set(wrapper, binding);
+    const binding = {item, row, title, active:false};
+    if (groupBy === "flat") {
+      wrapper.className = "rsi-session-flat-row";
+      row.setAttribute("role", "treeitem");
+      flatRows.set(wrapper, binding);
+    }
+    const prefetch = () => controller.prefetchSessionHistory(binding.item.sessionId);
     row.addEventListener("pointerenter", ev => {
-      if (ev.buttons === 0) controller.prefetchSessionHistory(binding.item.sessionId);
+      if (ev.buttons === 0) prefetch();
     });
-    row.addEventListener("focus", () => {
-      controller.prefetchSessionHistory(binding.item.sessionId);
-    });
+    row.addEventListener("focus", prefetch);
     row.addEventListener("pointerdown", ev => {
-      if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {
-        controller.prefetchSessionHistory(binding.item.sessionId);
-      }
+      if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) prefetch();
     });
     row.onclick = () => { navigate(); void controller.selectSession(binding.item); };
-    return wrapper;
+    return binding;
   }
 
-  function updateFlatRowElement(
-    wrapper: HTMLElement,
-    binding: FlatRowBinding,
-    item: SessionSummaryItem,
-    activeSessionId: string | null,
-    canArchive: boolean,
-  ): HTMLElement {
+  function pinButton(binding: SessionRow) {
+    const pin = button("pin-session", "");
+    pin.className = "rsi-btn-ghost rsi-row-action";
+    pin.append(icon(doc, "pin"));
+    pin.onclick = async () => {
+      if (pin.getAttribute("aria-busy") === "true") return;
+      const {sessionId, pinned} = binding.item;
+      pin.setAttribute("aria-busy", "true");
+      try { await controller.setSessionPin(sessionId, !pinned); }
+      catch (error) { controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)})); }
+      finally { pin.removeAttribute("aria-busy"); }
+    };
+    return pin;
+  }
+
+  function labelAction(control: HTMLButtonElement, label: string, title: string, titleChanged: boolean) {
+    if (!titleChanged && control.title === label) return;
+    control.title = label;
+    control.setAttribute("aria-label", `${label} · ${title}`);
+  }
+
+  function renderSessionRow(item: SessionSummaryItem, reused?: HTMLElement) {
+    const flat = groupBy === "flat";
+    const wrapper = reused ?? doc.createElement(flat ? "div" : "li");
+    const binding = reused ? flatRows.get(reused)! : createSessionRow(wrapper, item);
+    const previous = reused && binding.item;
     binding.item = item;
-    const row = binding.row;
-    const idChanged = binding.sessionId !== item.sessionId;
-    if (idChanged) {
-      binding.sessionId = item.sessionId;
+    const {row, title} = binding;
+    const changed = previous?.sessionId !== item.sessionId;
+    if (changed) {
       row.dataset.sessionId = item.sessionId;
       row.dataset.rowKey = `session:${item.sessionId}`;
     }
-    const nextTooltip = item.title ?? item.sessionId;
-    if (binding.tooltipText !== nextTooltip) {
-      binding.tooltipText = nextTooltip;
-      row.title = nextTooltip;
+    if (changed || previous.title !== item.title) {
+      row.title = item.title ?? item.sessionId;
+      if (item.title === null) row.setAttribute("aria-description", item.sessionId);
+      else if (previous?.title === null) row.removeAttribute("aria-description");
     }
-    const needsDescription = item.title === null;
-    if (needsDescription) {
-      if (!binding.hasDescription || idChanged) {
-        binding.hasDescription = true;
-        row.setAttribute("aria-description", item.sessionId);
-      }
-    } else if (binding.hasDescription) {
-      binding.hasDescription = false;
-      row.removeAttribute("aria-description");
+    const {activeSessionId, canArchive} = controller.store.getSnapshot();
+    const active = item.sessionId === activeSessionId;
+    if (flat && (!reused || active !== binding.active)) row.setAttribute("aria-selected", String(active));
+    if (active) markCurrent(row);
+    else if (binding.active) {
+      row.removeAttribute("aria-current");
+      row.classList.remove("is-active");
     }
+    binding.active = active;
 
-    const isActive = item.sessionId === activeSessionId;
-    if (isActive !== binding.isActive) {
-      binding.isActive = isActive;
-      row.setAttribute("aria-selected", String(isActive));
-      if (isActive) {
-        markCurrent(row);
-      } else {
-        row.removeAttribute("aria-current");
-        row.classList.remove("is-active");
-      }
-    } else if (isActive) {
-      markCurrent(row);
-    }
-
-    const nextTitle = conversationTitle(item.title, item.draftKind);
-    if (binding.titleText !== nextTitle) {
-      binding.titleText = nextTitle;
-      binding.titleNode.data = nextTitle;
-    }
-
+    const text = conversationTitle(item.title, item.draftKind);
+    const titleChanged = title.data !== text;
+    if (titleChanged) title.data = text;
     if (item.attention) {
-      if (!binding.badgeEl) {
-        const badge = doc.createElement("span");
-        badge.className = "rsi-badge-attention";
-        row.append(badge);
-        binding.badgeEl = badge;
+      if (!binding.badge) {
+        binding.badge = doc.createElement("span");
+        binding.badge.className = "rsi-badge-attention";
+        row.append(binding.badge);
       }
       const label = t("nav.attention");
-      if (binding.badgeEl.textContent !== label) binding.badgeEl.textContent = label;
-    } else if (binding.badgeEl) {
-      binding.badgeEl.remove();
-      binding.badgeEl = null;
+      if (binding.badge.textContent !== label) binding.badge.textContent = label;
+    } else if (binding.badge) {
+      binding.badge.remove();
+      binding.badge = undefined;
     }
 
-    const showArchive = canArchive && item.draftKind !== "local";
-    if (showArchive) {
-      if (!binding.archiveBtn) {
-        const archiveBtn = button("archive-session", "");
-        archiveBtn.className = "rsi-btn-ghost rsi-row-action";
-        archiveBtn.append(icon(doc, "archive"));
-        archiveBtn.onclick = () => archive(binding.item);
-        wrapper.append(archiveBtn);
-        binding.archiveBtn = archiveBtn;
-        binding.archiveSessionId = "";
-        binding.archiveTitle = "";
-        binding.archiveAriaLabel = "";
-      }
-      const archiveTitle = t("archive.title");
-      if (binding.archiveSessionId !== item.sessionId) {
-        binding.archiveSessionId = item.sessionId;
-        binding.archiveBtn.dataset.archiveSession = item.sessionId;
-      }
-      if (binding.archiveTitle !== archiveTitle) {
-        binding.archiveTitle = archiveTitle;
-        binding.archiveBtn.title = archiveTitle;
-      }
-      const nextAria = `${archiveTitle} · ${nextTitle}`;
-      if (binding.archiveAriaLabel !== nextAria) {
-        binding.archiveAriaLabel = nextAria;
-        binding.archiveBtn.setAttribute("aria-label", nextAria);
-      }
-    } else if (binding.archiveBtn) {
-      binding.archiveBtn.remove();
-      binding.archiveBtn = null;
-      binding.archiveSessionId = "";
-      binding.archiveTitle = "";
-      binding.archiveAriaLabel = "";
+    const showPin = item.pinned !== undefined && !item.archived;
+    // Let an outstanding change finish on its original button, even when the row is reused.
+    if (binding.pin && (!showPin || (changed && binding.pin.getAttribute("aria-busy") === "true"))) {
+      binding.pin.remove();
+      binding.pin = undefined;
     }
-
+    if (showPin) {
+      const created = !binding.pin;
+      if (!binding.pin) {
+        binding.pin = pinButton(binding);
+        wrapper.insertBefore(binding.pin, binding.archive ?? null);
+      }
+      const pin = binding.pin;
+      if (created || changed) pin.dataset.pinSession = item.sessionId;
+      if (created || previous?.pinned !== item.pinned) pin.classList.toggle("is-pinned", item.pinned);
+      labelAction(pin, t(item.pinned ? "nav.unpin" : "nav.pin"), text, titleChanged);
+    }
+    if (canArchive && item.draftKind !== "local") {
+      const created = !binding.archive;
+      if (!binding.archive) {
+        const action = button("archive-session", "");
+        action.className = "rsi-btn-ghost rsi-row-action";
+        action.append(icon(doc, "archive"));
+        action.onclick = () => archive(binding.item);
+        wrapper.append(action);
+        binding.archive = action;
+      }
+      if (created || changed) binding.archive.dataset.archiveSession = item.sessionId;
+      labelAction(binding.archive, t("archive.title"), text, titleChanged);
+    } else if (binding.archive) {
+      binding.archive.remove();
+      binding.archive = undefined;
+    }
     return wrapper;
   }
 
   function render() {
     const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
-      recentNext, recentError, canArchive} = controller.store.getSnapshot();
+      recentNext, recentError} = controller.store.getSnapshot();
     root.setAttribute("aria-label", t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList"));
     root.dataset.groupMode = groupBy;
 
     // Virtualized flat mode (`O(visible)` DOM nodes for 3,000+ sessions).
     if (groupBy === "flat") {
-      flatSnapshotActiveId = activeSessionId;
-      flatSnapshotCanArchive = canArchive;
+      flatRowPitch = coarsePointer?.matches ? 44 : 34;
       let rows = sessions;
       if (activeSessionId && !activeSummary?.archived && !sessions.some(s => s.sessionId === activeSessionId)) {
         rows = [{
@@ -364,43 +335,20 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         flatContainer.setAttribute("role", "tree");
         flatContainer.setAttribute("aria-label", t("nav.sessionList"));
         root.append(flatContainer);
+        coarsePointer?.addEventListener("change", render);
         flatVirtual = createVirtualList<SessionSummaryItem, "flat">({
           doc,
           host: flatContainer,
           scrollPort: root,
           threshold: 48,
-          overscanPx: FLAT_ROW_PITCH_PX * 2,
+          overscanPx: flatRowPitch * 2,
           fixedHeights: true,
-          estimateHeight: () => FLAT_ROW_PITCH_PX,
+          estimateHeight: () => flatRowPitch,
           getKey: item => item.sessionId,
-          renderItem: (item, existingEl) => {
-            const reusable = existingEl ?? flatRowPool.pop();
-            if (reusable) {
-              const binding = flatRowBindings.get(reusable);
-              if (binding) {
-                return updateFlatRowElement(
-                  reusable,
-                  binding,
-                  item,
-                  flatSnapshotActiveId,
-                  flatSnapshotCanArchive,
-                );
-              }
-            }
-            const created = createFlatRowElement(item);
-            const binding = flatRowBindings.get(created)!;
-            return updateFlatRowElement(
-              created,
-              binding,
-              item,
-              flatSnapshotActiveId,
-              flatSnapshotCanArchive,
-            );
-          },
+          getFocusTarget: el => flatRows.get(el)!.row,
+          renderItem: (item, existing) => renderSessionRow(item, existing ?? flatRowPool.pop()),
           onUnmountItem: (_key, el) => {
-            if (flatRowPool.length < FLAT_ROW_POOL_LIMIT && flatRowBindings.has(el)) {
-              flatRowPool.push(el);
-            }
+            if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) flatRowPool.push(el);
           },
         });
       }
@@ -565,64 +513,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
             nextRow = nextRow.nextElementSibling;
             return;
           }
-          const row = doc.createElement("button");
-          row.type = "button";
-          row.className = "rsi-session-item";
-          row.dataset.sessionId = item.sessionId;
-          row.dataset.rowKey = `session:${item.sessionId}`;
-          row.title = item.title ?? item.sessionId;
-          if (item.title === null) row.setAttribute("aria-description", item.sessionId);
-          if (item.sessionId === activeSessionId) markCurrent(row);
-          const title = doc.createElement("span");
-          title.className = "rsi-session-title";
-          title.textContent = conversationTitle(item.title, item.draftKind);
-          row.append(title);
-          if (item.attention) {
-            const badge = doc.createElement("span");
-            badge.className = "rsi-badge-attention";
-            badge.textContent = t("nav.attention");
-            row.append(badge);
-          }
-          row.addEventListener("pointerenter", ev => {
-            if (ev.buttons === 0) controller.prefetchSessionHistory(item.sessionId);
-          });
-          row.addEventListener("focus", () => {
-            controller.prefetchSessionHistory(item.sessionId);
-          });
-          row.addEventListener("pointerdown", ev => {
-            if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {
-              controller.prefetchSessionHistory(item.sessionId);
-            }
-          });
-          row.onclick = () => { navigate(); void controller.selectSession(item); };
-          const li = addRow(row);
-          if (item.pinned !== undefined && !item.archived) {
-            const pin = button("pin-session", "");
-            pin.dataset.pinSession = item.sessionId;
-            pin.className = "rsi-btn-ghost rsi-row-action";
-            pin.classList.toggle("is-pinned", item.pinned);
-            pin.title = t(item.pinned ? "nav.unpin" : "nav.pin");
-            pin.setAttribute("aria-label", `${pin.title} · ${title.textContent}`);
-            pin.append(icon(doc, "pin"));
-            pin.onclick = async () => {
-              if (pin.hasAttribute("aria-busy")) return;
-              pin.setAttribute("aria-busy", "true");
-              try { await controller.setSessionPin(item.sessionId, !item.pinned); }
-              catch (error) { controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)})); }
-              finally { pin.removeAttribute("aria-busy"); }
-            };
-            li.append(pin);
-          }
-          if (canArchive && item.draftKind !== "local") {
-            const action = button("archive-session", "");
-            action.dataset.archiveSession = item.sessionId;
-            action.className = "rsi-btn-ghost rsi-row-action";
-            action.title = t("archive.title");
-            action.setAttribute("aria-label", `${action.title} · ${title.textContent}`);
-            action.append(icon(doc, "archive"));
-            action.onclick = () => archive(item);
-            li.append(action);
-          }
+          list.insertBefore(renderSessionRow(item), nextRow);
         }
         const count = Math.min(group.rows.length, limit);
         for (; shown < count; ++shown) addSession(group.rows[shown]!);

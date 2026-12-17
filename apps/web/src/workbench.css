@@ -615,9 +615,9 @@ pre,
 
 .rsi-session-list li:has(.rsi-row-action) { display: flex; align-items: center; }
 .rsi-session-list .rsi-session-item { flex: 1; min-width: 0; }
-.rsi-session-list .rsi-row-action { flex: none; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; }
+.rsi-session-scroll .rsi-row-action { flex: none; width: 32px; height: 32px; justify-content: center; padding: 0; }
 .rsi-row-action.is-pinned .rsi-icon { fill: currentColor; }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   :is(.rsi-session-list li, .rsi-session-flat-row):not(:hover, :focus-within) .rsi-row-action:not(.is-pinned) {
     width: 0; min-width: 0; padding-inline: 0; border-inline: 0;
     opacity: 0; overflow: hidden; pointer-events: none;
@@ -1638,7 +1638,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-workspace-row { height: 44px; padding-inline-start: 44px; }
   .rsi-disclosure { opacity: 1; inset-inline-start: 0; }
   .rsi-ws-row-actions { display: inline-flex; }
-  .rsi-disclosure, .rsi-ws-row-actions button, .rsi-workspace-group .rsi-row-action { width: 44px; height: 44px; }
+  .rsi-disclosure, .rsi-ws-row-actions button, .rsi-session-scroll .rsi-row-action { width: 44px; height: 44px; }
   .rsi-workspace-name, .rsi-workspace-draft, .rsi-workspace-more, .rsi-workspace-group .rsi-session-item { min-height: 44px; }
 }
 @media (hover: hover) {
@@ -5734,15 +5734,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text);
   font-weight: 500;
 }
-.rsi-session-flat-list {
-  display: flex;
-  flex-direction: column;
-}
 .rsi-session-flat-row {
   display: flex;
   align-items: center;
   height: 34px;
-  min-height: 34px;
   contain: layout style paint;
 }
 .rsi-session-flat-row .rsi-session-item {
@@ -5750,13 +5745,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   min-width: 0;
   height: 32px;
 }
-.rsi-session-flat-row .rsi-row-action {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  padding: 0;
+@media (pointer: coarse) {
+  .rsi-session-flat-row, .rsi-session-flat-row .rsi-session-item { height: 44px; }
 }
 
 .rsi-composer-tokens,

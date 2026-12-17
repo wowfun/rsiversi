@@ -9,6 +9,14 @@ import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, 
 const report = process.env.RSI_WEB_REPORT;
 const results = [];
 const archiveChord = process.platform === 'linux' ? 'Control+Shift+Comma' : 'Control+Alt+a';
+async function showFlatSessions(page, id) {
+  await page.locator('[data-action="session-view-options"]').click();
+  await page.locator('[data-action="toggle-session-grouping"]').click();
+  await page.locator('.rsi-session-scroll[data-group-mode="flat"]').waitFor();
+  const selected = page.locator('.rsi-session-flat-row [aria-current="page"]');
+  assert.equal(await selected.getAttribute('data-session-id'), id);
+}
+
 async function configureArchive(page) {
   if (process.platform !== 'linux') return;
   await page.locator('textarea[name="prompt"]').focus();
@@ -20,6 +28,26 @@ async function configureArchive(page) {
   await page.keyboard.press('Escape');
   await binding.waitFor({state:'hidden'});
 }
+async function checkRowTargets(pinned, touch) {
+  if (!touch) await pinned.focus();
+  const targets = await pinned.evaluate(pin => Array.from(pin.parentElement.children, el => {
+    const {x, y, width, height} = el.getBoundingClientRect();
+    const cx = x + width / 2, cy = y + height / 2;
+    const icon = el.querySelector("svg")?.getBoundingClientRect();
+    const centered = icon && Math.abs(icon.x + icon.width / 2 - cx) < 1 && Math.abs(icon.y + icon.height / 2 - cy) < 1;
+    return {x, width, height, centered, hit:el.contains(document.elementFromPoint(cx, cy))};
+  }));
+  assert.equal(targets.length, 3);
+  for (const [index, target] of targets.entries()) {
+    const {x, width, height, centered, hit} = target;
+    assert(hit && (!touch || (width >= 44 && height >= 44)), JSON.stringify(target));
+    if (index) {
+      assert(centered, JSON.stringify(target));
+      assert(x >= targets[index - 1].x + targets[index - 1].width);
+    }
+  }
+}
+
 const browser = await chromium.launch(launchBrowserOptions());
 try {
   for (const [locale, width, height] of [['en', 1440, 900], ['zh-CN', 390, 844]]) {
@@ -61,7 +89,13 @@ try {
       });
       assert.equal(pins.status, 200);
       assert(pins.body.entries.some(row => row.entry?.session === session && row.entry.metadata.title === title));
+      await checkRowTargets(pinned, width === 390);
       await page.screenshot({path:join(directory, 'pinned.png')});
+      await showFlatSessions(page, session);
+      assert.equal(await pinned.count(), 1);
+      assert((await pinned.getAttribute('aria-label')).includes(title));
+      await checkRowTargets(pinned, width === 390);
+      await page.screenshot({path:join(directory, 'flat-pinned.png')});
       if (width === 390) await pinned.tap();
       else await pinned.press('Enter');
       await pinned.waitFor({state:'detached'});
@@ -119,7 +153,7 @@ try {
       await undo.click();
       await undo.waitFor({state:'detached'});
       assert(await query(false));
-      results.push({locale, width, height, session, pinnedAndUnpinned:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true});
+      results.push({locale, width, height, session, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true});
     } finally {
       await context.close();
       await service.close();
@@ -146,6 +180,7 @@ try {
     assert.equal(response.status, 200);
     assert.equal(response.body.can_archive, false);
     assert(response.body.entries.some(entry => entry.session === id));
+    await showFlatSessions(page, id);
     await row.hover();
     await page.locator(`[data-pin-session="${id}"]`).click();
     await page.locator(`[data-pin-session="${id}"].is-pinned`).waitFor();
@@ -154,7 +189,7 @@ try {
     await page.keyboard.press(archiveChord);
     await page.getByRole('alert').filter({hasText:'host workbench'}).waitFor();
     assert.equal(await row.getAttribute('data-session-id'), id);
-    results.push({pairedDevice:id, pinApplied:true, canArchive:false, sidebarAction:false, shortcutUnavailable:true});
+    results.push({pairedDevice:id, flatPinApplied:true, canArchive:false, sidebarAction:false, shortcutUnavailable:true});
   } finally {
     await context.close();
     await service.close();

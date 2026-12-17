@@ -966,8 +966,62 @@ test("Chat localizes visible rows without projecting the whole transcript again"
   }
 });
 
+test("flat Session controls follow reused rows while an earlier pin is pending", async () => {
+  const { doc } = createFakeEnv();
+  const sessions = Array.from({ length: 120 }, (_, i) => ({
+    sessionId: "s" + i, title: "Title " + i, cwd: "/ws", lastActivityMs: 120 - i,
+    pinned: false, attention: i === 0,
+  }));
+  const store = createStore({workspaces:[], sessions, activeSessionId:"s0", canArchive:true});
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const pins = [];
+  const archives = [];
+  const controller = {
+    store,
+    prefetchSessionHistory() {},
+    setSessionPin(id, pin) {
+      pins.push([id, pin]);
+      return pins.length === 1 ? first.promise : second.promise;
+    },
+  };
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, item => archives.push(item.sessionId), () => true);
+  doc.body.append(browser.root);
+  browser.setGroupBy("flat");
+  const row = browser.root.querySelector('[data-session-id="s0"]');
+  const wrapper = row.parentElement;
+  const pin = () => wrapper.querySelector('[data-action="pin-session"]');
+  assert.ok(pin());
+  const pending = pin().onclick();
+  assert.equal(pin().getAttribute("aria-busy"), "true");
+  browser.root.scrollTop = 60 * 34;
+  browser.root.dispatchEvent({type:"scroll"});
+  const id = row.dataset.sessionId;
+  assert.notEqual(id, "s0");
+  assert.equal(pin().dataset.pinSession, id);
+  assert.equal(pin().getAttribute("aria-busy"), null);
+  assert(pin().getAttribute("aria-label").includes(row.textContent));
+  assert.equal(row.querySelector(".rsi-badge-attention"), null);
+  assert.equal(row.getAttribute("aria-selected"), "false");
+  const next = pin().onclick();
+  first.resolve();
+  await pending;
+  assert.equal(pin().getAttribute("aria-busy"), "true");
+  second.resolve();
+  await next;
+  assert.deepEqual(pins, [["s0",true],[id,true]]);
+  wrapper.querySelector('[data-action="archive-session"]').click();
+  assert.deepEqual(archives, [id]);
+  row.focus();
+  browser.root.dispatchEvent({type:"keydown", key:"ArrowDown"});
+  assert.equal(doc.activeElement.dataset.sessionId, "s" + (Number(id.slice(1)) + 1));
+  browser.dispose();
+});
+
 test("workspace-browser flat scroll reconciles synchronously without rAF delay and recycles <=96 pooled row elements across 3,000 sessions", () => {
   const { doc } = createFakeEnv();
+  const pointer = Object.assign(new EventTarget(), {matches:false});
+  doc.defaultView.matchMedia = () => pointer;
   const prevRaf = globalThis.requestAnimationFrame;
   let rafCalls = 0;
   // Stub rAF so any deferred scroll reconciliation would never run synchronously.
@@ -1035,6 +1089,18 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
 
     oldest.onclick?.();
     assert.deepEqual(selected, ["conv-00001"], "pooled row click handler must dispatch to the rebound current item");
+
+    const tree = browser.root.querySelector(".rsi-session-flat-tree");
+    tree.getBoundingClientRect = () => ({top:-browser.root.scrollTop, width:220});
+    pointer.matches = true;
+    pointer.dispatchEvent(new Event("change"));
+    browser.root.scrollTop = 2_500 * 44;
+    browser.root.dispatchEvent({type:"scroll"});
+    assert.ok(browser.root.querySelector('[data-session-id="conv-00500"]'));
+    browser.root.scrollTop = 3_000 * 44 - browser.root.clientHeight;
+    browser.root.dispatchEvent({type:"scroll"});
+    assert.ok(browser.root.querySelector('[data-session-id="conv-00001"]'));
+    browser.dispose();
   } finally {
     globalThis.requestAnimationFrame = prevRaf;
   }

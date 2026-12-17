@@ -206,7 +206,7 @@ default. Error banners wrap long messages while keeping the dismiss action
 on one line with a 44 pixel touch target. Each registered workspace has one
 disclosure. Its actions are available
 on hover, keyboard focus and touch. On coarse pointers the disclosure stays
-visible beside the name and grouped row controls have separate hit areas of
+visible beside the name and row controls in both groupings have separate hit areas of
 at least 44 × 44 CSS pixels. The expanded sidebar footer pairs the Settings
 launcher and Sign Out action on a single compact row. On coarse pointers
 the navigation toggle, New Session, workspace toolbar and footer actions each
@@ -739,8 +739,14 @@ displayed conversation in the current grouping. Long errors wrap inside the side
 In flat view the heading reads Sessions. Scrolling near the end can request
 another page. Automatic paging continues as new pages arrive. A skipped
 read never retries itself while another request is pending.
-On fine pointers unpinned row actions appear on hover or
-keyboard focus. Touch users always have access to those actions.
+Both groupings offer the same Session actions. Pin and archive icons
+sit at the center of their buttons. A saved pin stays visible.
+Pinning is independent of permission to archive. A recycled row's labels,
+attention badge, selection and actions follow the displayed conversation.
+A pending pin change belongs to the row's original Session. Up and Down
+step between flat titles without opening a conversation. On fine pointers
+unpinned row actions appear on hover or keyboard focus. Touch users always
+have access to those actions.
 
 Search opens in place of the directory in the left sidebar. Its launcher and
 keyboard shortcut expand a collapsed rail or open the compact drawer. Repeating
@@ -1928,12 +1934,12 @@ preview without moving focus. Enter or a click jumps
 to the turn's actual row, even when messages above it have different heights.
 
 View options in the directory header offers the other grouping and Refresh
-at every directory size. The sidebar supports workspace-grouped (default)
-and flat (`All sessions`) views and virtualizes flat lists and expanded groups with
-`>= 64` visible rows through a `34px`-pitch `VirtualList` (mounting only visible
-viewport rows even across `3,000` sessions), preserving deterministic
-`currentBlank -> pinned -> ordinary` ordering (`lastActivityMs` descending,
-`sessionId` ascending tie-break) and auto-paging on scroll with `limit: 256`.
+at every directory size. Workspace groups show five Sessions at a time,
+keeping selected and pinned Sessions visible when expanded. The flat list
+virtualizes more than 48 Sessions with a 34 CSS pixel row pitch, or 44 pixels
+on coarse pointers. It preserves the order of the current blank, pinned, then
+ordinary Sessions (newest activity first, Session ID ascending for ties)
+and loads up to 256 more rows per request as the user scrolls.
 
 Slash commands include session commands and the installed `/permission`
 picker. Built-in commands include `/file`, `/model`, `/clear` and, for an
