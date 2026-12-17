@@ -115,25 +115,36 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         active.className = "rsi-preset-active";
         active.textContent = t("preset.active");
         active.setAttribute("aria-hidden", "true");
+        radio.setAttribute("aria-label", name);
         label.append(radio, title, active);
+        const details: string[] = [];
+        function describe(element: HTMLElement, kind: string) {
+          element.id = "rsi-preset-" + kind + "-" + row.id;
+          details.push(element.id);
+          label.append(element);
+        }
         if (name !== row.id) {
           const id = doc.createElement("code");
           id.textContent = row.id;
-          label.append(id);
+          describe(id, "id");
         }
         if (row.description) {
           const info = doc.createElement("span");
           info.className = "rsi-preset-description";
           info.textContent = row.description;
-          label.append(info);
+          describe(info, "description");
+          radio.onpointerenter = () => {
+            radio.title = info.scrollHeight > info.clientHeight ? info.textContent! : "";
+          };
         }
         let diagnostic: HTMLSpanElement | undefined;
         if (row.broken) {
           diagnostic = doc.createElement("span");
           diagnostic.className = "rsi-preset-broken";
           diagnostic.textContent = row.broken;
-          label.append(diagnostic);
+          describe(diagnostic, "diagnostic");
         }
+        if (details.length) radio.setAttribute("aria-describedby", details.join(" "));
         const view = doc.createElement("button");
         view.type = "button";
         view.className = "rsi-btn-ghost";

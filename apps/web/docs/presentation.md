@@ -341,7 +341,11 @@ When cards are replaced or the section closes, the old cards can no longer
 select a preset or open a source or guide. A reader that is already open
 survives a roster refresh.
 Each card has a radio for the default used by future conversations and an
-independent source action. The whole card body selects its radio. The checked
+independent source action. The whole card body selects its radio. Its
+accessible name is the displayed name. The separate description includes
+the ID when distinct, the complete description and any diagnostic. Fine
+pointers show four lines of description and expose clipped text on hover
+or keyboard focus within the card. Touch shows all lines. The checked
 state and default badge identify the current choice. A working built-in card
 with a [shipped guide](../../../crates/rsi/core/README.md) also offers mode
 details and a usage example. They open the requested tab of a local reader.

@@ -814,7 +814,7 @@ const mockMux = {
       const {scope_id, revision, value} = settings["rsi.agent-presets"];
       return {default:value.default, version:{scope_id, revision},presets:[
         {id:"standard",name:"Standard",description:null,source:"system",broken:null},
-        {id:"notes",name:"Notebook",description:"For taking notes",source:"user",broken:null},
+        {id:"notes",name:"Notebook",description:window.__E2E__.notesDescription ?? "For taking notes",source:"user",broken:null},
         {id:"broken",name:null,description:null,source:"user",broken:"Invalid preset source"},
       ]};
     }
@@ -6100,9 +6100,28 @@ async function checkSettingsSections(page, name) {
   assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
     c.path.endsWith('/directory-picker/settings-document/1/read')).length), 1);
   const presetTab = dialog.getByRole('tab', {name:name === 'Notebook' ? 'Agent presets' : 'Agent 预设', exact:true});
+  await page.evaluate(() => {
+    window.__E2E__.notesDescription = 'Notes in ' + 'q'.repeat(1500) + '/last';
+  });
   await presetTab.click();
   const cards = dialog.locator('.rsi-preset-roster li');
   assert.equal(await cards.count(), 3);
+  const custom = cards.nth(1);
+  const choice = custom.getByRole('radio', {name:'Notebook', exact:true});
+  assert.equal(await choice.count(), 1);
+  const noteInfo = custom.locator('.rsi-preset-description');
+  const clipped = () => noteInfo.evaluate(text => text.scrollHeight > text.clientHeight);
+  assert(await clipped());
+  assert(await choice.evaluate(control => {
+    const detail = control.getAttribute('aria-describedby').split(' ').map(id => document.getElementById(id)?.textContent);
+    return detail.includes('notes') && detail.includes(window.__E2E__.notesDescription);
+  }));
+  await choice.hover();
+  assert((await choice.getAttribute('title')).endsWith('/last'));
+  await cards.last().getByRole('button').focus();
+  await page.keyboard.press('Shift+Tab');
+  assert(await custom.getByRole('button').evaluate(el => el === document.activeElement));
+  assert(!await clipped());
   const group = dialog.getByRole('group', {name:/Default preset for new conversations|新会话的默认预设/});
   const standard = group.getByRole('radio', {name:/Standard|标准模式/});
   assert(await standard.isChecked());
@@ -6132,6 +6151,7 @@ async function checkSettingsSections(page, name) {
   assert(await how.evaluate(el => el === document.activeElement));
   assert.equal(await calls(), beforeGuide);
   assert(await standard.isChecked());
+  await page.evaluate(() => { delete window.__E2E__.notesDescription; });
   const delayDefault = () => page.evaluate(() => { window.__E2E__.defaultWrite = Promise.withResolvers(); });
   const completeDefault = conflict => page.evaluate(conflict => {
     window.__E2E__.defaultWrite.resolve(conflict);

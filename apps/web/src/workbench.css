@@ -3969,6 +3969,11 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-preset-active { padding: 1px 8px; background: var(--rsi-text); color: var(--rsi-surface); font-size: 11px; border-radius: 20px; }
 .rsi-preset-roster input:not(:checked) ~ .rsi-preset-active { display: none; }
 .rsi-preset-description, .rsi-preset-broken { flex-basis: 100%; font-size: 13px; line-height: 1.55; color: var(--rsi-text-muted); }
+@media (pointer: fine) {
+  .rsi-preset-roster li:not(:has(:focus-visible)) .rsi-preset-description {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
+  }
+}
 .rsi-preset-broken { color: var(--rsi-danger); }
 .rsi-preset-roster footer {
   display: flex; flex-wrap: wrap; align-items: center; border-top: var(--rsi-hairline-width) solid var(--rsi-border-l2); padding: 2px 8px;
