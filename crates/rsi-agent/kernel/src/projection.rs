@@ -44,6 +44,11 @@ enum Selection {
     Cold,
 }
 
+enum ProjectionSource {
+    Resident(Arc<SessionHeader>, AgentCompositionPin),
+    Stored(rsi_agent_store_protocol::StoreRecentSession),
+}
+
 fn select_generation(inner: &KernelInner, session_id: &SessionId) -> TurnResult<Selection> {
     let state = lock_state(inner);
     if !state.accepting {
@@ -190,13 +195,28 @@ impl AgentKernel {
         session: &SessionId,
         deadline: tokio::time::Instant,
     ) -> TurnResult<SessionProjectionSnapshot> {
-        let (header, pin) = self.projection_selection(session).await?;
-        let demand = self
-            .inner
-            .store
-            .read_watermarks(session)
-            .await
-            .map_err(turn_store_error)?;
+        let (header, pin, fact_seq, control_seq) = match self.projection_selection(session).await? {
+            ProjectionSource::Resident(header, pin) => {
+                let cut = self
+                    .inner
+                    .store
+                    .read_watermarks(session)
+                    .await
+                    .map_err(turn_store_error)?;
+                (
+                    header,
+                    Some(pin),
+                    cut.durable_fact_seq,
+                    cut.durable_control_seq,
+                )
+            }
+            ProjectionSource::Stored(row) => (
+                Arc::new(row.header),
+                None,
+                row.durable_fact_seq,
+                row.durable_control_seq,
+            ),
+        };
         let capture: Shared<Capture> = {
             let mut entries = self
                 .inner
@@ -206,8 +226,8 @@ impl AgentKernel {
             let existing = entries
                 .iter()
                 .find(|entry| {
-                    entry.fact_seq == demand.durable_fact_seq
-                        && entry.control_seq == demand.durable_control_seq
+                    entry.fact_seq == fact_seq
+                        && entry.control_seq == control_seq
                         && entry.header.session_id() == session
                         && match (&entry.pin, &pin) {
                             (Some(left), Some(right)) => left.same_generation(right),
@@ -241,7 +261,7 @@ impl AgentKernel {
                     let result = tokio::select! {
                         biased;
                         () = cancellation.cancelled() => Err(TurnError::ShuttingDown),
-                        result = tokio::time::timeout_at(deadline, kernel.capture_projection(capture_header, capture_pin, demand.durable_fact_seq, demand.durable_control_seq, cancellation.clone())) => result.map_err(|_| capture_timeout()).and_then(std::convert::identity),
+                        result = tokio::time::timeout_at(deadline, kernel.capture_projection(capture_header, capture_pin, fact_seq, control_seq, cancellation.clone())) => result.map_err(|_| capture_timeout()).and_then(std::convert::identity),
                     };
                     // Remove before publishing Ready; outstanding waiters may retain Shared output.
                     drop(cleanup);
@@ -251,8 +271,8 @@ impl AgentKernel {
                     identity,
                     header,
                     pin,
-                    fact_seq: demand.durable_fact_seq,
-                    control_seq: demand.durable_control_seq,
+                    fact_seq,
+                    control_seq,
                     capture: capture.downgrade().expect("unpolled capture"),
                 });
                 capture
@@ -271,10 +291,10 @@ impl AgentKernel {
         session_id: &SessionId,
     ) -> TurnResult<(Arc<SessionHeader>, AgentCompositionPin)> {
         loop {
-            let (header, pin) = self.projection_selection(session_id).await?;
-            if let Some(pin) = pin {
-                return Ok((header, pin));
-            }
+            let header = match self.projection_selection(session_id).await? {
+                ProjectionSource::Resident(header, pin) => return Ok((header, pin)),
+                ProjectionSource::Stored(row) => Arc::new(row.header),
+            };
             let prepared = self.pin_cold_composition(&header).await;
             // Even failed cold resolution yields to a concurrently published resident pin.
             match select_generation(&self.inner, session_id)? {
@@ -285,30 +305,38 @@ impl AgentKernel {
         }
     }
 
-    async fn projection_selection(
-        &self,
-        session_id: &SessionId,
-    ) -> TurnResult<(Arc<SessionHeader>, Option<AgentCompositionPin>)> {
+    async fn projection_selection(&self, session_id: &SessionId) -> TurnResult<ProjectionSource> {
         loop {
             match select_generation(&self.inner, session_id)? {
-                Selection::Resident(header, pin) => return Ok((header, Some(pin))),
+                Selection::Resident(header, pin) => {
+                    return Ok(ProjectionSource::Resident(header, pin));
+                }
                 Selection::Loading(load) => {
                     load.wait().await?;
                     continue;
                 }
                 Selection::Cold => {}
             }
-            let header = read_validated_header_bounded(&self.inner, session_id)
-                .await
-                .map_err(turn_store_error)?;
+            let (row, _, _) = store_reads::read(
+                &self.inner,
+                session_id,
+                MAXIMUM_SESSION_HEADER_BYTES,
+                false,
+                |store, id| async move { store.session_summary(&id).await },
+            )
+            .await
+            .map_err(turn_store_error)?;
             match select_generation(&self.inner, session_id)? {
-                Selection::Resident(header, pin) => return Ok((header, Some(pin))),
+                Selection::Resident(header, pin) => {
+                    return Ok(ProjectionSource::Resident(header, pin));
+                }
                 Selection::Loading(load) => {
                     load.wait().await?;
                 }
-                Selection::Cold => {
-                    return Ok((Arc::new(header), None));
+                Selection::Cold if row.is_blank() => {
+                    return Err(TurnError::SessionNotFound(session_id.to_string()));
                 }
+                Selection::Cold => return Ok(ProjectionSource::Stored(row)),
             }
         }
     }

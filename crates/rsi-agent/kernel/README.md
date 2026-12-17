@@ -396,7 +396,12 @@ Its change subscriptions use the shared observer pool and report `ObserverCapaci
 A state-only command wakes these observers when its durable write commits.
 Commands that publish a live input also notify after installing that input.
 The read service retains an existing resident pin without acquiring a claim.
-A cold view selects current plugins without hydrating the Session.
+It reads current durable watermarks for a resident. A cold view gets the
+Header and both watermarks together from the Session summary. Blank rows
+do not have an executable generation. Overlapping readers at the same cut
+share a single prepared Domain read. That read establishes the history
+proof before plugin selection or callback execution. The cold view selects
+current plugins without hydrating the Session.
 Its declared Domains must accept the durable states; each projection unit owns
 its view decode. Capture uses the Store's simultaneous durable Fact/control
 watermarks and verifies the requested selected horizon before presenting state.

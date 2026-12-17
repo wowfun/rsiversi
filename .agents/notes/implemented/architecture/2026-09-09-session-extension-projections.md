@@ -24,8 +24,11 @@ not hydrate execution or require unrelated codecs. Concurrent resident publicati
 takes precedence even after failed cold resolution. Store pages must match the
 requested horizon in addition to satisfying their own structural invariants.
 Overlapping captures share domain-state reads and producer execution only for
-the same Header, exact composition pin and requested durable watermarks. The
-weak registry removes completed work before publication; it retains no completed
+the same Header, exact composition pin and requested durable watermarks.
+A cold Session already supplies both cursors with its Header. Taking that
+cut directly avoids a second metadata round trip. Preparing history for
+the shared Domain read keeps the proof with its payload and lets readers
+join before preparing the same history independently. The weak registry removes completed work before publication; it retains no completed
 snapshot cache. Each caller keeps admission and its own deadline, while a shared
 flight retains its creator's original deadline. Its last waiter cancels it.
 Immutable snapshot entries share their allocation without changing serialization.

@@ -399,6 +399,55 @@ async fn snapshot_is_one_captured_cut_even_when_a_command_commits_during_its_cal
 }
 
 #[tokio::test]
+async fn cold_projection_reads_one_summary_and_prepares_only_the_domain_page() {
+    let store = Arc::new(MemoryStore::new());
+    let fixture = Fixture::start(store.clone(), false).await;
+    let (marks, prepared, windows) = store.history_read_counts();
+    let (_, _, headers) = store.activity_read_counts();
+    let snapshot = fixture
+        .kernel
+        .projection_snapshot(&fixture.session_id)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.entries()[0].view().unwrap().value(), &false);
+    assert_eq!(store.activity_read_counts().2, headers + 1);
+    assert_eq!(store.history_read_counts(), (marks, prepared + 1, windows));
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn a_cold_summary_cannot_authorize_blank_or_unvalidated_state() {
+    let memory = Arc::new(MemoryStore::new());
+    let store = Arc::new(FactReadRaceStore::new(memory.clone()));
+    let fixture = Fixture::start(store.clone(), false).await;
+    let blank = header("projection-blank");
+    memory.save_blank(blank.clone(), None).await.unwrap();
+    let reads = store.projection_reads.load(Ordering::SeqCst);
+    assert!(matches!(
+        fixture.kernel.projection_snapshot(blank.session_id()).await,
+        Err(TurnError::SessionNotFound(_))
+    ));
+    *store.failed_validation.lock().unwrap() = Some(fixture.session_id.clone());
+    assert!(matches!(
+        fixture
+            .kernel
+            .projection_snapshot(&fixture.session_id)
+            .await,
+        Err(TurnError::Invariant(_))
+    ));
+    assert_eq!(store.projection_reads.load(Ordering::SeqCst), reads);
+    assert_eq!(fixture.projection.entered.available_permits(), 0);
+    store.failed_validation.lock().unwrap().take();
+    fixture
+        .kernel
+        .projection_snapshot(&fixture.session_id)
+        .await
+        .unwrap();
+    assert_eq!(store.projection_reads.load(Ordering::SeqCst), reads + 1);
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn cold_projection_uses_current_code_without_hydrating_execution() {
     let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
     // Current code renders retained state without installing a resident Session.
@@ -503,8 +552,10 @@ async fn resident_projection_keeps_the_original_pin_when_current_generation_is_u
 
 #[tokio::test]
 async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership() {
-    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let memory = Arc::new(MemoryStore::new());
+    let store = Arc::new(FactReadRaceStore::new(memory.clone()));
     let fixture = Fixture::start(store.clone(), false).await;
+    let (marks, prepared, windows) = memory.history_read_counts();
     store
         .watermark_reads
         .forget_permits(store.watermark_reads.available_permits());
@@ -526,6 +577,7 @@ async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership()
         .forget();
     fixture.projection.entered.acquire().await.unwrap().forget();
     assert_eq!(store.projection_reads.load(Ordering::SeqCst) - reads, 1);
+    assert_eq!(memory.history_read_counts(), (marks, prepared + 1, windows));
     assert_eq!(fixture.projection.tokens.lock().unwrap().len(), 1);
     assert!(matches!(
         fixture
