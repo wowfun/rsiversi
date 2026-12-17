@@ -73,7 +73,8 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn endpoint_cleanup_requires_home_authority_and_never_scans_the_runtime_root() {
-        let root = tempfile::tempdir().unwrap();
+        // The explicit external runtime must accommodate the state digest in sockaddr_un.
+        let root = tempfile::tempdir_in("/tmp").unwrap();
         let homes = rsi_host::HostPaths::new(
             root.path().join("config"),
             root.path().join("data"),
