@@ -611,6 +611,22 @@ impl DomainStateCommit {
     ) -> Result<Self> {
         Self::new_with_command_inputs(request_id, source, updates, vec![])
     }
+    /// Seals a replacement generation with its exact removed owners.
+    /// An originating Turn selects a live replacement. Recovery has no originating Turn.
+    pub fn adopt_generation(
+        selection: crate::GenerationSelection,
+        turn_id: Option<crate::TurnId>,
+        updates: Vec<DomainStateUpdate>,
+        removed: Vec<DomainIdentity>,
+    ) -> Result<Self> {
+        let source = if turn_id.is_some() {
+            DomainMutationSource::Generation { selection, turn_id }
+        } else {
+            DomainMutationSource::Recovery { selection }
+        };
+        Self::assemble(None, source, updates, removed, None, vec![])
+    }
+
     /// Seals one Turn request with its final updates and accompanying Facts.
     pub fn turn_request<'a>(
         request_id: crate::DomainRequestId,
@@ -741,31 +757,32 @@ impl DomainStateCommit {
         }
         commit.seal()
     }
-    /// Declares exact removed owners at a generation cut; state remains in history.
-    pub fn with_removed(mut self, removed: Vec<DomainIdentity>) -> Result<Self> {
-        if self.removed == removed {
-            return Ok(self);
-        }
-        self.removed = removed;
-        self.validate_removed()?;
-        self.seal()
-    }
 
     fn validate_removed(&self) -> Result<()> {
         let removed = &self.removed;
         if (!removed.is_empty() && (!self.source.is_generation() || self.source.is_initial()))
             || removed.len() > MAXIMUM_SESSION_DOMAINS
             || removed.windows(2).any(|pair| pair[0].id() >= pair[1].id())
-            || removed.iter().any(|id| {
-                self.updates
-                    .iter()
-                    .any(|update| update.snapshot().identity().id() == id.id())
-            })
         {
             return Err(SessionError::Invalid(
-                "generation removals must be bounded, sorted, distinct and disjoint from updates"
-                    .into(),
+                "generation removals must be bounded, sorted and distinct".into(),
             ));
+        }
+        let mut updates = self.updates.iter().peekable();
+        for id in removed {
+            while let Some(update) = updates.peek() {
+                match update.snapshot().identity().id().cmp(id.id()) {
+                    std::cmp::Ordering::Less => {
+                        updates.next();
+                    }
+                    std::cmp::Ordering::Greater => break,
+                    std::cmp::Ordering::Equal => {
+                        return Err(SessionError::Invalid(
+                            "generation removals must be disjoint from updates".into(),
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
     }

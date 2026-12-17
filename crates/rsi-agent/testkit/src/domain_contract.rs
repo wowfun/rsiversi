@@ -181,16 +181,25 @@ pub async fn assert_generation_store_contract(
         .commit_agent(atomic(&header, 0, 0, true, vec![accepted], vec![initial]))
         .await
         .unwrap();
-    let next = DomainMutationSource::Generation {
-        selection: second.clone(),
-        turn_id: Some(turn_id.clone()),
+    let next = |seq, updates, removed: &[&str]| {
+        let commit = DomainStateCommit::adopt_generation(
+            second.clone(),
+            Some(turn_id.clone()),
+            updates,
+            removed
+                .iter()
+                .map(|id| DomainIdentity::new(*id, 1).unwrap())
+                .collect(),
+        )
+        .unwrap();
+        AgentControlRecord::new(
+            seq,
+            seq,
+            AgentControlRecordBody::DomainStateCommitted { commit },
+        )
+        .unwrap()
     };
-    let invalid = control(
-        2,
-        None,
-        next.clone(),
-        vec![update("a", 9, true), update("c", 0, false)],
-    );
+    let invalid = next(2, vec![update("a", 9, true), update("c", 0, false)], &[]);
     assert!(matches!(
         store
             .commit_agent(atomic(&header, 1, 1, false, vec![], vec![invalid]))
@@ -201,7 +210,7 @@ pub async fn assert_generation_store_contract(
         DomainStateUpdate::introduced(seq, update(id, 0, enabled).snapshot().clone()).unwrap()
     };
     for updates in [vec![update("c", 0, false)]] {
-        let invalid = control(2, None, next.clone(), updates);
+        let invalid = next(2, updates, &[]);
         assert!(matches!(
             store
                 .commit_agent(atomic(&header, 1, 1, false, vec![], vec![invalid]))
@@ -241,8 +250,7 @@ pub async fn assert_generation_store_contract(
             .collect::<Vec<_>>()
     );
 
-    let replacement = control(2, None, next.clone(), vec![introduced("c", 2, false)]);
-    let replacement = with_removed(&replacement, &["b"]);
+    let replacement = next(2, vec![introduced("c", 2, false)], &["b"]);
     let references = rsi_agent_store_protocol::native_control_references(&replacement).unwrap();
     assert!(
         references.iter().next().is_none(),
@@ -252,15 +260,12 @@ pub async fn assert_generation_store_contract(
         .commit_agent(atomic(&header, 1, 1, false, vec![], vec![replacement]))
         .await
         .unwrap();
-    let reintroduce = with_removed(
-        &control(3, None, next.clone(), vec![introduced("b", 3, true)]),
-        &["a", "c"],
-    );
+    let reintroduce = next(3, vec![introduced("b", 3, true)], &["a", "c"]);
     store
         .commit_agent(atomic(&header, 1, 2, false, vec![], vec![reintroduce]))
         .await
         .unwrap();
-    let empty = with_removed(&control(4, None, next.clone(), vec![]), &["b"]);
+    let empty = next(4, vec![], &["b"]);
     store
         .commit_agent(atomic(&header, 1, 3, false, vec![], vec![empty]))
         .await
@@ -346,7 +351,7 @@ pub async fn assert_generation_store_contract(
         3,
         3,
         SessionFactBody::TurnTerminal {
-            turn_id,
+            turn_id: turn_id.clone(),
             outcome: TurnOutcome::Cancelled,
             result: None,
         },
@@ -376,7 +381,7 @@ pub async fn assert_generation_store_contract(
         ))
         .await
         .unwrap();
-    let rejected = control(6, None, next, vec![introduced("late", 6, true)]);
+    let rejected = next(6, vec![introduced("late", 6, true)], &[]);
     assert!(
         matches!(store.commit_agent(atomic(&header,3,5,false,vec![],vec![rejected])).await,
         Err(StoreError::Invalid(reason)) if reason.contains("open originating Turn"))
@@ -388,27 +393,6 @@ pub async fn assert_generation_store_contract(
     assert_eq!(after.durable_control_seq, 5);
     assert!(after.states.is_empty());
     store.validate_session(header.session_id()).await.unwrap();
-}
-
-fn with_removed(record: &AgentControlRecord, ids: &[&str]) -> AgentControlRecord {
-    let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
-        unreachable!()
-    };
-    AgentControlRecord::new(
-        record.seq(),
-        record.timestamp_ms(),
-        AgentControlRecordBody::DomainStateCommitted {
-            commit: commit
-                .clone()
-                .with_removed(
-                    ids.iter()
-                        .map(|id| rsi_agent_session_protocol::DomainIdentity::new(*id, 1).unwrap())
-                        .collect(),
-                )
-                .unwrap(),
-        },
-    )
-    .unwrap()
 }
 
 fn bind_fact(control: &AgentControlRecord, fact: &SessionFact) -> AgentControlRecord {

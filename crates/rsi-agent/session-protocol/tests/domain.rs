@@ -224,16 +224,60 @@ fn input_only_commits_bind_provenance_and_cannot_be_emptied() {
 }
 
 #[test]
+fn adopted_updates_and_removals_are_disjoint_by_name_even_across_versions() {
+    use rsi_agent_session_protocol::{
+        DomainStateCommit, DomainStateUpdate, GenerationSelection, TurnId,
+    };
+    let turn = TurnId::new("adopt").unwrap();
+    let change = |removed: &[&str]| {
+        let updates = ["b", "d", "f"].map(|id| {
+            DomainStateUpdate::introduced(
+                2,
+                DomainSnapshot::new(
+                    DomainIdentity::new(id, 1).unwrap(),
+                    DomainStateValue::new(true.into()).unwrap(),
+                ),
+            )
+            .unwrap()
+        });
+        DomainStateCommit::adopt_generation(
+            GenerationSelection::new("c".repeat(64)).unwrap(),
+            Some(turn.clone()),
+            updates.into(),
+            removed
+                .iter()
+                .map(|id| DomainIdentity::new(*id, 2).unwrap())
+                .collect(),
+        )
+    };
+    let valid = change(&["a", "c", "e", "g"]).unwrap();
+    assert_eq!(valid.source().turn_id(), Some(&turn));
+    assert_eq!(valid.removed().len(), 4);
+    for conflict in ["b", "d", "f"] {
+        assert!(
+            change(&["a", conflict, "g"])
+                .unwrap_err()
+                .to_string()
+                .contains("disjoint")
+        );
+    }
+}
+
+#[test]
 fn recovery_receipts_validate_and_bind_exact_removed_owners() {
     use rsi_agent_session_protocol::{
         DomainMutationSource, DomainStateCommit, GenerationSelection,
     };
-    let source = DomainMutationSource::Recovery {
-        selection: GenerationSelection::new("a".repeat(64)).unwrap(),
-    };
-    let empty = DomainStateCommit::new(None, source, vec![]).unwrap();
+    let selection = GenerationSelection::new("a".repeat(64)).unwrap();
+    let empty =
+        DomainStateCommit::adopt_generation(selection.clone(), None, vec![], vec![]).unwrap();
+    assert!(matches!(
+        empty.source(),
+        DomainMutationSource::Recovery { .. }
+    ));
     let owners = ["a", "b"].map(|id| DomainIdentity::new(id, 1).unwrap());
-    let removed = empty.clone().with_removed(owners.to_vec()).unwrap();
+    let removed =
+        DomainStateCommit::adopt_generation(selection, None, vec![], owners.to_vec()).unwrap();
     assert_ne!(empty.request_sha256(), removed.request_sha256());
     let wire = serde_json::to_value(&removed).unwrap();
     assert_eq!(

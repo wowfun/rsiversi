@@ -536,6 +536,10 @@ A generation selection can have no replacements or inputs. Turn and continuation
 domain mutations require replacements. Readers validate the complete publication
 and verify one digest covering the source, replacements, removed owners, Fact
 bodies digest and ordered command inputs, including when the domain set is empty.
+The Kernel supplies sorted replacements and sorted removed owners together for
+each adoption. The names must be disjoint regardless of codec version. The writer
+seals the final selection once, with its Turn identity for live adoption or a
+recovery source for a cold Session.
 The Turn writer binds accompanying Facts as a stream. It checks each Fact's
 Turn and sequence before feeding its body to the span digest, and stops
 consuming the source at the first invalid Fact. An empty stream has no span.

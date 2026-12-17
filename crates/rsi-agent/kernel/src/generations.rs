@@ -5,8 +5,8 @@ use rsi_agent_composition_protocol::{
     GenerationValidator, ToolOutputCatalog,
 };
 use rsi_agent_session_protocol::{
-    DomainMutationSource, DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateView,
-    ExecutionOwner, PluginRecords,
+    DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateView, ExecutionOwner,
+    PluginRecords,
 };
 use rsi_agent_turn_protocol::PreparedCompositionUpdate;
 
@@ -212,21 +212,7 @@ impl AgentKernel {
         {
             return Ok(None);
         }
-        let commit = DomainStateCommit::new(
-            None,
-            DomainMutationSource::Recovery {
-                selection: composition.selection().clone(),
-            },
-            adoption.updates,
-        )
-        .and_then(|commit| commit.with_removed(adoption.removed))
-        .map_err(|error| TurnError::Composition(error.to_string()))?;
-        let record = AgentControlRecord::new(
-            adoption.control_seq,
-            self.inner.clock.now_ms().max(1),
-            AgentControlRecordBody::DomainStateCommitted { commit },
-        )
-        .map_err(|error| TurnError::Composition(error.to_string()))?;
+        let record = adoption.into_control(composition, None, self.inner.clock.now_ms())?;
         let commit = AtomicAgentCommit {
             sessions: vec![AtomicSessionAppend {
                 session_id: header.session_id().clone(),
@@ -433,22 +419,11 @@ impl AgentKernel {
         let adoption =
             prepare_adoption(claim.header(), &composition, &page, Some(cancellation)).await?;
         let claim_composition = narrow(claim, composition.clone(), output)?;
-        let commit = DomainStateCommit::new(
-            None,
-            DomainMutationSource::Generation {
-                selection: composition.selection().clone(),
-                turn_id: Some(claim.turn_id().clone()),
-            },
-            adoption.updates,
-        )
-        .and_then(|commit| commit.with_removed(adoption.removed))
-        .map_err(|error| TurnError::Composition(error.to_string()))?;
-        let control = AgentControlRecord::new(
-            adoption.control_seq,
-            self.inner.clock.now_ms().max(1),
-            AgentControlRecordBody::DomainStateCommitted { commit },
-        )
-        .map_err(|error| TurnError::Composition(error.to_string()))?;
+        let control = adoption.into_control(
+            &composition,
+            Some(claim.turn_id().clone()),
+            self.inner.clock.now_ms(),
+        )?;
         let caller = self.agent_caller(claim)?;
         let lease = self.admit_agent_mutation(&caller, cancellation)?;
         if let Some(attempt) = lock_state(&self.inner)
@@ -563,6 +538,27 @@ pub(super) struct Adoption {
 }
 
 impl Adoption {
+    fn into_control(
+        self,
+        composition: &AgentCompositionPin,
+        turn_id: Option<TurnId>,
+        timestamp_ms: u64,
+    ) -> TurnResult<AgentControlRecord> {
+        let commit = DomainStateCommit::adopt_generation(
+            composition.selection().clone(),
+            turn_id,
+            self.updates,
+            self.removed,
+        )
+        .map_err(|error| TurnError::Composition(error.to_string()))?;
+        AgentControlRecord::new(
+            self.control_seq,
+            timestamp_ms.max(1),
+            AgentControlRecordBody::DomainStateCommitted { commit },
+        )
+        .map_err(|error| TurnError::Composition(error.to_string()))
+    }
+
     fn apply(
         &mut self,
         update: rsi_agent_session_protocol::Result<DomainStateUpdate>,
