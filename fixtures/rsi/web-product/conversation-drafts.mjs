@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { openComposerFileChooser } from './workbench-browser.mjs';
 
 export async function verifyConversationDrafts(page) {
   const selected = page.locator('.rsi-session-item.is-active');
@@ -15,7 +16,7 @@ export async function verifyConversationDrafts(page) {
   try {
     await prompt.fill('Draft for the original conversation');
     const started = page.waitForRequest(uploadUrl);
-    await page.locator('input[type="file"]').setInputFiles({
+    await (await openComposerFileChooser(page)).setFiles({
       name:'original-only.txt', mimeType:'text/plain', buffer:Buffer.from('original only'),
     });
     assert.equal((await started).headers()['x-rsi-session-id'], original);

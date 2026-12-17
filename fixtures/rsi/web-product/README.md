@@ -55,7 +55,9 @@ itself negotiates the service connection.
   verify these scopes and the accessible context reading across restart.
 - After selecting the workspace, the Web smoke test creates a Session and
   waits for its conversation actions before testing permissions or attachments.
-  It sends duplicate image names and duplicate content, then
+  Both the smoke test and the draft isolation check open the file chooser
+  through the composer’s `/file` action for each upload. The smoke test
+  sends duplicate image names and duplicate content, then
   reopens the conversation. It checks the exact preview order and verifies that
   typing a filename in brackets does not display a previous upload.
 

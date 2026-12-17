@@ -10,6 +10,7 @@ import { verifyConversationDrafts } from './conversation-drafts.mjs';
 import { startService, waitUntil } from './service.mjs';
 import {
   emulateTheme,
+  openComposerFileChooser,
   connectWithDeviceReceipt,
   verifySignOut,
   launchBrowserOptions,
@@ -132,7 +133,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.equal(await access.getAttribute('data-permission'),initial);
     assert.equal(await page.locator('.rsi-permission-menu').isVisible(),false);
 
-    await page.locator('input[type="file"]').setInputFiles({
+    await (await openComposerFileChooser(page)).setFiles({
       name: 'notes.txt',
       mimeType: 'text/plain',
       buffer: Buffer.from('Workbench streaming attachment check\n', 'utf8'),
@@ -151,7 +152,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
         const png = await new Promise(done => canvas.toBlob(done));
         return [...new Uint8Array(await png.arrayBuffer())];
       }, width);
-      await page.locator('input[type="file"]').setInputFiles({
+      await (await openComposerFileChooser(page)).setFiles({
         name:filename, mimeType:'image/png', buffer:Buffer.from(buffer),
       });
       await page.locator('.rsi-attachment-thumb').nth(index).waitFor();

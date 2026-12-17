@@ -7,7 +7,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 import { localPreviewDocument } from '../../../apps/web/scripts/build-workbench.mjs';
 import { serveWorkbenchAsset } from './workbench-assets.mjs';
-import { emulateTheme, chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
+import { emulateTheme, openComposerFileChooser, chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
 import { checkServiceExtensions } from './service-extensions-browser.mjs';
 import { checkTurnOutline } from './turn-outline-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
@@ -6512,12 +6512,6 @@ async function checkComposerSubmission(context, origin, locale) {
     await input.fill('touch again');
     await alternate.click();
     assert.deepEqual((await submissions()).at(-1), ['touch again','next_turn']);
-    const choose = async () => {
-      const pending = page.waitForEvent('filechooser');
-      await page.locator('[data-action=composer-actions]').click();
-      await page.getByRole('option', {name:/\/file$/}).click();
-      return pending;
-    };
     const drop = (name, body) => input.evaluate((el, [name, body]) => {
       const dataTransfer = new DataTransfer();
       dataTransfer.items.add(new File([body], name, {type:'text/plain'}));
@@ -6533,7 +6527,7 @@ async function checkComposerSubmission(context, origin, locale) {
       }
       await route.fulfill({json:{id:(name === 'second.txt' ? 'b' : 'a').repeat(64),name,bytes:3}});
     });
-    await (await choose()).setFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
+    await (await openComposerFileChooser(page)).setFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('one')});
     const chip = page.locator('.rsi-chip-remove').first();
     await chip.focus();
     const retained = await chip.elementHandle();
@@ -6579,7 +6573,7 @@ async function checkComposerSubmission(context, origin, locale) {
     });
     assert(await stop.isHidden());
 
-    const latePicker = await choose();
+    const latePicker = await openComposerFileChooser(page);
     await page.evaluate(async () => {
       const {controller, bridge} = window.__E2E__;
       const sent = window.uploads = [];
@@ -6608,7 +6602,7 @@ async function checkComposerSubmission(context, origin, locale) {
     await latePicker.setFiles(selected);
     assert(!await latePicker.element().evaluate(el => el.isConnected));
     assert.deepEqual(await page.evaluate(() => window.uploads), [['pasted.txt',4],['clipboard.png',2]]);
-    const currentPicker = await choose();
+    const currentPicker = await openComposerFileChooser(page);
     await currentPicker.setFiles(selected);
     assert(!await currentPicker.element().evaluate(el => el.isConnected));
     assert.deepEqual(await page.evaluate(() => window.uploads.slice(2)), [['a.txt',1],['b.txt',1]]);

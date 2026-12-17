@@ -23,6 +23,15 @@ export const protocols = Object.freeze({
 
 const hostEpochs = new WeakMap();
 
+export async function openComposerFileChooser(page) {
+  await page.locator('[data-action=composer-actions]').click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('option', {name:/\/file$/}).click(),
+  ]);
+  return chooser;
+}
+
 export async function chooseConversationAction(page, selector) {
   await page.locator('[data-action="conversation-actions"]').click();
   await page.locator('.rsi-topbar :popover-open').locator(selector).click();
