@@ -40,19 +40,31 @@ export async function desktopPage(app) {
 }
 
 export async function fitDesktopView(app, page, view) {
-  const resize = async (width, height) => {
-    const window = await app.browserWindow(page);
-    try { await window.evaluate((w, size) => w.setContentSize(...size), [width, height]); }
-    finally { await window.dispose(); }
-  };
-  await resize(view.width, view.height);
-  // Windows rounds the Electron content rectangle at fractional display scale.
-  const size = await page.evaluate(() => ({width:innerWidth, height:innerHeight}));
-  if (size.width !== view.width || size.height !== view.height) {
-    await resize(2 * view.width - size.width, 2 * view.height - size.height);
-  }
-  await page.waitForFunction(({width, height}) => innerWidth === width && innerHeight === height, view);
-  await page.waitForFunction(theme => document.documentElement.style.colorScheme === theme, view.theme);
+  const window = await app.browserWindow(page);
+  try {
+    await window.evaluate((win, {width, height}) => {
+      const {x, y} = win.getContentBounds();
+      const box = {};
+      let w, h;
+      const resize = () => {
+        win.setContentBounds(box);
+        [w, h] = win.getContentSize();
+        return w === width && h === height;
+      };
+      // Fractional scaling can skip a size entirely at one window origin.
+      // Move only the axis that still misses after correcting the size.
+      for (const offset of [0, 1, -1]) {
+        if (w !== width) { box.x = x + offset; box.width = width; }
+        if (h !== height) { box.y = y + offset; box.height = height; }
+        if (resize()) return;
+        box.width += width - w;
+        box.height += height - h;
+        if (resize()) return;
+      }
+    }, view);
+  } finally { await window.dispose(); }
+  await page.waitForFunction(({width, height, theme}) => innerWidth === width && innerHeight === height &&
+    document.documentElement.style.colorScheme === theme, view);
   const measuredView = await page.evaluate(() => ({width:innerWidth,height:innerHeight,density:devicePixelRatio,
     locale:document.documentElement.lang,theme:document.documentElement.style.colorScheme}));
   assert.deepEqual(measuredView, view);

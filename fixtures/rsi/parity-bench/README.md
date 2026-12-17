@@ -144,8 +144,13 @@ idle and active whole-family results for Web and Desktop.
 `--idle-desktop-memory` opens the native WebKitGTK or WebView2 desktop and the
 reference Electron development project with its prepared primary runtime. Both
 show the selected default workspace and an empty composer at the same viewport,
-language, resolved color scheme and display density. The reference starts with
-the matching appearance preference in its isolated Host configuration. The sampler includes the resident Host in both
+language, resolved color scheme and display density. For both memory and workflow
+measurements the Electron window must match the native client's CSS viewport
+exactly. On fractional displays the fixture may move a window edge by one
+logical pixel to resolve rounding. It sizes the real window in the main process
+and waits for the renderer to confirm the dimensions before measuring memory
+or selecting the saved conversation. The reference starts with the matching
+appearance preference in its isolated Host configuration. The sampler includes the resident Host in both
 families. Supply sibling core and desktop executables from the same build.
 Locate the matching Host under the Electron main process, which can differ
 from the launcher's process on Windows. Exercise child matching and memory

@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { desktopPage } from './desktop-workbench.mjs';
+import { desktopPage, fitDesktopView } from './desktop-workbench.mjs';
 import { waitForDefaultWorkspace } from './idle-workbench.mjs';
 import { closeReferenceDesktop, configureReferenceWorkspace, launchShell, referenceDesktopLaunch } from './shell-process.mjs';
 
@@ -121,6 +121,39 @@ test('an empty Electron profile defers credentials before entering the workbench
   assert.equal(await desktopPage(app), ready);
   assert.equal(await desktopPage(app), ready);
   assert.equal(step, 2);
+});
+
+test('desktop size matching preserves height when a fractional display skips a width', async () => {
+  const view = {width:1440, height:900, density:1.75, theme:'light', locale:'en'};
+  for (const skip of [false, true]) {
+    const requests = [];
+    let actual;
+    const window = {
+      getContentBounds: () => ({x:0, y:0, width:1270, height:821}),
+      setContentBounds({x, y, width, height}) {
+        requests.push([x, y, width, height]);
+        // At this origin consecutive logical widths map to 1439 and 1441.
+        actual = [skip && x === 0 && width === 1440 ? 1439 : width, height];
+      },
+      getContentSize: () => actual,
+    };
+    let disposed = false;
+    const app = {async browserWindow() {
+      return {
+        evaluate: (fn, args) => fn(window, args),
+        dispose() { disposed = true; },
+      };
+    }};
+    const page = {
+      async waitForFunction() { assert.deepEqual(actual, [1440, 900]); },
+      async evaluate() { return view; },
+    };
+    assert.deepEqual(await fitDesktopView(app, page, view), view);
+    assert(disposed);
+    assert.deepEqual(requests, skip
+      ? [[0,0,1440,900], [0,0,1441,900], [1,0,1440,900]]
+      : [[0,0,1440,900]]);
+  }
 });
 
 test('composer restoration can follow first paint with the sidebar closed', async () => {
