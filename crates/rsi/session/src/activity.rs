@@ -16,6 +16,23 @@ struct Cached {
     sequence: u64,
     open: bool,
 }
+
+#[derive(Clone, Copy)]
+enum Cut {
+    Current { sequence: u64, open: bool },
+    Missing,
+    Unknown,
+}
+impl Cut {
+    fn failure(error: &StoreError) -> Self {
+        if matches!(error, StoreError::NotFound(_)) {
+            Self::Missing
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
 impl Default for Managed {
     fn default() -> Self {
         Self {
@@ -65,65 +82,75 @@ impl LocalSessionService {
                 result.map_err(|_| SessionError::Invalid("activity read deadline elapsed".into()))?,
         }
     }
-    async fn activity_cuts(
-        &self,
-        sessions: &[SessionId],
-    ) -> BTreeMap<SessionId, std::result::Result<(u64, bool), StoreError>> {
+    async fn activity_cuts(&self, selected: &BTreeMap<SessionId, bool>) -> Vec<Cut> {
+        if selected.is_empty() {
+            return Vec::new();
+        }
         let revision = self.projection_service.activity_revision();
-        let mut cuts = BTreeMap::new();
-        let missing = {
+        let mut cuts = vec![Cut::Unknown; selected.len()];
+        let mut missing = Vec::new();
+        let mut positions = Vec::new();
+        {
             let cache = self.activity.cached.lock().expect("activity cache");
-            sessions
-                .iter()
-                .filter_map(|session| {
-                    if let Some(cached) = cache
-                        .get(session)
-                        .filter(|cached| Some(cached.revision) == revision)
-                    {
-                        cuts.insert(session.clone(), Ok((cached.sequence, cached.open)));
-                        None
-                    } else {
-                        Some(session.clone())
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
-        for batch in missing.chunks(64) {
-            let rows = match self.store.session_activity_cuts(batch).await {
-                Ok(rows) => rows,
-                Err(error) => vec![Err(error); batch.len()],
-            };
-            for (session, row) in batch.iter().zip(rows) {
-                cuts.insert(
-                    session.clone(),
-                    row.map(|row| (row.durable_fact_seq, row.has_open_turn)),
-                );
+            for (position, session) in selected.keys().enumerate() {
+                if let Some(cached) = cache
+                    .get(session)
+                    .filter(|cached| Some(cached.revision) == revision)
+                {
+                    cuts[position] = Cut::Current {
+                        sequence: cached.sequence,
+                        open: cached.open,
+                    };
+                } else {
+                    missing.push(session.clone());
+                    positions.push(position);
+                }
             }
         }
-        if let Some(revision) = revision
-            .filter(|revision| Some(*revision) == self.projection_service.activity_revision())
+        if missing.is_empty() {
+            return cuts;
+        }
+        for (batch, slots) in missing.chunks(64).zip(positions.chunks(64)) {
+            match self.store.session_activity_cuts(batch).await {
+                Ok(rows) => {
+                    for (&index, row) in slots.iter().zip(rows) {
+                        cuts[index] = match row {
+                            Ok(row) => Cut::Current {
+                                sequence: row.durable_fact_seq,
+                                open: row.has_open_turn,
+                            },
+                            Err(error) => Cut::failure(&error),
+                        };
+                    }
+                }
+                Err(error) => {
+                    for &index in slots {
+                        cuts[index] = Cut::failure(&error);
+                    }
+                }
+            }
+        }
+        if let Some(revision) =
+            revision.filter(|value| Some(*value) == self.projection_service.activity_revision())
         {
-            for session in missing {
-                if let Some(Ok((sequence, open))) = cuts.get(&session) {
-                    self.cache_activity(
-                        &session,
+            let mut cache = self.activity.cached.lock().expect("activity cache");
+            for (session, index) in missing.into_iter().zip(positions) {
+                if let Cut::Current { sequence, open } = cuts[index] {
+                    if cache.len() >= 128 && !cache.contains_key(&session) {
+                        cache.pop_first();
+                    }
+                    cache.insert(
+                        session,
                         Cached {
                             revision,
-                            sequence: *sequence,
-                            open: *open,
+                            sequence,
+                            open,
                         },
                     );
                 }
             }
         }
         cuts
-    }
-    fn cache_activity(&self, session: &SessionId, cached: Cached) {
-        let mut cache = self.activity.cached.lock().expect("activity cache");
-        if cache.len() >= 128 && !cache.contains_key(session) {
-            cache.pop_first();
-        }
-        cache.insert(session.clone(), cached);
     }
     async fn retain_visible_activity(
         &self,
@@ -248,23 +275,21 @@ impl LocalSessionService {
         let leases = self
             .retain_visible_activity(&mut selected, visibility.locations())
             .await?;
-        let ids: Vec<_> = selected.keys().cloned().collect();
-        let mut cuts = self.activity_cuts(&ids).await;
-        let mut entries = Vec::new();
-        for (session, running) in selected {
-            let (fact_seq, status) = match cuts.remove(&session).expect("selected activity cut") {
-                Ok((sequence, open)) => (
-                    sequence.to_string(),
-                    if !open {
-                        ActivityStatus::Idle
-                    } else if running {
-                        ActivityStatus::Running
-                    } else {
-                        ActivityStatus::Unknown
-                    },
-                ),
-                Err(StoreError::NotFound(_)) if !running => continue,
-                Err(_) => ("0".into(), ActivityStatus::Unknown),
+        let cuts = self.activity_cuts(&selected).await;
+        let mut entries = Vec::with_capacity(selected.len());
+        for ((session, running), cut) in selected.into_iter().zip(cuts) {
+            let (fact_seq, status) = match cut {
+                Cut::Current {
+                    sequence,
+                    open: false,
+                } => (sequence, ActivityStatus::Idle),
+                Cut::Current {
+                    sequence,
+                    open: true,
+                } if running => (sequence, ActivityStatus::Running),
+                Cut::Current { sequence, .. } => (sequence, ActivityStatus::Unknown),
+                Cut::Missing if !running => continue,
+                Cut::Missing | Cut::Unknown => (0, ActivityStatus::Unknown),
             };
             entries.push(SessionActivity {
                 session,

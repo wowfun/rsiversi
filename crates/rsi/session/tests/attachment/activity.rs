@@ -51,11 +51,7 @@ fn activity_service(
 #[tokio::test]
 async fn missing_residents_require_neither_interactions_nor_activity_cuts() {
     let store = Arc::new(MemoryStore::new());
-    let roster = Arc::new(Roster {
-        ids: vec![SessionId::new("missing").unwrap()],
-        present: true.into(),
-        revision: 0.into(),
-    });
+    let roster = Roster::new(vec![SessionId::new("missing").unwrap()]);
     let approvals = Arc::new(TreeApprovals::default());
     let service = activity_service(store.clone(), roster, approvals.clone());
     assert!(service.activity().await.unwrap().entries.is_empty());
@@ -70,11 +66,7 @@ async fn simultaneous_activity_readers_wait_for_capacity_and_recheck_their_acces
     let store = Arc::new(MemoryStore::new());
     let id = SessionId::new("resident").unwrap();
     seed_attachment_history(&store, &id).await;
-    let roster = Arc::new(Roster {
-        ids: vec![id],
-        present: true.into(),
-        revision: 0.into(),
-    });
+    let roster = Roster::new(vec![id]);
     let approvals = Arc::new(TreeApprovals::default());
     let gate = approvals.pending.lock().await;
     let service = activity_service(store.clone(), roster, approvals.clone());
@@ -155,11 +147,7 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
             })
             .await
             .unwrap();
-        let roster = Arc::new(Roster {
-            ids: vec![id.clone()],
-            present: std::sync::atomic::AtomicBool::new(true),
-            revision: std::sync::atomic::AtomicU64::new(0),
-        });
+        let roster = Roster::new(vec![id.clone()]);
         let approvals = Arc::new(TreeApprovals::default());
         let gate = approvals.pending.lock().await;
         let policy = Arc::new(ReadingPolicy {
@@ -226,13 +214,21 @@ struct Roster {
     ids: Vec<SessionId>,
     present: std::sync::atomic::AtomicBool,
     revision: std::sync::atomic::AtomicU64,
+    revision_reads: AtomicUsize,
+}
+
+impl Roster {
+    fn new(ids: Vec<SessionId>) -> Arc<Self> {
+        Arc::new(Self {
+            ids,
+            present: true.into(),
+            revision: 0.into(),
+            revision_reads: 0.into(),
+        })
+    }
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "One maximum-roster fixture verifies batching, cache refresh, revision races and batch failure recovery"
-)]
 async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
     let store = Arc::new(MemoryStore::new());
     let ids = (0..128)
@@ -271,11 +267,7 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
             .await
             .unwrap();
     }
-    let roster = Arc::new(Roster {
-        ids: ids[64..].to_vec(),
-        present: std::sync::atomic::AtomicBool::new(true),
-        revision: std::sync::atomic::AtomicU64::new(0),
-    });
+    let roster = Roster::new(ids[64..].to_vec());
     let service = activity_service(
         store.clone(),
         roster.clone(),
@@ -288,13 +280,16 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
     let open_reads = store.open_turn_read_count();
     let page = service.activity().await.unwrap();
     assert_eq!(page.entries.len(), 128);
+    assert!(page.entries.iter().all(|row| row.fact_seq == 1));
     let after = store.activity_read_counts();
     assert_eq!(
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
         (2, 1, 0)
     );
     assert_eq!(store.open_turn_read_count(), open_reads);
+    roster.revision_reads.store(0, Ordering::Relaxed);
     service.activity().await.unwrap();
+    assert_eq!(roster.revision_reads.load(Ordering::Relaxed), 1);
     assert_eq!(store.activity_read_counts().0, after.0);
     roster.revision.fetch_add(1, Ordering::AcqRel);
     service.activity().await.unwrap();
@@ -325,19 +320,14 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
         failed
             .entries
             .iter()
-            .filter(|entry| entry.fact_seq == "0" && entry.status == ActivityStatus::Unknown)
+            .filter(|entry| entry.fact_seq == 0 && entry.status == ActivityStatus::Unknown)
             .count(),
         64
     );
-    assert!(
-        service
-            .activity()
-            .await
-            .unwrap()
-            .entries
-            .iter()
-            .all(|entry| entry.fact_seq == "1")
-    );
+    let before_retry = store.activity_read_counts().0;
+    let recovered = service.activity().await.unwrap();
+    assert_eq!(recovered.entries, page.entries);
+    assert_eq!(store.activity_read_counts().0, before_retry + 1);
     service.stop().await.unwrap();
 }
 #[async_trait]
@@ -349,6 +339,7 @@ impl SessionProjections for Roster {
         panic!("attention uses the resident roster")
     }
     fn activity_revision(&self) -> Option<u64> {
+        self.revision_reads.fetch_add(1, Ordering::Relaxed);
         Some(self.revision.load(Ordering::Acquire))
     }
     fn resident_activity(&self) -> TurnResult<ResidentActivityPage> {
@@ -425,11 +416,7 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
             .await
             .unwrap();
     }
-    let roster = Arc::new(Roster {
-        ids: vec![id.clone()],
-        present: std::sync::atomic::AtomicBool::new(true),
-        revision: std::sync::atomic::AtomicU64::new(0),
-    });
+    let roster = Roster::new(vec![id.clone()]);
     let approvals = Arc::new(TreeApprovals::default());
     approvals.pending.lock().await.insert(
         id.clone(),
@@ -531,7 +518,7 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
     roster.revision.fetch_add(1, Ordering::AcqRel);
     page = service.activity().await.unwrap();
     let completed = page.entries.iter().find(|row| row.session == id).unwrap();
-    assert_eq!(completed.fact_seq, "2");
+    assert_eq!(completed.fact_seq, 2);
     assert_eq!(
         completed.status,
         ActivityStatus::Idle,

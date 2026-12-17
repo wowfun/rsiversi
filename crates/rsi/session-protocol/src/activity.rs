@@ -3,8 +3,7 @@ use crate::{SessionId, TurnId};
 use serde::{Deserialize, Serialize};
 
 /// Current ownership of native activity, not external-effect settlement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivityStatus {
     /// A durable Turn is open and the sampled current Kernel owns work.
     Running,
@@ -46,13 +45,12 @@ impl ActivityRequest {
     }
 }
 /// One bounded native attention candidate.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionActivity {
     /// Exact native Session identity.
     pub session: SessionId,
-    /// Canonical decimal durable Fact watermark; never a floating-point number.
-    pub fact_seq: String,
+    /// Exact durable Fact watermark at this activity cut.
+    pub fact_seq: u64,
     /// Current-owner classification.
     pub status: ActivityStatus,
     /// At most 32 current exact interaction targets.
@@ -61,8 +59,7 @@ pub struct SessionActivity {
     pub truncated: bool,
 }
 /// At most 128 distinct candidates, without loading historical transcripts.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionActivityPage {
     /// Bounded current-generation candidates.
     pub entries: Vec<SessionActivity>,

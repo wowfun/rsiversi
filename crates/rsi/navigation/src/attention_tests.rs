@@ -274,7 +274,7 @@ fn pending(index: usize, escapes: usize) -> rsi_session_protocol::SessionActivit
     use rsi_agent_session_protocol::{SessionId, TurnId};
     rsi_session_protocol::SessionActivity {
         session: SessionId::new(format!("{index:0256}")).unwrap(),
-        fact_seq: "1".into(),
+        fact_seq: 1,
         status: ActivityStatus::Running,
         requests: (0..32)
             .map(|id| rsi_session_protocol::ActivityRequest::Approval {
@@ -400,7 +400,7 @@ async fn first_page_orders_cold_and_managed_reminders_together() {
     let managed: Vec<_> = (0..16)
         .map(|n| rsi_session_protocol::SessionActivity {
             session: SessionId::new(format!("managed-{n}")).unwrap(),
-            fact_seq: "1".into(),
+            fact_seq: 1,
             status: ActivityStatus::Idle,
             requests: Vec::new(),
             truncated: false,

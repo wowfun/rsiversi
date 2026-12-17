@@ -235,8 +235,10 @@ of an existing draft shares its state, not the original caller's authority.
 Recent enumeration applies a retained visibility grant inside the Store's
 creation-ordered page query. Activity visibility uses one bounded access batch
 for location/protection; a Store may decode Headers to produce those fields.
-Durable activity cuts use batches of at most 64 Sessions after cache lookup.
-Each batch has one durable read snapshot. Cut failures produce Unknown activity;
+The selected Session order carries through the durable cut read. A complete
+cache hit needs only the initial Kernel revision. Misses use batches of at most
+64 Sessions. Each batch has one durable read snapshot. Successful misses publish
+together under one cache lock after a stable revision check. Cut failures produce Unknown activity;
 access failures remain explicit, and publication rechecks caller and protection
 revocation. A revision change during cut collection prevents cache publication.
 Stream publication checks current authorization for each item and releases that

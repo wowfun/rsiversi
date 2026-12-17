@@ -235,8 +235,9 @@ handle. Routing identities retain their originating broker's grammar. An
 [approval](../../rsi-approval/protocol/README.md) ID is opaque and may contain up
 to 4 KiB, including a combined Turn and effect ID. A
 [question](../../rsi-user-questions/protocol/README.md) ID is limited to 256
-bytes without controls. Results carry exact pending approval/question identities, a durable Fact
-watermark and current-owner running evidence. A durable open Turn without that
+bytes without controls. Results carry the exact pending identities, a local
+`u64` durable Fact watermark and current-owner running evidence. The attention
+wire projection owns decimal encoding of its separate reading position. A durable open Turn without that
 evidence is `Unknown`; a closed durable cut is `Idle`, not proof that all external
 effects settled. Missing unpublished drafts are omitted. Truncation is explicit.
 At most two collections run concurrently. Callers wait in arrival order within
