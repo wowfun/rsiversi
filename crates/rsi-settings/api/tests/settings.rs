@@ -236,7 +236,7 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
     );
     assert!(matches!(
         access
-            .set_fields("ui", &version, None, Default::default())
+            .set_fields("ui", &version, None, serde_json::Map::new())
             .await,
         Err(SettingsError::Conflict { .. })
     ));
@@ -267,7 +267,12 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
         .unwrap();
     assert!(matches!(
         access
-            .set_fields("ui", &created.version(), Some("keep"), Default::default())
+            .set_fields(
+                "ui",
+                &created.version(),
+                Some("keep"),
+                serde_json::Map::new()
+            )
             .await,
         Err(SettingsError::InvalidInput(_))
     ));
@@ -308,6 +313,26 @@ async fn field_assignment_counts_inherited_properties_toward_the_section_limit()
     ));
     assert_eq!(registration.scope.get().unwrap(), initial);
     assert_eq!(std::fs::read(path).unwrap(), b"{}");
+}
+
+async fn assert_raw_access_rejected(dispatch: &dyn ApiDispatch) {
+    let operation = dispatch
+        .operations()
+        .unwrap()
+        .into_iter()
+        .find(|operation| operation.id.name() == "read")
+        .unwrap();
+    let invocation = dispatch
+        .admit(&operation.call(), CallOrigin::Local)
+        .unwrap();
+    let input = invocation
+        .input_budget()
+        .copy(br#"{"namespace":"ui","raw":true}"#)
+        .unwrap();
+    assert!(matches!(
+        invocation.invoke(input).await,
+        Err(ApiError::Invalid(_))
+    ));
 }
 
 #[tokio::test]
@@ -397,23 +422,7 @@ async fn native_file_and_namespace_api_preserve_cas_last_good_state_and_scope_id
         .unwrap();
     let document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(document["hidden"], json!({"private":"retained"}));
-    let operation = dispatch
-        .operations()
-        .unwrap()
-        .into_iter()
-        .find(|operation| operation.id.name() == "read")
-        .unwrap();
-    let invocation = dispatch
-        .admit(&operation.call(), CallOrigin::Local)
-        .unwrap();
-    let input = invocation
-        .input_budget()
-        .copy(br#"{"namespace":"ui","raw":true}"#)
-        .unwrap();
-    assert!(matches!(
-        invocation.invoke(input).await,
-        Err(ApiError::Invalid(_))
-    ));
+    assert_raw_access_rejected(dispatch.as_ref()).await;
     drop(replacement.lease);
     plugin.dispose().await;
     assert!(

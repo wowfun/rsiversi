@@ -168,17 +168,16 @@ fn linked(id: &str, factory: Arc<dyn rsi_meta::PluginFactory>) -> ResolvedFactor
     ResolvedFactory::linked(id, "test", UpdateMode::Replayable, factory)
 }
 
-#[tokio::test]
-async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
+async fn memory_runtime(
+    document: Value,
+) -> (Runtime, rsi_meta::FiberHandle, rsi_meta::FiberHandle) {
     let runtime = Runtime::default();
     let provider = runtime
         .root()
         .apply(
             linked(
                 "rsi.settings.memory",
-                Arc::new(MemorySettingsProviderFactory::new(json!({
-                    "agent": {"model":"stored", "nested":{"user":true}}
-                }))),
+                Arc::new(MemorySettingsProviderFactory::new(document)),
             ),
             Value::Null,
         )
@@ -192,38 +191,50 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
         )
         .await
         .unwrap();
+    (runtime, provider, service)
+}
+
+async fn assert_user_projection(
+    projected: &dyn rsi_settings_protocol::SettingsScope,
+    updated: &rsi_settings_protocol::SettingsSnapshot,
+) {
+    for (field, expected) in [
+        (Some("list"), None),
+        (Some("model"), Some(json!("next"))),
+        (None, Some(json!({"model":"next"}))),
+    ] {
+        assert_eq!(
+            projected.user_value(field).await.unwrap(),
+            (updated.version(), expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
+    let (runtime, provider, service) = memory_runtime(json!({
+        "agent": {"model":"stored", "nested":{"user":true}}
+    }))
+    .await;
     let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
     let registration = settings
         .register(SettingsSpec {
-            namespace: "agent".into(),
             defaults: json!({"model":"default", "nested":{"default":true}, "list":[1]}),
             base: json!({"nested":{"base":true}, "list":[2]}),
-            metadata: rsi_settings_protocol::SettingsMetadata {
-                schema: serde_json::json!({"type":"object"}),
-                applies: rsi_settings_protocol::SettingsApply::Live,
-                description: "Fixture values apply live".into(),
-                sensitive_fields: vec![],
-            },
-            validator: Arc::new(ValidateWith(|value: &Value| {
-                value
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(|_| ())
-                    .ok_or_else(|| SettingsError::InvalidInput("model is required".into()))
-            })),
+            ..spec()
         })
         .unwrap();
+    let before = registration.scope.wait_for_change(None).await.unwrap();
     assert_eq!(
-        *registration.scope.get().unwrap().value,
+        *before.value,
         json!({
             "model":"stored",
             "nested":{"default":true,"base":true,"user":true},
             "list":[2]
         })
     );
-    assert_eq!(registration.scope.wait_for_revision(None).await.unwrap(), 0);
-    let before = registration.scope.get().unwrap();
-    let mut change = registration.scope.wait_for_revision(Some(0));
+    assert_eq!(before, registration.scope.get().unwrap());
+    let mut change = registration.scope.wait_for_change(Some(0));
     tokio::select! { biased;
         result = &mut change => panic!("woke before commit: {result:?}"),
         () = std::future::ready(()) => {}
@@ -249,24 +260,15 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
     assert_eq!(projected.get().unwrap().value["model"], "next");
     assert_eq!(before.value["model"], "stored");
     assert_eq!(before.revision, 0);
-    assert_eq!(change.await.unwrap(), updated.revision);
-    assert_eq!(
-        projected.wait_for_revision(Some(0)).await.unwrap(),
-        updated.revision
-    );
+    let observed = change.await.unwrap();
+    assert_eq!(observed, updated);
+    assert!(std::ptr::eq(
+        &raw const *observed.value,
+        &raw const *updated.value
+    ));
+    assert_eq!(projected.wait_for_change(Some(0)).await.unwrap(), updated);
     assert_eq!(projected.get().unwrap(), updated);
-    assert_eq!(
-        projected.user_value(Some("list")).await.unwrap(),
-        (updated.version(), None)
-    );
-    assert_eq!(
-        projected.user_value(Some("model")).await.unwrap(),
-        (updated.version(), Some(json!("next")))
-    );
-    assert_eq!(
-        projected.user_value(None).await.unwrap(),
-        (updated.version(), Some(json!({"model":"next"})))
-    );
+    assert_user_projection(projected.as_ref(), &updated).await;
     assert!(settings.scope("unregistered").is_err());
     assert!(settings.scope("bad namespace").is_err());
     assert_eq!(updated.revision, 1);
@@ -277,7 +279,7 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
             actual: 1
         })
     ));
-    let mut retirement = projected.wait_for_revision(Some(updated.revision));
+    let mut retirement = projected.wait_for_change(Some(updated.revision));
     tokio::select! { biased;
         result = &mut retirement => panic!("woke before retirement: {result:?}"),
         () = std::future::ready(()) => {}
@@ -470,26 +472,7 @@ async fn panicking_provider_does_not_strand_retiring_namespace_ownership() {
 #[tokio::test]
 async fn client_projection_fences_recreated_namespaces_even_when_the_revision_repeats() {
     use rsi_settings_protocol::SettingsAccessContract;
-    let runtime = Runtime::default();
-    let provider = runtime
-        .root()
-        .apply(
-            linked(
-                "rsi.settings.memory",
-                Arc::new(MemorySettingsProviderFactory::new(json!({}))),
-            ),
-            Value::Null,
-        )
-        .await
-        .unwrap();
-    let service = runtime
-        .root()
-        .apply(
-            linked("rsi.settings", Arc::new(SettingsFactory)),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let (runtime, provider, service) = memory_runtime(json!({})).await;
     let registry = runtime.root().lookup_local::<SettingsContract>().unwrap();
     let access = runtime
         .root()

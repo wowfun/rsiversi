@@ -426,71 +426,73 @@ pub fn operations() -> [OperationSpec; 5] {
 
 /// `workspace-plugins/list/1` operation descriptor.
 pub fn list_operation() -> OperationSpec {
-    OperationSpec {
-        protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("workspace-plugins", "list", 1).expect("constant operation"),
-        access: OperationAccess::Authenticated,
-        class: OperationClass::Data,
-        effect: OperationEffect::Read,
-        encoding: RequestEncoding::Json,
-        maximum_request_bytes: 1024,
-        maximum_response_bytes: MAXIMUM_LIST_RESPONSE_BYTES,
-    }
+    operation(
+        "list",
+        OperationClass::Data,
+        OperationEffect::Read,
+        MAXIMUM_LIST_RESPONSE_BYTES,
+    )
 }
 
-/// Streaming `workspace-plugins/observe/1` operation descriptor (`R19`).
+/// Streaming `workspace-plugins/observe/1` operation descriptor.
 pub fn observe_operation() -> OperationSpec {
-    OperationSpec {
-        protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("workspace-plugins", "observe", 1).expect("constant operation"),
-        access: OperationAccess::Authenticated,
-        class: OperationClass::Subscription,
-        effect: OperationEffect::Read,
-        encoding: RequestEncoding::Json,
-        maximum_request_bytes: 1024,
-        maximum_response_bytes: MAXIMUM_LIST_RESPONSE_BYTES,
-    }
+    operation(
+        "observe",
+        OperationClass::Subscription,
+        OperationEffect::Read,
+        MAXIMUM_LIST_RESPONSE_BYTES,
+    )
 }
 
 /// `workspace-plugins/load/1` operation descriptor.
 pub fn load_operation() -> OperationSpec {
-    OperationSpec {
-        protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("workspace-plugins", "load", 1).expect("constant operation"),
-        access: OperationAccess::Authenticated,
-        class: OperationClass::Data,
-        effect: OperationEffect::Read,
-        encoding: RequestEncoding::Json,
-        maximum_request_bytes: 1024,
-        maximum_response_bytes: 1024 * 1024,
-    }
+    operation(
+        "load",
+        OperationClass::Data,
+        OperationEffect::Read,
+        1024 * 1024,
+    )
 }
 
 /// Owner-only `workspace-plugins/set-approval/1` operation descriptor.
 pub fn set_approval_operation() -> OperationSpec {
-    OperationSpec {
-        protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("workspace-plugins", "set-approval", 1).expect("constant operation"),
-        access: OperationAccess::Credential,
-        class: OperationClass::Control,
-        effect: OperationEffect::Mutation,
-        encoding: RequestEncoding::Json,
-        maximum_request_bytes: 4096,
-        maximum_response_bytes: 16 * 1024,
-    }
+    operation(
+        "set-approval",
+        OperationClass::Control,
+        OperationEffect::Mutation,
+        16 * 1024,
+    )
 }
 
 /// Owner-only `workspace-plugins/graduate/1` operation descriptor.
 pub fn graduate_operation() -> OperationSpec {
+    operation(
+        "graduate",
+        OperationClass::Data,
+        OperationEffect::Mutation,
+        64 * 1024,
+    )
+}
+
+fn operation(
+    name: &str,
+    class: OperationClass,
+    effect: OperationEffect,
+    maximum_response_bytes: usize,
+) -> OperationSpec {
+    let (access, maximum_request_bytes) = match effect {
+        OperationEffect::Read => (OperationAccess::Authenticated, 1024),
+        OperationEffect::Mutation => (OperationAccess::Credential, 4096),
+    };
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
-        id: OperationId::new("workspace-plugins", "graduate", 1).expect("constant operation"),
-        access: OperationAccess::Credential,
-        class: OperationClass::Data,
-        effect: OperationEffect::Mutation,
+        id: OperationId::new("workspace-plugins", name, 1).expect("constant operation"),
+        access,
+        class,
+        effect,
         encoding: RequestEncoding::Json,
-        maximum_request_bytes: 4096,
-        maximum_response_bytes: 64 * 1024,
+        maximum_request_bytes,
+        maximum_response_bytes,
     }
 }
 

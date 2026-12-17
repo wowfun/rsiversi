@@ -6,7 +6,7 @@ use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
     ApiDispatch as _, ApiError, ApiOutput, AuthenticatedDevice, CallOrigin, DeviceId,
 };
-use rsi_execution::ExecutionLocation;
+use rsi_execution::{ExecutionLocation, ExecutionTargetId};
 use rsi_meta::{
     ActivationPlan, ConfigValue, Execution, PluginFactory, PreparedActivation, ResolvedFactory,
     Runtime, UpdateMode,
@@ -222,9 +222,11 @@ impl WorkspaceIngress for StubWorkspaceIngress {
     }
 }
 
+type SessionEntry = (Arc<SessionHeader>, Arc<SessionLifecycle>);
+
 #[derive(Debug)]
 struct StubSessionReads {
-    headers: Mutex<BTreeMap<SessionId, (Arc<SessionHeader>, Arc<SessionLifecycle>)>>,
+    headers: Mutex<BTreeMap<SessionId, SessionEntry>>,
 }
 
 impl StubSessionReads {
@@ -368,6 +370,48 @@ async fn invoke_op<Req: serde::Serialize>(
     inv.invoke(bytes).await
 }
 
+async fn assert_remote_observation_finishes(
+    registry: &ApiRegistry,
+    workspaces: &StubWorkspaceRegistry,
+) {
+    let workspace_id = WorkspaceId::from_bytes([0xaf; 32]);
+    let location = ExecutionLocation::Ssh {
+        target: ExecutionTargetId::parse("a".repeat(32)).unwrap(),
+    };
+    let remote = WorkspaceRecord::new(
+        workspace_id.clone(),
+        ExecutionCoordinates::new(location, "/remote").unwrap(),
+    );
+    workspaces
+        .records
+        .lock()
+        .unwrap()
+        .insert(workspace_id.clone(), remote);
+    let ApiOutput::Stream(mut stream) = invoke_op(
+        registry,
+        &observe_operation(),
+        CallOrigin::Local,
+        &ListWorkspacePluginsRequest {
+            workspace_id: workspace_id.clone(),
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a stream")
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let message = stream.next().await.unwrap().unwrap();
+        let inventory: WorkspacePluginsListReply =
+            serde_json::from_slice(message.json.as_bytes()).unwrap();
+        assert_eq!(inventory.workspace_id, workspace_id);
+        assert!(!inventory.supported_location);
+        assert!(inventory.plugins.is_empty());
+        assert!(stream.next().await.is_none());
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_and_restart_roundtrip()
  {
@@ -393,8 +437,9 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         owner_devices: BTreeSet::from([owner_dev_id.clone()]),
         total_leases_acquired: Arc::clone(&lease_completions),
     });
+    let workspaces = StubWorkspaceRegistry::new(ws_rec.clone());
     let ws_ingress: Arc<dyn WorkspaceIngress> = Arc::new(StubWorkspaceIngress {
-        registry: StubWorkspaceRegistry::new(ws_rec.clone()),
+        registry: workspaces.clone(),
     });
     let reads = Arc::new(StubSessionReads::new());
     let surfaces = Arc::new(SessionSurfaces::default());
@@ -456,10 +501,9 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         .unwrap();
 
     let execution = Execution::native(tokio::runtime::Handle::current());
-    let registry1 = ApiRegistry::new(execution.clone());
+    let registry1 = ApiRegistry::new(execution);
     let api1 = WorkspacePluginsApi::register(
         &registry1,
-        execution,
         Arc::clone(&owner1),
         owner_policy.clone(),
         ws_ingress.clone(),
@@ -467,6 +511,8 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         surfaces,
     )
     .unwrap();
+
+    assert_remote_observation_finishes(&registry1, &workspaces).await;
 
     // 1. Leave an interrupted `.stage-orphan` directory before graduation:
     //    `list/1` must ignore it AND the first graduation write must reclaim it!
@@ -841,11 +887,17 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let rem_receipt: WorkspacePluginApprovalReceipt =
         serde_json::from_slice(rem_rep.json.as_bytes()).unwrap();
     assert!(rem_receipt.removed);
-    drop(obs_stream);
 
     // 6. Shut down Host and cold-start a fresh Host instance on the same Settings provider & workspace:
     //    approved plugins remain intact and load cleanly with zero live SessionSurfaces!
-    api1.close().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), api1.close())
+        .await
+        .unwrap();
+    assert!(matches!(
+        obs_stream.next().await,
+        Some(Err(ApiError::ShuttingDown))
+    ));
+    assert!(obs_stream.next().await.is_none());
     registry1.close().await;
     drop(settings_reg1.lease);
     runtime1.shutdown().await;
@@ -855,10 +907,9 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
     let settings_reg2 = settings2.register(settings_spec()).unwrap();
     let owner2 = Arc::new(WorkspacePlugins::new(settings_reg2.scope));
     let exec2 = Execution::native(tokio::runtime::Handle::current());
-    let registry2 = ApiRegistry::new(exec2.clone());
+    let registry2 = ApiRegistry::new(exec2);
     let api2 = WorkspacePluginsApi::register(
         &registry2,
-        exec2,
         owner2,
         owner_policy,
         ws_ingress,

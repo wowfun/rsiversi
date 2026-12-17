@@ -37,6 +37,15 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
      comes from live Settings. Any content or capability drift—even a same-size edit with
      restored `mtime` loaded without `Rescan`—produces a new `ContentSha256` and fails
      closed with `approval_required`.
+   - The observation reads one approval snapshot per inventory. After the initial
+     offer, each scan uses the snapshot that satisfied the Settings wait. Slow
+     readers can skip intermediate revisions. The [API handoff](../../rsi-api/protocol/README.md)
+     admits the next item before scanning. Replies and domain errors charge
+     encoded bytes as they are written, up to the registered response limit.
+     The [API registry](../../rsi-api/README.md) owns subscription admission
+     and slot release. Remote workspaces finish after one unsupported inventory.
+     On cancellation, a file read in progress can finish without publishing
+     another item.
 3. **Owner-Only Approval & Crash-Safe Two-Phase Graduation**:
    - Both `set-approval/1` and `graduate/1` acquire and retain [`ConfigurationAccess`](../configuration-access/README.md)
      `ConfigurationLease`s across the entire mutation on `ApiContext::credential_origin()`
@@ -53,9 +62,10 @@ verification, and two-phase graduation over [`rsi-workspace-plugins-api`](../wor
      `.rsi/plugins/.tmp-stage-<nonce>`. Generated manifest and view JSON use
      the same compact encoding as the surface limits. Module and stylesheet
      bytes pass through unchanged. The writer syncs and reader-validates the
-     staged files, then moves any existing
-     `<plugin_id>` to `.backup-<plugin_id>` (never swept before `<plugin_id>` is in
-     place), publishes the staging directory through the retained plugins
-     directory without replacing another writer's entry, `sync_all`s
+     staged files, then moves any existing `<plugin_id>` to
+     `.backup-<plugin_id>`. Both this move and the publication of the staged
+     directory use the retained plugins directory and require a vacant
+     destination. A backup appearing after recovery aborts the move and
+     remains untouched. The writer then `sync_all`s
      `.rsi/plugins`, removes `.backup-<plugin_id>`, and commits the approval record
      via Settings CAS.

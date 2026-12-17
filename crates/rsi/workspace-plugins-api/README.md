@@ -15,7 +15,7 @@ graduation of live [`rsi-session-surfaces`](../session-surfaces/README.md) surfa
   delivers an initial `WorkspacePluginsListReply` for `workspace_id`. Further
   snapshots follow committed changes to the `rsi.workspace-plugins` Settings
   namespace, including approvals and graduations from other tabs and devices.
-  A remote workspace reports its unsupported location once.
+  A remote workspace reports its unsupported location once and ends the stream.
 - `workspace-plugins/load/1` (`OperationAccess::Authenticated`, `Data`, `Read`):
   delivery-time single-read closure verification computing `ContentSha256` over
   `(format_version = 1, raw_plugin_json, kind, sorted [(rel_path, exact_bytes)])`,

@@ -113,7 +113,7 @@ async fn failed_recovery_fences_only_target_and_survives_lease_retirement() {
         let target = service.register(spec("target")).unwrap();
         let old_id = target.scope.get().unwrap().scope_id;
         let sibling = service.register(spec("sibling")).unwrap();
-        let mut change = target.scope.wait_for_revision(Some(0));
+        let mut change = target.scope.wait_for_change(Some(0));
         tokio::select! { biased;
             result = &mut change => panic!("woke before uncertain write: {result:?}"),
             () = std::future::ready(()) => {}

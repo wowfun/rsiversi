@@ -62,6 +62,9 @@ a revision. Remote writes compare both: the identity changes on re-registration
 and service restart, so revision zero from an old owner cannot authorize a write
 to a new owner. Native `SettingsScope` already carries that identity implicitly;
 its revision-only methods retain their generation fence.
+`SettingsScope::wait_for_change` returns the resolved snapshot with the revision
+that satisfied the wait. The initial read accepts any revision. After that,
+callers supply the revision they actually used.
 An observation yields the current resolved snapshot followed by changes to that
 registration. A slow observer may skip intermediate revisions. Retirement or a
 failed publication requiring recovery ends the observation. Opening a fresh

@@ -300,7 +300,7 @@ impl SettingsAccess for Service {
         Ok(Box::pin(futures_util::stream::try_unfold(
             (scope, None),
             |(scope, after)| async move {
-                let snapshot = scope.when_changed(after, NamespaceState::snapshot).await?;
+                let snapshot = scope.when_changed(after).await?;
                 let revision = snapshot.revision;
                 Ok(Some((snapshot, (scope, Some(revision)))))
             },
@@ -608,11 +608,7 @@ fn check_namespace_vacant(state: &ServiceInner, namespace: &str) -> Result<()> {
 }
 
 impl Scope {
-    async fn when_changed<T>(
-        &self,
-        after: Option<u64>,
-        project: impl Fn(&NamespaceState) -> T,
-    ) -> Result<T> {
+    async fn when_changed(&self, after: Option<u64>) -> Result<SettingsSnapshot> {
         loop {
             let mut receiver = {
                 let state = self
@@ -625,7 +621,7 @@ impl Scope {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
                 if after != Some(entry.revision) {
-                    return Ok(project(entry));
+                    return Ok(entry.snapshot());
                 }
                 entry
                     .changes
@@ -640,8 +636,8 @@ impl Scope {
 
 #[async_trait]
 impl SettingsScope for Scope {
-    async fn wait_for_revision(&self, after: Option<u64>) -> Result<u64> {
-        self.when_changed(after, |entry| entry.revision).await
+    async fn wait_for_change(&self, after: Option<u64>) -> Result<SettingsSnapshot> {
+        self.when_changed(after).await
     }
 
     fn get(&self) -> Result<SettingsSnapshot> {

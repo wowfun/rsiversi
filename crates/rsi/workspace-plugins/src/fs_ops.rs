@@ -773,42 +773,59 @@ pub(crate) fn stage_and_publish_graduated_plugin(
             return Err(err);
         }
     };
-    let content_sha256 = verified.content_sha256;
+    publish_stage(&plugins_dir, &stage_name, plugin_id, exists)?;
+    Ok((verified.content_sha256, verified.capabilities))
+}
 
-    if exists {
-        // R3: `.backup-<plugin_id>` is never swept blindly; if interrupted before `<plugin_id>` is renamed in,
-        // `recover_before_publication` restores `.backup-<plugin_id>` -> `<plugin_id>`!
-        let backup_name = format!(".backup-{plugin_id}");
-        let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&backup_name));
-        rename_directory_in_parent(&plugins_dir, plugin_id, &backup_name).map_err(|e| {
-            let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
+fn publish_stage(
+    plugins_dir: &Directory,
+    stage_name: &str,
+    plugin_id: &str,
+    exists: bool,
+) -> Result<(), WorkspacePluginDomainError> {
+    let backup = exists.then(|| format!(".backup-{plugin_id}"));
+    let discard_stage = || {
+        let _ = remove_child_tree_no_follow(plugins_dir, OsStr::new(stage_name));
+    };
+    if let Some(name) = &backup {
+        rename_directory_in_parent(plugins_dir, plugin_id, name).map_err(|e| {
+            discard_stage();
             domain_err(
                 "io_error",
                 format!("move previous `{plugin_id}` aside: {e}"),
                 None,
             )
         })?;
-        if let Err(e) = rename_directory_in_parent(&plugins_dir, &stage_name, plugin_id) {
-            let _ = rename_directory_in_parent(&plugins_dir, &backup_name, plugin_id);
+    }
+    if let Err(e) = rename_directory_in_parent(plugins_dir, stage_name, plugin_id) {
+        if let Some(name) = &backup {
+            let _ = rename_directory_in_parent(plugins_dir, name, plugin_id);
             let _ = plugins_dir.sync_all();
-            let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
-            return Err(domain_err(
-                "io_error",
-                format!("publish `{plugin_id}` failed: {e}"),
-                None,
-            ));
         }
-        plugins_dir.sync_all().map_err(|e| {
+        discard_stage();
+        let code = if !exists && e.kind() == std::io::ErrorKind::AlreadyExists {
+            "already_exists"
+        } else {
+            "io_error"
+        };
+        return Err(domain_err(
+            code,
+            format!("publish `{plugin_id}` failed: {e}"),
+            None,
+        ));
+    }
+    plugins_dir.sync_all().map_err(|e| {
+        domain_err(
+            "io_error",
+            format!("sync `.rsi/plugins` after publish: {e}"),
+            None,
+        )
+    })?;
+    if let Some(name) = backup {
+        remove_child_tree_no_follow(plugins_dir, OsStr::new(&name)).map_err(|e| {
             domain_err(
                 "io_error",
-                format!("sync `.rsi/plugins` after publish: {e}"),
-                None,
-            )
-        })?;
-        remove_child_tree_no_follow(&plugins_dir, OsStr::new(&backup_name)).map_err(|e| {
-            domain_err(
-                "io_error",
-                format!("remove superseded backup `{backup_name}`: {e}"),
+                format!("remove superseded backup `{name}`: {e}"),
                 None,
             )
         })?;
@@ -819,27 +836,31 @@ pub(crate) fn stage_and_publish_graduated_plugin(
                 None,
             )
         })?;
-    } else if let Err(e) = rename_directory_in_parent(&plugins_dir, &stage_name, plugin_id) {
-        let _ = remove_child_tree_no_follow(&plugins_dir, OsStr::new(&stage_name));
-        let code = if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "already_exists"
-        } else {
-            "io_error"
-        };
-        return Err(domain_err(
-            code,
-            format!("publish `{plugin_id}` failed: {e}"),
-            None,
-        ));
-    } else {
-        plugins_dir.sync_all().map_err(|e| {
-            domain_err(
-                "io_error",
-                format!("sync `.rsi/plugins` after publish: {e}"),
-                None,
-            )
-        })?;
     }
+    Ok(())
+}
 
-    Ok((content_sha256, verified.capabilities))
+#[test]
+fn publication_cannot_remove_a_backup_that_appeared_after_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let plugins = open_absolute_directory_no_follow(&path).unwrap();
+    std::fs::create_dir(path.join("chart")).unwrap();
+    std::fs::write(path.join("chart/index.js"), b"original").unwrap();
+    recover_before_publication(&plugins).unwrap();
+    std::fs::create_dir(path.join(".tmp-stage-new")).unwrap();
+    std::fs::create_dir(path.join(".backup-chart")).unwrap();
+    std::fs::write(path.join(".backup-chart/keep"), b"later").unwrap();
+
+    let result = publish_stage(&plugins, ".tmp-stage-new", "chart", true);
+    assert!(result.is_err());
+    assert_eq!(
+        std::fs::read(path.join(".backup-chart/keep")).unwrap(),
+        b"later"
+    );
+    assert_eq!(
+        std::fs::read(path.join("chart/index.js")).unwrap(),
+        b"original"
+    );
+    assert!(!path.join(".tmp-stage-new").exists());
 }

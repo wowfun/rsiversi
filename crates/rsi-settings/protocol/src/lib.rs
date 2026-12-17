@@ -324,8 +324,8 @@ impl LocalContract for SettingsAccessContract {
 pub trait SettingsScope: fmt::Debug + Send + Sync + 'static {
     /// Returns the current resolved value.
     fn get(&self) -> Result<SettingsSnapshot>;
-    /// Returns the current revision, waiting if it matches the supplied revision.
-    async fn wait_for_revision(&self, after: Option<u64>) -> Result<u64>;
+    /// Returns a snapshot, waiting while its revision matches the supplied one.
+    async fn wait_for_change(&self, after: Option<u64>) -> Result<SettingsSnapshot>;
     /// Reads this owner's stored field, or the stored section when no field is requested.
     /// The version and value come from the same committed namespace revision.
     async fn user_value(&self, field: Option<&str>) -> Result<(SettingsVersion, Option<Value>)>;

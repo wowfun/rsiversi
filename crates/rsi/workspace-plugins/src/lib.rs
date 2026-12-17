@@ -34,7 +34,7 @@ use std::{
 /// Registered Settings namespace owning workspace plugin content-hash approvals.
 pub const NAMESPACE: &str = "rsi.workspace-plugins";
 
-fn settings_unavailable(error: SettingsError) -> WorkspacePluginDomainError {
+fn settings_unavailable(error: &SettingsError) -> WorkspacePluginDomainError {
     WorkspacePluginDomainError {
         code: "settings_unavailable".into(),
         message: error.to_string(),
@@ -112,8 +112,7 @@ pub fn approval_key(workspace_id: &WorkspaceId, plugin_id: &str) -> String {
 pub fn settings_spec() -> SettingsSpec {
     SettingsSpec {
         namespace: NAMESPACE.into(),
-        defaults: serde_json::to_value(WorkspacePluginsSettings::default())
-            .expect("serializable default settings"),
+        defaults: json!({"approvals": {}}),
         base: json!({}),
         metadata: rsi_settings_protocol::SettingsMetadata {
             schema: json!({
@@ -232,7 +231,7 @@ impl WorkspacePlugins {
                 .settings_scope
                 .user_value(None)
                 .await
-                .map_err(settings_unavailable)?;
+                .map_err(|error| settings_unavailable(&error))?;
             let mut section = raw.unwrap_or_default();
             let previous = read_approval(&section, &key)?;
             if let Some(next) = &mut entry
@@ -287,7 +286,19 @@ impl WorkspacePlugins {
         workspace_id: &WorkspaceId,
         workspace_root: &Path,
     ) -> Result<WorkspacePluginsListReply, WorkspacePluginDomainError> {
-        let settings = self.settings_scope.get().map_err(settings_unavailable)?;
+        let settings = self
+            .settings_scope
+            .get()
+            .map_err(|error| settings_unavailable(&error))?;
+        self.list_with_approvals(workspace_id, workspace_root, &settings.value)
+    }
+
+    fn list_with_approvals(
+        &self,
+        workspace_id: &WorkspaceId,
+        workspace_root: &Path,
+        approvals: &Value,
+    ) -> Result<WorkspacePluginsListReply, WorkspacePluginDomainError> {
         let Some(plugins_dir) = fs_ops::open_existing_plugins_dir(workspace_root)? else {
             return Ok(WorkspacePluginsListReply {
                 workspace_id: workspace_id.clone(),
@@ -310,10 +321,10 @@ impl WorkspacePlugins {
                     content_sha256: None,
                     declared_capabilities: Vec::new(),
                     approval_state: PluginApprovalState::Invalid,
-                    diagnostic: Some(if kind != EntryKind::Directory {
-                        "entry in .rsi/plugins must be a regular non-symlink directory".into()
-                    } else {
+                    diagnostic: Some(if kind == EntryKind::Directory {
                         "invalid plugin directory identifier".into()
+                    } else {
+                        "entry in .rsi/plugins must be a regular non-symlink directory".into()
                     }),
                     loaded: None,
                 });
@@ -327,7 +338,7 @@ impl WorkspacePlugins {
             ) {
                 Ok(verified) => {
                     let key = approval_key(workspace_id, &name);
-                    let approval_state = approval_state(&settings.value, &key, &verified)?;
+                    let approval_state = approval_state(approvals, &key, &verified)?;
                     let loaded = (approval_state == PluginApprovalState::Approved).then(|| {
                         LoadedWorkspacePlugin {
                             workspace_id: workspace_id.clone(),
@@ -385,7 +396,10 @@ impl WorkspacePlugins {
         workspace_root: &Path,
         plugin_id: &str,
     ) -> Result<LoadedWorkspacePlugin, WorkspacePluginDomainError> {
-        let settings = self.settings_scope.get().map_err(settings_unavailable)?;
+        let settings = self
+            .settings_scope
+            .get()
+            .map_err(|error| settings_unavailable(&error))?;
         let Some(plugins_dir) = fs_ops::open_existing_plugins_dir(workspace_root)? else {
             return Err(WorkspacePluginDomainError {
                 code: "not_found".into(),

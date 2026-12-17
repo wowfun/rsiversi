@@ -1,6 +1,5 @@
 use crate::{WorkspacePlugins, settings_spec};
 use async_trait::async_trait;
-use futures_util::Stream;
 use rsi_agent_session_protocol::SessionId;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistrarContract,
@@ -8,9 +7,7 @@ use rsi_api_protocol::{
 };
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
 use rsi_execution::ExecutionLocation;
-use rsi_meta::{
-    ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
-};
+use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_session_protocol::{SessionError, SessionReadContract, SessionReads};
 use rsi_session_surfaces::{SessionSurfaces, SessionSurfacesContract};
 use rsi_settings_protocol::SettingsContract;
@@ -22,18 +19,7 @@ use rsi_workspace_plugins_api::{
 use rsi_workspace_protocol::{
     WorkspaceError, WorkspaceId, WorkspaceIngress, WorkspaceIngressContract, WorkspaceKey,
 };
-use std::{
-    any::Any,
-    fmt,
-    path::PathBuf,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll},
-};
-use tokio::sync::{Semaphore, mpsc};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
-
-const MAXIMUM_CONCURRENT_OBSERVERS: usize = 32;
+use std::{any::Any, fmt, path::PathBuf, sync::Arc};
 
 /// Owner-authority admission returning a retained lease guard (`R6`) held across the entire mutation.
 pub trait ConfigurationAdmission: fmt::Debug + Send + Sync + 'static {
@@ -56,24 +42,18 @@ struct ApiState {
     workspaces: Arc<dyn WorkspaceIngress>,
     reads: Arc<dyn SessionReads>,
     surfaces: Arc<SessionSurfaces>,
-    execution: Execution,
-    observer_slots: Arc<Semaphore>,
-    tasks: TaskTracker,
-    stop: CancellationToken,
 }
 
 /// Registered API owner for `rsi-workspace-plugins-api` v2.
 #[derive(Debug)]
 pub struct WorkspacePluginsApi {
-    registrations: Vec<ApiRegistration>,
-    state: Arc<ApiState>,
+    registrations: [ApiRegistration; 5],
 }
 
 impl WorkspacePluginsApi {
     /// Registers `list/1`, `observe/1`, `load/1`, `set-approval/1`, and `graduate/1`.
     pub fn register(
         registrar: &dyn ApiRegistrar,
-        execution: Execution,
         owner: Arc<WorkspacePlugins>,
         owner_admission: Arc<dyn ConfigurationAdmission>,
         workspaces: Arc<dyn WorkspaceIngress>,
@@ -86,12 +66,8 @@ impl WorkspacePluginsApi {
             workspaces,
             reads,
             surfaces,
-            execution,
-            observer_slots: Arc::new(Semaphore::new(MAXIMUM_CONCURRENT_OBSERVERS)),
-            tasks: TaskTracker::new(),
-            stop: CancellationToken::new(),
         });
-        let registrations = vec![
+        let registrations = [
             registrar.register(
                 list_operation(),
                 Arc::new(ListHandler {
@@ -116,33 +92,14 @@ impl WorkspacePluginsApi {
                     state: state.clone(),
                 }),
             )?,
-            registrar.register(
-                graduate_operation(),
-                Arc::new(GraduateHandler {
-                    state: state.clone(),
-                }),
-            )?,
+            registrar.register(graduate_operation(), Arc::new(GraduateHandler { state }))?,
         ];
-        Ok(Self {
-            registrations,
-            state,
-        })
+        Ok(Self { registrations })
     }
 
-    /// Withdraws API registrations and drains active observer streams cleanly.
-    pub async fn close(mut self) {
-        self.state.stop.cancel();
-        for reg in std::mem::take(&mut self.registrations) {
-            reg.close().await;
-        }
-        self.state.tasks.close();
-        self.state.tasks.wait().await;
-    }
-}
-
-impl Drop for WorkspacePluginsApi {
-    fn drop(&mut self) {
-        self.state.stop.cancel();
+    /// Withdraws the operations and drains admitted calls and observers.
+    pub async fn close(self) {
+        futures_util::future::join_all(self.registrations.map(ApiRegistration::close)).await;
     }
 }
 
@@ -184,6 +141,15 @@ async fn resolve_workspace_local_root(
     }
 }
 
+fn unsupported_inventory(workspace_id: WorkspaceId) -> WorkspacePluginsListReply {
+    WorkspacePluginsListReply {
+        workspace_id,
+        supported_location: false,
+        truncated: false,
+        plugins: Vec::new(),
+    }
+}
+
 #[derive(Debug)]
 struct ListHandler {
     state: Arc<ApiState>,
@@ -210,12 +176,7 @@ impl ApiHandler for ListHandler {
         )
         .await?
         else {
-            let unsupported = WorkspacePluginsListReply {
-                workspace_id: req.workspace_id,
-                supported_location: false,
-                truncated: false,
-                plugins: Vec::new(),
-            };
+            let unsupported = unsupported_inventory(req.workspace_id);
             return Ok(ApiOutput::Reply(ApiMessage {
                 json: capacity.encode(&unsupported)?,
                 binary: None,
@@ -250,127 +211,50 @@ impl ApiHandler for ObserveHandler {
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
-        if !matches!(output, ApiResponseCapacity::Subscription { .. }) {
+        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
             return Err(ApiError::Unavailable);
-        }
-        if matches!(&context.origin, CallOrigin::Device(dev) if dev.revoked.is_cancelled()) {
-            return Err(ApiError::Unauthorized);
-        }
+        };
         let req: ListWorkspacePluginsRequest = serde_json::from_slice(input.as_bytes())
             .map_err(|_| ApiError::Invalid("malformed workspace-plugins/observe request".into()))?;
-        let slot = self
-            .state
-            .observer_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-        let root_opt = resolve_workspace_local_root(
+        let workspace_id = req.workspace_id;
+        let root = resolve_workspace_local_root(
             self.state.workspaces.as_ref(),
-            context.origin.clone(),
-            &req.workspace_id,
+            context.origin,
+            &workspace_id,
         )
         .await?;
-
-        let stop = self.state.stop.child_token();
-        let (sender, receiver) = mpsc::channel(1);
-        let stream = ForwardedStream {
-            receiver,
-            stop: stop.clone(),
-        };
-        let state = self.state.clone();
-        let ws_id = req.workspace_id;
-        let token = self.state.tasks.token();
-        self.state.execution.spawn_detached(async move {
-            let (_slot, _token) = (slot, token);
-            let revoked = match context.origin {
-                CallOrigin::Local => CancellationToken::new(),
-                CallOrigin::Device(device) => device.revoked,
+        let plugins = self.state.owner.clone();
+        let stream = async_stream::try_stream! {
+            let Some(root) = root else {
+                let json = budget.encode(&unsupported_inventory(workspace_id), maximum)?;
+                yield ApiMessage { json, binary: None };
+                return;
             };
-            let produce = async {
-                let ApiResponseCapacity::Subscription { budget, maximum } = output else {
-                    return Err::<(), ApiError>(ApiError::Unavailable);
+            let mut after = None;
+            loop {
+                let snapshot = match plugins.settings_scope.wait_for_change(after).await {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => Err(ApiError::Domain(
+                        budget.encode(&crate::settings_unavailable(&error), maximum)?
+                    ))?,
                 };
-                let mut last_revision = None;
-                loop {
-                    let reply = match &root_opt {
-                        Some(root_path) => {
-                            let revision = state
-                                .owner
-                                .settings_scope
-                                .wait_for_revision(last_revision)
-                                .await;
-                            match revision {
-                                Ok(current) => last_revision = Some(current),
-                                Err(error) => {
-                                    let cap = budget.reserve(maximum)?;
-                                    return Err(ApiError::Domain(
-                                        cap.encode(&crate::settings_unavailable(error))?,
-                                    ));
-                                }
-                            }
-                            let owner = state.owner.clone();
-                            let ws = ws_id.clone();
-                            let root = root_path.clone();
-                            let outcome = tokio::task::spawn_blocking(move || {
-                                owner.list_local_sync(&ws, &root)
-                            })
-                            .await
-                            .map_err(|_| {
-                                ApiError::Backend("workspace-plugins/observe worker failed".into())
-                            })?;
-                            match outcome {
-                                Ok(rep) => rep,
-                                Err(domain_err) => {
-                                    let cap = budget.reserve(maximum)?;
-                                    return Err(ApiError::Domain(cap.encode(&domain_err)?));
-                                }
-                            }
-                        }
-                        None => WorkspacePluginsListReply {
-                            workspace_id: ws_id.clone(),
-                            supported_location: false,
-                            truncated: false,
-                            plugins: Vec::new(),
-                        },
-                    };
-                    let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
-                    let capacity = budget.reserve(maximum)?;
-                    let json = capacity.encode(&reply)?;
-                    permit.send(Ok(ApiMessage { json, binary: None }));
-                    if root_opt.is_none() {
-                        return std::future::pending().await;
-                    }
-                }
-            };
-
-            let result = tokio::select! {
-                biased;
-                () = stop.cancelled() => Err(ApiError::ShuttingDown),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                res = produce => res,
-            };
-            if let Err(err) = result {
-                let _ = sender.try_send(Err(err));
+                after = Some(snapshot.revision);
+                let owner = plugins.clone();
+                let id = workspace_id.clone();
+                let path = root.clone();
+                let inventory = tokio::task::spawn_blocking(move || {
+                    owner.list_with_approvals(&id, &path, &snapshot.value)
+                }).await.map_err(|_| {
+                    ApiError::Backend("workspace-plugins/observe worker failed".into())
+                })?;
+                let json = match inventory {
+                    Ok(reply) => budget.encode(&reply, maximum)?,
+                    Err(error) => Err(ApiError::Domain(budget.encode(&error, maximum)?))?,
+                };
+                yield ApiMessage { json, binary: None };
             }
-        });
+        };
         Ok(ApiOutput::Stream(Box::pin(stream)))
-    }
-}
-
-struct ForwardedStream {
-    receiver: mpsc::Receiver<Result<ApiMessage>>,
-    stop: CancellationToken,
-}
-impl Stream for ForwardedStream {
-    type Item = Result<ApiMessage>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(cx)
-    }
-}
-impl Drop for ForwardedStream {
-    fn drop(&mut self) {
-        self.stop.cancel();
     }
 }
 
@@ -629,7 +513,6 @@ impl PluginFactory for WorkspacePluginsFactory {
 
         let api = WorkspacePluginsApi::register(
             registrar.as_ref(),
-            plan.context().runtime().execution().clone(),
             owner,
             configuration,
             workspaces,

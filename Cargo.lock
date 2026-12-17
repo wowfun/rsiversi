@@ -8778,6 +8778,7 @@ version = "0.0.1"
 name = "rsi-workspace-plugins"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
  "futures-util",
  "getrandom 0.3.4",
