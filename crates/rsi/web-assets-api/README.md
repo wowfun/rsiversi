@@ -31,6 +31,8 @@ record per (original credential or Local, application), including both leases.
 Inserting a record admits the observation. The stream owns the record until
 drop. A commit accepts or discards its pending lease before replying and
 wakes that observer. Only a new publication can produce another offer.
+Each lease pins the same immutable boot manifest used to render that
+generation's document. Reload is a property of the move between generations.
 The [API driver](../../rsi-api/README.md) polls on demand and owns delivery
 and cancellation. Offers use the validated generation and charge the shared
 pool for the encoded response as it is written.

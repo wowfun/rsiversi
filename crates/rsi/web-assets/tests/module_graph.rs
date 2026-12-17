@@ -310,8 +310,18 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     assert!(!pub1.reload_required);
 
     // Installed-but-unenabled package has ZERO scripts in boot manifest and ZERO PackageLease pinned!
-    let boot1 = graph.current().unwrap().boot_manifest();
+    let boot1 = graph.current().unwrap().boot_manifest().clone();
     assert_eq!(boot1.modules.len(), 1);
+    let generation = graph.current().unwrap();
+    let current = graph.acquire_current_lease().unwrap();
+    assert!(std::ptr::eq(
+        generation.boot_manifest(),
+        current.boot_manifest()
+    ));
+    assert!(generation.has_module("pkg.enabled"));
+    assert!(!generation.has_module("pkg.unenabled"));
+    drop(current);
+    drop(generation);
     assert_eq!(boot1.modules[0].id, "pkg.enabled");
     assert_eq!(boot1.modules[0].abi, WebModuleAbi::RsiEsmV1);
     store.uninstall(&["pkg.unenabled".into()]).unwrap();
@@ -356,7 +366,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
     assert!(csp.contains("object-src 'none'"));
 
     // Acquire lease on Gen 1.
-    let lease1 = graph.acquire_lease(&pub1.revision).unwrap();
+    let lease1 = graph.acquire_retained_lease(&pub1.revision).unwrap();
 
     // 2. Corrupt candidate (tampered workbench digest & oversized budget) rolls back cleanly, preserving Gen 1!
     let mut corrupt_tree = workbench.clone();
@@ -411,7 +421,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         !pub2.reload_required,
         "additive module activation must not require full page reload"
     );
-    let boot2 = graph.current().unwrap().boot_manifest();
+    let boot2 = graph.current().unwrap().boot_manifest().clone();
     assert_eq!(
         boot1.core_sha256, boot2.core_sha256,
         "core_sha256 must stay unchanged across module-only publications"
@@ -421,6 +431,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         .iter()
         .find(|m| m.id == "pkg.enabled")
         .unwrap();
+    assert!(Arc::ptr_eq(&boot1.modules[0], boot2_enabled));
     assert_eq!(
         boot1.modules[0].module_digest, boot2_enabled.module_digest,
         "unchanged module must keep identical content module_digest even when entry_url revision changes"
@@ -436,7 +447,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
 
     // P1-6 two-predecessor retention:
     // Tab A stays paused on Gen 1 (`lease1`), Tab B pauses on Gen 2 (`lease2`), and fast Tab C moves to Gen 3!
-    let lease2 = graph.acquire_lease(&pub2.revision).unwrap();
+    let lease2 = graph.acquire_retained_lease(&pub2.revision).unwrap();
     let pub3 = graph
         .stage_candidate(
             &workbench,
@@ -451,7 +462,7 @@ fn module_graph_lease_failure_rollback_and_reload_fence() {
         !pub3.reload_required,
         "disabling a web_module hot-disposes in place without requiring full page reload"
     );
-    let lease3 = graph.acquire_lease(&pub3.revision).unwrap();
+    let lease3 = graph.acquire_retained_lease(&pub3.revision).unwrap();
     assert!(
         graph.has_retained_revision(&pub1.revision)
             && graph.has_retained_revision(&pub2.revision)
@@ -784,7 +795,7 @@ fn leased_workbench_package_verifies_files_hashes_stylesheet_order_and_keeps_fre
         current_index.bytes.as_bytes(),
         previous_index.bytes.as_bytes()
     ));
-    let fresh_boot = graph.current().unwrap().boot_manifest();
+    let fresh_boot = graph.current().unwrap().boot_manifest().clone();
     assert!(
         !fresh_boot.reload_required,
         "freshly served HTML boot manifest must have reload_required = false to prevent infinite reload loops"
@@ -1020,7 +1031,7 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
             .is_some(),
         "R1: LeasedPackage with ExportKind::WebAssets workbench must serve nested ES modules"
     );
-    let boot1 = graph.current().unwrap().boot_manifest();
+    let boot1 = graph.current().unwrap().boot_manifest().clone();
     let alpha_entry_url = boot1
         .modules
         .iter()
@@ -1031,7 +1042,7 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     let alpha_lazy_url = alpha_entry_url.replace("/index.js", "/lazy.js");
 
     // R16: Client leases Gen 1, then sibling `pkg.beta` hot-swaps to Gen 2, and client drops Gen 1 lease!
-    let lease1 = graph.acquire_lease(&pub1.revision).unwrap();
+    let lease1 = graph.acquire_retained_lease(&pub1.revision).unwrap();
     let spec_beta_v2 = EnabledWebModuleSpec {
         config: Some(json!({"step": 2})),
         ..spec_beta_v1
@@ -1059,7 +1070,7 @@ fn digest_addressed_lazy_chunks_survive_sibling_hotswap_and_staging_guards_prefl
     );
 
     // S10: Identical refresh while `current` is leased must consume 0 retiring slots!
-    let _lease2 = graph.acquire_lease(&pub2.revision).unwrap();
+    let _lease2 = graph.acquire_retained_lease(&pub2.revision).unwrap();
     for _ in 0..4 {
         let used = graph.retained_bytes();
         let candidate = graph
@@ -1268,7 +1279,7 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
     assert_eq!(graph.current().unwrap().revision(), pub1.revision);
 
     // Retiring generation limit (MAX_RETIRING_GENERATIONS = 2) still holds cleanly under SharedAssetPool.
-    let lease1 = graph.acquire_lease(&pub1.revision).unwrap();
+    let lease1 = graph.acquire_retained_lease(&pub1.revision).unwrap();
     let doc_dir2 = temp.path().join("doc2");
     std::fs::create_dir_all(doc_dir2.join("assets")).unwrap();
     std::fs::write(
@@ -1282,7 +1293,7 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
         .unwrap()
         .publish(Some(&pub1.revision))
         .unwrap();
-    let lease2 = graph.acquire_lease(&pub2.revision).unwrap();
+    let lease2 = graph.acquire_retained_lease(&pub2.revision).unwrap();
     let doc_dir3 = temp.path().join("doc3");
     std::fs::create_dir_all(doc_dir3.join("assets")).unwrap();
     std::fs::write(
@@ -1295,7 +1306,7 @@ async fn shared_asset_pool_deduplicates_control_and_module_graph_buffers_and_pre
         .unwrap()
         .publish(Some(&pub2.revision))
         .unwrap();
-    let lease3 = graph.acquire_lease(&pub3.revision).unwrap();
+    let lease3 = graph.acquire_retained_lease(&pub3.revision).unwrap();
     let doc_dir4 = temp.path().join("doc4");
     std::fs::create_dir_all(&doc_dir4).unwrap();
     std::fs::write(

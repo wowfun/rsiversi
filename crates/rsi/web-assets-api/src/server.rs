@@ -253,8 +253,9 @@ fn module_offers(
     let displayed = if let Some(revision) = request.displayed_revision {
         match graph.acquire_retained_lease(&revision) {
             Ok(lease) => {
-                let core = displayed_core.get_or_insert_with(|| lease.core_sha256().to_owned());
-                if core == lease.core_sha256() {
+                let manifest = lease.boot_manifest();
+                let core = displayed_core.get_or_insert_with(|| manifest.core_sha256.clone());
+                if *core == manifest.core_sha256 {
                     previous = revision;
                 }
                 Some(lease)
@@ -275,24 +276,23 @@ fn module_offers(
             changed.mark_changed();
             loop {
                 changed.changed().await.map_err(|_| ApiError::Unavailable)?;
-                let (generation, lease) = graph.acquire_current_lease().map_err(|_| ApiError::Unavailable)?;
-                if generation.revision() == previous { continue; }
-                let reload_required = force_reload
-                    || displayed_core.as_deref().is_some_and(|core| core != generation.core_sha256());
+                let lease = graph.acquire_current_lease().map_err(|_| ApiError::Unavailable)?;
+                let manifest = lease.boot_manifest();
+                if manifest.revision == previous { continue; }
                 let offer = ModuleGraphOffer {
-                    revision: generation.revision().to_owned(),
-                    core_sha256: generation.core_sha256().to_owned(),
-                    reload_required,
-                    manifest: generation.boot_manifest(),
+                    revision: manifest.revision.clone(),
+                    core_sha256: manifest.core_sha256.clone(),
+                    reload_required: force_reload
+                        || displayed_core.as_ref().is_some_and(|core| *core != manifest.core_sha256),
+                    manifest,
                 };
                 let json = budget.encode(&offer, maximum)?;
                 previous = offer.revision;
-                drop(offer.manifest);
-                drop(generation);
+                let core = offer.core_sha256;
                 observer.offer(lease);
                 yield ApiMessage { json, binary: None };
                 if observer.accepted().await || displayed_core.is_none() {
-                    displayed_core = Some(offer.core_sha256);
+                    displayed_core = Some(core);
                 }
                 force_reload = false;
             }

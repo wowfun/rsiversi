@@ -108,7 +108,7 @@ impl ObserveModules {
 /// Leased `WebModuleGraph` generation offered before any module or stylesheet fetch.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModuleGraphOffer {
+pub struct ModuleGraphOffer<M = WebBootManifest> {
     /// Exact generation SHA-256 revision leased by `observe-modules/1` and acknowledged via `commit-modules/1`.
     pub revision: String,
     /// Exact SHA-256 of `trusted_inline_styles` and core workbench files.
@@ -116,7 +116,7 @@ pub struct ModuleGraphOffer {
     /// True when core workbench bytes/policy changed or `displayed_revision` was no longer retained.
     pub reload_required: bool,
     /// Validated boot manifest for `revision`.
-    pub manifest: WebBootManifest,
+    pub manifest: M,
 }
 impl ModuleGraphOffer {
     /// Validates closed wire metadata before client module resolution.
@@ -211,7 +211,7 @@ mod tests {
                 reload_required: false,
                 trusted_inline_styles: false,
                 desktop_bridge: protocol_descriptor(),
-                modules: vec![WebBootModuleEntry {
+                modules: vec![std::sync::Arc::new(WebBootModuleEntry {
                     id: "example".into(),
                     abi: WebModuleAbi::RsiEsmV1,
                     entry_url: format!("/document/modules/{digest}/example/main.js"),
@@ -219,16 +219,18 @@ mod tests {
                     module_digest: digest,
                     style_urls: vec![],
                     config: Some(serde_json::Value::String(String::new())),
-                }],
+                })],
             },
         };
         let limit = rsi_ui_protocol::MAXIMUM_BOOT_MANIFEST_BYTES;
         let padding = limit - serde_json::to_vec(&offer.manifest).unwrap().len();
-        offer.manifest.modules[0].config = Some("x".repeat(padding).into());
+        std::sync::Arc::make_mut(&mut offer.manifest.modules[0]).config =
+            Some("x".repeat(padding).into());
         offer.validate().unwrap();
         assert_eq!(serde_json::to_vec(&offer.manifest).unwrap().len(), limit);
         assert!(serde_json::to_vec(&offer).unwrap().len() <= MAXIMUM_MODULE_OFFER_BYTES);
-        offer.manifest.modules[0].config = Some("x".repeat(padding + 1).into());
+        std::sync::Arc::make_mut(&mut offer.manifest.modules[0]).config =
+            Some("x".repeat(padding + 1).into());
         assert!(offer.validate().is_err());
     }
 }

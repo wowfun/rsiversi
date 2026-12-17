@@ -200,8 +200,10 @@ addressed by `/document/modules/<module_digest>/<pkg>/<file>` so an unchanged
 module kept alive across sibling hot-swaps retains valid lazy-import and asset
 URLs after earlier graph generations retire. Staging encodes the validated
 boot manifest once within its 256 KiB limit and embeds those bytes in UTF-8
-`index.html`. The live offer adds two fixed-length digests and a boolean to
-that manifest. The wire owner's boundary test covers the maximum-sized offer.
+`index.html`. The generation owns that manifest. The package index and ordered
+manifest share immutable entries, including their URLs and configuration.
+A live offer borrows the pinned manifest and adds two fixed-length digests
+and a transition-specific reload flag. The wire owner's boundary test covers the maximum-sized offer.
 The listener supplies its Desktop bridge descriptor when it constructs the
 graph. Staging reserves the rendered document before publication. Fresh HTML
 reads and module offers use that graph's bridge throughout its lifetime.

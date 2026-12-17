@@ -1,6 +1,6 @@
 use crate::{ModelSchema, PRESENTATION_ABI, ProtocolError, Result, bounded, name_valid};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 /// Document mount location, independent of business target identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -186,7 +186,7 @@ pub struct WebBootManifest {
     /// Required Desktop native bridge descriptor (`rsi.desktop.bridge`).
     pub desktop_bridge: rsi_api_protocol::ProtocolDescriptor,
     /// Ordered enabled `web_module` entries.
-    pub modules: Vec<WebBootModuleEntry>,
+    pub modules: Vec<Arc<WebBootModuleEntry>>,
 }
 
 impl WebBootManifest {

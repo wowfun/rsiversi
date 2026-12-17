@@ -261,11 +261,7 @@ impl WorkbenchDocumentHandler {
     }
 
     pub(crate) fn references_module_package(&self, package: &str) -> bool {
-        if self
-            .graph
-            .current()
-            .is_some_and(|g| g.enabled_module_ids().iter().any(|id| id == package))
-        {
+        if self.graph.current().is_some_and(|g| g.has_module(package)) {
             return true;
         }
         active_enabled_web_modules(&self.context)

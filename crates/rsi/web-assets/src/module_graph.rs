@@ -90,12 +90,9 @@ struct TreeFileEntry {
 #[derive(Debug)]
 struct LoadedModule {
     export: String,
-    abi: WebModuleAbi,
     entry_rel: String,
-    entry_sha256: String,
-    module_digest: String,
     style_rels: Vec<String>,
-    config: Option<Value>,
+    boot: Arc<WebBootModuleEntry>,
     files: BTreeMap<String, StoredAsset>,
     lease_digest: String,
 }
@@ -120,11 +117,9 @@ struct RetainedGraphLeases {
 /// Immutable generation owning verified workbench assets, enabled module assets, and `PackageLease`s.
 #[derive(Debug)]
 pub struct ModuleGraphGeneration {
-    revision: String,
     core: Arc<WorkbenchCore>,
-    reload_required: bool,
     modules: EnabledModules,
-    desktop_bridge: ProtocolDescriptor,
+    manifest: Arc<WebBootManifest>,
     rendered_html: HttpAsset,
     retained_leases: Mutex<RetainedGraphLeases>,
     leases: AtomicUsize,
@@ -134,7 +129,7 @@ impl ModuleGraphGeneration {
     /// Generation SHA-256 revision.
     #[must_use]
     pub fn revision(&self) -> &str {
-        &self.revision
+        &self.manifest.revision
     }
 
     /// SHA-256 of `trusted_inline_styles` and core workbench files.
@@ -143,62 +138,16 @@ impl ModuleGraphGeneration {
         &self.core.sha256
     }
 
-    /// Whether browsers transitioning from the predecessor generation must reload the page.
+    /// Whether this package contributes a module to the generation.
     #[must_use]
-    pub const fn reload_required(&self) -> bool {
-        self.reload_required
+    pub fn has_module(&self, package: &str) -> bool {
+        self.modules.contains_key(package)
     }
 
-    /// Enabled module identifiers in deterministic order.
+    /// The validated manifest embedded in this generation's document.
     #[must_use]
-    pub fn enabled_module_ids(&self) -> Vec<String> {
-        self.modules.keys().cloned().collect()
-    }
-
-    /// Builds the deterministic `WebBootManifest` from this single immutable generation snapshot.
-    #[must_use]
-    pub fn boot_manifest(&self) -> WebBootManifest {
-        build_boot_manifest_from_parts(
-            &self.revision,
-            &self.core.sha256,
-            self.core.trusted_inline_styles,
-            &self.desktop_bridge,
-            &self.modules,
-        )
-    }
-}
-
-fn build_boot_manifest_from_parts(
-    revision: &str,
-    core_sha256: &str,
-    trusted_inline_styles: bool,
-    desktop_bridge: &ProtocolDescriptor,
-    loaded_modules: &EnabledModules,
-) -> WebBootManifest {
-    let mut modules = Vec::with_capacity(loaded_modules.len());
-    for (id, m) in loaded_modules {
-        let mod_digest = &m.module_digest;
-        modules.push(WebBootModuleEntry {
-            id: id.clone(),
-            abi: m.abi,
-            entry_url: format!("/document/modules/{mod_digest}/{id}/{}", m.entry_rel),
-            entry_sha256: m.entry_sha256.clone(),
-            module_digest: m.module_digest.clone(),
-            style_urls: m
-                .style_rels
-                .iter()
-                .map(|s| format!("/document/modules/{mod_digest}/{id}/{s}"))
-                .collect(),
-            config: m.config.clone(),
-        });
-    }
-    WebBootManifest {
-        revision: revision.to_owned(),
-        core_sha256: core_sha256.to_owned(),
-        reload_required: false,
-        trusted_inline_styles,
-        desktop_bridge: desktop_bridge.clone(),
-        modules,
+    pub fn boot_manifest(&self) -> &WebBootManifest {
+        &self.manifest
     }
 }
 
@@ -715,14 +664,20 @@ fn load_module(
         &files,
         encoded_cfg.as_deref(),
     );
+    let url = |path: &str| format!("/document/modules/{module_digest}/{}/{path}", spec.package);
     Ok(LoadedModule {
         export: spec.export.clone(),
-        abi: spec.abi,
         entry_rel: spec.entry.clone(),
-        entry_sha256,
-        module_digest,
         style_rels: spec.styles.clone(),
-        config: spec.config.clone(),
+        boot: Arc::new(WebBootModuleEntry {
+            id: spec.package.clone(),
+            abi: spec.abi,
+            entry_url: url(&spec.entry),
+            entry_sha256,
+            style_urls: spec.styles.iter().map(|path| url(path)).collect(),
+            module_digest,
+            config: spec.config.clone(),
+        }),
         files,
         lease_digest: lease.digest().to_owned(),
     })
@@ -765,10 +720,10 @@ fn load_enabled_modules(
         if let Some(pm) = prev_mod
             && pm.lease_digest == lease.digest()
             && pm.export == spec.export
-            && pm.abi == spec.abi
+            && pm.boot.abi == spec.abi
             && pm.entry_rel == spec.entry
             && pm.style_rels == spec.styles
-            && pm.config == spec.config
+            && pm.boot.config == spec.config
         {
             modules.insert(spec.package.clone(), Arc::clone(pm));
             module_leases.push(lease);
@@ -790,7 +745,7 @@ fn compute_generation_revision(core_sha256: &str, modules: &EnabledModules) -> S
     for (pkg, module) in modules {
         hasher.update((pkg.len() as u64).to_le_bytes());
         hasher.update(pkg.as_bytes());
-        hasher.update(module.module_digest.as_bytes());
+        hasher.update(module.boot.module_digest.as_bytes());
     }
     hex::encode(hasher.finalize())
 }
@@ -881,7 +836,7 @@ impl WebModuleGraph {
         if guard
             .current
             .as_ref()
-            .is_some_and(|c| c.revision == revision)
+            .is_some_and(|c| c.revision() == revision)
         {
             return true;
         }
@@ -889,7 +844,7 @@ impl WebModuleGraph {
             .retiring
             .iter()
             .filter_map(Weak::upgrade)
-            .any(|g| g.revision == revision && g.leases.load(Ordering::Acquire) > 0)
+            .any(|g| g.revision() == revision && g.leases.load(Ordering::Acquire) > 0)
     }
 
     /// Stages a validated candidate generation from an archive slice without mutating `current`.
@@ -937,24 +892,36 @@ impl WebModuleGraph {
             load_enabled_modules(store, enabled_specs, &self.shared_pool, previous.as_deref())?;
         let revision = compute_generation_revision(&core.sha256, &modules);
 
-        let rendered_index = if let Some(generation) = previous
+        let (manifest, rendered_html) = if let Some(generation) = previous
             .as_ref()
-            .filter(|generation| generation.revision == revision)
+            .filter(|generation| generation.revision() == revision)
         {
-            generation.rendered_html.clone()
+            (
+                generation.manifest.clone(),
+                generation.rendered_html.clone(),
+            )
         } else {
             let index_asset = core
                 .files
                 .get("index.html")
                 .ok_or_else(|| AssetError::Invalid("workbench must contain index.html".into()))?;
-            let manifest = build_boot_manifest_from_parts(
-                &revision,
-                &core.sha256,
+            let manifest = Arc::new(WebBootManifest {
+                revision,
+                core_sha256: core.sha256.clone(),
+                reload_required: false,
                 trusted_inline_styles,
-                &self.desktop_bridge,
-                &modules,
-            );
-            render_and_reserve_bootstrap_html(self.shared_pool.budget(), index_asset, &manifest)?
+                desktop_bridge: self.desktop_bridge.clone(),
+                modules: modules
+                    .values()
+                    .map(|module| Arc::clone(&module.boot))
+                    .collect(),
+            });
+            let html = render_and_reserve_bootstrap_html(
+                self.shared_pool.budget(),
+                index_asset,
+                &manifest,
+            )?;
+            (manifest, html)
         };
 
         let mut guard = self
@@ -967,12 +934,10 @@ impl WebModuleGraph {
         guard.next_id = guard.next_id.checked_add(1).ok_or(AssetError::Capacity)?;
         let id = guard.next_id;
         let generation = Arc::new(ModuleGraphGeneration {
-            revision,
             core,
-            reload_required: false,
             modules,
-            desktop_bridge: self.desktop_bridge.clone(),
-            rendered_html: rendered_index,
+            manifest,
+            rendered_html,
             retained_leases: Mutex::new(RetainedGraphLeases {
                 _workbench_lease: workbench_lease,
                 _module_leases: module_leases,
@@ -987,79 +952,43 @@ impl WebModuleGraph {
         })
     }
 
-    /// Acquires a generation lease on `expected_revision` (`current`), pinning its assets and `PackageLease`s.
-    pub fn acquire_lease(
-        self: &Arc<Self>,
-        expected_revision: &str,
-    ) -> AssetResult<ModuleGraphLease> {
-        let guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = guard.current.as_ref().ok_or(AssetError::Closed)?;
-        if current.revision != expected_revision {
-            return Err(AssetError::Conflict);
-        }
-        current
-            .leases
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
-            .map_err(|_| AssetError::Capacity)?;
-        Ok(ModuleGraphLease {
-            generation: Arc::clone(current),
-            lease_released: Arc::clone(&self.lease_released),
-        })
-    }
-
     /// Acquires a lease on `expected_revision` if it is `current` or an already leased `retiring` generation.
-    pub fn acquire_retained_lease(
-        self: &Arc<Self>,
-        expected_revision: &str,
-    ) -> AssetResult<ModuleGraphLease> {
-        let mut guard = self
+    pub fn acquire_retained_lease(&self, expected_revision: &str) -> AssetResult<ModuleGraphLease> {
+        let state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        prune_unleased_retiring(&mut guard.retiring);
-        let current = guard.current.as_ref().ok_or(AssetError::Closed)?;
-        let target = if current.revision == expected_revision {
+        let current = state.current.as_ref().ok_or(AssetError::Closed)?;
+        let generation = if current.revision() == expected_revision {
             Arc::clone(current)
         } else {
-            guard
+            state
                 .retiring
                 .iter()
                 .filter_map(Weak::upgrade)
-                .find(|g| g.revision == expected_revision && g.leases.load(Ordering::Acquire) > 0)
+                .find(|g| g.revision() == expected_revision && g.leases.load(Ordering::Acquire) > 0)
                 .ok_or(AssetError::Conflict)?
         };
-        target
-            .leases
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
-            .map_err(|_| AssetError::Capacity)?;
-        Ok(ModuleGraphLease {
-            generation: target,
-            lease_released: Arc::clone(&self.lease_released),
-        })
+        Ok(self.lease(generation))
     }
 
-    /// Atomically snapshots and leases `current` without a lookup race.
-    pub fn acquire_current_lease(
-        self: &Arc<Self>,
-    ) -> AssetResult<(Arc<ModuleGraphGeneration>, ModuleGraphLease)> {
-        let guard = self
+    /// Pins the current generation before releasing the graph lock.
+    pub fn acquire_current_lease(&self) -> AssetResult<ModuleGraphLease> {
+        let state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current = guard.current.as_ref().ok_or(AssetError::Closed)?;
-        current
-            .leases
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
-            .map_err(|_| AssetError::Capacity)?;
-        let gen_arc = Arc::clone(current);
-        let lease = ModuleGraphLease {
-            generation: Arc::clone(current),
-            lease_released: Arc::clone(&self.lease_released),
-        };
-        Ok((gen_arc, lease))
+        let current = state.current.as_ref().ok_or(AssetError::Closed)?;
+        Ok(self.lease(Arc::clone(current)))
+    }
+
+    fn lease(&self, generation: Arc<ModuleGraphGeneration>) -> ModuleGraphLease {
+        // Each lease owns one strong reference, so the count is bounded by Arc's.
+        generation.leases.fetch_add(1, Ordering::AcqRel);
+        ModuleGraphLease {
+            generation,
+            lease_released: self.lease_released.clone(),
+        }
     }
 
     /// Serves the document and policy already admitted together during staging.
@@ -1091,7 +1020,7 @@ impl WebModuleGraph {
             if let Some(m) = current
                 .modules
                 .get(pkg)
-                .filter(|m| m.module_digest == mod_digest)
+                .filter(|m| m.boot.module_digest == mod_digest)
             {
                 return Ok(m.files.get(rel).map(StoredAsset::response));
             }
@@ -1104,7 +1033,7 @@ impl WebModuleGraph {
                 if let Some(m) = retiring_gen
                     .modules
                     .get(pkg)
-                    .filter(|m| m.module_digest == mod_digest)
+                    .filter(|m| m.boot.module_digest == mod_digest)
                 {
                     return Ok(m.files.get(rel).map(StoredAsset::response));
                 }
@@ -1142,7 +1071,7 @@ impl ModuleGraphCandidate {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         prune_unleased_retiring(&mut guard.retiring);
-        let current_rev = guard.current.as_ref().map(|c| c.revision.as_str());
+        let current_rev = guard.current.as_ref().map(|c| c.revision());
         if current_rev != expected_previous {
             return Err(AssetError::Conflict);
         }
@@ -1157,7 +1086,7 @@ impl ModuleGraphCandidate {
 
         // S10: Elide identical generation transitions without burning a retiring slot or firing redundant notifications.
         if let Some(prev_current) = &guard.current
-            && prev_current.revision == cand_arc.revision
+            && prev_current.revision() == cand_arc.revision()
         {
             let fresh_leases = std::mem::take(
                 &mut *cand_arc
@@ -1171,7 +1100,7 @@ impl ModuleGraphCandidate {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh_leases;
             self.published = true;
             return Ok(PublishedModuleGraph {
-                revision: prev_current.revision.clone(),
+                revision: prev_current.revision().to_owned(),
                 core_sha256: prev_current.core.sha256.clone(),
                 reload_required: false,
             });
@@ -1191,16 +1120,7 @@ impl ModuleGraphCandidate {
             .as_ref()
             .is_some_and(|prev_current| prev_current.core.sha256 != cand_arc.core.sha256);
 
-        let published_gen = if reload_required {
-            let Some(mut generation) = Arc::into_inner(cand_arc) else {
-                return Err(AssetError::Conflict);
-            };
-            generation.reload_required = true;
-            Arc::new(generation)
-        } else {
-            cand_arc
-        };
-
+        let published_gen = cand_arc;
         if let Some(old_current) = guard.current.replace(Arc::clone(&published_gen))
             && old_current.leases.load(Ordering::Acquire) > 0
         {
@@ -1208,7 +1128,7 @@ impl ModuleGraphCandidate {
         }
 
         let outcome = PublishedModuleGraph {
-            revision: published_gen.revision.clone(),
+            revision: published_gen.revision().to_owned(),
             core_sha256: published_gen.core.sha256.clone(),
             reload_required,
         };
@@ -1251,23 +1171,13 @@ impl ModuleGraphLease {
     /// Pinned generation revision.
     #[must_use]
     pub fn revision(&self) -> &str {
-        &self.generation.revision
+        self.generation.revision()
     }
 
-    /// Pinned generation's `core_sha256`.
+    /// The validated manifest for this lease, even if its generation has since retired.
     #[must_use]
-    pub fn core_sha256(&self) -> &str {
-        self.generation.core_sha256()
-    }
-}
-
-impl Clone for ModuleGraphLease {
-    fn clone(&self) -> Self {
-        self.generation.leases.fetch_add(1, Ordering::AcqRel);
-        Self {
-            generation: Arc::clone(&self.generation),
-            lease_released: Arc::clone(&self.lease_released),
-        }
+    pub fn boot_manifest(&self) -> &WebBootManifest {
+        self.generation.boot_manifest()
     }
 }
 
