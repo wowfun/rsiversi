@@ -475,27 +475,24 @@ impl DomainCatalog {
     /// Returns `Unsupported` for missing versions or `InvalidState` for invalid payloads.
     pub fn validate_snapshot(&self, snapshot: &DomainSnapshot) -> Result<()> {
         let identity = snapshot.identity();
-        if let Some(entry) = self
-            .inner
-            .definitions
-            .get(identity.id())
-            .filter(|entry| entry.codec.identity() == identity)
-        {
-            let references = entry.codec.references(snapshot.state())?;
-            if &references != snapshot.references() {
-                return Err(invalid(
-                    identity,
-                    "canonical references differ from the owning definition",
-                ));
+        match self.inner.definitions.get(identity.id()) {
+            Some(entry) if entry.codec.identity() == identity => {
+                let references = entry.codec.references(snapshot.state())?;
+                if &references != snapshot.references() {
+                    return Err(invalid(
+                        identity,
+                        "canonical references differ from the owning definition",
+                    ));
+                }
+                Ok(())
             }
-            return Ok(());
+            None if identity == &PluginRecords::domain_identity() => {
+                PluginRecords::from_snapshot(snapshot)
+                    .map(drop)
+                    .map_err(|error| invalid(identity, &error.to_string()))
+            }
+            _ => Err(DomainError::Unsupported(identity.clone())),
         }
-        if identity == &PluginRecords::domain_identity() {
-            return PluginRecords::from_snapshot(snapshot)
-                .map(drop)
-                .map_err(|error| invalid(identity, &error.to_string()));
-        }
-        Err(DomainError::Unsupported(identity.clone()))
     }
 
     /// Validates a complete set of borrowed snapshots without importing defaults for missing state.

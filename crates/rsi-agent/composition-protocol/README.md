@@ -324,8 +324,10 @@ the registrar, including copies retained by failed plugins. The pure
 lifecycle owner.
 
 Reading an opaque state does not require its codec. Typed decode and execution
-validation require the exact declared domain version and run its validator;
-there is no compatibility fallback. Validators and serializers are synchronous
+validation require the exact declared Domain version and run its validator.
+Without a declaration the catalog can still admit the [built-in journal](../session-protocol/README.md#built-in-rsiplugin-records-cas-domain)
+through its own codec. A declaration under that name remains authoritative,
+including when it rejects the stored version. Validators and serializers are synchronous
 linked code: they must remain bounded and perform no I/O or external effects.
 The framework bounds encoded output but cannot preempt a blocking callback.
 

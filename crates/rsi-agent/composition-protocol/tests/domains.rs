@@ -352,6 +352,38 @@ fn withdrawn_registration_cannot_propose_into_the_frozen_replacement() {
 }
 
 #[test]
+fn the_builtin_records_codec_cannot_bypass_a_declared_version() {
+    use rsi_agent_composition_protocol::DomainReferencePolicy;
+    use rsi_agent_session_protocol::{
+        PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION, PluginRecords,
+    };
+
+    let saved = PluginRecords::default().to_snapshot().unwrap();
+    DomainCatalog::default()
+        .validate_complete_states([&saved])
+        .unwrap();
+    let declaration = DomainDefinition::new(
+        DomainIdentity::new(PLUGIN_RECORDS_DOMAIN, PLUGIN_RECORDS_VERSION + 1).unwrap(),
+        &PluginRecords::default(),
+        PluginRecords::validate,
+        DomainReferencePolicy::Visit(PluginRecords::references),
+    )
+    .unwrap();
+    let catalog = DomainCatalog::new([declaration.registration()]).unwrap();
+    for result in [
+        catalog.validate_complete_states([&saved]),
+        catalog.validate_snapshot(&saved),
+    ] {
+        assert!(
+            matches!(result.unwrap_err(), DomainError::Unsupported(id) if &id == saved.identity())
+        );
+    }
+    catalog
+        .validate_complete_states(catalog.baseline())
+        .unwrap();
+}
+
+#[test]
 fn cold_typed_decode_rejects_missing_wrong_and_invalid_codecs_without_mutating_raw_history() {
     use rsi_agent_session_protocol::{DomainSnapshot, DomainStateValue};
     let definition = definition();
