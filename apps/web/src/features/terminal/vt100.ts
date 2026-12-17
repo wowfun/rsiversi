@@ -1429,6 +1429,8 @@ const sharedEncoder = new TextEncoder();
 export function encodeTerminalKeyEvent(ev: KeyboardEvent): Uint8Array | null {
   if (ev.isComposing || ev.keyCode === 229) return null;
   const key = ev.key;
+  if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) &&
+      (key === "c" || key === "C" || key === "v" || key === "V")) return null;
   if (ev.ctrlKey && !ev.altKey && !ev.metaKey) {
     if (key.length === 1) {
       const code = key.toUpperCase().charCodeAt(0);
@@ -1441,7 +1443,7 @@ export function encodeTerminalKeyEvent(ev: KeyboardEvent): Uint8Array | null {
   switch (key) {
     case "Enter": return new Uint8Array([0x0d]);
     case "Backspace": return new Uint8Array([0x7f]);
-    case "Tab": return new Uint8Array([0x09]);
+    case "Tab": return ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey ? null : new Uint8Array([0x09]);
     case "Escape": return new Uint8Array([0x1b]);
     case "ArrowUp": return sharedEncoder.encode("\x1b[A");
     case "ArrowDown": return sharedEncoder.encode("\x1b[B");
@@ -1462,6 +1464,8 @@ export function encodeTerminalKeyEvent(ev: KeyboardEvent): Uint8Array | null {
 
 export interface TerminalViewportOptions {
   doc: Document;
+  label: string;
+  inputHint: string;
   onInput?: (bytes: Uint8Array) => void;
   onResize?: (cols: number, rows: number) => void;
 }
@@ -1490,6 +1494,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   root.className = "rsi-terminal-view";
   root.dataset.testid = "terminal-output";
   root.setAttribute("role", "region");
+  root.setAttribute("aria-label", options.label);
   root.tabIndex = 0;
 
   const rowsHost = doc.createElement("div");
@@ -1542,16 +1547,17 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     }
   };
 
+  // Moving through the pane by keyboard must never send a shell completion.
+  let captureTab = false;
+  const onClick = () => { captureTab = !readOnly; };
+  const onBlur = () => { captureTab = false; };
   const emitInput = (bytes: Uint8Array) => {
-    if (readOnly || !bytes.length) return;
+    captureTab = true;
     onInput?.(bytes);
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (readOnly) return;
-    // Allow browser copy/paste shortcuts to proceed cleanly.
-    if ((ev.ctrlKey || ev.metaKey) && (ev.key === "c" || ev.key === "v") && ev.shiftKey) return;
-    if (ev.metaKey && (ev.key === "c" || ev.key === "v")) return;
+    if (readOnly || ev.defaultPrevented || (ev.key === "Tab" && !captureTab)) return;
     const encoded = encodeTerminalKeyEvent(ev);
     if (!encoded) return;
     ev.preventDefault();
@@ -1572,7 +1578,8 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     emitInput(sharedEncoder.encode(ev.data));
   };
 
-
+  root.addEventListener("click", onClick);
+  root.addEventListener("blur", onBlur);
   root.addEventListener("keydown", onKeyDown);
   root.addEventListener("paste", onPaste);
   root.addEventListener("compositionend", onCompositionEnd);
@@ -1610,7 +1617,10 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
         screen?.invalidateAll();
         schedulePaint();
       }
+      captureTab = false;
       readOnly = nextReadOnly;
+      if (readOnly) root.removeAttribute("aria-description");
+      else root.setAttribute("aria-description", options.inputHint);
       root.dataset.readOnly = String(readOnly);
       fit();
     },
@@ -1624,6 +1634,8 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
         paintChannel.port1.close();
         paintChannel.port2.close();
       }
+      root.removeEventListener("click", onClick);
+      root.removeEventListener("blur", onBlur);
       root.removeEventListener("keydown", onKeyDown);
       root.removeEventListener("paste", onPaste);
       root.removeEventListener("compositionend", onCompositionEnd);

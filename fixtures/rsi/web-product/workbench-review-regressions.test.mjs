@@ -3414,6 +3414,14 @@ window.__E2E__ = {
       assert(layout.firstRow <= 92 && layout.actions.every(y => y === layout.actions[0]), JSON.stringify(layout));
     }
     assert(await command.evaluate(input => document.activeElement === input));
+    const screen = terminalPane.getByRole("region", {name:locale === "en" ? "Terminal" : "终端", exact:true});
+    const closeInspector = terminalPane.locator('[data-action="close-inspector"]');
+    await page.keyboard.press("Shift+Tab");
+    assert(await screen.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Shift+Tab");
+    assert(await closeInspector.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Tab");
+    assert(await screen.evaluate(el => el === document.activeElement));
     const options = terminalPane.getByRole("button", {name:locale === "en" ? "Panel options" : "面板选项"});
     await options.press("Enter");
     const current = terminalPane.getByRole("tab",{selected:true});
@@ -3457,7 +3465,9 @@ window.__E2E__ = {
     assert.equal(await painted.count(),1, "switching terminal tabs must preserve SGR attributes");
     assert.deepEqual(await command.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]),
       ["echo unfinished", 3, 8]);
-    await command.focus();
+    await screen.focus();
+    await page.keyboard.press("Tab");
+    assert(await command.evaluate(el => el === document.activeElement));
     await command.press('Control+Alt+p');
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});
     await findFile.waitFor();

@@ -222,6 +222,49 @@ test("Vt100Screen preserves exact screen lines across 1-byte and 8 KiB chunk bou
   assert.ok(!whole.readVisibleText().includes("ALT-ONLY"));
 });
 
+const terminalLabels = { label: "Terminal", inputHint: "Shift+Tab" };
+
+test("Terminal focus traversal sends no bytes and active input keeps completion and interrupt", () => {
+  const doc = createMockDocument();
+  const writes = [];
+  const viewport = createTerminalViewport({ doc, ...terminalLabels, onInput: data => writes.push(...data) });
+  const screen = new Vt100Screen(80, 24);
+  const root = viewport.element.find(el => el.className === "rsi-terminal-view");
+  const key = (key, flags = {}) => {
+    let handled = false;
+    root.listeners.get("keydown")[0]({key, ...flags, preventDefault() { handled = true; }});
+    return handled;
+  };
+  viewport.setScreen(screen, false);
+  assert.equal(key("Tab"), false);
+  assert.equal(key("Tab", {shiftKey:true}), false);
+  assert.equal(root.getAttribute("aria-description"), terminalLabels.inputHint);
+  assert.equal(key("x", {defaultPrevented:true}), false);
+  assert.equal(key("C", {ctrlKey:true, shiftKey:true}), false);
+  assert.equal(key("V", {ctrlKey:true, shiftKey:true}), false);
+  assert.equal(key("c", {metaKey:true}), false);
+  assert.equal(key("i", {ctrlKey:true}), true);
+  assert.equal(key("c", {ctrlKey:true}), true);
+  assert.equal(key("Tab"), true);
+  assert.equal(key("Tab", {shiftKey:true}), false);
+  assert.equal(key("Tab", {ctrlKey:true}), false);
+  root.listeners.get("blur")[0]();
+  assert.equal(key("Tab"), false);
+  root.click();
+  assert.equal(key("Tab"), true);
+  viewport.setScreen(screen, true);
+  assert.equal(root.getAttribute("aria-description"), null);
+  assert.equal(key("Tab"), false);
+  assert.equal(key("x"), false);
+  viewport.setScreen(screen, false);
+  assert.equal(key("Tab"), false);
+  assert.equal(key("x"), true);
+  viewport.setScreen(new Vt100Screen(80, 24), false);
+  assert.equal(key("Tab"), false);
+  viewport.dispose();
+  assert.deepEqual(writes, [9, 3, 9, 9, 120]);
+});
+
 test("A follower keeps the Host grid until takeover, then fits complete cells without redundant resize", async () => {
   const doc = createMockDocument();
   let observe;
@@ -234,7 +277,7 @@ test("A follower keeps the Host grid until takeover, then fits complete cells wi
   screen.writeText("\x1b[37;1Hlast row");
   const sizes = [];
   const viewport = createTerminalViewport({
-    doc,
+    doc, ...terminalLabels,
     onResize(cols, rows) {
       sizes.push([cols, rows]);
       screen.resize(cols, rows);
@@ -272,7 +315,7 @@ test("Vt100Screen bounds scrollback to 1,000 lines and DOM projector emits zero 
   assert.ok(screen.readVisibleText().includes("line-1499"));
 
   const doc = createMockDocument();
-  const viewport = createTerminalViewport({ doc });
+  const viewport = createTerminalViewport({ doc, ...terminalLabels });
   viewport.setScreen(screen, true);
   await Promise.resolve();
   const all = viewport.element.walkElements();

@@ -119,6 +119,8 @@ export function mountTerminalPane(
   // Interactive VT100 screen viewport.
   const viewport: TerminalViewport = createTerminalViewport({
     doc,
+    label: t("dock.terminal"),
+    inputHint: t("terminal.leave"),
     onInput: bytes => {
       void controller.sendTerminalBytes(bytes);
     },

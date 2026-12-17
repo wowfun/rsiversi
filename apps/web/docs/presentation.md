@@ -1054,6 +1054,11 @@ and selection. Closing that tab discards its field. A new shell starts
 with an empty field. The client never saves unsent commands to disk.
 When the Host declines a terminal operation, the pane reports its typed reason.
 Submitting a command sends the line followed by the terminal Enter key (CR).
+The named Terminal region participates in ordinary Tab traversal. Clicking
+the screen or sending input there gives a writable shell plain Tab for
+completion until focus leaves, the screen changes or control changes.
+Ctrl+I can send a tab immediately. Shift+Tab always leaves the screen
+without sending input. System copy and paste shortcuts stay with the browser.
 An open terminal follows output before, during and after command execution.
 Switching Sessions releases the observation and attachment, leaving the
 shell on its Host. On return, opening Terminal shows the Session's live
