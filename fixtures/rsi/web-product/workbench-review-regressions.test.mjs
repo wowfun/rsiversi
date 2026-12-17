@@ -6484,9 +6484,18 @@ async function checkSettingsSections(page, name) {
       }));
     assert.deepEqual(stacked, [width <= 350, width === 320], `preference layout at ${width}px`);
   }
-  await page.setViewportSize({width:280, height:viewport.height});
-  await general.press('Tab');
   const plugins = dialog.locator('[data-slot="settings.navigation.action"] button');
+  await general.press('Tab');
+  assert(await plugins.evaluate(button => button === document.activeElement));
+  await page.setViewportSize({width:280, height:viewport.height});
+  await page.waitForFunction(() => {
+    const active = document.activeElement;
+    if (!active.closest('[data-slot="settings.navigation.action"]')) return false;
+    const rect = active.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth;
+  });
+  await plugins.press('Shift+Tab');
+  await general.press('Tab');
   assert(await plugins.evaluate(button => {
     const rect = button.getBoundingClientRect();
     return button === document.activeElement && rect.left >= 0 && rect.right <= innerWidth;

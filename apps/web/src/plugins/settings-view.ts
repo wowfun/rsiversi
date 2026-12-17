@@ -163,10 +163,10 @@ export function createSettingsDialogController(
 
   const close = () => {
     if (!view) return;
-    const {dialogEl, labels, actionLists, rail, orientTabs, topCloseBtnEl} = view;
+    const {dialogEl, labels, actionLists, syncNavigation, topCloseBtnEl} = view;
     topCloseBtnEl.removeEventListener("click", close);
     view = undefined;
-    rail.removeEventListener("change", orientTabs);
+    window.removeEventListener("resize", syncNavigation);
     unsubscribeSections?.();
     unsubscribeSections = undefined;
     mountedSection = undefined;
@@ -1044,17 +1044,22 @@ export function createSettingsDialogController(
     const tabsBarEl = tabList(doc);
     tabsBarEl.className = "rsi-settings-tabs";
     tabsBarEl.setAttribute("aria-labelledby", headingEl.id);
-    const rail = window.matchMedia("(min-width: 768px)");
-    const orientTabs = () => { tabsBarEl.ariaOrientation = rail.matches ? "vertical" : "horizontal"; };
-    orientTabs();
-    rail.addEventListener("change", orientTabs);
-
     const navigation = doc.createElement("div");
     navigation.className = "rsi-settings-navigation";
     navigation.append(tabsBarEl, navigationActions);
-    navigation.addEventListener("focusin", event => {
-      (event.target as Element).scrollIntoView({block: "nearest", inline: "nearest"});
-    });
+    const revealFocus = () => {
+      const focused = doc.activeElement;
+      if (focused && navigation.contains(focused)) focused.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    navigation.addEventListener("focusin", revealFocus);
+    const rail = window.matchMedia("(min-width: 768px)");
+    const syncNavigation = () => {
+      const orientation = rail.matches ? "vertical" : "horizontal";
+      if (tabsBarEl.ariaOrientation !== orientation) tabsBarEl.ariaOrientation = orientation;
+      revealFocus();
+    };
+    syncNavigation();
+    window.addEventListener("resize", syncNavigation);
     const panelEl = doc.createElement("div");
     panelEl.className = "rsi-settings-panel";
     panelEl.setAttribute("role", "tabpanel");
@@ -1067,7 +1072,7 @@ export function createSettingsDialogController(
     dialogEl.addEventListener("close", () => {
       if (view?.dialogEl === dialogEl) close();
     }, {once:true});
-    return {dialogEl, labels, actions, actionLists, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, rail, orientTabs};
+    return {dialogEl, labels, actions, actionLists, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, syncNavigation};
   }
 
   const rerender = (navigationOnly = false) => {

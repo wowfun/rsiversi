@@ -1575,8 +1575,10 @@ section keeps the tab buttons mounted and moves keyboard focus with selection.
 On phones the settings navigation prioritizes complete labels over decorative
 icons. Labels wrap between words. The standard tabs and Plugins fit at 390 CSS
 pixels. In narrower windows or with extra sections the navigation scrolls
-horizontally to reveal the focused tab or action. Hit targets are at least
-44 CSS pixels tall with four CSS pixels between them.
+horizontally to reveal the focused tab or action. Resizing the dialog keeps
+that target in view without moving focus out of the panel or remounting
+its contents. Hit targets are at least 44 CSS pixels tall with four CSS
+pixels between them.
 Closing Settings releases its navigation actions. Leaving General releases its
 preference controls. Retained controls cannot open another panel or change a
 preference after release. A save already sent can still complete.
