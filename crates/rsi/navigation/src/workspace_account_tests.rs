@@ -1,8 +1,27 @@
 use super::*;
-use rsi_navigation_api::{OrderMembership, OrderScope};
+use rsi_navigation_api::{OrderMembership, OrderScope, SummaryRequest};
+
+async fn exact(owner: &Arc<Navigation>, sessions: Vec<SessionId>) -> Vec<Option<WorkspaceId>> {
+    let page = owner
+        .summaries(
+            &CallOrigin::Local,
+            SummaryRequest {
+                sessions,
+                metadata_revision: None,
+            },
+        )
+        .unwrap()
+        .await
+        .unwrap();
+    page.entries
+        .into_iter()
+        .map(|entry| entry.unwrap().workspace)
+        .collect()
+}
 
 #[tokio::test]
 async fn attachment_enrolls_only_the_named_session_once() {
+    use std::sync::atomic::Ordering::SeqCst;
     let mut owner = owner().await;
     let record = workspace_record(
         ExecutionCoordinates::new(
@@ -20,14 +39,11 @@ async fn attachment_enrolls_only_the_named_session_once() {
         .unwrap(),
     );
     let other_id = other.id.clone();
-    Arc::get_mut(&mut owner).unwrap().workspace = Arc::new(Workspaces {
-        records: [
-            (workspace.clone(), record.clone()),
-            (other_id.clone(), other.clone()),
-        ]
-        .into(),
+    let workspaces = Arc::new(Workspaces {
+        records: [(workspace.clone(), record), (other_id.clone(), other)].into(),
         ..Default::default()
     });
+    Arc::get_mut(&mut owner).unwrap().workspace = workspaces.clone();
     let first = SessionId::new("row-001").unwrap();
     let sibling = SessionId::new("row-002").unwrap();
     assert!(!owner.workspace_contains(&workspace, &first));
@@ -54,30 +70,16 @@ async fn attachment_enrolls_only_the_named_session_once() {
             .is_err()
     );
     assert!(!owner.workspace_contains(&other_id, &first));
-    let (members, changed_at) = owner
-        .workspace_members(CallOrigin::Local, &record)
-        .unwrap()
-        .await
-        .unwrap();
-    let summary = owner.store.session_summary(&first).await.unwrap();
-    let detached = owner.store.session_summary(&sibling).await.unwrap();
-    let projected = owner
-        .workspace_catalog_metadata(&[detached, summary.clone()])
-        .await
-        .unwrap();
-    assert_eq!(projected[0].account, None);
-    assert_eq!(projected[1].account, Some((workspace.clone(), 0)));
-    assert_eq!(members, [first]);
-    assert!(changed_at.is_some());
-    assert!(
-        owner
-            .workspace_members(CallOrigin::Local, &other)
-            .unwrap()
-            .await
-            .unwrap()
-            .0
-            .is_empty()
+    workspaces.calls.store(0, SeqCst);
+    assert_eq!(
+        exact(&owner, vec![sibling, first.clone()]).await,
+        [None, Some(workspace.clone())]
     );
+    assert_eq!(workspaces.calls.swap(0, SeqCst), 1);
+    assert_eq!(account(&owner, &workspace).await, [first]);
+    assert_eq!(workspaces.calls.swap(0, SeqCst), 1);
+    assert!(account(&owner, &other_id).await.is_empty());
+    assert!(owner.document().workspace_orders[&workspace].updated_at_ms > 0);
     assert_eq!(owner.document().revision, 1);
     owner.close().await;
 }
@@ -121,7 +123,7 @@ async fn purging_the_last_member_keeps_the_workspace_clock_after_reopen() {
     store.begin_purge(request).await.unwrap().unwrap();
     assert!(store.purge_batch("cleanup").await.unwrap().complete);
     cleanup.cleanup("cleanup").await.unwrap();
-    let changed = navigation.workspace_changed_at(&workspace).unwrap();
+    let changed = navigation.document().workspace_orders[&workspace].updated_at_ms;
     assert!(changed > 1);
     cleanup.cleanup("cleanup").await.unwrap();
     assert_eq!(domain.writes(), 1);
@@ -133,10 +135,7 @@ async fn purging_the_last_member_keeps_the_workspace_clock_after_reopen() {
             .unwrap()
             .contains(member.as_str())
     );
-    assert_eq!(
-        navigation.workspace_changed_at(&WorkspaceId::from_bytes([9; 32])),
-        None
-    );
+    assert_eq!(reopened.workspace_orders.len(), 1);
 }
 
 #[tokio::test]
@@ -548,15 +547,7 @@ async fn recreated_workspace_cannot_inherit_or_duplicate_deleted_account() {
     current_domain.seed_document(&restored).await;
     editable.state.lock().unwrap().document = Arc::new(restored);
     assert!(account(&current, &current_id).await.is_empty());
-    let summary = current.store.session_summary(&first).await.unwrap();
-    assert!(
-        current
-            .workspace_catalog_metadata(&[summary])
-            .await
-            .unwrap()[0]
-            .account
-            .is_none()
-    );
+    assert_eq!(exact(&current, vec![first.clone()]).await, [None]);
     assert_eq!(
         current
             .insert_workspace_session_before(CallOrigin::Local, old_id.clone(), first.clone(), None)
@@ -605,6 +596,14 @@ async fn registration_lookup_failure_stops_unpolled_account_groups() {
     for number in 400..420 {
         append_member(&current, number, &format!("/group-{number}")).await;
     }
+    let domain = TestDomain::new(current.domain.spec().clone()).await;
+    seed_members(
+        &current,
+        &domain,
+        &WorkspaceId::from_bytes([7; 32]),
+        vec![SessionId::new("row-001").unwrap()],
+    )
+    .await;
     let workspaces = Arc::new(Workspaces {
         fail: true,
         ..Default::default()

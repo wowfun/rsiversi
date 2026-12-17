@@ -24,11 +24,13 @@ Discovery intersects the account with the caller's visible Store identities.
 Sidebar pages, pins, complete manual order and exact summaries admit selected
 identities in bounded Store batches. Each batch observes protection and first-Turn
 state together. The reader holds all granted protection leases through publication.
-For catalog pages, Navigation checks the registered directory of each accounted
-identity and returns its committed position and partition metadata. Catalog
-discovery is independent of the maximum size of one atomic reorder operation.
-An exact account read visits the selected registration's members in committed
-order and applies the same directory and Session protection as global discovery.
+The complete order seed supplies the caller-visible position in each account.
+Exact summaries carry the same current registration in requested order. Both
+join by execution directory and explicit membership. With no enrolled Session
+in the metadata revision, pages, pins, seeds and summaries skip the registration
+join. Explicit Workspace filters still require an authorized registration.
+Catalog discovery is independent of the maximum size of one atomic reorder
+operation.
 Unattached identities remain available through authorized global and exact reads.
 A single coordinate can therefore contribute both registered and unattached rows.
 

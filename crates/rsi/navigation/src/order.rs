@@ -1,7 +1,7 @@
 use super::{
     ApiError, Arc, BoxFuture, CallOrigin, Document, Navigation, Result, SessionId, navigation_entry,
 };
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
 use rsi_agent_store_protocol::{MAXIMUM_ACCESS_SESSIONS, StoreOrderSeed};
 use rsi_navigation_api::{
     OrderMember, OrderMembership, OrderScope, OrderSeed, SummaryPage, SummaryRequest,
@@ -114,54 +114,47 @@ impl Navigation {
         created: &[u64],
         selected: &mut [OrderMember],
     ) -> Result<Vec<rsi_navigation_api::OrderGroup>> {
-        let mut visible_coordinates = Vec::new();
-        let mut selected_groups = std::collections::HashMap::new();
+        let mut visible = vec![false; coordinates.len()];
         for member in selected.iter() {
-            selected_groups.entry(member.group).or_insert_with(|| {
-                let index = visible_coordinates.len();
-                visible_coordinates.push(&coordinates[usize::from(member.group)]);
-                index
-            });
+            visible[usize::from(member.group)] = true;
         }
-        let registrations = self
-            .workspace_lookups(
-                visible_coordinates
-                    .into_iter()
-                    .map(|coordinate| ((), Some(coordinate))),
-            )
-            .map(|((), registration)| registration)
-            .try_collect::<Vec<_>>()
-            .await?;
+        let mut registrations = self.workspace_lookups(
+            document,
+            coordinates
+                .iter()
+                .enumerate()
+                .filter_map(|(i, coordinate)| visible[i].then_some((i, Some(coordinate)))),
+        );
         let mut positions = std::collections::HashMap::new();
-        for (index, registration) in registrations.iter().enumerate() {
-            if let Some(ids) = registration
+        while let Some((index, registration)) = registrations.next().await {
+            if let Some((workspace, account)) = registration?
                 .as_ref()
-                .and_then(|id| document.workspace_orders.get(id))
+                .and_then(|id| document.workspace_orders.get_key_value(id))
             {
                 positions.extend(
-                    ids.members
+                    account
+                        .members
                         .iter()
                         .enumerate()
-                        .map(|(rank, id)| (id, (index, rank))),
+                        .map(|(rank, id)| (id, (index, workspace, rank))),
                 );
             }
         }
         let mut groups = Vec::new();
-        let mut indices = std::collections::HashMap::new();
+        let mut indices = vec![[None; 2]; coordinates.len()];
         let mut ranks = Vec::with_capacity(selected.len());
         for (index, member) in selected.iter_mut().enumerate() {
-            let registered = selected_groups[&member.group];
-            let rank = positions
+            let coordinate = usize::from(member.group);
+            let account = positions
                 .get(&member.session)
-                .filter(|(account, _)| *account == registered)
-                .map(|(_, rank)| *rank);
-            let group = *indices
-                .entry((member.group, rank.is_some()))
-                .or_insert_with(|| {
+                .filter(|(i, _, _)| *i == coordinate);
+            let rank = account.map(|(_, _, rank)| *rank);
+            let group =
+                *indices[coordinate][usize::from(account.is_some())].get_or_insert_with(|| {
                     let group = u16::try_from(groups.len()).expect("bounded order membership");
                     groups.push(rsi_navigation_api::OrderGroup {
-                        coordinates: coordinates[usize::from(member.group)].clone(),
-                        workspace: rank.and(registrations[registered].clone()),
+                        coordinates: coordinates[coordinate].clone(),
+                        workspace: account.map(|(_, workspace, _)| (*workspace).clone()),
                     });
                     group
                 });
@@ -243,6 +236,7 @@ impl Navigation {
                     entries.push(entry);
                 }
                 let mut admitted = owner.workspace_lookups(
+                    &document,
                     entries
                         .iter_mut()
                         .flatten()

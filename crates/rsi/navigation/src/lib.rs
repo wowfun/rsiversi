@@ -40,7 +40,7 @@ mod workspace_account;
 pub use attention::AttentionFactory;
 use persistence::{DocumentChange, Revision, domain_schema, domain_spec, load_document};
 pub use rsi_navigation_api::PinOutcome;
-pub use workspace_account::{WorkspaceCatalogMetadata, WorkspaceMoveOutcome};
+pub use workspace_account::WorkspaceMoveOutcome;
 
 /// Durable navigation payload version; retained corpora gate encoding changes.
 pub const NAVIGATION_STORAGE_VERSION: u32 = 3;
@@ -425,7 +425,7 @@ impl Navigation {
                 ))
             .then_some(((index, row, metadata), Some(&row.coordinates)))
         });
-        let mut rows = self.workspace_lookups(candidates);
+        let mut rows = self.workspace_lookups(&document, candidates);
         let mut batch = Vec::new();
         while entries.len() < max_entries && scanned < page.sessions.len() {
             while batch.len() < max_entries - entries.len() {
@@ -455,11 +455,11 @@ impl Navigation {
             };
             for (row, metadata, workspace) in batch.drain(..) {
                 let grant = if row.protected || row.durable_fact_seq == 0 {
-                    slow_grants.next().flatten()
+                    slow_grants.next().flatten().map(|(_, blank)| blank)
                 } else {
-                    Some((row.session_id.clone(), false))
+                    Some(false)
                 };
-                if let Some((_, blank)) = grant
+                if let Some(blank) = grant
                     && (!blank || query.is_empty())
                 {
                     last_visible = Some(row);
@@ -544,8 +544,12 @@ impl Navigation {
     // Shared futures retain one result per coordinate without starting unpolled lookups.
     fn workspace_lookups<'a, T: Send + 'a>(
         &'a self,
+        document: &Document,
         rows: impl Iterator<Item = (T, Option<&'a ExecutionCoordinates>)> + Send + 'a,
     ) -> stream::BoxStream<'a, (T, Result<Option<WorkspaceId>>)> {
+        if document.counts.order_members == 0 {
+            return stream::iter(rows.map(|(row, _)| (row, Ok(None)))).boxed();
+        }
         let mut distinct = BTreeMap::new();
         stream::iter(rows)
             .map(move |(row, coordinates)| {
@@ -641,7 +645,7 @@ impl Navigation {
                         })
                     },
                 );
-                let mut resolved = owner.workspace_lookups(admitted);
+                let mut resolved = owner.workspace_lookups(&document, admitted);
                 while let Some(((row, id, metadata, blank), registered)) = resolved.next().await {
                     let Some(row) = row else {
                         missing.push(PinnedEntry::Missing {

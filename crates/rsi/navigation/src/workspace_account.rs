@@ -2,7 +2,6 @@ use super::{
     ApiError, Arc, BoxFuture, CallOrigin, Document, DocumentChange, ExecutionCoordinates,
     Navigation, Result, SessionId, WorkspaceAccount, WorkspaceError, WorkspaceId,
 };
-use futures_util::StreamExt;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 type MetadataAdmission = (
@@ -31,21 +30,6 @@ impl PendingAttach {
     fn fail(self, error: ApiError) {
         let _ = self.reply.send(Err(error));
     }
-}
-
-/// Account and partition metadata for an already authorized Session header.
-#[derive(Clone, Debug, Default)]
-pub struct WorkspaceCatalogMetadata {
-    /// Current registration and committed position, when explicitly enrolled.
-    pub account: Option<(WorkspaceId, usize)>,
-    /// Whether the Session is archived.
-    pub archived: bool,
-    /// Whether the Session is pinned.
-    pub pinned: bool,
-    /// Latest partition change used for archive and pin ordering.
-    pub partition_revision: Option<u64>,
-    /// Persisted Session title, when one was set.
-    pub title: Option<String>,
 }
 
 /// Outcome of a shared Workspace Session account move.
@@ -191,113 +175,6 @@ impl Navigation {
             self.discard_accounts(retired).await?;
         }
         Ok(())
-    }
-
-    /// Joins an authorized header page to the current accounts, in input order.
-    pub async fn workspace_catalog_metadata(
-        &self,
-        sessions: &[rsi_agent_store_protocol::StoreRecentSession],
-    ) -> Result<Vec<WorkspaceCatalogMetadata>> {
-        let document = self.document();
-        let mut rows: Vec<_> = sessions
-            .iter()
-            .map(|session| {
-                let metadata = document.records.get(session.header.session_id());
-                WorkspaceCatalogMetadata {
-                    account: None,
-                    archived: metadata.is_some_and(|row| row.archived),
-                    pinned: metadata.is_some_and(|row| row.pinned),
-                    partition_revision: metadata.and_then(|row| row.partition_revision),
-                    title: metadata
-                        .and_then(|row| row.metadata.title.as_ref())
-                        .or(session.prompt_title.as_ref())
-                        .cloned(),
-                }
-            })
-            .collect();
-        if sessions.is_empty() || document.workspace_orders.is_empty() {
-            return Ok(rows);
-        }
-        let page: HashMap<_, _> = sessions
-            .iter()
-            .enumerate()
-            .map(|(i, session)| (session.header.session_id(), i))
-            .collect();
-        let mut candidates = Vec::new();
-        for (id, order) in &document.workspace_orders {
-            for (position, member) in order.members.iter().enumerate() {
-                if let Some(&index) = page.get(member) {
-                    rows[index].account = Some((id.clone(), position));
-                    candidates.push(index);
-                }
-            }
-        }
-        // A replacement registration at the same directory has a new identity.
-        drop(document);
-        let mut checked = self.workspace_lookups(
-            candidates
-                .into_iter()
-                .map(|index| (index, Some(sessions[index].header.coordinates()))),
-        );
-        while let Some((index, registered)) = checked.next().await {
-            let registered = registered?;
-            if rows[index].account.as_ref().map(|(id, _)| id) != registered.as_ref() {
-                rows[index].account = None;
-            }
-        }
-        Ok(rows)
-    }
-
-    /// Last committed membership change of this registration, including an empty account.
-    pub fn workspace_changed_at(&self, workspace: &WorkspaceId) -> Option<u64> {
-        self.document()
-            .workspace_orders
-            .get(workspace)
-            .map(|row| row.updated_at_ms)
-    }
-
-    /// Reads authorized identities in this registration's committed order.
-    pub fn workspace_members(
-        self: &Arc<Self>,
-        origin: CallOrigin,
-        workspace: &rsi_workspace_protocol::WorkspaceRecord,
-    ) -> Result<BoxFuture<'static, Result<(Vec<SessionId>, Option<u64>)>>> {
-        let admission = self
-            .resolver
-            .admit(&origin, workspace.coordinates.location())?;
-        let id = workspace.id.clone();
-        let coordinates = workspace.coordinates.clone();
-        self.run_read(move |owner| {
-            Box::pin(async move {
-                let _admission = admission;
-                let document = owner.document();
-                let mut result = Vec::new();
-                let mut leases = Vec::new();
-                if let Some(members) = document.workspace_orders.get(&id) {
-                    for member in &members.members {
-                        if let Some(row) =
-                            super::visible_summary(owner.store.session_summary(member).await)?
-                            && row.header.coordinates() == &coordinates
-                            && owner.retain_scope_view(
-                                row.header.protection(),
-                                &origin,
-                                &mut leases,
-                            )?
-                        {
-                            result.push(member.clone());
-                        }
-                    }
-                }
-                super::finish_scope(&origin, &leases)?;
-                Ok((
-                    result,
-                    document
-                        .workspace_orders
-                        .get(&id)
-                        .map(|row| row.updated_at_ms),
-                ))
-            })
-        })
     }
 
     /// Tests membership in this registration's committed account.

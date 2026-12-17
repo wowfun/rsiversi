@@ -575,12 +575,46 @@ async fn provisional_members_remain_discoverable_in_pages_pins_and_exact_order()
 }
 
 #[tokio::test]
-async fn grouping_queries_each_coordinate_once_per_page_pins_and_summary_batch() {
+async fn pages_pins_summaries_and_order_resolve_shared_coordinates_only_with_members() {
+    for enrolled in [false, true] {
+        check_membership_lookups(enrolled).await;
+    }
+}
+fn account_document(workspace: WorkspaceId, enrolled: bool) -> Document {
+    let mut document = Document::default();
+    document.workspace_orders.insert(
+        workspace,
+        WorkspaceAccount {
+            members: if enrolled {
+                vec![SessionId::new("row-300").unwrap()]
+            } else {
+                vec![]
+            },
+            updated_at_ms: 1,
+        },
+    );
+    document.validate().unwrap();
+    document
+}
+async fn check_membership_lookups(enrolled: bool) {
     use std::sync::atomic::Ordering::SeqCst;
     let store = Arc::new(rsi_agent_testkit::MemoryStore::new());
     let mut owner = owner_with_store(store.clone()).await;
-    let workspaces = Arc::new(Workspaces::default());
+    let record = workspace_record(
+        ExecutionCoordinates::new(
+            rsi_agent_session_protocol::ExecutionLocation::Local,
+            "/unregistered",
+        )
+        .unwrap(),
+    );
+    let workspace = record.id.clone();
+    let workspaces = Arc::new(Workspaces {
+        records: [(workspace.clone(), record)].into(),
+        ..Default::default()
+    });
     Arc::get_mut(&mut owner).unwrap().workspace = workspaces.clone();
+    let document = account_document(workspace.clone(), enrolled);
+    owner.state.lock().unwrap().document = Arc::new(document);
     let page = owner
         .query(&CallOrigin::Local, NavigationFilter::default(), None)
         .unwrap()
@@ -588,28 +622,24 @@ async fn grouping_queries_each_coordinate_once_per_page_pins_and_summary_batch()
         .unwrap();
     assert_eq!(page.entries.len(), 64);
     let page_reads = store.activity_read_counts();
-    assert_eq!(workspaces.calls.swap(0, SeqCst), 1);
+    assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
     let sessions = page.entries[..3]
         .iter()
         .map(|row| row.session.clone())
         .collect::<Vec<_>>();
-    owner.state.lock().unwrap().document = Arc::new(Document {
-        workspace_orders: BTreeMap::new(),
-        records: sessions
-            .iter()
-            .map(|id| {
-                (
-                    id.clone(),
-                    SessionMetadata {
-                        pinned: true,
-                        ..Default::default()
-                    }
-                    .into(),
-                )
-            })
-            .collect(),
-        ..Default::default()
-    });
+    {
+        let mut state = owner.state.lock().unwrap();
+        let document = Arc::make_mut(&mut state.document);
+        for session in &sessions {
+            document
+                .records
+                .entry(session.clone())
+                .or_default()
+                .metadata
+                .pinned = true;
+        }
+        document.validate().unwrap();
+    }
     let pins = owner
         .pinned(CallOrigin::Local, NavigationFilter::default())
         .unwrap()
@@ -617,7 +647,7 @@ async fn grouping_queries_each_coordinate_once_per_page_pins_and_summary_batch()
         .unwrap();
     assert_eq!(pins.entries.len(), 3);
     let pin_reads = store.activity_read_counts();
-    assert_eq!(workspaces.calls.swap(0, SeqCst), 1);
+    assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
     let page = owner
         .summaries(
             &CallOrigin::Local,
@@ -636,7 +666,7 @@ async fn grouping_queries_each_coordinate_once_per_page_pins_and_summary_batch()
             .collect::<Vec<_>>(),
         sessions
     );
-    assert_eq!(workspaces.calls.load(SeqCst), 1);
+    assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
     let exact_reads = store.activity_read_counts();
     // Unprotected non-blank rows in `query` are admitted directly from the activity snapshot
     // (0 `session_access` reads); `pinned` and `summaries` each issue 1 batched `session_access` read.
@@ -648,6 +678,24 @@ async fn grouping_queries_each_coordinate_once_per_page_pins_and_summary_batch()
         ],
         [(0, 0), (1, 0), (2, 0)]
     );
+    let order = owner
+        .order_seed(&CallOrigin::Local, rsi_navigation_api::OrderScope::All)
+        .unwrap()
+        .await
+        .unwrap();
+    let rsi_navigation_api::OrderMembership::Available { groups, members } = order.membership
+    else {
+        panic!("bounded fixture")
+    };
+    assert_eq!(members.len(), 300);
+    assert_eq!(
+        groups
+            .iter()
+            .filter_map(|group| group.workspace.as_ref())
+            .collect::<Vec<_>>(),
+        enrolled.then_some(&workspace).as_slice()
+    );
+    assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
 }
 #[tokio::test]
 async fn workspace_lookup_prefetch_is_bounded_ordered_shared_and_lazy() {
@@ -680,7 +728,8 @@ async fn workspace_lookup_prefetch_is_bounded_ordered_shared_and_lazy() {
         .iter()
         .map(Some)
         .chain([None, Some(&coordinates[0])]);
-    let lookups = owner.workspace_lookups(selected.clone().enumerate());
+    let document = account_document(fixture_workspace_id(&coordinates[0]), true);
+    let lookups = owner.workspace_lookups(&document, selected.clone().enumerate());
     assert_eq!(workspaces.calls.load(SeqCst), 0);
     let rows = lookups
         .map(|(_, workspace)| workspace)
@@ -702,7 +751,7 @@ async fn workspace_lookup_prefetch_is_bounded_ordered_shared_and_lazy() {
     let input = coordinates.iter().map(Some).inspect(|_| {
         prepared.fetch_add(1, SeqCst);
     });
-    let mut lookups = owner.workspace_lookups(input.enumerate());
+    let mut lookups = owner.workspace_lookups(&document, input.enumerate());
     assert_eq!(prepared.load(SeqCst), 0);
     lookups.next().await.unwrap().1.unwrap();
     drop(lookups);
