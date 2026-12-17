@@ -744,12 +744,13 @@ impl Cache {
                 std::iter::once(key.as_str()),
                 &query,
                 start,
-                |source, candidate| {
+                |source| {
                     if source != key {
                         return Err(invalid("cached source key mismatch"));
                     }
-                    candidate.read(&coverage.source).map(Some)
+                    Ok(Some(&coverage.source))
                 },
+                |source, candidate| candidate.read(source),
             )?;
             let next = more.then(|| Cursor {
                 generation: db.meta.generation.clone(),
@@ -1048,7 +1049,8 @@ mod tests {
                 std::iter::once("abc"),
                 term,
                 0,
-                |_, candidate| candidate.read(expected).map(Some),
+                |_| Ok(Some(expected)),
+                |source, candidate| candidate.read(source),
             )
         };
         for term in ["cafe resume", "CAFÉ", "Café"] {

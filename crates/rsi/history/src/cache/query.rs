@@ -102,12 +102,13 @@ impl Candidate<'_> {
     }
 }
 
-pub(super) fn scan_hits<'a, T>(
+pub(super) fn scan_hits<'a, S, T>(
     connection: &Connection,
     keys: impl Iterator<Item = &'a str> + Clone,
     query: &str,
     start: i64,
-    mut read: impl FnMut(&str, Candidate<'_>) -> Result<Option<(T, usize)>>,
+    mut admit: impl FnMut(&str) -> Result<Option<S>>,
+    mut read: impl FnMut(S, Candidate<'_>) -> Result<(T, usize)>,
 ) -> Result<(Vec<T>, bool, i64)> {
     let mut keys = keys.peekable();
     if keys.peek().is_none() {
@@ -139,16 +140,18 @@ pub(super) fn scan_hits<'a, T>(
     let mut last = start;
     while let Some(row) = rows.next().map_err(sql)? {
         let key = row.get_ref(1).map_err(sql)?.as_str().map_err(invalid)?;
+        let Some(source) = admit(key)? else { continue };
+        if items.len() == 64 {
+            return Ok((items, true, last));
+        }
         let candidate = Candidate {
             connection,
             row,
             term: first,
             expression: &expression,
         };
-        let Some((item, charge)) = read(key, candidate)? else {
-            continue;
-        };
-        if items.len() == 64 || retained + charge > 256 * 1024 {
+        let (item, charge) = read(source, candidate)?;
+        if retained + charge > 256 * 1024 {
             return Ok((items, true, last));
         }
         retained += charge;
@@ -350,18 +353,22 @@ impl Cache {
                 .iter()
                 .filter(|(_, s)| indexed(s))
                 .map(|(key, _)| key.as_str());
-            let (matches, more, last_id) =
-                scan_hits(&db.connection, keys, &query, start, |key, candidate| {
+            let (matches, more, last_id) = scan_hits(
+                &db.connection,
+                keys,
+                &query,
+                start,
+                |key| {
                     let Ok(i) = sources.binary_search_by(|(id, _)| id.as_str().cmp(key)) else {
                         return Ok(None);
                     };
                     let entry = &sources[i].1;
-                    if !indexed(entry) {
-                        return Ok(None);
-                    }
+                    Ok(indexed(entry).then_some(entry))
+                },
+                |entry, candidate| {
                     let (hit, charge) = candidate.read(&entry.coverage.source)?;
                     let cost = charge + 6 * entry.label.len() + 384;
-                    Ok(Some((
+                    Ok((
                         Match {
                             label: entry.label.clone(),
                             scope: entry.scope.clone(),
@@ -369,8 +376,9 @@ impl Cache {
                             reference_allowed: entry.reference_allowed,
                         },
                         cost,
-                    )))
-                })?;
+                    ))
+                },
+            )?;
             let next = if more {
                 if last_id <= 0 {
                     return Err(invalid("empty query continuation"));
@@ -755,7 +763,13 @@ mod tests {
                 [reset],
             ).map_err(sql)?;
             let body = format!("{} needle tail", "other ".repeat(700));
-            insert_text(db,&key(&selected.scope),&selected.coverage.source,1,&body)?;
+            for sequence in 1..=64 {
+                insert_text(db,&key(&selected.scope),&selected.coverage.source,sequence,&body)?;
+            }
+            db.connection.execute(
+                "INSERT INTO documents(body,source,metadata) VALUES('needle','denied','{}')",
+                [],
+            ).map_err(sql)?;
             Ok(())
         }).await.unwrap();
         let Reply::Matches { matches, next, .. } = cache
@@ -773,7 +787,7 @@ mod tests {
         else {
             panic!("maximum catalog page")
         };
-        assert_eq!(matches.len(), 1);
+        assert_eq!(matches.len(), 64);
         let hit = &matches[0].hit;
         assert!(hit.preview.contains("needle"));
         assert!(hit.preview.len() <= 240);
@@ -785,6 +799,40 @@ mod tests {
         );
         assert!(next.is_none());
         cache.close().await;
+    }
+
+    #[test]
+    fn a_damaged_next_hit_only_fails_its_own_page() {
+        let connection = Connection::open_in_memory().unwrap();
+        let meta = schema(&connection).unwrap();
+        let db = Database { connection, meta };
+        let source = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "saved".into(),
+            epoch: 1,
+        };
+        for sequence in 1..=64 {
+            insert_text(&db, "abc", &source, sequence, "needle").unwrap();
+        }
+        db.connection
+            .execute(
+                "INSERT INTO documents(body,source,metadata) VALUES('needle','abc','{}')",
+                [],
+            )
+            .unwrap();
+        let page = |start| {
+            scan_hits(
+                &db.connection,
+                std::iter::once("abc"),
+                "needle",
+                start,
+                |_| Ok(Some(&source)),
+                |selected, candidate| candidate.read(selected),
+            )
+        };
+        let (hits, more, last) = page(0).unwrap();
+        assert_eq!((hits.len(), more, last), (64, true, 64));
+        assert!(page(last).is_err());
     }
 
     #[tokio::test]

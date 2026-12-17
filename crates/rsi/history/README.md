@@ -55,7 +55,8 @@ identity, record coordinate, observed cutoff, UTF-8 byte length and encoded
 original size. Search and Query construct a full-field selection for an admitted
 match. Fields up to 4096 bytes need no stored digest. The reader computes it
 from the complete field. Larger fields carry their digest from indexing to
-avoid repeatedly hashing up to 1 MiB per result. Search and Query derive up to 240 characters of plain text around a matching
+avoid repeatedly hashing up to 1 MiB per result. Search and Query derive
+up to 240 characters of plain text around a matching
 term after filtering on the admitted source keys. An exact term can be located
 directly in the body. FTS5 locates matches that need tokenizer normalization,
 such as case or diacritic folding. A change to the excerpt does not change the coordinates
@@ -67,7 +68,9 @@ admitted sources) and resets do not scan unrelated documents, while large-catalo
 queries (`> 16` admitted sources) match `body` directly and filter admitted
 sources in memory. Search keeps the catalog's source-key order through
 admission. Look up candidate keys in that slice and ignore sources without
-indexed coverage before decoding candidate metadata. A workspace reset uses the
+indexed coverage before decoding candidate metadata. At the 64-hit limit,
+only another admitted, indexed source key warrants a continuation. Decode
+that row on the next page. A workspace reset uses the
 source identities resolved in its current admitted visibility page. One transaction
 invalidates coverage for the selected sources and changes the cursor generation.
 The worker then commits deletion in batches of at most 128 documents, each with its own VM
