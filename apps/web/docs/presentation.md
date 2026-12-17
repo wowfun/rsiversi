@@ -1088,6 +1088,15 @@ check the file manager. Directories expand in place. **Show more files** keeps
 keyboard focus while the page loads. If the control still has focus when the
 page arrives, the first newly listed entry receives it. The focus outline stays
 inside the search field and each row at the edge of the scrolling tree.
+The file action menu and inline prompt release their actions when closed.
+A prompt preserves the entered path, including spaces. A delete prompt
+names the full target and focuses Cancel first. Folder deletion explicitly
+includes its contents. Long names wrap in the prompt. Coarse pointers get
+at least 44 CSS pixels of target height on menu and prompt actions. Escape or cancellation returns
+focus to the invoking control when available. An operation that finishes
+after focus moves elsewhere leaves it there. A definite rejection keeps
+the path available for correction. A missing receipt asks the user to
+check the current files before trying again.
 Activating a file starts observation and the preview read. A press
 that becomes a scroll, drag or cancelled gesture does neither.
 Opening a file displays its original text

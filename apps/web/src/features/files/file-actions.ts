@@ -10,8 +10,6 @@ export interface FileActionItem {
 
 export interface FileContextMenuHandle {
   open: (anchor: { x: number; y: number; opener?: HTMLElement | null }, items: readonly FileActionItem[]) => void;
-  close: (restoreFocus?: boolean) => void;
-  isOpen: () => boolean;
   dispose: () => void;
 }
 
@@ -21,15 +19,14 @@ export function createFileContextMenu(doc: Document): FileContextMenuHandle {
   menu.setAttribute("role", "menu");
   menu.hidden = true;
   let opener: HTMLElement | null = null;
-  let openState = false;
 
   const buttons = () =>
     Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'));
 
   function close(restoreFocus = false) {
-    if (!openState) return;
-    openState = false;
+    if (menu.hidden) return;
     menu.hidden = true;
+    menu.onclick = null;
     menu.replaceChildren();
     doc.removeEventListener("pointerdown", onOutsidePointer, true);
     doc.removeEventListener("keydown", onKeyDown, true);
@@ -50,7 +47,6 @@ export function createFileContextMenu(doc: Document): FileContextMenuHandle {
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    if (!openState) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -84,7 +80,6 @@ export function createFileContextMenu(doc: Document): FileContextMenuHandle {
     close(false);
     if (items.length === 0) return;
     opener = anchor.opener ?? (doc.activeElement instanceof HTMLElement ? doc.activeElement : null);
-    menu.replaceChildren();
     for (const item of items) {
       const btn = doc.createElement("button");
       btn.type = "button";
@@ -93,15 +88,18 @@ export function createFileContextMenu(doc: Document): FileContextMenuHandle {
       btn.dataset.fileAction = item.id;
       btn.textContent = item.label;
       if (item.disabled) btn.disabled = true;
-      btn.addEventListener("click", () => {
-        close(false);
-        void item.onSelect();
-      });
       menu.append(btn);
     }
+    menu.onclick = event => {
+      if (!(event.target instanceof HTMLButtonElement)) return;
+      const id = event.target.dataset.fileAction;
+      const item = items.find(action => action.id === id);
+      if (!item || item.disabled) return;
+      close(true);
+      void item.onSelect();
+    };
     if (!menu.isConnected) doc.body.append(menu);
     menu.hidden = false;
-    openState = true;
 
     const vw = doc.defaultView?.innerWidth ?? 1440;
     const vh = doc.defaultView?.innerHeight ?? 900;
@@ -122,8 +120,6 @@ export function createFileContextMenu(doc: Document): FileContextMenuHandle {
 
   return {
     open,
-    close,
-    isOpen: () => openState,
     dispose() {
       close(false);
       menu.remove();

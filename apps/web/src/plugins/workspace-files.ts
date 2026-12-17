@@ -104,7 +104,7 @@ export function mountWorkspaceFiles(
   const createButtons = (["file", "directory"] as const).map(kind => {
     const action = kind === "file" ? button(t("files.newFile"), "file-plus") : button(t("files.newFolder"), "folder-plus");
     action.dataset.fileToolbarAction = kind === "file" ? "new-file" : "new-folder";
-    action.addEventListener("click", () => promptCreate(kind));
+    action.addEventListener("click", () => promptChange({kind, parent: ""}), {signal: lifetime.signal});
     navTop.append(action);
     return action;
   });
@@ -121,16 +121,14 @@ export function mountWorkspaceFiles(
   actionStatus.setAttribute("role", "status");
   actionStatus.hidden = true;
 
-  const inlinePrompt = doc.createElement("form");
-  inlinePrompt.className = "rsi-file-inline-form";
-  inlinePrompt.hidden = true;
+  let inlinePrompt: {form: HTMLFormElement; close: () => void} | undefined;
 
   const browse = doc.createElement("div");
   const matches = doc.createElement("ul");
   matches.className = "rsi-file-list";
   const searchStatus = doc.createElement("p");
   searchStatus.setAttribute("role", "status");
-  tree.append(navTop, inlinePrompt, actionStatus, browse, matches, searchStatus);
+  tree.append(navTop, actionStatus, browse, matches, searchStatus);
 
   const preview = doc.createElement("section");
   preview.className = "rsi-file-preview";
@@ -293,98 +291,109 @@ export function mountWorkspaceFiles(
     selected?.button?.focus();
     if (!selected?.button || doc.activeElement !== selected.button) search.focus();
   }
-  function closeInlinePrompt() {
-    inlinePrompt.hidden = true;
-    inlinePrompt.replaceChildren();
-  }
+  type FileChange =
+    | {kind: "file" | "directory"; parent: string}
+    | {kind: "rename" | "delete"; path: string; entry: TreeEntry};
 
-  function openInlinePrompt(
-    label: string,
-    initialValue: string,
-    submitLabel: string,
-    onSubmit: (value: string) => Promise<void>,
-  ) {
-    inlinePrompt.replaceChildren();
-    const input = doc.createElement("input");
-    input.type = "text";
-    input.className = "rsi-input";
-    input.value = initialValue;
-    input.placeholder = label;
-    input.setAttribute("aria-label", label);
-    const submitBtn = doc.createElement("button");
-    submitBtn.type = "submit";
-    submitBtn.className = "rsi-btn";
-    submitBtn.textContent = submitLabel;
-    const cancelBtn = button(t("settings.close"));
-    cancelBtn.addEventListener("click", () => {
-      closeInlinePrompt();
-      focusSelection();
-    });
-    inlinePrompt.onsubmit = async event => {
-      event.preventDefault();
-      const val = input.value.trim();
-      if (!val) return;
-      submitBtn.disabled = true;
-      try {
-        await onSubmit(val);
-        closeInlinePrompt();
-      } catch (error) {
-        showActionStatus(
-          `${t("files.actionFailed")} ${error instanceof Error ? error.message : String(error)}`,
-        );
-      } finally {
-        submitBtn.disabled = false;
+  function promptChange(change: FileChange) {
+    const reason = mutationBlock();
+    if (reason) {
+      showActionStatus(t(reason));
+      return;
+    }
+    const opener = doc.activeElement;
+    showNavigator(true);
+    showActionStatus("");
+    inlinePrompt?.form.remove();
+    const form = doc.createElement("form");
+    form.className = "rsi-file-inline-form";
+    const submit = doc.createElement("button");
+    submit.type = "submit";
+    submit.className = "rsi-btn";
+    const cancel = button(t("common.cancel"));
+    let input: HTMLInputElement | undefined;
+    if (change.kind === "delete") {
+      const msg = doc.createElement("span");
+      msg.textContent = t(change.entry.kind === "directory" ? "files.deleteFolderConfirm" : "files.deleteConfirm")
+        .replace("{path}", () => change.path);
+      form.setAttribute("aria-label", msg.textContent);
+      submit.classList.add("is-danger");
+      submit.dataset.confirmDelete = change.path;
+      submit.textContent = t("files.delete");
+      form.append(msg, cancel, submit);
+    } else {
+      input = doc.createElement("input");
+      input.className = "rsi-input";
+      input.required = true;
+      input.value = "path" in change ? change.path : change.parent ? change.parent + "/" : "";
+      input.placeholder = t(change.kind === "rename" ? "files.renamePrompt" : "files.namePrompt");
+      input.setAttribute("aria-label", input.placeholder);
+      submit.textContent = t(change.kind === "rename" ? "files.rename"
+        : change.kind === "file" ? "files.newFile" : "files.newFolder");
+      form.append(input, submit, cancel);
+    }
+    function close() {
+      if (inlinePrompt?.form !== form) return;
+      const restore = form.contains(doc.activeElement);
+      inlinePrompt = undefined;
+      form.remove();
+      if (restore) {
+        if (opener instanceof HTMLElement) opener.focus();
+        if (doc.activeElement === doc.body) focusSelection();
       }
-    };
-    inlinePrompt.append(input, submitBtn, cancelBtn);
-    inlinePrompt.hidden = false;
-    input.focus();
-    input.select();
-  }
-
-  function openDeleteConfirm(relPath: string, pathKey: string, isDirectory: boolean) {
-    inlinePrompt.replaceChildren();
-    const msg = doc.createElement("span");
-    msg.textContent = t("files.deleteConfirm").replace("{path}", relPath);
-    const confirmBtn = doc.createElement("button");
-    confirmBtn.type = "submit";
-    confirmBtn.className = "rsi-btn is-danger";
-    confirmBtn.dataset.confirmDelete = relPath;
-    confirmBtn.textContent = t("files.delete");
-    const cancelBtn = button(t("settings.close"));
-    cancelBtn.addEventListener("click", () => {
-      closeInlinePrompt();
-      focusSelection();
-    });
-    inlinePrompt.onsubmit = async event => {
+    }
+    inlinePrompt = {form, close};
+    cancel.addEventListener("click", close);
+    form.onsubmit = async event => {
       event.preventDefault();
-      confirmBtn.disabled = true;
+      if (inlinePrompt?.form !== form || submit.hasAttribute("aria-disabled")) return;
+      const blocked = mutationBlock();
+      if (blocked) {
+        showActionStatus(t(blocked));
+        return;
+      }
+      if (input) input.readOnly = true;
+      submit.setAttribute("aria-disabled", "true");
       showActionStatus("");
+      const path = change.kind === "delete" ? change.path : input!.value;
+      const affected = new Set([parentDirOf(path)]);
+      let unknown = false;
       try {
-        await files.deleteEntry(relPath, isDirectory);
-        closeInlinePrompt();
-        viewerPool.delete(pathKey);
-        if (selected?.path === pathKey) closePreviewPane();
-        await refreshDirectories(new Set([parentDirOf(relPath)]));
-      } catch (error) {
-        closeInlinePrompt();
-        const isUnknown =
-          error instanceof MuxCallError &&
-          (error.kind === "outcome_unknown" ||
-            (error.detail as { code?: string } | null)?.code === "outcome_unknown");
-        if (isUnknown) {
-          showActionStatus(t("files.deleteUnknown"));
-          await refreshDirectories(new Set([parentDirOf(relPath)]), true);
-        } else {
-          showActionStatus(
-            `${t("files.actionFailed")} ${error instanceof Error ? error.message : String(error)}`,
-          );
+        switch (change.kind) {
+          case "delete":
+            await files.deleteEntry(path, change.entry.kind === "directory");
+            break;
+          case "rename":
+            affected.add(parentDirOf(change.path));
+            await files.renameEntry(change.path, path);
+            break;
+          default:
+            affected.add(change.parent);
+            await files.createEntry(path, change.kind, {createParents: true});
         }
+      } catch (error) {
+        unknown = error instanceof MuxCallError && error.kind === "outcome_unknown";
+        if (inlinePrompt?.form === form) {
+          if (unknown) showActionStatus(t("files.unconfirmed"));
+          else {
+            if (input) input.readOnly = false;
+            submit.removeAttribute("aria-disabled");
+            showActionStatus(`${t("files.actionFailed")} ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        if (!unknown) return;
       }
+      if (lifetime.signal.aborted) return;
+      if ("entry" in change) {
+        viewerPool.delete(change.entry.path);
+        if (!unknown && inlinePrompt?.form === form && selected?.path === change.entry.path) closePreviewPane();
+      }
+      close();
+      await refreshDirectories(affected, unknown);
     };
-    inlinePrompt.append(msg, confirmBtn, cancelBtn);
-    inlinePrompt.hidden = false;
-    confirmBtn.focus();
+    navTop.after(form);
+    (input ?? cancel).focus();
+    input?.select();
   }
 
   function closePreviewPane() {
@@ -459,59 +468,24 @@ export function mountWorkspaceFiles(
           id: kind === "file" ? "new-file" : "new-folder",
           label: t(kind === "file" ? "files.newFile" : "files.newFolder"),
           disabled: blocked,
-          onSelect: () => promptCreate(kind, parent),
+          onSelect: () => promptChange({kind, parent}),
         });
       }
       items.push({
         id: "rename",
         label: t("files.rename"),
         disabled: blocked,
-        onSelect: () => {
-          showNavigator(true);
-          openInlinePrompt(
-            t("files.renamePrompt"),
-            path,
-            t("files.rename"),
-            async value => {
-              await files.renameEntry(path, value);
-              viewerPool.delete(entry.path);
-              if (selected?.path === entry.path) closePreviewPane();
-              await refreshDirectories(new Set([parent, parentDirOf(value)]));
-            },
-          );
-        },
+        onSelect: () => promptChange({kind: "rename", path, entry}),
       });
       items.push({
         id: "delete",
         label: t("files.delete"),
         disabled: blocked,
         danger: true,
-        onSelect: () => {
-          showNavigator(true);
-          openDeleteConfirm(path, entry.path, entry.kind === "directory");
-        },
+        onSelect: () => promptChange({kind: "delete", path, entry}),
       });
     }
     return items;
-  }
-
-  function promptCreate(kind: "file" | "directory", parent = "") {
-    const reason = mutationBlock();
-    if (reason) {
-      showActionStatus(t(reason));
-      return;
-    }
-    showNavigator(true);
-    showActionStatus("");
-    openInlinePrompt(
-      t("files.namePrompt"),
-      parent ? parent + "/" : "",
-      t(kind === "file" ? "files.newFile" : "files.newFolder"),
-      async value => {
-        await files.createEntry(value, kind, {createParents: true});
-        await refreshDirectories(new Set([parent, parentDirOf(value)]));
-      },
-    );
   }
 
   previewActionsBtn.addEventListener("click", () => {
@@ -526,7 +500,7 @@ export function mountWorkspaceFiles(
       { x: rect.left, y: rect.bottom + 4, opener: previewActionsBtn },
       buildActionsForEntry(entry),
     );
-  });
+  }, {signal: lifetime.signal});
 
   toggle.addEventListener("click", () => {
     showNavigator(Boolean(tree.hidden));
@@ -534,10 +508,9 @@ export function mountWorkspaceFiles(
   });
   tree.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-    if (!inlinePrompt.hidden) {
+    if (inlinePrompt) {
       event.preventDefault();
-      closeInlinePrompt();
-      focusSelection();
+      inlinePrompt.close();
       return;
     }
     if (search.value) {
@@ -607,7 +580,7 @@ export function mountWorkspaceFiles(
     }
     const file = targetEl.closest<HTMLButtonElement>("button[value]");
     if (file) void open({path: file.value, name: file.dataset.fileName ?? "", button: file});
-  });
+  }, {signal: lifetime.signal});
 
   tree.addEventListener("contextmenu", event => {
     const targetEl = event.target instanceof Element ? event.target : null;
@@ -615,14 +588,14 @@ export function mountWorkspaceFiles(
     if (!row) return;
     event.preventDefault();
     contextMenu.open(
-      { x: event.clientX, y: event.clientY, opener: row },
+      { x: event.clientX, y: event.clientY, opener: row.querySelector("[data-file-menu-path]") },
       buildActionsForEntry({
         path: row.dataset.entryPath!,
         name: row.dataset.entryName!,
         kind: (row.dataset.entryKind as TreeEntry["kind"]) ?? "file",
       }),
     );
-  });
+  }, {signal: lifetime.signal});
 
   function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview) {
     const {frame} = view;
@@ -1005,6 +978,7 @@ export function mountWorkspaceFiles(
       clearTimeout(pendingSearch);
       lookup?.abort();
       contextMenu.dispose();
+      inlinePrompt = undefined;
       transfers.cancel();
       stopPermission();
       stopReveal();

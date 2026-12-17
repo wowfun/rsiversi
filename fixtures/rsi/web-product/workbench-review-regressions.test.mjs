@@ -18,6 +18,84 @@ for (const locale of ['en', 'zh-CN']) {
   test(`Chromium workbench interactions (${locale})`, () => checkWorkbench(locale));
 }
 
+async function checkFilePrompts(browser, origin, locale) {
+  const page = await browser.newPage({locale, hasTouch:true, viewport:{width:320,height:844}});
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => window.__E2E__?.controller.store.getSnapshot().activeSessionId);
+    const path = 'docs/$&' + 'x'.repeat(131) + '.txt';
+    await page.evaluate(path => {
+      const mock = window.__E2E__;
+      const mux = mock.controller.mux;
+      const call = mux.call.bind(mux);
+      mock.changes = [];
+      mux.call = async (route, request, ...args) => {
+        if (route.endsWith('/files/tree/1/read') && request.input.path) {
+          const name = path.slice(5);
+          const key = Array.from(new TextEncoder().encode(path), b => b.toString(16).padStart(2,'0')).join('');
+          return {body:{entries:[{kind:'file', name, path:key}], total:1, truncated:false}};
+        }
+        if (!route.includes('/files/') || !route.endsWith('/mutation')) return call(route, request, ...args);
+        const {target, input} = request;
+        mock.changes.push(input.path ?? input.to);
+        if (route.endsWith('/delete/2/mutation')) await new Promise(resolve => { mock.finishDelete = resolve; });
+        if (route.endsWith('/rename/2/mutation')) return {target, body:{...input, to:'other.txt'}};
+        return {target, body:{...input, bytes:0, version:'v1'}};
+      };
+    }, path);
+    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
+    await page.locator('.rsi-file-list summary').filter({hasText:'docs'}).click();
+    const opener = page.locator('[data-file-menu-name$=".txt"]');
+    const form = page.locator('.rsi-file-inline-form');
+    const create = page.locator('[data-file-toolbar-action="new-file"]');
+    const field = form.getByRole('textbox');
+    const changes = () => page.evaluate(() => window.__E2E__.changes);
+    const menu = async action => {
+      await opener.click();
+      await page.locator('[data-file-action="' + action + '"]').click();
+    };
+    await menu('delete');
+    assert((await form.textContent()).includes(path));
+    const retired = await form.elementHandle();
+    assert(await form.evaluate(f => {
+      const nav = f.closest('nav');
+      return document.activeElement === f.querySelector('[type=button]') && nav.scrollWidth === nav.clientWidth
+        && [...f.querySelectorAll('button')].every(b => b.offsetHeight >= 44);
+    }));
+    await page.keyboard.press('Escape');
+    assert(await opener.evaluate(b => b === document.activeElement));
+    const resubmit = f => f.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true}));
+    await retired.evaluate(resubmit);
+    assert.deepEqual(await changes(), []);
+
+    await menu('delete');
+    await form.evaluate(f => { f.requestSubmit(); f.requestSubmit(); });
+    await create.click();
+    const name = ' space.txt ';
+    await field.fill(name);
+    await page.evaluate(() => window.__E2E__.finishDelete());
+    assert.equal(await field.inputValue(),name);
+    await field.press('Enter');
+    assert.deepEqual(await changes(),[path,name]);
+    assert(await create.evaluate(b => b === document.activeElement));
+
+    await menu('rename');
+    await field.fill('docs/new.txt');
+    await field.press('Enter');
+    await form.waitFor({state:'hidden'});
+    const status = page.locator('.rsi-file-action-status');
+    assert.match(await status.textContent(), /Check the current file|请先检查当前文件/);
+    await create.click();
+    await field.fill('retired');
+    const inactive = await form.elementHandle();
+    await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
+    await inactive.evaluate(resubmit);
+    assert.deepEqual(await changes(),[path,name,'docs/new.txt']);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkPreviewDeadline(browser, origin, locale, stall) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:1440,height:900}});
   await page.clock.install();
@@ -1092,6 +1170,7 @@ window.__E2E__ = {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
+    await checkFilePrompts(browser,serverOrigin,locale);
     await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
     await checkCompactMacLayout(context,serverOrigin,locale);

@@ -957,7 +957,11 @@ pre,
   padding: 0;
 }
 .rsi-file-inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; }
-.rsi-file-inline-form input { flex: 1 1 120px; min-width: 0; }
+.rsi-file-inline-form input { flex: 1 1 100%; min-width: 0; }
+.rsi-file-inline-form span { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rsi-file-inline-form .is-danger { color: var(--rsi-danger); }
+.rsi-file-inline-form [aria-disabled="true"] { opacity: .6; cursor: progress; }
+.rsi-file-action-status { overflow-wrap: anywhere; }
 .rsi-file-row { display: flex; align-items: flex-start; gap: 2px; }
 .rsi-file-row > .rsi-file-entry-btn, .rsi-file-row > details { flex: 1 1 auto; min-width: 0; }
 .rsi-file-dir-summary { display: flex; align-items: center; gap: 6px; }
@@ -968,6 +972,8 @@ pre,
   .rsi-file-preview > header > button:not([hidden]),
   .rsi-file-preview .rsi-open-in-split > button,
   .rsi-file-viewer .rsi-btn,
+  .rsi-file-inline-form button,
+  .rsi-context-menu-item,
   .rsi-file-row-menu { min-width: 44px; min-height: 44px; }
   .rsi-file-row > .rsi-file-entry-btn, .rsi-file-dir-summary { min-height: 44px; }
 }

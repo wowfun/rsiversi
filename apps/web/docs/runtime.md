@@ -440,7 +440,13 @@ through shared conversation state. File content is encoded directly from
 the byte array for upload. The client
 checks the returned Session and operation-specific file identities against
 the submitted change. A lost or mismatched receipt leaves the outcome unknown
-without an automatic retry. Live `files/watch/2/stream`
+without an automatic retry. Each create, rename or delete prompt owns the
+submitted path and accepts one pending request. Closing or replacing the
+prompt releases its controls. An accepted mutation may still settle and
+invalidate the affected directory. Its result cannot dismiss a newer
+prompt or overwrite the newer prompt's status. An unknown outcome ends
+the prompt and requests a fresh listing of affected directories.
+Live `files/watch/2/stream`
 subscriptions return workspace-relative text paths. The tree, file body and preview
 use exact byte-path locators. Image selections in Files use the workspace-relative
 image read with the same content and size checks as transcript images. Rename, creation, deletion and native opening use
