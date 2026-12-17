@@ -68,15 +68,17 @@ async function startProvider(onRequest, scriptedTurn) {
       const previousReply = messages.findLastIndex(message => message.role === "assistant" && !message.tool_calls?.length);
       const input = messages.findIndex((message, index) => index > previousReply && message.role === "user");
       const prompt = text(messages[input]?.content).slice(0, 2048);
-      const completedTool = messages.slice(input + 1).some(message => message.role === "tool");
+      let completedTool = false;
+      for (let i = input + 1; i < messages.length && !completedTool; ++i) completedTool = messages[i].role === "tool";
       const images = (Array.isArray(messages[input]?.content) ? messages[input].content : []).filter(part => part.type === "image_url").map(part => {
         assert.match(part.image_url.url, /^data:image\/png;base64,/);
         const bytes = Buffer.from(part.image_url.url.split(",")[1], "base64");
         assert.equal(bytes.subarray(1, 4).toString(), "PNG");
         return { sha256: createHash("sha256").update(bytes).digest("hex"), width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
       });
-      requests.push({ prompt, completedTool, model: body.model, reasoning_effort: body.reasoning_effort ?? null, images });
-      onRequest?.(body);
+      const turn = { prompt, completedTool, model: body.model, reasoning_effort: body.reasoning_effort ?? null, images };
+      requests.push(turn);
+      onRequest?.(body, turn);
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (prompt.includes("SETTLEMENT_OUTPUT_LIMIT") || prompt.includes("UI Goal hold") || (prompt.includes("observe background job") && completedTool)) {
         const truncated = prompt.includes("SETTLEMENT_OUTPUT_LIMIT");

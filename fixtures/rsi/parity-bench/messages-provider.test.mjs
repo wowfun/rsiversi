@@ -7,7 +7,8 @@ test('a visual turn completes only after its offered tool returns successfully',
   const seed = 'send the notes';
   const tool = {name:'present', input:{files:[{path:'notes.txt'}]}};
   const held = 'wait before presenting';
-  const provider = await messagesProvider(held, {seed, tool});
+  let edits = 0;
+  const provider = await messagesProvider(held, {seed, tool, onToolResult() { edits++; }});
   t.after(() => provider.close());
   const send = (content, tools = []) => fetch(provider.origin + '/v1/messages', {
     method:'POST', body:JSON.stringify({messages:[{role:'user', content}], tools}),
@@ -37,7 +38,9 @@ test('a visual turn completes only after its offered tool returns successfully',
     const reply = await events(await send([invalid]));
     assert.notEqual(reply[2].delta.text, reviewedToolReply);
   }
+  assert.equal(edits, 0, 'a failed or unrelated result must leave the workspace untouched');
   const last = await events(await send([result]));
+  assert.equal(edits, 1);
   assert.equal(last[2].delta.text, reviewedToolReply);
   assert.equal(last.at(-2).delta.stop_reason, 'end_turn');
   assert.deepEqual(provider.requests, [held, seed, 'auxiliary', 'auxiliary', 'tool-result']);

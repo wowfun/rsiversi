@@ -69,6 +69,7 @@ export async function messagesProvider(holdPrompt, scriptedTurn) {
         send({type:'content_block_delta', index:0, delta:{type:'input_json_delta', partial_json:JSON.stringify(tool.input)}});
         finish();
       } else if (completed) {
+        scriptedTurn.onToolResult?.();
         delta(reviewedToolReply);
         finish();
       } else if (!titleRequest && holdPrompt && prompt === holdPrompt) {

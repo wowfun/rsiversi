@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { startService, fixtureReply } from '../web-product/service.mjs';
+import { startService, reviewedToolReply } from '../web-product/service.mjs';
+import { messagesProvider } from './messages-provider.mjs';
 import { png } from '../web-product/png.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import {
@@ -35,7 +34,7 @@ const captureScreenshots = process.argv.includes('--screenshots');
 const WARMUP = 1;
 const SAMPLES = 5;
 const ROUNDS = WARMUP + SAMPLES;
-const HOLD_PROMPT = 'UI Goal hold for diff capture';
+const CARD_AFTER = 'after · 界\n';
 const DIFF_SENTINEL = 'DIFF_VERIFIED_MARKER';
 
 /* ---------- Deterministic Multi-Format Corpus Builders ---------- */
@@ -1082,8 +1081,6 @@ async function waitNativeFormatReady(page, mode, roundIdx) {
 }
 
 async function runNative(page) {
-  let nativeWorkspace = '';
-  let diffMutated = false;
   const nativePatchPrompt =
     process.platform === 'win32' ? 'Please record a PowerShell file edit' : 'Please record an inline patch';
   const service = await startService({
@@ -1091,20 +1088,10 @@ async function runNative(page) {
     assets,
     report,
     localWeb: true, defaultWorkspace: true,
-    onRequest(body) {
-      if (ceremonyOnly || diffMutated || !nativeWorkspace) return;
-      const messages = body?.messages ?? [];
-      const hasPatchPrompt = messages.some(
-        m => m.role === 'user' && JSON.stringify(m.content ?? '').includes(nativePatchPrompt),
-      );
-      const hasToolResult = messages.some(m => m.role === 'tool');
-      if (hasPatchPrompt && hasToolResult) {
-        diffMutated = true;
-        mutateDiffTargetSync(nativeWorkspace);
-      }
+    onRequest(_, {prompt, completedTool}) {
+      if (completedTool && prompt === nativePatchPrompt) mutateDiffTargetSync(service.workspace);
     },
   });
-  nativeWorkspace = service.workspace;
   let failure;
   try {
     await stageWorkspaceFixtures(service.workspace);
@@ -1151,7 +1138,7 @@ async function runNative(page) {
     await page.locator('[data-action="send-prompt"]').click();
     await page.locator('.rsi-entry-assistant').filter({ hasText: 'The tool result has been reviewed.' }).last().waitFor();
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
-    assert(diffMutated, 'native post-tool hook must mutate a-diff-target.ts before turn settlement');
+    assert.equal(await readFile(join(service.workspace, 'card.txt'), 'utf8'), CARD_AFTER, 'tool must edit the workspace');
     // Capture can settle after the turn. The open review follows the Session notification.
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     await page.locator('#rsi-inspector [data-diff-view="unified"] .rsi-diff-add').filter({ hasText: DIFF_SENTINEL }).first().waitFor({ state: 'visible' });
@@ -1338,100 +1325,18 @@ async function waitReferenceFormatReady(page, mode, roundIdx) {
   throw new Error(`Unknown format ${mode}`);
 }
 
-async function referenceToolProvider(workspace) {
-  const requests = [];
-  let diffMutated = false;
-  const server = createServer(async (request, response) => {
-    if (request.method !== 'POST' || !request.url.endsWith('/messages')) {
-      response.writeHead(404).end();
-      return;
-    }
-    try {
-      const chunks = [];
-      for await (const chunk of request) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const messages = body.messages ?? [];
-      const last = messages.at(-1);
-      const input = JSON.stringify(last);
-      const allText = JSON.stringify(messages);
-      const titleRequest = Array.isArray(last?.content) && last.content.some(
-        part => part.type === 'text' && part.text.startsWith('Generate the session title from this JSON array of human messages:'),
-      );
-      const isPatchTurn = !titleRequest && allText.includes('record an inline patch');
-      const hasToolResult = Array.isArray(last?.content) && last.content.some(part => part.type === 'tool_result');
-      const seedMatch = input.match(/Storage corpus turn [0-9]+/)?.[0];
-      requests.push(titleRequest ? 'title' : isPatchTurn ? (hasToolResult ? 'patch-after-tool' : 'patch-tool') : seedMatch ?? 'auxiliary');
-
-      response.writeHead(200, { 'content-type': 'text/event-stream' });
-      const send = event => response.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
-      send({
-        type: 'message_start',
-        message: {
-          id: 'fixture-' + requests.length,
-          type: 'message',
-          role: 'assistant',
-          model: body.model,
-          content: [],
-          usage: { input_tokens: 3, output_tokens: 0 },
-        },
-      });
-
-      if (isPatchTurn && !hasToolResult) {
-        const tools = Array.isArray(body.tools) ? body.tools : [];
-        const readTool = tools.find(t => /^read/i.test(t.name)) || tools.find(t => /read/i.test(t.name));
-        assert(readTool, `Reference tools list missing read tool: ${JSON.stringify(tools.map(t => t.name))}`);
-        const props = Object.keys(readTool.input_schema?.properties || {});
-        const pathKey = ['file_path', 'path', 'file', 'target'].find(k => props.includes(k)) || props[0] || 'path';
-        const toolInput = { [pathKey]: join(workspace, 'card.txt') };
-        send({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_bench_1', name: readTool.name, input: {} } });
-        send({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(toolInput) } });
-        send({ type: 'content_block_stop', index: 0 });
-        send({ type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 12 } });
-        send({ type: 'message_stop' });
-        response.end();
-        return;
-      }
-
-      if (isPatchTurn && hasToolResult && !diffMutated) {
-        diffMutated = true;
-        mutateDiffTargetSync(workspace);
-        writeFileSync(join(workspace, 'card.txt'), 'after · 界\n', 'utf8');
-      }
-
-      const replyText = isPatchTurn && hasToolResult
-        ? 'The tool result has been reviewed.'
-        : titleRequest && seedMatch
-          ? seedMatch
-          : fixtureReply(seedMatch ?? 'auxiliary');
-      send({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-      send({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: replyText } });
-      send({ type: 'content_block_stop', index: 0 });
-      send({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 23 } });
-      send({ type: 'message_stop' });
-      response.end();
-    } catch (error) {
-      if (!response.headersSent) response.writeHead(400);
-      response.end(String(error));
-    }
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return {
-    requests,
-    origin: 'http://127.0.0.1:' + server.address().port,
-    get diffMutated() { return diffMutated; },
-    async close() {
-      const closed = new Promise(resolve => server.close(resolve));
-      server.closeAllConnections();
-      await closed;
-    },
-  };
-}
-
 async function runReference(page) {
   const workspace = await configureReferenceWorkspace(home);
   await stageWorkspaceFixtures(workspace);
-  const provider = await referenceToolProvider(workspace);
+  const seed = 'Please record an inline patch';
+  const card = join(workspace, 'card.txt');
+  const provider = await messagesProvider(undefined, {
+    seed, tool: { name: 'read', input: { file_path: card } },
+    onToolResult() {
+      mutateDiffTargetSync(workspace);
+      writeFileSync(card, CARD_AFTER);
+    },
+  });
   let shell;
   try {
     shell = launchShell({
@@ -1480,11 +1385,11 @@ async function runReference(page) {
     }
 
     // Trigger a tool turn (read on card.txt) so workspace-changes records turn-start vs turn-end Git snapshots
-    await editor.fill('Please record an inline patch');
+    await editor.fill(seed);
     await send.click();
-    await page.getByText('The tool result has been reviewed.', { exact: true }).last().waitFor();
+    await page.getByText(reviewedToolReply, { exact: true }).last().waitFor();
     await page.getByRole('button', { name: 'Stop generating', exact: true }).waitFor({ state: 'hidden' });
-    assert(provider.diffMutated, 'reference post-tool hook must mutate a-diff-target.ts before turn settlement');
+    assert.equal(await readFile(card, 'utf8'), CARD_AFTER, 'successful read must trigger the workspace change');
     const changedCardBtn = page.locator('[data-changed-files] button').first();
     await changedCardBtn.waitFor({ state: 'visible', timeout: 30_000 });
 

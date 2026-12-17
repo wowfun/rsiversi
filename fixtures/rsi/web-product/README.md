@@ -156,7 +156,10 @@ itself negotiates the service connection.
   document has committed and its root has mounted, including while images load.
 The isolated deterministic provider can bind a single tool to a specified
 user prompt. Other prompts keep their normal responses. The tool result
-triggers the completion for that turn. This exercises the Host's tool and
+triggers the completion for that turn. A request observer receives the
+original body and the provider's current turn record. A returned tool
+message can describe a failure, so checks that require a workspace edit
+verify the file contents. This exercises the Host's tool and
 session paths in the [paired visual and operation checks](../parity-bench/README.md).
 
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:

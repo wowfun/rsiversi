@@ -419,7 +419,12 @@ all decoded image pixels. After timing, it reopens each measured PDF and
 checks the rendered canvas and text of all 900 pages. It compares text
 in page order, ignoring whitespace and generated list markers, without
 claiming identical font layout or rasterization.
-Before timing, Review opens once after the tool turn. The benchmark waits
+Before timing, both workspaces need the same file changes. RSI's patch or
+PowerShell tool must write the exact new card contents. On the reference
+side the fixture edits the card only after a successful result for the
+requested read. Both providers apply the large source change during that
+turn. These setup tools differ and their execution time is excluded.
+Review opens once after the tool turn. The benchmark waits
 for the expected change without issuing repeated refresh actions.
 Diff timing ends when the last page is present. For a paged view the
 browser advances through the visible next-page control once per frame.
