@@ -94,7 +94,9 @@ OOXML preview, Markdown (`Rendered | Source` toggle + YAML Frontmatter table),
 Sandboxed HTML (`Preview | Static Safe | Source`), Image/SVG (`<img>` Blob URL +
 `25%–400%` `ZoomControls` + grab/grabbing pan), and syntax-highlighted Code &
 `Unified | Split` Diff with non-copied line numbers (also available in the Review
-pane).
+pane). In Split mode, the file picker, notices and review toolbar
+above the two columns keep their height. The columns share the remaining
+space and retain at least six lines.
 
 The active file name, file actions, any available local launcher, navigator
 toggle and close action share a single toolbar. A long name shortens before
@@ -1124,7 +1126,9 @@ disabled. Leaving the workspace retires its controls.
 New opens the workspace’s blank conversation and appends an editable
 scheduling request to its existing draft. The user supplies the task and
 timing before sending. The adjacent creation menu
-and the empty list also offer manual setup to the Host owner. Manual setup
+and the empty list also offer manual setup to the Host owner. The creation
+button has square inner corners only while the menu button is visible.
+Manual setup
 uses the chosen conversation or a new one in the chosen workspace, without
 submitting the composer or calling a model. A new reminder can target
 a recent conversation or one already linked to a reminder, even before

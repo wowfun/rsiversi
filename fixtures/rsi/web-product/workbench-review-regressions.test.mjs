@@ -1716,7 +1716,11 @@ window.__E2E__ = {
       await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:false})));
       await row.focus();
       assert(await action('reminder-options').isHidden());
+      const endRadius = () => action('new-reminder').evaluate(el => getComputedStyle(el).borderStartEndRadius);
+      assert.equal(await endRadius(), '8px');
       await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:true})));
+      await action('reminder-options').waitFor();
+      assert.equal(await endRadius(), '0px');
       const stable = await row.evaluate(el => {
         const observer = new MutationObserver(() => {});
         observer.observe(el, {subtree:true, characterData:true, childList:true});
@@ -3008,6 +3012,14 @@ window.__E2E__ = {
     const beforeColumn = comparison.getByRole("region", {name:locale === "en" ? "Before changes" : "变更前"});
     const afterColumn = comparison.getByRole("region", {name:locale === "en" ? "After changes" : "变更后"});
     await comparison.locator(".rsi-diff-add").filter({hasText:"+tail"}).waitFor();
+    assert(await comparison.evaluate(split => {
+      const pane = split.parentElement;
+      const tools = [...pane.children].filter(child => child !== split);
+      const style = getComputedStyle(split);
+      return tools.some(child => child.classList.contains("rsi-diff-tools")) &&
+        tools.every(child => getComputedStyle(child).flexShrink === "0") &&
+        split.clientHeight >= 6 * parseFloat(style.lineHeight) - 1;
+    }));
     const scrollPatch = (side, x, y) => side.evaluate(async (el, [left, top]) => {
       el.scrollTo({left, top, behavior:"instant"});
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

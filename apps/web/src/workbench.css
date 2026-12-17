@@ -3143,7 +3143,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   display: flex;
   flex-direction: column;
 }
-.rsi-dock-body:has(> [data-diff-view="split"]) > * { flex-shrink: 0; }
+.rsi-dock-body > :has(~ [data-diff-view="split"]) { flex-shrink: 0; }
 [data-diff-view="split"] {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4532,7 +4532,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-schedule-column header [data-action="close-schedules"] { grid-column: 2; grid-row: 1; display: grid; place-items: center; padding: 0; width: 32px; height: 32px; }
 .rsi-schedule-new { display: flex; grid-column: 3; grid-row: 1; }
 .rsi-schedule-new > button { display: flex; align-items: center; justify-content: center; gap: 5px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; line-height: 20px; }
-.rsi-schedule-new:has([data-action="reminder-options"]:not([hidden])) > :first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.rsi-schedule-new > [data-action="new-reminder"]:has(+ [data-action="reminder-options"]:not([hidden])) { border-start-end-radius: 0; border-end-end-radius: 0; }
 .rsi-schedule-new [data-action="reminder-options"] { width: 32px; padding: 0; border-radius: 0 8px 8px 0; border-inline-start-color: color-mix(in srgb, var(--rsi-bg) 24%, transparent); }
 .rsi-schedule-new > button:hover { background: color-mix(in srgb, var(--rsi-text) 86%, var(--rsi-bg)); }
 .rsi-schedule-new .rsi-icon { width: 14px; height: 14px; }
