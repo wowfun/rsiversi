@@ -393,6 +393,25 @@ impl ProductHistorySearch {
         check(stop)?;
         Ok(source)
     }
+
+    pub(super) async fn native_window(
+        &self,
+        session: &rsi_agent_session_protocol::SessionId,
+        after: u64,
+    ) -> Result<rsi_agent_store_protocol::StoreHistoryWindow> {
+        self.store
+            .read_history_fact_windows(
+                vec![(session.clone(), after)],
+                rsi_agent_store_protocol::MAXIMUM_STORE_WINDOW_FACTS,
+                MAXIMUM_REFERENCE_SCAN_BYTES,
+            )
+            .await
+            .map_err(invalid)?
+            .pop()
+            .expect("nonempty history selection")
+            .map_err(invalid)
+    }
+
     pub(super) async fn batch(
         &self,
         source: &Source,
@@ -406,24 +425,10 @@ impl ProductHistorySearch {
         };
         match &source.identity {
             ReferenceSource::Native { binding } => {
-                let _validation = self
-                    .store
-                    .prepare_session(&binding.session_id)
-                    .await
-                    .map_err(invalid)?;
                 check(stop)?;
-                let window = self
-                    .store
-                    .read_fact_window(
-                        &binding.session_id,
-                        after,
-                        256,
-                        MAXIMUM_REFERENCE_SCAN_BYTES,
-                    )
-                    .await
-                    .map_err(invalid)?;
+                let window = self.native_window(&binding.session_id, after).await?;
                 check(stop)?;
-                batch.append_native(&source.identity, &window.into())?;
+                batch.append_native(&source.identity, &window)?;
             }
             ReferenceSource::Observed { .. } => {
                 let (id, epoch) = observed(&source.identity)?;

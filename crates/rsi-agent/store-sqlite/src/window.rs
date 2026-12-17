@@ -40,7 +40,7 @@ fn fact_window_in_tx(
     transaction: &Connection,
     session_id: &SessionId,
     request: &WindowRequest,
-    frames: session_log::FactFrames,
+    mode: session_log::FactReadMode,
     state: &session_log::SessionLogState,
     #[cfg(any(test, feature = "test-support"))] materializations: &std::sync::atomic::AtomicU64,
 ) -> Result<StoreHistoryWindow> {
@@ -102,7 +102,7 @@ fn fact_window_in_tx(
         state,
         &mut cache,
         &admitted,
-        frames,
+        mode,
     )?;
     #[cfg(any(test, feature = "test-support"))]
     materializations.fetch_add(
@@ -142,7 +142,7 @@ impl SqliteStore {
                     original_bytes: maximum_bytes,
                     available_bytes: maximum_bytes,
                 },
-                session_log::FactFrames::all(),
+                session_log::FactReadMode::All,
                 &session_log::load_live_session_log_state(&transaction, &session_id)?,
                 #[cfg(any(test, feature = "test-support"))]
                 materializations.as_ref(),
@@ -188,10 +188,9 @@ impl SqliteStore {
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
             let mut results = Vec::with_capacity(requests.len());
-            let mut newly_validated = Vec::new();
             let mut remaining = maximum_bytes;
             // A deferred transaction gets its snapshot on the first catalog read.
-            // Capture membership once and release the view before replay or Fact I/O.
+            // Capture membership once and release the view before Fact I/O.
             let blanks = owner.blanks.view();
             let mut compact = [false; rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS];
             if !blanks.is_empty() {
@@ -205,42 +204,25 @@ impl SqliteStore {
                     results.push(blank_window(after_seq).map(Into::into));
                     continue;
                 }
-                let mut frames = session_log::FactFrames::history();
-                let state = if owner.touch_validated_session(&session_id) {
-                    let state = session_log::load_live_session_log_state(&transaction, &session_id);
-                    view.take();
-                    state
-                } else {
-                    let retired: bool = {
-                        let mut stmt = transaction
-                            .prepare_cached(
-                                "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
-                            )
-                            .map_err(sql_error)?;
-                        stmt.query_row([session_id.as_str()], |row| row.get(0))
-                            .map_err(sql_error)?
-                    };
-                    view.take();
-                    if retired {
-                        results.push(Err(StoreError::NotFound(session_id.to_string())));
-                        continue;
-                    }
-                    let state = owner.validate_selected_with_state(&transaction, &session_id, Some(&mut frames));
-                    if state.is_ok() {
-                        newly_validated.push(session_id.clone());
-                    }
-                    state
-                };
-                let entry = state.and_then(|state| fact_window_in_tx(
-                    &owner.root,
-                    &transaction,
-                    &session_id,
-                    &WindowRequest { after_seq, facts: limit, original_bytes: maximum_bytes, available_bytes: remaining },
-                    frames,
-                    &state,
-                    #[cfg(any(test, feature = "test-support"))]
-                    owner.fact_materializations.as_ref(),
-                ));
+                let state = session_log::load_live_session_log_state(&transaction, &session_id);
+                view.take();
+                let entry = state.and_then(|state| {
+                    fact_window_in_tx(
+                        &owner.root,
+                        &transaction,
+                        &session_id,
+                        &WindowRequest {
+                            after_seq,
+                            facts: limit,
+                            original_bytes: maximum_bytes,
+                            available_bytes: remaining,
+                        },
+                        session_log::FactReadMode::HistoryReferenceOnly,
+                        &state,
+                        #[cfg(any(test, feature = "test-support"))]
+                        owner.fact_materializations.as_ref(),
+                    )
+                });
                 if let Ok(window) = &entry {
                     if window.through_seq == after_seq && after_seq < window.durable_seq {
                         break;
@@ -253,13 +235,6 @@ impl SqliteStore {
                 }
             }
             transaction.commit().map_err(sql_error)?;
-            if !newly_validated.is_empty()
-                && let Ok(mut cache) = owner.validated_sessions.lock()
-            {
-                for session_id in newly_validated {
-                    cache.insert(session_id);
-                }
-            }
             Ok(results)
         })
         .await

@@ -3385,16 +3385,6 @@ impl StoreInner {
         connection: &Connection,
         session_id: &SessionId,
     ) -> Result<()> {
-        self.validate_selected_with_state(connection, session_id, None)
-            .map(|_| ())
-    }
-
-    pub(super) fn validate_selected_with_state(
-        &self,
-        connection: &Connection,
-        session_id: &SessionId,
-        history: Option<&mut session_log::FactFrames>,
-    ) -> Result<session_log::SessionLogState> {
         #[cfg(any(test, feature = "test-support"))]
         {
             self.validation_runs.fetch_add(1, Ordering::Relaxed);
@@ -3406,7 +3396,7 @@ impl StoreInner {
         cold_validation::check()?;
         #[cfg(any(test, feature = "test-support"))]
         let _observer = validation::ControlObserver::enter(self.control_decodes.clone());
-        validation::validate_session_state(&self.root, connection, session_id, history)
+        validation::validate_session(&self.root, connection, session_id).map(drop)
     }
 
     pub(super) fn read_validated_agent_subtree(

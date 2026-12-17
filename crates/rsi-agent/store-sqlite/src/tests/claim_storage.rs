@@ -71,6 +71,52 @@ pub(super) async fn seed(store: &SqliteStore, together: bool) -> (SessionHeader,
 }
 
 #[tokio::test]
+async fn history_projects_canonical_intervals_without_granting_execution_proofs() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let clean = seed_session(&store, "clean").await;
+    let missing_index = seed_session(&store, "missing-index").await;
+    let bad_fact = seed_session(&store, "bad-fact").await;
+    drop(store);
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute(
+            "DELETE FROM store_records WHERE record_key = ?1",
+            [catalog_records::ot_key(missing_index.as_str(), 1)]
+        )
+        .unwrap(),
+        1
+    );
+    mutate_index(&db, &bad_fact, |index| index.tail.facts[0].0 += 1);
+    drop(db);
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    let windows = store
+        .read_history_fact_windows(
+            vec![
+                (clean.clone(), 0),
+                (bad_fact, 0),
+                (missing_index.clone(), 0),
+            ],
+            1,
+            MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    let [first, damaged, last]: [_; 3] = windows.try_into().unwrap();
+    assert_eq!(first.unwrap().facts, [test_fact(1)]);
+    assert!(matches!(damaged, Err(StoreError::Corrupt(_))));
+    assert_eq!(last.unwrap().facts, [test_fact(1)]);
+    assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 0);
+    store.validate_session(&clean).await.unwrap();
+    assert!(matches!(
+        store.validate_session(&missing_index).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(store.inner.validation_runs.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
 async fn history_batch_reads_preserve_selection_and_slots() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

@@ -2337,7 +2337,7 @@ fn decode_logical_fact(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum FactReadMode {
+pub(super) enum FactReadMode {
     All,
     ConversationOnly,
     HistoryReferenceOnly,
@@ -2376,29 +2376,13 @@ struct FactPosition {
     source: SegmentSource,
 }
 
-pub(super) struct FactFrames {
-    mode: FactReadMode,
+#[derive(Default)]
+struct FactFrames {
     file: Option<(File, u64)>,
     cached: BTreeMap<SegmentSource, (Vec<u8>, FrameControls)>,
 }
 
 impl FactFrames {
-    fn new(mode: FactReadMode) -> Self {
-        Self {
-            mode,
-            file: None,
-            cached: BTreeMap::new(),
-        }
-    }
-
-    pub(super) fn all() -> Self {
-        Self::new(FactReadMode::All)
-    }
-
-    pub(super) fn history() -> Self {
-        Self::new(FactReadMode::HistoryReferenceOnly)
-    }
-
     fn take(
         &mut self,
         root: &Path,
@@ -2441,7 +2425,7 @@ pub(super) fn read_facts_admitted(
         state,
         cache,
         seqs,
-        FactFrames::all(),
+        FactReadMode::All,
     )
 }
 
@@ -2462,7 +2446,7 @@ pub(super) fn read_conversation_facts_admitted(
         state,
         cache,
         seqs,
-        FactFrames::new(FactReadMode::ConversationOnly),
+        FactReadMode::ConversationOnly,
     )
 }
 
@@ -2473,9 +2457,9 @@ pub(super) fn read_facts_admitted_mode(
     state: &SessionLogState,
     cache: &mut PagedIndexCache,
     seqs: &[u64],
-    mut frames: FactFrames,
+    mode: FactReadMode,
 ) -> Result<Vec<SessionFact>> {
-    let mode = frames.mode;
+    let mut frames = FactFrames::default();
     if seqs.is_empty() {
         return Ok(Vec::new());
     }
@@ -2757,10 +2741,8 @@ pub(super) fn stream_merged_controls(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-    mut history: Option<&mut FactFrames>,
     mut visit: impl FnMut(AgentControlRecord, u64, usize) -> Result<()>,
 ) -> Result<()> {
-    let mut remaining = STREAM_FACTS_CONTROL_LRU_BYTES;
     let mut log_file: Option<(File, u64)> = None;
     let mut cache = PagedIndexCache::default();
 
@@ -2796,18 +2778,6 @@ pub(super) fn stream_merged_controls(
             &mut log_file,
         )?;
         decode_streamed_control_frame(&raw, first_seq, metas, &mut visit)?;
-        if let Some(frames) = history.as_deref_mut()
-            && frames.cached.len() < STREAM_FACTS_CONTROL_LRU_SEGMENTS
-            && raw.len() <= remaining
-        {
-            remaining -= raw.len();
-            frames
-                .cached
-                .insert(source, (raw, FrameControls::default()));
-        }
-    }
-    if let Some(frames) = history {
-        frames.file = log_file;
     }
     Ok(())
 }
@@ -3242,10 +3212,9 @@ pub(super) fn pending_reclamations(
     connection: &Connection,
     operation: Option<&str>,
 ) -> Result<Vec<(SessionId, u64)>> {
-    let max_key = i64::try_from(
-        3 + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 1 + 16,
-    )
-    .expect("identifier bound fits SQLite INTEGER");
+    let max_key =
+        i64::try_from(3 + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 1 + 16)
+            .expect("identifier bound fits SQLite INTEGER");
     let op_match = operation.unwrap_or("");
     let mut statement = connection
         .prepare_cached(

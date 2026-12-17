@@ -466,18 +466,7 @@ impl ProductHistorySearch {
             check(stop)?;
             source::check_protection(owner.protection.as_ref())?;
             *spare -= 1;
-            window = self
-                .store
-                .read_history_fact_windows(
-                    vec![(session.clone(), batch.through)],
-                    MAXIMUM_STORE_WINDOW_FACTS,
-                    MAXIMUM_REFERENCE_SCAN_BYTES,
-                )
-                .await
-                .map_err(invalid)?
-                .pop()
-                .expect("nonempty history selection")
-                .map_err(invalid)?;
+            window = self.native_window(session, batch.through).await?;
             check(stop)?;
         }
     }

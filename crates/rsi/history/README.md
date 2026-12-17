@@ -160,7 +160,10 @@ discovery still reads previously committed scopes and reports the limit.
 Direct advance registers the scope and reads
 its position in one worker call, sharing one key with publication. Reading or
 freezing an original uses source authority directly without a catalog key.
-Transcript validation is reserved for actual indexing and original reads.
+Native indexing reads the authorized canonical interval through the same
+[History windows](../../rsi-agent/store-protocol/README.md) for direct and multi-source
+advances. An original read requests the exact canonical Fact. Neither uses
+the execution proof cache.
 Each [discovery step](../history-api/README.md) batches native Fact windows
 under a shared encoded-byte limit and commits pending batches in one SQLite
 transaction. The indexing worker builds documents in source order as it consumes

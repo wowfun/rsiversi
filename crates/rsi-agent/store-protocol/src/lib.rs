@@ -2686,6 +2686,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         None
     }
     /// Reads a prefix of up to 256 sources in caller order, sharing `maximum_bytes`.
+    /// Like `read_fact_window`, validates canonical inputs without preparing execution.
     /// Only records exceeding the fresh window bound may be reported as omissions.
     /// A nonempty request with valid limits returns at least its first result.
     async fn read_history_fact_windows(
@@ -2698,13 +2699,10 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         let mut out = Vec::with_capacity(requests.len());
         let mut remaining = maximum_bytes;
         for (session_id, after_seq) in &requests {
-            let entry: Result<StoreHistoryWindow> = match self.prepare_session(session_id).await {
-                Ok(_lease) => self
-                    .read_fact_window(session_id, *after_seq, limit, maximum_bytes)
-                    .await
-                    .map(Into::into),
-                Err(error) => Err(error),
-            };
+            let entry: Result<StoreHistoryWindow> = self
+                .read_fact_window(session_id, *after_seq, limit, maximum_bytes)
+                .await
+                .map(Into::into);
             if let Ok(window) = &entry {
                 if window.encoded_bytes > remaining {
                     break;

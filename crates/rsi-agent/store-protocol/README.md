@@ -92,6 +92,8 @@ that fits a fresh window but exceeds the remaining space stays available for the
 read. Each inspected interval can leave out bodies with no reference fields.
 Its progress includes those coordinates. Oversized originals retain explicit omissions.
 Only the canonical `StoreFactWindow` promises one body or omission per coordinate.
+Both windows share the canonical interval boundary. Projecting history neither
+prepares a Session for execution nor requires an execution proof.
 
 A domain-state read can select one domain ID. It returns the same watermarks
 and canonical state as filtering the complete page at that cut. A missing

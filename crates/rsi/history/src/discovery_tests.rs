@@ -592,7 +592,8 @@ async fn catalog_case(case: CatalogCase) {
     let indexed = if complete_prefix { 1 } else { 256 };
     assert_eq!(
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-        (300, indexed, indexed)
+        (300, 0, indexed),
+        "metadata and admitted windows only, without preparing execution"
     );
     if accessible_host {
         index_and_select_observed(&owner, &fixture.workspace, &stop).await;

@@ -28,11 +28,10 @@ can invalidate the cache even if it later rolls back. Reads, writes affecting ze
 and ordinary blank stubs keep the same epoch. Promotion changes the SQLite rows.
 The SQLite reader takes ownership of each History request vector, including its Session IDs.
 Batched history reads share one reader snapshot and one encoded-byte allowance across
-the requested sources, validating cold sessions in place with cached statements.
-For one cold history window, control replay passes its open log file and
-up to four decoded control frames (4 MiB total) directly to the Fact reader.
-The handoff ends with that window. Remaining frames are read on demand.
-The projection advances
+the requested sources. Each window uses the live Session cut, the selected
+index pages and the frames containing the admitted Facts and their claim
+anchors. Neither cold nor warm windows consult or populate the execution
+proof cache. The projection advances
 over syntax-checked non-reference Facts and materializes the bodies used by history.
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
@@ -650,7 +649,7 @@ not the Store or its writer lock; they confer no authority after the Store close
 Cache failure cannot turn a successful
 durable commit into an error. Cold proof publication still requires a usable cache,
 as described by the validation failure contract below. Cold validation
-still runs before any indexed execution/history read. Kernel prepares a proof
+still runs before any indexed execution read. Kernel prepares a proof
 before admitting payload memory; a plain canonical page is not that proof.
 Every canonical terminal Fact must have the matching non-NULL terminal index
 Fact and control sequences. The final control of each

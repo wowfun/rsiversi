@@ -22,6 +22,14 @@ consistency. Indexed selection, mutation and explicit preparation retain full
 relational validation. Kernel retains its preparation lease; ACP cold restore
 also prepares before interpreting baseline controls as composition authority.
 
+History search selects canonical Fact intervals after source authorization.
+Its rebuildable projection has no need for the state of an activation,
+mailbox or pending domain request. Preparing every source on this path
+evicts execution proofs and decodes unrelated historical controls. The
+[History owner](../../../../crates/rsi/history/README.md) applies the
+same visibility checks and rereads originals for references. An index
+hit cannot authorize an execution or replace the original.
+
 DSH's Session persistence handle reads the canonical log without consulting
 derived execution indexes. Its JSONL backend validates stored events and memoizes
 the decoded log; it does not provide this SQLite interval implementation. RSI
