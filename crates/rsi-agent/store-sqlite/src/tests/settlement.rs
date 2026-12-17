@@ -70,6 +70,10 @@ async fn cold_replay_compares_one_activation_row_against_canonical_lineage() {
         store.commit_agent(commit(vec![overlap])).await,
         Err(StoreError::Corrupt(_))
     ));
+    assert!(matches!(
+        store.commit_agent(commit(vec![append(&id, 1)])).await,
+        Err(StoreError::Corrupt(_))
+    ));
     assert_eq!(store.active_activation(&id).await.unwrap().unwrap(), active);
     drop(store);
     let mut db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
@@ -95,6 +99,110 @@ async fn cold_replay_compares_one_activation_row_against_canonical_lineage() {
         validation::validate_session(root.path(), &db, &id),
         Err(StoreError::Corrupt(_))
     ));
+}
+
+#[cfg(any(unix, windows))]
+fn child_lifetime(parent: &SessionId, child: SessionHeader) -> AtomicSessionAppend {
+    let id = child.session_id().clone();
+    let activation_id = ActivationId::new("activation-0").unwrap();
+    let mut suffix = append(&id, 0);
+    suffix.expected_fact_seq = 0;
+    suffix.controls[0] = AgentControlRecord::new(
+        1,
+        1,
+        AgentControlRecordBody::ActivationStarted {
+            activation_id,
+            parent_session_id: Some(parent.clone()),
+            root_session_id: parent.clone(),
+            path: child.agent_path().clone(),
+        },
+    )
+    .unwrap();
+    suffix.header = Some(child);
+    suffix
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn plugin_owned_child_settles_without_a_kernel_completion() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let owner = test_header("plugin-owner");
+    let parent = seed_session(&store, owner.session_id().as_str()).await;
+    let child = test_child_header(&owner, "plugin-owned-child")
+        .with_execution_owner(rsi_agent_session_protocol::ExecutionOwner::Plugin {
+            session_id: parent.clone(),
+            plugin: "@example/reviewer".into(),
+            tool: None,
+        })
+        .unwrap();
+    store
+        .commit_agent(commit(vec![child_lifetime(&parent, child)]))
+        .await
+        .unwrap();
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn settlement_requires_the_child_completion_sink_during_append_and_replay() {
+    use super::log_tamper::{load_raw_records, rewrite_raw_records};
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let owner = test_header("activation-owner");
+    let parent = seed_session(&store, owner.session_id().as_str()).await;
+    let child = test_child_header(&owner, "owned-child");
+    let id = child.session_id().clone();
+    let activation_id = ActivationId::new("activation-0").unwrap();
+    let mut suffix = child_lifetime(&parent, child);
+    let missing = AgentControlRecord::new(
+        2,
+        1,
+        AgentControlRecordBody::ActivationWaitingForDescendants {
+            activation_id: activation_id.clone(),
+        },
+    )
+    .unwrap();
+    suffix.controls[1] = AgentControlRecord::new(3, 1, suffix.controls[1].body().clone()).unwrap();
+    suffix.controls.insert(1, missing.clone());
+    assert!(matches!(
+        store.commit_agent(commit(vec![suffix.clone()])).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    suffix.controls[1] = AgentControlRecord::new(
+        2,
+        1,
+        AgentControlRecordBody::CompletionReserved {
+            activation_id,
+            parent_session_id: parent,
+            maximum_bytes: 512,
+        },
+    )
+    .unwrap();
+    store.commit_agent(commit(vec![suffix])).await.unwrap();
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
+    controls[1].json = serde_json::to_string(&missing).unwrap();
+    controls[1].encoded_bytes = u32::try_from(controls[1].json.len()).unwrap();
+    rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+    let source = catalog_records::ref_source_key(id.as_str(), "control", 2).unwrap();
+    assert_eq!(
+        db.execute(
+            "DELETE FROM reference_edges WHERE source_key = ?1",
+            [source]
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let error = SqliteStore::verify(root.path()).unwrap_err();
+    assert!(
+        matches!(&error, StoreError::Corrupt(message) if message.contains("reservation")),
+        "{error}"
+    );
 }
 
 #[tokio::test]

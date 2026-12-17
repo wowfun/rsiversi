@@ -8,13 +8,13 @@ use super::session_log::{
     SessionLogState, SettledMessageEntry,
 };
 use super::{
-    ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AppendBatch,
-    AtomicAgentCommit, AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES,
-    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget, Path, Result,
-    SessionFact, SessionFactBody, SessionHeader, SessionId, StepId, StoreActivationPhase,
-    StoreAgentMessage, StoreAgentMessageState, StoreError, StoreFactTurnRole,
-    StoreSessionWatermarks, Transaction, TurnId, encode_json, params, read_session_header_row,
-    sql_error, sqlite_u64, validate_message_claim_fact,
+    AgentControlRecord, AgentControlRecordBody, AgentMessage, AppendBatch, AtomicAgentCommit,
+    AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_MAILBOX_PAGE_BYTES,
+    MessageDiscardReason, MessageId, MessageTarget, Path, Result, SessionFact, SessionFactBody,
+    SessionHeader, SessionId, StepId, StoreActiveActivation, StoreAgentMessage,
+    StoreAgentMessageState, StoreError, StoreFactTurnRole, StoreSessionWatermarks, Transaction,
+    TurnId, encode_json, params, read_session_header_row, sql_error, sqlite_u64,
+    validate_message_claim_fact,
 };
 use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery, QueueSlot};
 use std::borrow::Cow;
@@ -58,17 +58,62 @@ pub(super) fn require_mailbox_slot(
     Ok(())
 }
 
-fn write_active_activation(
-    connection: &Connection,
-    session_id: &SessionId,
-    record: &ActiveActivationRecord,
-) -> Result<()> {
-    connection
-        .prepare_cached("UPDATE store_records SET payload = ?2 WHERE record_key = ?1")
-        .map_err(sql_error)?
-        .execute(params![aa_key(session_id.as_str()), record.encode()?])
-        .map_err(sql_error)?;
-    Ok(())
+enum ActivationWrite {
+    Unchanged,
+    Insert,
+    Update,
+}
+
+struct ActivationRow {
+    value: Option<StoreActiveActivation>,
+    write: ActivationWrite,
+}
+
+impl ActivationRow {
+    fn flush(self, transaction: &Transaction<'_>, id: &SessionId) -> Result<()> {
+        let conflict = "activation start follows an unsettled activation";
+        let (query, active) = match (self.write, self.value) {
+            (ActivationWrite::Unchanged, _) => return Ok(()),
+            (ActivationWrite::Insert, None) => {
+                // A whole lifetime in this append still requires the slot to have been free.
+                if read_active_activation(transaction, id)?.is_some() {
+                    return Err(StoreError::Corrupt(conflict.into()));
+                }
+                return Ok(());
+            }
+            (ActivationWrite::Update, None) => {
+                transaction
+                    .prepare_cached("DELETE FROM store_records WHERE record_key = ?1")
+                    .map_err(sql_error)?
+                    .execute([aa_key(id.as_str())])
+                    .map_err(sql_error)?;
+                return Ok(());
+            }
+            (ActivationWrite::Insert, Some(active)) => (
+                "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)
+                 ON CONFLICT(record_key) DO NOTHING",
+                active,
+            ),
+            (ActivationWrite::Update, Some(active)) => (
+                "UPDATE store_records SET payload = ?2 WHERE record_key = ?1",
+                active,
+            ),
+        };
+        let record = ActiveActivationRecord {
+            a: active.activation_id,
+            p: active.parent_session_id,
+            t: active.turn_id,
+            ph: active.phase,
+            rb: active.completion_reserved_bytes,
+            prog: active.completion_to_program,
+        };
+        let changed = transaction
+            .prepare_cached(query)
+            .map_err(sql_error)?
+            .execute(params![aa_key(id.as_str()), record.encode()?])
+            .map_err(sql_error)?;
+        ensure_changed(changed, conflict)
+    }
 }
 
 pub(super) fn validate_sqlite_activation_guards(
@@ -243,7 +288,7 @@ enum StagedFactBody<'a> {
 pub(super) fn apply_atomic_sqlite_append(
     root: &Path,
     transaction: &Transaction<'_>,
-    append: AtomicSessionAppend,
+    mut append: AtomicSessionAppend,
     journal: &mut session_log::LogRollbackJournal,
 ) -> Result<StoreSessionWatermarks> {
     let references = super::reference_index::Writer::new(transaction, &append.session_id)?;
@@ -256,6 +301,7 @@ pub(super) fn apply_atomic_sqlite_append(
         &references,
     )?;
     let mut controls = session_log::ControlReader::new(root, transaction, &append.session_id);
+    let mut header = append.header.take();
     let suffix = append.fact_suffix()?;
     let durable_fact_seq = suffix.last().map_or(
         append.expected_fact_seq,
@@ -324,6 +370,7 @@ pub(super) fn apply_atomic_sqlite_append(
         .checked_add(1)
         .ok_or_else(|| StoreError::Invalid("Fact sequence is exhausted".into()))?;
 
+    let mut activation = None;
     let mut directory_change = None;
     let mut settled_seq = None;
     let mut inbox_paused_update: Option<bool> = None;
@@ -367,6 +414,8 @@ pub(super) fn apply_atomic_sqlite_append(
             session_id: &append.session_id,
             state: &mut state,
             control_staged: staged,
+            activation: &mut activation,
+            header: &mut header,
             facts: &append.facts,
             pending_facts: &mut pending_facts,
             controls: &mut controls,
@@ -396,6 +445,9 @@ pub(super) fn apply_atomic_sqlite_append(
     }
 
     drop(controls);
+    if let Some(active) = activation {
+        active.flush(transaction, &append.session_id)?;
+    }
     let mut all_records = Vec::with_capacity(pending_facts.len() + append.controls.len());
     for PendingFact { seq, meta, body } in pending_facts {
         let line = match body {
@@ -451,6 +503,8 @@ struct ControlIndexer<'a, 'connection, 'fact> {
     transaction: &'a Transaction<'connection>,
     session_id: &'a SessionId,
     state: &'a mut SessionLogState,
+    activation: &'a mut Option<ActivationRow>,
+    header: &'a mut Option<SessionHeader>,
     control_staged: &'a [AgentControlRecord],
     facts: &'a [std::sync::Arc<SessionFact>],
     pending_facts: &'a mut [PendingFact<'fact>],
@@ -501,26 +555,9 @@ impl ControlIndexer<'_, '_, '_> {
                 &mut self.state.index,
                 receipt,
             ),
-            AgentControlRecordBody::ProgramCompletionReserved {
-                activation_id,
-                run_id,
-                ordinal,
-            } => {
-                let (header, _) = read_session_header_row(self.transaction, self.session_id)?;
-                rsi_agent_store_protocol::validate_program_completion_sink(
-                    &header, run_id, *ordinal,
-                )?;
-                let mut active = read_active_activation(self.transaction, self.session_id)?
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("program sink is already reserved or mismatched".into())
-                    })?;
-                if active.a != *activation_id || active.rb.is_some() || active.prog {
-                    return Err(StoreError::Corrupt(
-                        "program sink is already reserved or mismatched".into(),
-                    ));
-                }
-                active.prog = true;
-                write_active_activation(self.transaction, self.session_id, &active)?;
+            AgentControlRecordBody::ProgramCompletionReserved { activation_id, .. }
+            | AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
+                self.project_activation()?;
                 self.state
                     .index
                     .activation_controls
@@ -564,88 +601,76 @@ impl ControlIndexer<'_, '_, '_> {
             }
             AgentControlRecordBody::MessageClaimed {
                 message_id,
-                activation_id,
                 turn_id,
                 step_id,
                 claimed_fact_seq,
-            } => self.insert_message_claimed(
-                message_id,
-                activation_id,
-                turn_id,
-                step_id,
-                *claimed_fact_seq,
-            ),
+                ..
+            } => self.insert_message_claimed(message_id, turn_id, step_id, *claimed_fact_seq),
             AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
                 self.insert_message_discarded(message_id, *reason, following)
             }
-            AgentControlRecordBody::ActivationStarted {
-                activation_id,
-                parent_session_id,
-                root_session_id,
-                path,
-            } => {
-                let (header, _) = read_session_header_row(self.transaction, self.session_id)?;
-                rsi_agent_store_protocol::validate_activation_lineage(
-                    &header,
-                    root_session_id,
-                    parent_session_id.as_ref(),
-                    path,
-                )?;
-                self.insert_activation_started(activation_id, parent_session_id.as_ref())
-            }
-            AgentControlRecordBody::ActivationWaitingForDescendants { activation_id } => {
-                self.insert_activation_waiting(activation_id)
-            }
             AgentControlRecordBody::CompletionReserved {
-                activation_id,
-                parent_session_id,
-                maximum_bytes,
-            } => self.insert_completion_reserved(activation_id, parent_session_id, *maximum_bytes),
-            AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                self.insert_activation_settled(activation_id)?;
-                self.state
-                    .index
-                    .activation_controls
-                    .entry(activation_id.as_str().to_owned())
-                    .or_default()
-                    .push(self.record.seq());
-                Ok(())
+                parent_session_id, ..
+            } => {
+                require_mailbox_slot(
+                    self.transaction,
+                    parent_session_id,
+                    "parent mailbox has no completion-reservation capacity",
+                )?;
+                self.project_activation()
             }
-            AgentControlRecordBody::WaitParked {
-                activation_id,
-                turn_id,
-                ..
-            } => self.insert_wait_parked(activation_id, turn_id),
-            AgentControlRecordBody::WaitResumed {
-                activation_id,
-                turn_id,
-                ..
-            } => self.insert_wait_resumed(activation_id, turn_id),
+            AgentControlRecordBody::ActivationStarted { .. }
+            | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
+            | AgentControlRecordBody::WaitParked { .. }
+            | AgentControlRecordBody::WaitResumed { .. } => self.project_activation(),
         }
     }
 
+    fn project_activation(&mut self) -> Result<()> {
+        let row = match self.activation {
+            Some(row) => row,
+            None if matches!(
+                self.record.body(),
+                AgentControlRecordBody::ActivationStarted { .. }
+            ) =>
+            {
+                self.activation.insert(ActivationRow {
+                    value: None,
+                    write: ActivationWrite::Insert,
+                })
+            }
+            None => self.activation.insert(ActivationRow {
+                value: read_active_activation(self.transaction, self.session_id)?.map(Into::into),
+                write: ActivationWrite::Unchanged,
+            }),
+        };
+        let header = &mut *self.header;
+        let changed = rsi_agent_store_protocol::apply_activation_control(
+            &mut row.value,
+            self.record,
+            || match header {
+                Some(value) => Ok(value),
+                None => Ok(
+                    header.insert(read_session_header_row(self.transaction, self.session_id)?.0)
+                ),
+            },
+        )?;
+        if changed && matches!(row.write, ActivationWrite::Unchanged) {
+            row.write = ActivationWrite::Update;
+        }
+        Ok(())
+    }
+
     fn insert_message_accepted(
-        &self,
+        &mut self,
         message: &AgentMessage,
         root_session_id: &SessionId,
         target: MessageTarget,
         delivery: rsi_agent_session_protocol::MessageDelivery,
         bound_turn_id: Option<&TurnId>,
     ) -> Result<()> {
-        if let Some(bound) = bound_turn_id {
-            let active =
-                read_active_activation(self.transaction, self.session_id)?.is_some_and(|rec| {
-                    rec.t.as_ref() == Some(bound)
-                        && matches!(
-                            rec.ph,
-                            StoreActivationPhase::Running | StoreActivationPhase::Parked
-                        )
-                });
-            if !active {
-                return Err(StoreError::Invalid(
-                    "steering binding requires the current activation Turn".into(),
-                ));
-            }
+        if bound_turn_id.is_some() {
+            self.project_activation()?;
         }
         let slot = match self.control_staged.last().map(AgentControlRecord::body) {
             Some(AgentControlRecordBody::MessageSuccessor { slot, .. }) => Some(slot.clone()),
@@ -719,7 +744,6 @@ impl ControlIndexer<'_, '_, '_> {
     fn insert_message_claimed(
         &mut self,
         message_id: &MessageId,
-        activation_id: &ActivationId,
         turn_id: &TurnId,
         step_id: &StepId,
         claimed_fact_seq: u64,
@@ -750,17 +774,7 @@ impl ControlIndexer<'_, '_, '_> {
             .index
             .settled_messages
             .push(pending_row.into_settled(message_id, self.record.seq(), None));
-        let mut active =
-            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
-                StoreError::Corrupt("message claim disagrees with its active activation".into())
-            })?;
-        if active.a != *activation_id || active.t.as_ref().is_some_and(|t| t != turn_id) {
-            return Err(StoreError::Corrupt(
-                "message claim disagrees with its active activation".into(),
-            ));
-        }
-        active.t = Some(turn_id.clone());
-        write_active_activation(self.transaction, self.session_id, &active)
+        self.project_activation()
     }
 
     fn take_pending(&self, message_id: &MessageId) -> Result<PendingMessageRecord<'static>> {
@@ -807,156 +821,6 @@ impl ControlIndexer<'_, '_, '_> {
             .settled_messages
             .push(pending_row.into_settled(message_id, self.record.seq(), Some(reason)));
         Ok(())
-    }
-
-    fn insert_activation_started(
-        &self,
-        activation_id: &ActivationId,
-        parent_session_id: Option<&SessionId>,
-    ) -> Result<()> {
-        let active = ActiveActivationRecord {
-            a: activation_id.clone(),
-            p: parent_session_id.cloned(),
-            t: None,
-            ph: StoreActivationPhase::Running,
-            rb: None,
-            prog: false,
-        };
-        let inserted = self
-            .transaction
-            .prepare_cached(
-                "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)
-                 ON CONFLICT(record_key) DO NOTHING",
-            )
-            .map_err(sql_error)?
-            .execute(params![aa_key(self.session_id.as_str()), active.encode()?])
-            .map_err(sql_error)?;
-        if inserted == 0 {
-            return Err(StoreError::Corrupt(
-                "activation start follows an unsettled activation".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn insert_activation_waiting(&self, activation_id: &ActivationId) -> Result<()> {
-        let mut active =
-            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
-                StoreError::Corrupt("activation wait does not match a running activation".into())
-            })?;
-        if active.a != *activation_id || active.ph != StoreActivationPhase::Running {
-            return Err(StoreError::Corrupt(
-                "activation wait does not match a running activation".into(),
-            ));
-        }
-        active.ph = StoreActivationPhase::WaitingForDescendants;
-        write_active_activation(self.transaction, self.session_id, &active)
-    }
-
-    fn insert_completion_reserved(
-        &self,
-        activation_id: &ActivationId,
-        parent_session_id: &SessionId,
-        maximum_bytes: u64,
-    ) -> Result<()> {
-        require_mailbox_slot(
-            self.transaction,
-            parent_session_id,
-            "parent mailbox has no completion-reservation capacity",
-        )?;
-        let mut active =
-            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
-                StoreError::Corrupt("completion reservation disagrees with its active child".into())
-            })?;
-        if active.a != *activation_id
-            || active.p.as_ref() != Some(parent_session_id)
-            || active.rb.is_some()
-            || active.prog
-        {
-            return Err(StoreError::Corrupt(
-                "completion reservation disagrees with its active child".into(),
-            ));
-        }
-        active.rb = Some(maximum_bytes);
-        write_active_activation(self.transaction, self.session_id, &active)
-    }
-
-    fn insert_activation_settled(&self, activation_id: &ActivationId) -> Result<()> {
-        let active =
-            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
-                StoreError::Corrupt(
-                    "activation settlement disagrees with its active reservation".into(),
-                )
-            })?;
-        if active.a != *activation_id {
-            return Err(StoreError::Corrupt(
-                "activation settlement disagrees with its active reservation".into(),
-            ));
-        }
-        let allowed = active.p.is_none() || active.rb.is_some() || active.prog || {
-            let node_key = an_key(self.session_id.as_str());
-            self.transaction
-                .query_row(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM store_records
-                        WHERE record_key = ?1
-                          AND json_extract(json_extract(payload, '$.o'), '$.kind') = 'plugin'
-                     )",
-                    [&node_key],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(sql_error)?
-        };
-        if !allowed {
-            return Err(StoreError::Corrupt(
-                "activation settlement disagrees with its active reservation".into(),
-            ));
-        }
-        let changed = self
-            .transaction
-            .execute(
-                "DELETE FROM store_records WHERE record_key = ?1",
-                [aa_key(self.session_id.as_str())],
-            )
-            .map_err(sql_error)?;
-        ensure_changed(
-            changed,
-            "activation settlement disagrees with its active reservation",
-        )
-    }
-
-    fn insert_wait_parked(&self, activation_id: &ActivationId, turn_id: &TurnId) -> Result<()> {
-        let mut active =
-            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
-                StoreError::Corrupt("parked wait disagrees with its running activation".into())
-            })?;
-        if active.a != *activation_id
-            || active.t.as_ref() != Some(turn_id)
-            || active.ph != StoreActivationPhase::Running
-        {
-            return Err(StoreError::Corrupt(
-                "parked wait disagrees with its running activation".into(),
-            ));
-        }
-        active.ph = StoreActivationPhase::Parked;
-        write_active_activation(self.transaction, self.session_id, &active)
-    }
-
-    fn insert_wait_resumed(&self, activation_id: &ActivationId, turn_id: &TurnId) -> Result<()> {
-        let mut active =
-            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
-                StoreError::Corrupt("resumed wait disagrees with its parked activation".into())
-            })?;
-        if active.a != *activation_id
-            || active.t.as_ref() != Some(turn_id)
-            || active.ph != StoreActivationPhase::Parked
-        {
-            return Err(StoreError::Corrupt(
-                "resumed wait disagrees with its parked activation".into(),
-            ));
-        }
-        active.ph = StoreActivationPhase::Running;
-        write_active_activation(self.transaction, self.session_id, &active)
     }
 }
 

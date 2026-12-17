@@ -19,6 +19,8 @@ use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
 
+mod activation;
+pub use activation::apply_activation_control;
 mod activity;
 mod claim;
 pub use claim::{
@@ -147,29 +149,6 @@ pub fn validate_agent_parent(header: &SessionHeader, parent: &SessionHeader) -> 
     {
         return Err(StoreError::Invalid(
             "plugin child does not match its captured parent Header".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Binds activation labels to the immutable Session Header lineage.
-pub fn validate_activation_lineage(
-    header: &SessionHeader,
-    root: &SessionId,
-    parent: Option<&SessionId>,
-    path: &rsi_agent_session_protocol::AgentPath,
-) -> Result<()> {
-    let matches = match header.fork_origin() {
-        Some(origin) => {
-            root == &origin.root_session_id
-                && parent == Some(origin.parent.session_id())
-                && path == &origin.path
-        }
-        None => root == header.session_id() && parent.is_none() && path.depth() == 0,
-    };
-    if !matches {
-        return Err(StoreError::Invalid(
-            "activation lineage disagrees with immutable Header".into(),
         ));
     }
     Ok(())
@@ -695,25 +674,6 @@ pub struct AgentActivationGuard {
     pub session_id: SessionId,
     /// Exact activation identity expected by the caller.
     pub activation_id: ActivationId,
-}
-
-/// Checks the typed Program completion sink against immutable execution ownership.
-pub fn validate_program_completion_sink(
-    header: &SessionHeader,
-    run_id: &rsi_agent_session_protocol::ProgramRunId,
-    ordinal: u32,
-) -> Result<()> {
-    if !matches!(
-        header.execution_owner(),
-        Some(rsi_agent_session_protocol::ExecutionOwner::ProgramRun {
-            run_id: expected, ordinal: expected_ordinal, ..
-        }) if expected == run_id && *expected_ordinal == ordinal
-    ) {
-        return Err(StoreError::Invalid(
-            "program completion differs from Header ownership".into(),
-        ));
-    }
-    Ok(())
 }
 
 /// Indexed lifecycle phase for the single active activation of one session.

@@ -1190,213 +1190,6 @@ pub(super) fn validate_settled_message(
     Ok(())
 }
 
-#[derive(Default)]
-struct ActivationProjection {
-    expected: Option<StoreActiveActivation>,
-}
-
-impl ActivationProjection {
-    #[allow(clippy::too_many_lines)]
-    fn apply(&mut self, header: &SessionHeader, record: &AgentControlRecord) -> Result<()> {
-        let Self { expected } = self;
-        match record.body() {
-            AgentControlRecordBody::ProgramCompletionReserved {
-                activation_id,
-                run_id,
-                ordinal,
-            } => {
-                rsi_agent_store_protocol::validate_program_completion_sink(
-                    header, run_id, *ordinal,
-                )
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                let active = expected
-                    .as_mut()
-                    .ok_or_else(|| StoreError::Corrupt("program sink has no activation".into()))?;
-                if active.activation_id != *activation_id
-                    || active.completion_reserved_bytes.is_some()
-                    || active.completion_to_program
-                {
-                    return Err(StoreError::Corrupt(
-                        "program sink is already reserved or mismatched".into(),
-                    ));
-                }
-                active.completion_to_program = true;
-            }
-            AgentControlRecordBody::ActivationStarted {
-                activation_id,
-                parent_session_id,
-                root_session_id,
-                path,
-            } => {
-                rsi_agent_store_protocol::validate_activation_lineage(
-                    header,
-                    root_session_id,
-                    parent_session_id.as_ref(),
-                    path,
-                )
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                if expected
-                    .replace(StoreActiveActivation {
-                        activation_id: activation_id.clone(),
-                        parent_session_id: parent_session_id.clone(),
-                        turn_id: None,
-                        phase: StoreActivationPhase::Running,
-                        completion_reserved_bytes: None,
-                        completion_to_program: false,
-                    })
-                    .is_some()
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical activation start overlaps an active activation".into(),
-                    ));
-                }
-            }
-            AgentControlRecordBody::MessageClaimed {
-                activation_id,
-                turn_id,
-                ..
-            } => {
-                let active = expected.as_mut().ok_or_else(|| {
-                    StoreError::Corrupt("canonical claim has no active activation".into())
-                })?;
-                if active.activation_id != *activation_id
-                    || active
-                        .turn_id
-                        .as_ref()
-                        .is_some_and(|active_turn| active_turn != turn_id)
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical claim disagrees with active activation".into(),
-                    ));
-                }
-                active.turn_id.get_or_insert_with(|| turn_id.clone());
-            }
-            AgentControlRecordBody::ActivationWaitingForDescendants { activation_id } => {
-                let active = expected.as_mut().ok_or_else(|| {
-                    StoreError::Corrupt("canonical wait has no active activation".into())
-                })?;
-                if active.activation_id != *activation_id
-                    || active.phase != StoreActivationPhase::Running
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical wait disagrees with active activation".into(),
-                    ));
-                }
-                active.phase = StoreActivationPhase::WaitingForDescendants;
-            }
-            AgentControlRecordBody::CompletionReserved {
-                activation_id,
-                parent_session_id,
-                maximum_bytes,
-            } => {
-                let active = expected.as_mut().ok_or_else(|| {
-                    StoreError::Corrupt("canonical reservation has no active activation".into())
-                })?;
-                if active.activation_id != *activation_id
-                    || active.parent_session_id.as_ref() != Some(parent_session_id)
-                    || active.completion_reserved_bytes.is_some()
-                    || active.completion_to_program
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical reservation disagrees with active activation".into(),
-                    ));
-                }
-                active.completion_reserved_bytes = Some(*maximum_bytes);
-            }
-            AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                let active = expected.as_ref().ok_or_else(|| {
-                    StoreError::Corrupt("canonical settlement has no active activation".into())
-                })?;
-                if active.activation_id != *activation_id {
-                    return Err(StoreError::Corrupt(
-                        "canonical settlement disagrees with active activation".into(),
-                    ));
-                }
-                *expected = None;
-            }
-            AgentControlRecordBody::WaitParked {
-                activation_id,
-                turn_id,
-                ..
-            } => {
-                let active = expected.as_mut().ok_or_else(|| {
-                    StoreError::Corrupt("canonical parked wait has no activation".into())
-                })?;
-                if active.activation_id != *activation_id
-                    || active.turn_id.as_ref() != Some(turn_id)
-                    || active.phase != StoreActivationPhase::Running
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical parked wait disagrees with its activation".into(),
-                    ));
-                }
-                active.phase = StoreActivationPhase::Parked;
-            }
-            AgentControlRecordBody::WaitResumed {
-                activation_id,
-                turn_id,
-                ..
-            } => {
-                let active = expected.as_mut().ok_or_else(|| {
-                    StoreError::Corrupt("canonical resumed wait has no activation".into())
-                })?;
-                if active.activation_id != *activation_id
-                    || active.turn_id.as_ref() != Some(turn_id)
-                    || active.phase != StoreActivationPhase::Parked
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical resumed wait disagrees with its activation".into(),
-                    ));
-                }
-                active.phase = StoreActivationPhase::Running;
-            }
-            AgentControlRecordBody::MessageAccepted {
-                bound_turn_id: Some(bound),
-                ..
-            } => {
-                if !expected.as_ref().is_some_and(|active| {
-                    active.turn_id.as_ref() == Some(bound)
-                        && matches!(
-                            active.phase,
-                            StoreActivationPhase::Running | StoreActivationPhase::Parked
-                        )
-                }) {
-                    return Err(StoreError::Corrupt(
-                        "canonical steering binding has no current activation Turn".into(),
-                    ));
-                }
-            }
-            AgentControlRecordBody::MessageAccepted {
-                bound_turn_id: None,
-                ..
-            }
-            | AgentControlRecordBody::MessagePromoted { .. }
-            | AgentControlRecordBody::MessageDiscarded { .. }
-            | AgentControlRecordBody::TurnBoundaryRecorded { .. }
-            | AgentControlRecordBody::DomainStateCommitted { .. }
-            | AgentControlRecordBody::MessageSuccessor { .. }
-            | AgentControlRecordBody::QueueMutationRecorded { .. }
-            | AgentControlRecordBody::ProgramRun { .. }
-            | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-            | AgentControlRecordBody::MessageFeedbackChanged { .. }
-            | AgentControlRecordBody::WorkingDirectoryChanged { .. }
-            | AgentControlRecordBody::InboxPaused
-            | AgentControlRecordBody::InboxResumed => {}
-        }
-        Ok(())
-    }
-
-    fn finish(self, connection: &Connection, selected: &SessionId) -> Result<()> {
-        let actual = catalog_records::read_active_activation(connection, selected)?.map(Into::into);
-        if self.expected != actual {
-            return Err(StoreError::Corrupt(
-                "active activation index differs from canonical controls".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-
 #[allow(clippy::too_many_lines)]
 fn validate_canonical_facts(
     root: &Path,
@@ -1600,7 +1393,7 @@ fn validate_agent_indexes_observed(
         settled: state.index.settled_messages.iter(),
         ..Default::default()
     };
-    let mut activation = ActivationProjection::default();
+    let mut activation = None;
     let mut domains = super::domain::Projection::default();
     let mut programs = super::program::Projection::default();
     let mut decoded = 0_u64;
@@ -1730,7 +1523,13 @@ fn validate_agent_indexes_observed(
                 }
                 _ => {}
             }
-            activation.apply(header, &record)?;
+            rsi_agent_store_protocol::apply_activation_control(&mut activation, &record, || {
+                Ok(header)
+            })
+            .map_err(|error| match error {
+                StoreError::Invalid(message) => StoreError::Corrupt(message),
+                other => other,
+            })?;
             domains.apply(root, connection, selected, state, &record)?;
             programs.apply(selected, &record)?;
             observer.control(selected, &record)?;
@@ -1798,7 +1597,12 @@ fn validate_agent_indexes_observed(
         ));
     }
     mailbox.finish(connection, selected, state)?;
-    activation.finish(connection, selected)?;
+    let actual = catalog_records::read_active_activation(connection, selected)?.map(Into::into);
+    if activation != actual {
+        return Err(StoreError::Corrupt(
+            "active activation index differs from canonical controls".into(),
+        ));
+    }
     domains.finish(connection, selected, &state.index)?;
     programs.finish(connection, selected, state)?;
     Ok(ControlReplaySummary {

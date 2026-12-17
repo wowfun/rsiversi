@@ -195,6 +195,16 @@ async fn mailbox_claim_resolves_one_canonical_body_and_rolls_back_atomically() {
 
 #[tokio::test]
 async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
+    static ACTIVATION_IO: AtomicU64 = AtomicU64::new(0);
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement
+                .expanded_sql()
+                .is_some_and(|sql| sql.contains("'aa:mixed-claims'"))
+        {
+            ACTIVATION_IO.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let header = test_header("mixed-claims");
@@ -238,10 +248,25 @@ async fn mixed_claims_bind_their_fact_slots_instead_of_control_order() {
         AgentControlRecord::new(4, 2, later.controls[1].body().clone()).unwrap(),
         AgentControlRecord::new(5, 2, claim.controls[1].body().clone()).unwrap(),
     ];
+    store.validate_session(&id).await.unwrap();
+    store
+        .test_catalog()
+        .writer
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
+        .unwrap();
     store
         .commit_agent(super::settlement::commit(vec![claim]))
         .await
         .unwrap();
+    assert_eq!(
+        ACTIVATION_IO.load(Ordering::Relaxed),
+        1,
+        "one insert with the final Turn binding"
+    );
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
     let store = SqliteStore::open(root.path()).unwrap();

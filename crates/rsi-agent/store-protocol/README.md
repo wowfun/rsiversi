@@ -445,7 +445,12 @@ next-Step inputs before waking inputs and claims them atomically.
 
 Within each Session append, capacity and reservation
 checks observe controls in sequence order, including slots released or consumed
-earlier in that append. Program graph counterparts are checked after all paired
+earlier in that append. The same activation transitions govern append
+and replay. A claim binds one Turn, further claims keep that binding,
+and Steer requires a matching Running or Parked Turn. Before settlement,
+a child with a completion parent must have reserved a mailbox slot or a
+Program sink. An independently owned plugin child has no completion parent.
+Program graph counterparts are checked after all paired
 appends are installed. The Store maintains mechanical indexes with
 bounded query and atomic-update surfaces for ready messages, immutable
 parent-child lineage, terminal Fact and control positions,

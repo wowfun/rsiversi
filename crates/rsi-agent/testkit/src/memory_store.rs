@@ -2598,6 +2598,7 @@ fn apply_atomic_memory_append(
             },
         );
     }
+    let mut active = state.active_activations.remove(&session_id);
     for (index, record) in append.controls.iter().enumerate() {
         apply_program_update(state, &session_id, record)?;
         apply_message_update(
@@ -2608,7 +2609,29 @@ fn apply_atomic_memory_append(
             &append.controls[index + 1..],
         )?;
         apply_ready_update(state, &session_id, record);
-        apply_activation_update(state, &session_id, record)?;
+        if let AgentControlRecordBody::CompletionReserved {
+            parent_session_id, ..
+        } = record.body()
+        {
+            let pending = state
+                .sessions
+                .get(parent_session_id)
+                .map_or(0, |s| s.pending().count());
+            let reservations = memory_completion_reservations(state, parent_session_id);
+            if pending.saturating_add(reservations)
+                >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+            {
+                return Err(StoreError::Invalid(
+                    "parent mailbox has no completion-reservation capacity".into(),
+                ));
+            }
+        }
+        rsi_agent_store_protocol::apply_activation_control(&mut active, record, || {
+            Ok(&state.sessions[&session_id].header)
+        })?;
+    }
+    if let Some(active) = active {
+        state.active_activations.insert(session_id.clone(), active);
     }
     let session = state
         .sessions
@@ -3058,241 +3081,6 @@ fn validate_memory_quiescence_guard(
 }
 
 #[allow(clippy::too_many_lines)] // One closed control vocabulary updates the activation projection in a single scan.
-fn apply_activation_update(
-    state: &mut MemoryState,
-    session_id: &SessionId,
-    record: &AgentControlRecord,
-) -> Result<()> {
-    match record.body() {
-        AgentControlRecordBody::ProgramCompletionReserved {
-            activation_id,
-            run_id,
-            ordinal,
-        } => {
-            rsi_agent_store_protocol::validate_program_completion_sink(
-                &state.sessions[session_id].header,
-                run_id,
-                *ordinal,
-            )?;
-            let active = state
-                .active_activations
-                .get_mut(session_id)
-                .ok_or_else(|| StoreError::Corrupt("program sink has no activation".into()))?;
-            if active.activation_id != *activation_id
-                || active.completion_reserved_bytes.is_some()
-                || active.completion_to_program
-            {
-                return Err(StoreError::Invalid(
-                    "program sink is already reserved or mismatched".into(),
-                ));
-            }
-            active.completion_to_program = true;
-        }
-
-        AgentControlRecordBody::ActivationStarted {
-            activation_id,
-            parent_session_id,
-            root_session_id,
-            path,
-        } => {
-            let header = &state
-                .sessions
-                .get(session_id)
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?
-                .header;
-            rsi_agent_store_protocol::validate_activation_lineage(
-                header,
-                root_session_id,
-                parent_session_id.as_ref(),
-                path,
-            )?;
-            if state.active_activations.contains_key(session_id) {
-                return Err(StoreError::Corrupt(
-                    "activation start follows an unsettled activation".into(),
-                ));
-            }
-            state.active_activations.insert(
-                session_id.clone(),
-                StoreActiveActivation {
-                    activation_id: activation_id.clone(),
-                    parent_session_id: parent_session_id.clone(),
-                    turn_id: None,
-                    phase: StoreActivationPhase::Running,
-                    completion_reserved_bytes: None,
-                    completion_to_program: false,
-                },
-            );
-        }
-        AgentControlRecordBody::ActivationWaitingForDescendants { activation_id } => {
-            let activation = state
-                .active_activations
-                .get_mut(session_id)
-                .ok_or_else(|| {
-                    StoreError::Corrupt("activation wait has no active activation".into())
-                })?;
-            if &activation.activation_id != activation_id
-                || activation.phase != StoreActivationPhase::Running
-            {
-                return Err(StoreError::Corrupt(
-                    "activation wait does not match a running activation".into(),
-                ));
-            }
-            activation.phase = StoreActivationPhase::WaitingForDescendants;
-        }
-        AgentControlRecordBody::CompletionReserved {
-            activation_id,
-            parent_session_id,
-            maximum_bytes,
-        } => {
-            let pending = state
-                .sessions
-                .get(parent_session_id)
-                .map_or(0, |s| s.pending().count());
-            let reservations = memory_completion_reservations(state, parent_session_id);
-            if pending.saturating_add(reservations)
-                >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-            {
-                return Err(StoreError::Invalid(
-                    "parent mailbox has no completion-reservation capacity".into(),
-                ));
-            }
-            let activation = state
-                .active_activations
-                .get_mut(session_id)
-                .ok_or_else(|| {
-                    StoreError::Corrupt("completion reservation has no active activation".into())
-                })?;
-            if &activation.activation_id != activation_id
-                || activation.parent_session_id.as_ref() != Some(parent_session_id)
-                || activation.completion_reserved_bytes.is_some()
-                || activation.completion_to_program
-            {
-                return Err(StoreError::Corrupt(
-                    "completion reservation disagrees with its active child".into(),
-                ));
-            }
-            activation.completion_reserved_bytes = Some(*maximum_bytes);
-        }
-        AgentControlRecordBody::MessageClaimed {
-            activation_id,
-            turn_id,
-            ..
-        } => {
-            let activation = state
-                .active_activations
-                .get_mut(session_id)
-                .ok_or_else(|| {
-                    StoreError::Corrupt("message claim has no active activation".into())
-                })?;
-            if &activation.activation_id != activation_id
-                || activation
-                    .turn_id
-                    .as_ref()
-                    .is_some_and(|active_turn| active_turn != turn_id)
-            {
-                return Err(StoreError::Corrupt(
-                    "message claim disagrees with its active activation".into(),
-                ));
-            }
-            activation.turn_id.get_or_insert_with(|| turn_id.clone());
-        }
-        AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-            let activation = state.active_activations.get(session_id).ok_or_else(|| {
-                StoreError::Corrupt("activation settlement has no active activation".into())
-            })?;
-            if &activation.activation_id != activation_id
-                || activation.parent_session_id.is_some()
-                    && activation.completion_reserved_bytes.is_none()
-                    && !activation.completion_to_program
-                    && state.sessions[session_id]
-                        .header
-                        .completion_parent()
-                        .is_some()
-            {
-                return Err(StoreError::Corrupt(
-                    "activation settlement disagrees with its active reservation".into(),
-                ));
-            }
-            state.active_activations.remove(session_id);
-        }
-        AgentControlRecordBody::WaitParked {
-            activation_id,
-            turn_id,
-            ..
-        } => {
-            let activation = state
-                .active_activations
-                .get_mut(session_id)
-                .ok_or_else(|| StoreError::Corrupt("parked wait has no activation".into()))?;
-            if &activation.activation_id != activation_id
-                || activation.turn_id.as_ref() != Some(turn_id)
-                || activation.phase != StoreActivationPhase::Running
-            {
-                return Err(StoreError::Corrupt(
-                    "parked wait disagrees with its running activation".into(),
-                ));
-            }
-            activation.phase = StoreActivationPhase::Parked;
-        }
-        AgentControlRecordBody::WaitResumed {
-            activation_id,
-            turn_id,
-            ..
-        } => {
-            let activation = state
-                .active_activations
-                .get_mut(session_id)
-                .ok_or_else(|| StoreError::Corrupt("resumed wait has no activation".into()))?;
-            if &activation.activation_id != activation_id
-                || activation.turn_id.as_ref() != Some(turn_id)
-                || activation.phase != StoreActivationPhase::Parked
-            {
-                return Err(StoreError::Corrupt(
-                    "resumed wait disagrees with its parked activation".into(),
-                ));
-            }
-            activation.phase = StoreActivationPhase::Running;
-        }
-        AgentControlRecordBody::MessageAccepted {
-            bound_turn_id: Some(bound),
-            ..
-        } => {
-            if !state
-                .active_activations
-                .get(session_id)
-                .is_some_and(|active| {
-                    active.turn_id.as_ref() == Some(bound)
-                        && matches!(
-                            active.phase,
-                            StoreActivationPhase::Running | StoreActivationPhase::Parked
-                        )
-                })
-            {
-                return Err(StoreError::Invalid(
-                    "steering binding requires the current activation Turn".into(),
-                ));
-            }
-        }
-        AgentControlRecordBody::MessageAccepted {
-            bound_turn_id: None,
-            ..
-        }
-        | AgentControlRecordBody::MessagePromoted { .. }
-        | AgentControlRecordBody::MessageDiscarded { .. }
-        | AgentControlRecordBody::TurnBoundaryRecorded { .. }
-        | AgentControlRecordBody::DomainStateCommitted { .. }
-        | AgentControlRecordBody::MessageSuccessor { .. }
-        | AgentControlRecordBody::QueueMutationRecorded { .. }
-        | AgentControlRecordBody::ProgramRun { .. }
-        | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-        | AgentControlRecordBody::MessageFeedbackChanged { .. }
-        | AgentControlRecordBody::WorkingDirectoryChanged { .. }
-        | AgentControlRecordBody::InboxPaused
-        | AgentControlRecordBody::InboxResumed => {}
-    }
-    Ok(())
-}
-
 fn apply_ready_update(state: &mut MemoryState, id: &SessionId, record: &AgentControlRecord) {
     use AgentControlRecordBody::{
         MessageAccepted, MessageClaimed, MessageDiscarded, MessagePromoted, MessageSuccessor,
