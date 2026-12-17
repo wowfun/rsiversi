@@ -716,7 +716,9 @@ const mockMux = {
     }
     if (path.includes("configuration/plugins/3")) {
       const start = req.offset;
-      const result = await window.__E2E__.inventoryRead?.promise;
+      const read = window.__E2E__.inventoryRead;
+      if (read) read.signal = signal;
+      const result = await read?.promise;
       if (result === "fail") throw new Error("internal plugin failure");
       if (result === "shrunk") return {offset:start, next_offset:null, total:1, plugins:[]};
       const size = Math.min(req.limit, 33 - start);
@@ -8730,6 +8732,14 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await profileTab.getAttribute('aria-selected'), 'true');
     const workspaceReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/workspace-plugins/list/')).length);
     const readsBeforeReturn = await workspaceReads();
+    const oldWorkspace = await main.evaluateHandle(el => [...el.querySelectorAll('#rsi-plugins-workspace button')]);
+    assert(await oldWorkspace.evaluate(buttons => buttons.length >= 2));
+    const tryRetired = () => oldWorkspace.evaluate(buttons => {
+      const {rpcLog} = window.__E2E__;
+      const start = rpcLog.length;
+      for (const button of buttons) button.click();
+      return rpcLog.slice(start).filter(call => call.path.includes('/workspace-plugins/')).map(call => call.path);
+    });
     await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
       const watch = [...streams.values()].find(s => s.path.includes('/workspace-plugins/observe/'));
@@ -8744,6 +8754,7 @@ async function checkPlugins(page, locale, compact) {
       }
       if (panel.firstElementChild !== original) throw new Error('Hidden Workspace tab rebuilt its inventory');
     });
+    assert.deepEqual(await tryRetired(), [], 'hidden inventory actions must retire with their snapshot');
     await profileTab.press('ArrowLeft');
     await page.keyboard.press('Space');
     const connectors = page.locator('[data-plugin-tab="connectors"]');
@@ -8753,6 +8764,8 @@ async function checkPlugins(page, locale, compact) {
     await main.getByText('Latest update (ws_card_a)', {exact:true}).waitFor();
     assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
     assert.equal(await workspaceReads(), readsBeforeReturn);
+    assert.deepEqual(await tryRetired(), [], 'replaced controls cannot change the new inventory');
+    await oldWorkspace.dispose();
     await main.locator('[data-action="rescan-workspace-plugins"]').click();
     await main.getByText('Workspace A Card (ws_card_a)', {exact:true}).waitFor();
     assert.equal(await workspaceReads(), readsBeforeReturn + 1);
@@ -8788,7 +8801,23 @@ async function checkPlugins(page, locale, compact) {
     assert.deepEqual(profileCalls.filter(c => c.path.includes('/catalog/') && !c.req.profile).map(c => c.req.after), [null,'beta']);
     const committed = profileCalls.find(c => c.path.includes('/commit/'));
     assert.deepEqual(committed.req, {target:{root:'1'.repeat(64),profile:'beta',leaf:'beta-second'}, change:{kind:'enabled',enabled:true}, digest:'a'.repeat(64), host_epoch:'preview-epoch'});
+    await installed.click();
+    await holdRead();
+    await reload.click();
+    const retired = await main.evaluateHandle(el => [
+      ...el.querySelectorAll('#rsi-plugins-workspace button'),
+      el.querySelector('[data-plugin-tab="workspace"]'), el.querySelector('[data-settings-page="shell"]'),
+    ]);
     await page.locator('[data-action="close-plugins"]').click();
+    assert(await page.evaluate(() => window.__E2E__.inventoryRead.signal.aborted));
+    await releaseRead('fail');
+    assert.deepEqual(await retired.evaluate(buttons => {
+      const {rpcLog} = window.__E2E__;
+      const start = rpcLog.length;
+      for (const button of buttons) button.click();
+      return rpcLog.slice(start).map(call => call.path);
+    }), []);
+    await retired.dispose();
     assert.equal(await prompt.inputValue(), 'Draft still on this page');
     assert.equal(await (compact ? prompt : opener).evaluate(el => document.activeElement === el), true);
     if (navigation) {

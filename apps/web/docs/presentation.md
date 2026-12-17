@@ -729,7 +729,9 @@ later changes. If observation is unavailable, the workbench reads the inventory
 once. Opening the plugin inventory or choosing Rescan checks the files on disk.
 A newer observed inventory supersedes an outstanding read for that workspace.
 While another Plugins tab is selected, inventory changes update the model.
-Returning to Workspace displays the latest inventory and preserves tab focus.
+Replacing an inventory or changing workspace or edit access retires its
+Rescan and approval actions immediately, even on a hidden tab. Returning
+to Workspace displays the latest inventory and preserves tab focus.
 Successful approval changes and graduations reach every open workbench through
 that subscription. A disconnected editor reads back its own changes.
 
@@ -1562,6 +1564,9 @@ Touch controls in the header provide 44 CSS pixels in each dimension.
 Installed leads with built-in settings. Each row names its control and
 describes what the user can change. Host plugin status is a disclosure.
 Opening Plugins or a settings page does not query the Host inventory.
+Closing Plugins cancels the inventory read and releases its tabs, shortcuts,
+disclosure and Back action. A retained control cannot start work or close a
+later panel.
 Expanding the disclosure reads its first page on demand. Collapsing it and
 returning in the same workspace preserves the current page. Refresh reads
 that page again. Keep the last successful rows visible while refreshing or

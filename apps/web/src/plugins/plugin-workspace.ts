@@ -26,133 +26,67 @@ export function registerPluginSettingsLink(slots: SlotRegistry, open: () => void
   });
 }
 
-function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
-  const doc = panel.ownerDocument;
-  const wbSnap = controller.store.getSnapshot();
-  const wsCard = doc.createElement("div");
-  wsCard.className = "rsi-plugin-list";
-  wsCard.dataset.section = "workspace-plugins";
-  const wsHeader = doc.createElement("div");
-  wsHeader.className = "rsi-card-header";
-  const wsHeading = doc.createElement("strong");
-  wsHeading.textContent = t("settings.plugins.workspaceHeading");
-  wsHeader.append(wsHeading);
-  wsCard.append(wsHeader);
-  panel.append(wsCard);
-  if (!wbSnap.workspacePluginsSupported) {
-    const note = doc.createElement("p");
-    note.className = "rsi-muted-note";
-    note.textContent = t("settings.plugins.unsupportedLocation");
-    wsCard.append(note);
+function renderWorkspace(panel: HTMLElement, controller: WorkbenchController, signal: AbortSignal) {
+  const {element} = pluginControls(panel.ownerDocument);
+  const {workspacePlugins, workspacePluginsSupported} = controller.store.getSnapshot();
+  const card = element("div", "", "rsi-plugin-list");
+  card.dataset.section = "workspace-plugins";
+  const header = element("div", "", "rsi-card-header");
+  header.append(element("strong", t("settings.plugins.workspaceHeading")));
+  card.append(header);
+  panel.replaceChildren(card);
+  if (!workspacePluginsSupported) {
+    card.append(element("p", t("settings.plugins.unsupportedLocation"), "rsi-muted-note"));
     return;
   }
-  const rescanBtn = doc.createElement("button");
-  rescanBtn.type = "button";
-  rescanBtn.className = "rsi-btn";
-  rescanBtn.dataset.action = "rescan-workspace-plugins";
-  rescanBtn.textContent = t("settings.plugins.rescan");
-  rescanBtn.addEventListener("click", () => {
-    void controller.refreshWorkspacePlugins();
-  });
-  wsHeader.append(rescanBtn);
 
-  if (wbSnap.workspacePlugins.length === 0) {
-    const empty = doc.createElement("p");
-    empty.className = "rsi-muted-note";
-    empty.textContent = t("settings.plugins.empty");
-    wsCard.appendChild(empty);
-  } else {
-    const setupSnap = controller.setup.store.getSnapshot();
-    for (const wp of wbSnap.workspacePlugins) {
-      const row = doc.createElement("div");
-      row.className = "rsi-card-header";
-      row.dataset.workspacePluginId = wp.plugin_id;
+  function action(name: string, label: string, run: () => void, style = "rsi-btn") {
+    const button = element("button", t("settings.plugins." + label), style);
+    button.type = "button";
+    button.dataset.action = name;
+    button.addEventListener("click", run, {signal});
+    return button;
+  }
 
-      const meta = doc.createElement("div");
-      meta.className = "rsi-composer-group";
-      const nameEl = doc.createElement("strong");
-      nameEl.textContent = `${wp.title} (${wp.plugin_id})`;
-      const kindBadge = doc.createElement("span");
-      kindBadge.className = "rsi-surface-badge";
-      kindBadge.textContent = t("plugins.kind." + wp.kind);
-      const statusPill = doc.createElement("span");
-      statusPill.className = wp.approval_state === "approved" ? "rsi-pill is-ok" : "rsi-pill";
-      statusPill.textContent = t("plugins.approval." + wp.approval_state);
-      meta.append(nameEl, kindBadge, statusPill);
-      if (wp.content_sha256) {
-        const shaBadge = doc.createElement("span");
-        shaBadge.className = "rsi-surface-badge";
-        shaBadge.textContent = `sha256:${wp.content_sha256.slice(0, 12)}`;
-        shaBadge.title = wp.content_sha256;
-        meta.appendChild(shaBadge);
-      }
-      if (wp.declared_capabilities && wp.declared_capabilities.length > 0) {
-        const capBadge = doc.createElement("span");
-        capBadge.className = "rsi-surface-badge";
-        capBadge.textContent = wp.declared_capabilities.join(", ");
-        meta.appendChild(capBadge);
-      }
-
-      const actions = doc.createElement("div");
-      actions.className = "rsi-composer-group";
-      if (setupSnap.allowed && wp.content_sha256 && wp.approval_state !== "invalid") {
-        const sha = wp.content_sha256;
-        if (wp.approval_state === "approval_required") {
-          const approveBtn = doc.createElement("button");
-          approveBtn.type = "button";
-          approveBtn.className = "rsi-btn rsi-btn-primary";
-          approveBtn.dataset.action = `approve-workspace-plugin-${wp.plugin_id}`;
-          approveBtn.textContent = t("settings.plugins.approve");
-          approveBtn.addEventListener("click", () => {
-            void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
-          });
-          actions.appendChild(approveBtn);
-        } else if (wp.approval_state === "approved") {
-          const disableBtn = doc.createElement("button");
-          disableBtn.type = "button";
-          disableBtn.className = "rsi-btn";
-          disableBtn.dataset.action = `disable-workspace-plugin-${wp.plugin_id}`;
-          disableBtn.textContent = t("settings.plugins.disable");
-          disableBtn.addEventListener("click", () => {
-            void controller.setWorkspacePluginApproval(wp.plugin_id, sha, false);
-          });
-          actions.appendChild(disableBtn);
-        } else if (wp.approval_state === "disabled") {
-          const enableBtn = doc.createElement("button");
-          enableBtn.type = "button";
-          enableBtn.className = "rsi-btn rsi-btn-primary";
-          enableBtn.dataset.action = `enable-workspace-plugin-${wp.plugin_id}`;
-          enableBtn.textContent = t("settings.plugins.enable");
-          enableBtn.addEventListener("click", () => {
-            void controller.setWorkspacePluginApproval(wp.plugin_id, sha, true);
-          });
-          actions.appendChild(enableBtn);
-        }
-      }
-      if (
-        setupSnap.allowed &&
-        (wp.approval_state === "disabled" || wp.approval_state === "invalid")
-      ) {
-        const forgetBtn = doc.createElement("button");
-        forgetBtn.type = "button";
-        forgetBtn.className = "rsi-btn-ghost";
-        forgetBtn.dataset.action = `forget-workspace-plugin-${wp.plugin_id}`;
-        forgetBtn.textContent = t("settings.plugins.forget");
-        forgetBtn.addEventListener("click", () => {
-          void controller.forgetWorkspacePlugin(wp.plugin_id);
-        });
-        actions.appendChild(forgetBtn);
-      }
-
-      row.append(meta, actions);
-      wsCard.appendChild(row);
-      if (wp.diagnostic) {
-        const diag = doc.createElement("div");
-        diag.className = "rsi-muted-note";
-        diag.textContent = wp.diagnostic;
-        wsCard.appendChild(diag);
-      }
+  header.append(action("rescan-workspace-plugins", "rescan", () => void controller.refreshWorkspacePlugins()));
+  if (!workspacePlugins.length) {
+    card.append(element("p", t("settings.plugins.empty"), "rsi-muted-note"));
+    return;
+  }
+  const {allowed} = controller.setup.store.getSnapshot();
+  for (const plugin of workspacePlugins) {
+    const {plugin_id:id, approval_state:state, content_sha256:sha} = plugin;
+    const row = element("div", "", "rsi-card-header");
+    row.dataset.workspacePluginId = id;
+    const meta = element("div", "", "rsi-composer-group");
+    meta.append(
+      element("strong", plugin.title + " (" + id + ")"),
+      element("span", t("plugins.kind." + plugin.kind), "rsi-surface-badge"),
+      element("span", t("plugins.approval." + state), state === "approved" ? "rsi-pill is-ok" : "rsi-pill"),
+    );
+    if (sha) {
+      const hash = element("span", "sha256:" + sha.slice(0, 12), "rsi-surface-badge");
+      hash.title = sha;
+      meta.append(hash);
     }
+    if (plugin.declared_capabilities?.length) {
+      meta.append(element("span", plugin.declared_capabilities.join(", "), "rsi-surface-badge"));
+    }
+
+    const actions = element("div", "", "rsi-composer-group");
+    if (allowed && sha && state !== "invalid") {
+      const verb = state === "approved" ? "disable" : state === "disabled" ? "enable" : "approve";
+      actions.append(action(verb + "-workspace-plugin-" + id, verb,
+        () => void controller.setWorkspacePluginApproval(id, sha, state !== "approved"),
+        state === "approved" ? "rsi-btn" : "rsi-btn rsi-btn-primary"));
+    }
+    if (allowed && (state === "disabled" || state === "invalid")) {
+      actions.append(action("forget-workspace-plugin-" + id, "forget",
+        () => void controller.forgetWorkspacePlugin(id), "rsi-btn-ghost"));
+    }
+    row.append(meta, actions);
+    card.append(row);
+    if (plugin.diagnostic) card.append(element("div", plugin.diagnostic, "rsi-muted-note"));
   }
 }
 
@@ -165,13 +99,15 @@ const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
 export function mountPluginWorkspace(container: HTMLElement, controller: WorkbenchController,
     navigation: HTMLButtonElement | null, close: () => void, control?: SlotAuthorityHandle) {
   const doc = container.ownerDocument;
+  const lifetime = new AbortController();
+  const {signal} = lifetime;
   const header = doc.createElement("header");
   const back = doc.createElement("button");
   back.type = "button";
   back.className = "rsi-btn-ghost";
   back.dataset.action = "close-plugins";
   back.append(icon(doc, "back"));
-  back.addEventListener("click", close);
+  back.addEventListener("click", close, {signal});
   const title = doc.createElement("h1");
   title.tabIndex = -1;
   title.id = "rsi-plugins-title";
@@ -211,7 +147,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   status.append(summary, toolbar, inventory);
   status.addEventListener("toggle", () => {
     if (status.open && !installedPage) void loadInventory(0);
-  });
+  }, {signal});
   const detail = doc.createElement("div");
   detail.className = "rsi-plugin-detail";
   detail.hidden = true;
@@ -253,11 +189,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     button.setAttribute("aria-labelledby", label.id);
     button.setAttribute("aria-describedby", hint.id);
     button.append(icon(doc, settingsIcons[page]), label, hint);
-    button.addEventListener("click", () => openSettings(page));
+    button.addEventListener("click", () => openSettings(page), {signal});
     shortcuts.append(button);
     return {page, label, hint};
   });
-  let workspaceNeedsRender = false;
+  let workspaceActions: AbortController | undefined;
   let installedPage: HostPluginPage | null = null;
   const panels = new Map<PluginTab, HTMLElement>();
 
@@ -300,12 +236,13 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     showMessage("plugin.state.loading");
     let page: HostPluginPage;
     try {
-      page = await controller.setup.readHostPlugins(offset);
+      page = await controller.setup.readHostPlugins(offset, signal);
     } catch {
+      if (signal.aborted) return;
       showMessage(installedPage ? "plugins.stale" : "plugins.readFailed");
       return;
     }
-    if (!status.isConnected) return;
+    if (signal.aborted) return;
     const moveFocus = pages.contains(doc.activeElement);
     installedPage = page;
     showInventory(page);
@@ -333,7 +270,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     const panel = panels.get(tab)!;
     if (panel.hasChildNodes()) {
-      if (tab === "workspace" && workspaceNeedsRender) updateWorkspace();
+      if (tab === "workspace" && !workspaceActions) updateWorkspace();
       return;
     }
     if (tab === "installed") panel.append(overview, detail);
@@ -345,7 +282,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       connectors = mountPluginSettings(servers, "mcp", controller.mux);
     }
     if (tab === "workspace") {
-      renderWorkspace(panel, controller);
+      showWorkspace(panel);
       void controller.refreshWorkspacePlugins();
     }
     if (tab === "profile") stopProfile = mountPluginProfile(panel, controller.setup);
@@ -358,7 +295,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     button.setAttribute("role", "tab");
     button.setAttribute("aria-controls", "rsi-plugins-" + tab);
     button.id = "rsi-plugins-" + tab + "-tab";
-    button.addEventListener("click", () => select(tab));
+    button.addEventListener("click", () => select(tab), {signal});
     bar.append(button);
     const panel = doc.createElement("section");
     panel.tabIndex = 0;
@@ -369,16 +306,21 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     content.append(panel);
   }
 
+  function showWorkspace(panel: HTMLElement) {
+    workspaceActions = new AbortController();
+    renderWorkspace(panel, controller, workspaceActions.signal);
+  }
+
   function updateWorkspace() {
     const panel = panels.get("workspace");
     if (!panel?.hasChildNodes()) return;
-    workspaceNeedsRender = panel.hidden === true;
-    if (workspaceNeedsRender) return;
+    workspaceActions?.abort();
+    workspaceActions = undefined;
+    if (panel.hidden) return;
     const focus = panel.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null;
     const action = focus?.dataset.action;
     const rowId = focus?.closest<HTMLElement>("[data-workspace-plugin-id]")?.dataset.workspacePluginId;
-    panel.replaceChildren();
-    renderWorkspace(panel, controller);
+    showWorkspace(panel);
     if (focus) {
       const target = (action && panel.querySelector<HTMLElement>('[data-action="' + CSS.escape(action) + '"]')) ||
         (rowId && panel.querySelector<HTMLElement>('[data-workspace-plugin-id="' + CSS.escape(rowId) + '"] button')) ||
@@ -435,6 +377,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     showInstalled() { showOverview(); select("installed"); },
     showProfile: () => select("profile"),
     dispose() {
+      lifetime.abort();
+      workspaceActions?.abort();
       stopModel();
       stopSetup();
       stopProfile?.();

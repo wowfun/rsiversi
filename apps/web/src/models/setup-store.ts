@@ -471,10 +471,10 @@ export class SetupController {
     );
   }
 
-  readHostPlugins(offset = 0): Promise<HostPluginPage> {
+  readHostPlugins(offset: number, signal: AbortSignal): Promise<HostPluginPage> {
     return this.mux.call<HostPluginPage>(
       `/api/v2/${CONFIG_API}/configuration/plugins/3/read`,
-      { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE },
+      { target: { kind: "host" }, offset, limit: HOST_PLUGIN_PAGE_SIZE }, signal,
     );
   }
 
