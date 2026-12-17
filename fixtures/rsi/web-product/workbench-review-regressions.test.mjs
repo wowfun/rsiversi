@@ -569,6 +569,7 @@ const mockMux = {
     }
     rpcLog.push({ path, req });
     if (path.includes("/browser-pairing/invite/")) throw new Error("Lost invitation reply");
+    if (path.endsWith("/session/chat-import-limits/1/read")) return window.__E2E__.limits?.promise ?? null;
     if (path.endsWith("/session/preset-view/1/read")) {
       return {target:req.target, body:sessionPresets.get(req.target) ?? {preset_id:"standard", revision:null}};
     }
@@ -1301,6 +1302,7 @@ window.__E2E__ = {
     await checkTurnOutline(page, locale);
     await checkAnswerActions(page, locale);
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
+    await checkImportSelection(context, serverOrigin);
     await checkSessionPreset(context, serverOrigin, locale);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
@@ -5579,6 +5581,50 @@ async function checkWorkspaceRefresh(context, origin, locale) {
   }
 }
 
+async function checkImportSelection(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const owner = value => page.evaluate(value => window.__E2E__.controller.hostOwner.setState(value), value);
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/chat-import-limits/')).length);
+    const choose = page.locator('[data-action="choose-chat-archive"]');
+    const input = page.locator('.rsi-chat-import input');
+    const submit = page.locator('[data-action="import-chat"]');
+    const zip = name => input.setInputFiles({name, mimeType:'application/zip', buffer:Buffer.alloc(1)});
+    await owner(true);
+    await page.locator('[data-action="open-settings"]').click();
+    assert.equal(await reads(), 0, 'Opening General must not fetch archive limits');
+    await page.evaluate(() => { window.__E2E__.limits = Promise.withResolvers(); });
+    await zip('first.zip');
+    await zip('second.zip');
+    assert.equal(await reads(), 1);
+    assert(await submit.isDisabled());
+    await page.evaluate(() => {
+      window.__E2E__.limits.reject(Error('Offline'));
+      window.__E2E__.limits = Promise.withResolvers();
+    });
+    await submit.click();
+    assert.equal(await reads(), 2);
+    await choose.focus();
+    await owner(null);
+    assert.equal(await choose.count(), 0);
+    assert(await page.getByRole('dialog').getByRole('tab', {selected:true})
+      .evaluate(tab => tab === document.activeElement), 'Removing a focused import returns to General');
+    await page.evaluate(() => window.__E2E__.limits.resolve({max_sessions:75}));
+    await owner(true);
+    assert(await choose.isVisible());
+    assert(await submit.isHidden());
+    await zip('third.zip');
+    await page.locator('.rsi-chat-import small').filter({hasText:'75'}).waitFor();
+    assert(await submit.isEnabled());
+    assert.equal(await reads(), 3);
+    await owner(false);
+    assert.equal(await choose.count(), 0);
+  } finally { await page.close(); }
+}
+
 async function checkSessionPreset(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -6651,6 +6697,7 @@ async function checkSettingsSections(page, name) {
   await page.keyboard.press('Escape');
   assert(await reference.isHidden());
   assert(await editShortcuts.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(false));
   const optionalGroups = ['notifications','data','updates'];
   const names = name === 'Notebook'
     ? ['Notifications','Data management','Version and updates']
@@ -6690,6 +6737,7 @@ async function checkSettingsSections(page, name) {
   assert(await general.evaluate(el => el === document.activeElement), "removing the focused settings row lost keyboard focus");
   assert.deepEqual(await visibleGroups(), originalGroups);
   await page.evaluate(() => {
+    window.__E2E__.controller.hostOwner.setState(true);
     const slots = window.__E2E__.app.slots.forGeneration('preferences@1', 'preferences');
     window.__preferencesProbe = {slots};
     slots.register({id:'draft', slot:'settings.general.item', order:5, render(host, ctx) {

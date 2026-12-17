@@ -12,18 +12,6 @@ interface ChatImportLimits {
 const api = "/api/v2/" + SESSION_API + "/session/";
 
 export function chatImportRow(host: HTMLElement, controller: WorkbenchController) {
-  let disposed = false;
-  let release: (() => void) | undefined;
-  void controller.mux.call<ChatImportLimits | null>(api + "chat-import-limits/1/read", null).then(limits => {
-    if (limits && !disposed) release = mount(host, controller, limits);
-  }).catch(() => {});
-  return () => {
-    disposed = true;
-    release?.();
-  };
-}
-
-function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatImportLimits) {
   const doc = host.ownerDocument;
   const row = doc.createElement("div");
   row.className = "rsi-field";
@@ -73,6 +61,8 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
   host.className = "rsi-chat-import";
   host.append(row, details, status);
 
+  let limits: ChatImportLimits | null = null;
+  let checking: AbortController | undefined;
   let file: File | undefined;
   let worker: Worker | undefined;
   let saving = false;
@@ -85,7 +75,8 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
   function render() {
     const busy = !!worker;
     title.textContent = t("chatImport.title");
-    description.textContent = t("chatImport.description", { limit: limits.max_sessions });
+    description.textContent = limits
+      ? t("chatImport.limit", {limit: limits.max_sessions}) : t("chatImport.description");
     choose.textContent = t(file ? "chatImport.replace" : "chatImport.choose");
     choose.disabled = workspace.disabled = busy;
     details.hidden = !file;
@@ -95,14 +86,26 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
     cancel.textContent = t(busy ? "chatImport.stop" : "settings.cancel");
     cancel.disabled = busy && stopped;
     submit.hidden = busy;
-    submit.disabled = !workspace.value;
-    submit.textContent = t("chatImport.start");
+    submit.disabled = !workspace.value || !!checking;
+    submit.textContent = t(checking ? "chatImport.checking" : limits ? "chatImport.start" : "chatImport.retry");
     announce(notice);
   }
 
   function announce(key: string) {
     notice = key;
     status.textContent = key ? t("chatImport." + key, { saved, skipped, total }) : "";
+  }
+
+  async function readLimits() {
+    const request = checking = new AbortController();
+    const result = await controller.mux.call<ChatImportLimits | null>(
+      api + "chat-import-limits/1/read", null, request.signal,
+    ).catch(() => null);
+    if (request.signal.aborted) return;
+    checking = undefined;
+    limits = result;
+    if (!limits) notice = "unavailable";
+    render();
   }
 
   function select(next: File) {
@@ -122,6 +125,7 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
       showPath();
       notice = "";
       file = next;
+      if (!limits && !checking) void readLimits();
     }
     render();
     if (next === file) workspace.focus();
@@ -161,6 +165,8 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
   };
   cancel.onclick = () => {
     if (worker) return stop();
+    checking?.abort();
+    checking = undefined;
     file = undefined;
     notice = "";
     render();
@@ -168,7 +174,13 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
   };
 
   submit.onclick = () => {
-    if (!file || !workspace.value || worker) return;
+    if (!file || !workspace.value || worker || checking) return;
+    if (!limits) {
+      notice = "";
+      void readLimits();
+      render();
+      return;
+    }
     stopped = false;
     saved = skipped = total = 0;
     notice = "reading";
@@ -209,6 +221,7 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
     input.onchange = workspace.onchange = null;
     host.ondragover = host.ondrop = null;
     unsubscribe();
+    checking?.abort();
     if (worker) stop();
   };
 }

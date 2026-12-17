@@ -126,8 +126,6 @@ export function registerGeneralSettings(
     group("interaction", 30, "settings.interaction", "settings.general.group.interaction.item"),
     group("notifications", 40, "settings.notifications", "settings.general.group.notifications.item"),
     group("data", 50, "settings.data", "settings.general.group.data.item"),
-    builtins.register({slot:"settings.general.group.data.item", id:"chat-import", order:0,
-      render:host => chatImportRow(host, controller)}),
     group("updates", 60, "settings.updates", "settings.general.group.updates.item"),
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:host => languageRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:host => appearanceRow(host, controller)}),
@@ -207,6 +205,17 @@ export function registerGeneralSettings(
       return () => { select.onchange = null; preference(); access(); };
     }});
   }
+  let removeImport: (() => void) | undefined;
+  function syncImport() {
+    removeImport?.();
+    removeImport = controller.hostOwner.getSnapshot() ? builtins.register({
+      slot:"settings.general.group.data.item", id:"chat-import", order:0,
+      render:host => chatImportRow(host, controller),
+    }) : undefined;
+  }
+  syncImport();
+  registrations.push(controller.hostOwner.subscribe(syncImport), () => removeImport?.());
+
   const version = shortcuts.ownerDocument.documentElement.dataset.rsiVersion;
   if (version) registrations.push(builtins.register({
     slot:"settings.general.group.updates.item", id:"current-version", order:101, render(host) {

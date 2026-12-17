@@ -539,9 +539,12 @@ MCP settings revision and the ordinary [MCP limits](../../../crates/rsi-mcp/prot
 
 ## DeepSeek chat archives
 
-[General settings](presentation.md) asks the [Session API](../../../crates/rsi/session-api/README.md)
-for the current owner's import limits. On confirmation a dedicated, same-origin
-worker reads the selected ZIP (up to 5 GiB) by range. The ZIP directory and
+[General settings](presentation.md) exposes chat import to the current
+Host owner. Selecting a ZIP requests the [Session API](../../../crates/rsi/session-api/README.md)
+limits once for the mounted row. Replacements share the pending read or its
+successful result. Losing ownership releases the selection and stops further
+imports. Each mutation still checks ownership at the Host. On confirmation
+a dedicated, same-origin worker reads the selected ZIP (up to 5 GiB) by range. The ZIP directory and
 each uncompressed entry must fit 256 MiB. Duplicate entry names, unreadable
 metadata and formats other than export version 3 stop the import. Only
 manifest, chat index and indexed conversation JSON enter conversion.

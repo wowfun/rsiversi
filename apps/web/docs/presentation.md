@@ -2111,7 +2111,9 @@ A successful receipt clears only the submitted attachments and untouched text.
 The owner can choose a version 3 ZIP and a registered Workspace in General
 settings under Data management. The [import](runtime.md#deepseek-chat-archives)
 identifies the destination, active-branch scope, attachment limitations and
-duplicate behavior before submission. Expose progress, skipped conversations
+duplicate behavior before submission. Show the current import limit before
+enabling submission. A failed limit read offers a retry with the selection
+intact. Expose progress, skipped conversations
 and completion or failure to assistive technology. Support stopping between
 Sessions. Already saved Sessions remain available. Keep archive details out
 of errors and let the owner replace a selection or try again.
