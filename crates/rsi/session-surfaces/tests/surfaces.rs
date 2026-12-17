@@ -234,7 +234,7 @@ fn simultaneous_effect_replays_need_room_for_one_publication() {
     let effect = EffectId::new("one").unwrap();
     let request = sample_declarative("status", "Live");
     let size = serde_json::to_vec(&request).unwrap().len();
-    let owner = SessionSurfaces::with_budget_and_policy(ByteBudget::new(size).unwrap(), false);
+    let owner = SessionSurfaces::with_budget(ByteBudget::new(size).unwrap());
     let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -442,7 +442,7 @@ async fn declarative_surface_lifecycle_caps_budget_replay_and_stale_revision_fen
 
     // 9. Tight `ByteBudget` fails upfront BEFORE publication while keeping existing surfaces intact,
     //    AND R22: idempotent `(SessionId, EffectId)` replay succeeds even when `ByteBudget` has no room for a second copy!
-    let tight = SessionSurfaces::with_budget_and_policy(ByteBudget::new(700).unwrap(), false);
+    let tight = SessionSurfaces::with_budget(ByteBudget::new(700).unwrap());
     let eff_tight = EffectId::new("eff-tight-replay").unwrap();
     let tight_r1 = tight
         .mount(

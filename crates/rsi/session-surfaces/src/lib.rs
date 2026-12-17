@@ -174,26 +174,21 @@ impl Drop for ObserverCleanup {
 #[derive(Debug)]
 pub struct SessionSurfaces {
     budget: ByteBudget,
-    allow_sandbox_esm: bool,
     state: Mutex<InnerState>,
 }
 
 impl Default for SessionSurfaces {
     fn default() -> Self {
-        Self::with_budget_and_policy(
-            ByteBudget::new(HOST_SURFACE_BUDGET_BYTES).expect("valid 8 MiB budget"),
-            true,
-        )
+        Self::with_budget(ByteBudget::new(HOST_SURFACE_BUDGET_BYTES).expect("valid 8 MiB budget"))
     }
 }
 
 impl SessionSurfaces {
-    /// Constructs a `SessionSurfaces` owner with custom `ByteBudget` and `sandbox_esm` gate.
+    /// Constructs an owner sharing the supplied publication budget.
     #[must_use]
-    pub fn with_budget_and_policy(budget: ByteBudget, allow_sandbox_esm: bool) -> Self {
+    pub fn with_budget(budget: ByteBudget) -> Self {
         Self {
             budget,
-            allow_sandbox_esm,
             state: Mutex::new(InnerState::default()),
         }
     }
@@ -224,12 +219,6 @@ impl SessionSurfaces {
             code: "invalid_surface",
             message: e.0,
         })?;
-        if !self.allow_sandbox_esm && matches!(request.payload, SurfacePayload::SandboxEsm { .. }) {
-            return Err(SurfaceError::Invalid {
-                code: "unsupported_surface_kind",
-                message: "sandbox_esm surfaces are disabled in this configuration".into(),
-            });
-        }
 
         let mut guard = self
             .state
