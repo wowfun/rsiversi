@@ -1172,6 +1172,37 @@ test("a first send during New Session joins the pending creation and opens histo
 test("an SSH first send never offers the remote checkout to local applications", () =>
   verifyFirstSend(false, {kind:"ssh", target:"build"}));
 
+test("sign-out checks unsent content in active and parked drafts at the time of the action", () => {
+  const controller = new WorkbenchController({onStatusChange() {}});
+  controller.refreshWorkspacePlugins = async () => {};
+  const workspaces = ["a", "b"].map(id => ({id, name:id, path:"/"+id, location:{kind:"local"}}));
+  controller.store.setState(s => ({...s, workspaces}));
+  controller.selectWorkspace("a", "blank");
+  const a = controller.store.getSnapshot().draft;
+  a.error = "unavailable";
+  a.preset = {id:"fixture", name:"Fixture"};
+  assert.equal(controller.hasUnsentDrafts(), false);
+  a.text = "Still editing";
+  assert(controller.hasUnsentDrafts());
+  controller.selectWorkspace("b", "blank");
+  assert(controller.hasUnsentDrafts());
+  a.text = "";
+  assert.equal(controller.hasUnsentDrafts(), false);
+  a.media.setState({files:[], uploading:1});
+  assert(controller.hasUnsentDrafts());
+  a.media.setState({files:[{name:"notes.txt"}], uploading:0});
+  assert(controller.hasUnsentDrafts());
+  a.media.setState({files:[], uploading:0});
+  assert.equal(controller.hasUnsentDrafts(), false);
+  a.references.setState([{session_id:"other"}]);
+  assert(controller.hasUnsentDrafts());
+  a.references.setState([]);
+  a.submitting++;
+  assert(controller.hasUnsentDrafts());
+  a.submitting--;
+  assert.equal(controller.hasUnsentDrafts(), false);
+});
+
 test("leaving a pending New Session keeps the edited draft with its workspace", async () => {
   const creation = Promise.withResolvers();
   const controller = new WorkbenchController({

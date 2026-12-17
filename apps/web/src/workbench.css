@@ -5957,6 +5957,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-permission-label { font-weight: 600; font-size: 0.88rem; }
 .rsi-permission-desc { font-size: 0.78rem; color: var(--rsi-text-muted); }
 .rsi-risk-dialog h2 { margin: 0; font-size: 1.125rem; }
+@media (pointer: coarse) {
+  .rsi-risk-dialog button { min-height: 44px; min-width: 44px; }
+}
 .rsi-risk-dialog form {
   display: flex;
   justify-content: flex-end;

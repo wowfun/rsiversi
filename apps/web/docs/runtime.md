@@ -77,6 +77,10 @@ offers cancellation. Only a visible, pending page polls. A lost response
 leaves a manual status check with the same private key. Receipt login
 remains available before a request or after cancellation.
 
+Sign Out checks the current and parked composers only when invoked. Text,
+attachments, uploads, quotes, references and pending or uncertain submissions need
+confirmation because the page owns them. Preset selection and errors alone
+do not. No draft copies are written for recovery.
 Sign Out returns to the unauthenticated launcher shell at `/` after the listener
 confirms logout (`X-Rsi-Expected-Device` pinned). A failed request leaves the
 workbench and its drafts open and lets the user retry.

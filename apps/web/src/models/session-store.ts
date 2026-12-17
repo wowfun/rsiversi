@@ -872,19 +872,14 @@ class ComposerDraft {
     revision:CommandRevisionWire | null; requestId:string};
   error: string | null = null;
 
+  get hasUnsentWork() {
+    const {files, uploading} = this.media.getSnapshot();
+    return Boolean(this.text || files.length || uploading || this.references.getSnapshot().length ||
+      this.submitting || this.retry || this.uncertainCommand);
+  }
+
   get retained() {
-    const { files, uploading } = this.media.getSnapshot();
-    return Boolean(
-      this.text
-      || this.preset
-      || files.length
-      || uploading
-      || this.references.getSnapshot().length
-      || this.submitting
-      || this.selectingPermission
-      || this.retry
-      || this.error,
-    );
+    return this.hasUnsentWork || Boolean(this.preset || this.selectingPermission || this.error);
   }
 }
 
@@ -1450,6 +1445,12 @@ export class WorkbenchController {
       workspaces: [...s.workspaces.filter(item => item.id !== workspace.id), workspace],
     }));
     return workspace.id;
+  }
+
+  hasUnsentDrafts(): boolean {
+    if (this.store.getSnapshot().draft.hasUnsentWork) return true;
+    for (const draft of this.#inactiveComposers.values()) if (draft.hasUnsentWork) return true;
+    return false;
   }
 
   hasRetainedWorkspaceDraft(workspaceId: string): boolean {

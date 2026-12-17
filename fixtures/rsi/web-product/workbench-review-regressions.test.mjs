@@ -1158,6 +1158,7 @@ window.__E2E__ = {
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
+      await touchPage.locator('textarea[name=prompt]').fill('Keep this draft.');
       await touchPage.locator('[data-action=toggle-navigation]:visible').tap();
       const nav = touchPage.locator('#rsi-navigation');
       const touchTargets = async (locator, expected, height = 44) => {
@@ -1175,6 +1176,13 @@ window.__E2E__ = {
         '[data-action=search-history]', '[data-action=session-view-options]',
         '[data-action=add-workspace]', '[data-action=open-settings]', '[data-action=logout]',
       ].join(',')), 7);
+      await nav.locator('[data-action=logout]').tap();
+      const warning = touchPage.getByRole('dialog', {name:locale === 'en' ? 'Sign out?' : '退出登录？'});
+      await warning.waitFor();
+      await touchTargets(warning.getByRole('button'), 2);
+      await warning.locator('button[value=cancel]').tap();
+      await warning.waitFor({state:'detached'});
+      assert.equal(await touchPage.locator('textarea[name=prompt]').inputValue(), 'Keep this draft.');
       await touchTargets(nav.locator('.rsi-panel-list button:visible'), 4, 32);
       const pin = nav.locator('[data-action=pin-schedules]');
       await pin.tap();

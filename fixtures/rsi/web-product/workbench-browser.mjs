@@ -186,10 +186,33 @@ export async function verifySignOut(page, retryScreenshot) {
   const draft = page.locator('textarea[name="prompt"]');
   const originalUrl = page.url();
   await draft.fill('Keep this unsent draft after a failed sign-out.');
+  const confirm = page.locator('[data-action="confirm-logout"]');
+  const cancel = page.locator('dialog[open] button[value="cancel"]');
+  const openConfirmation = async () => {
+    await logout.click();
+    await confirm.waitFor();
+    assert(await page.locator('.rsi-sidebar-footer [role="alert"]').isHidden(), 'previous sign-out failure cleared');
+    assert(await cancel.evaluate(el => el === document.activeElement));
+  };
+  const attempted = [];
+  const record = request => {
+    if (new URL(request.url()).pathname === '/api/v2/logout') attempted.push(request.method());
+  };
+  page.on('request', record);
+  for (const dismiss of [() => page.keyboard.press('Escape'), () => cancel.click()]) {
+    await openConfirmation();
+    await dismiss();
+    await confirm.waitFor({state:'detached'});
+    assert(await logout.evaluate(el => el === document.activeElement));
+    assert.equal(await draft.inputValue(), 'Keep this unsent draft after a failed sign-out.');
+  }
+  page.off('request', record);
+  assert.deepEqual(attempted, []);
   for (const failure of [route => route.fulfill({status:503}), route => route.abort()]) {
     await page.route(path, failure);
     try {
-      await logout.click();
+      await openConfirmation();
+      await confirm.click();
       await page.locator('.rsi-sidebar-footer [role="alert"]').waitFor({timeout:5000});
       assert.equal(page.url(), originalUrl);
       assert.equal(await draft.inputValue(), 'Keep this unsent draft after a failed sign-out.');
@@ -200,7 +223,8 @@ export async function verifySignOut(page, retryScreenshot) {
   }
   await page.screenshot({path:retryScreenshot});
   const completed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v2/logout');
-  await logout.click();
+  await openConfirmation();
+  await confirm.click();
   assert((await completed).ok());
   await page.waitForURL(url => url.pathname === '/');
   await page.locator('#login-panel').waitFor({ state: 'visible' });

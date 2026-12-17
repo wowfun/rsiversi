@@ -177,7 +177,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   successful and failed image loads without referrers, a read-only sandbox
   label for a paired device, selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
   upload that reaches the Host after the user switches to another conversation.
-  A refused or interrupted logout keeps the unsent draft visible. A successful
+  With an unsent draft, Escape or Cancel keeps focus on Sign Out without
+  calling the listener. A refused or interrupted logout keeps the draft
+  visible and confirmation is required again on retry. A successful
   retry returns to the launcher and loses access to the protected workbench.
 - The opt-in `live.mjs` scenario registers an isolated workspace in the sidebar,
   configures the DeepSeek deployment in Settings and submits through the

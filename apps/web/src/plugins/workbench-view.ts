@@ -34,6 +34,7 @@ import {
   splitLeadingBlockquotes,
 } from "../features/composer/quote-preview.ts";
 import { createSearchableModelPicker } from "../features/composer/model-selection.ts";
+import { showConfirmation } from "../features/composer/confirmation.ts";
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { sidebarPanels } from "./sidebar-panels.ts";
@@ -1305,9 +1306,26 @@ export function mountWorkbenchApp(
   logoutStatus.className = "rsi-muted-note";
   logoutStatus.setAttribute("role", "alert");
   logoutStatus.hidden = true;
-  logoutBtn.onclick = async () => {
-    logoutBtn.disabled = true;
+  let logoutConfirmation: HTMLDialogElement | undefined;
+  logoutBtn.onclick = () => {
     logoutStatus.hidden = true;
+    if (!controller.hasUnsentDrafts() && !quotePreview.getQuotes().length && !submittingCommand) {
+      void signOut();
+      return;
+    }
+    logoutConfirmation = showConfirmation(doc, {
+      action: "confirm-logout",
+      title: t("nav.logoutTitle"),
+      message: t("nav.logoutDrafts"),
+      confirm: t("nav.disconnect"),
+      danger: true,
+    }, confirmed => {
+      logoutConfirmation = undefined;
+      if (confirmed) void signOut();
+    });
+  };
+  async function signOut() {
+    logoutBtn.disabled = true;
     try {
       const deviceId = controller.mux.deviceId;
       if (deviceId) {
@@ -1325,7 +1343,7 @@ export function mountWorkbenchApp(
     logoutBtn.disabled = false;
     logoutStatus.hidden = false;
     if (doc.activeElement === doc.body) logoutBtn.focus();
-  };
+  }
   function placeHeaderSessionButton() {
     if (!bridge.isDesktop || !leftAside.hidden) return;
     const toggle = desktopMenu?.navigation ?? topbar.querySelector('[data-action="toggle-navigation"]');
@@ -4026,6 +4044,7 @@ export function mountWorkbenchApp(
     bridge,
     dispose() {
       inspectorDrag.cancel();
+      logoutConfirmation?.remove();
       if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(turnScrollRaf);
         turnScrollRaf = null;

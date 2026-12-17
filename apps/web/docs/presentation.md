@@ -234,7 +234,11 @@ visible beside the name and row controls in both groupings have separate hit are
 at least 44 × 44 CSS pixels. The expanded sidebar footer pairs the Settings
 launcher and Sign Out action on a single compact row. On coarse pointers
 the navigation toggle, New Session, workspace toolbar and footer actions each
-have at least 44 × 44 CSS pixels.
+have at least 44 × 44 CSS pixels. Sign Out confirms the loss of
+[unsent work](runtime.md) with Cancel focused. Escape or Cancel returns
+focus to Sign Out without a request. With nothing to lose it acts directly.
+On coarse pointers both choices in a risk confirmation have separate
+44 × 44 CSS pixel targets or larger.
 Plugins stays in the sidebar. Automation tasks can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
