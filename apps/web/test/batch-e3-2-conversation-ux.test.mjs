@@ -1899,6 +1899,80 @@ test("file suggestions only insert paths that round-trip through the mention gra
   composer.dispose();
 });
 
+test("command and skill prefixes share one read until the picker closes", async () => {
+  const {doc} = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const commands = Promise.withResolvers();
+  const requests = [];
+  let result = commands.promise;
+  let disconnects = 0;
+  doc.defaultView.ResizeObserver = class {
+    observe() {}
+    disconnect() { disconnects++; }
+  };
+  const composer = createRichComposer({
+    doc, input, list, launcher: doc.createElement("button"), viewport: doc.body,
+    getSessionDirectory: () => ({sessions: [], activeSessionId: "active"}),
+    getStagedReferences: () => [],
+    lookupCommands(signal) {
+      requests.push(signal);
+      return result;
+    },
+    async lookupSkills(signal) {
+      requests.push(signal);
+      return [{name: "review", description: ""}, {name: "render", description: ""}];
+    },
+  });
+  function edit(text) {
+    input.value = text;
+    input.selectionStart = input.selectionEnd = text.length;
+    return composer.refresh();
+  }
+
+  const first = edit("/");
+  const second = edit("/mo");
+  assert.equal(requests.length, 1);
+  assert(!requests[0].aborted);
+  commands.resolve({revision: {kind:"durable", control_seq: 1}, commands: []});
+  await Promise.all([first, second]);
+  assert(list.textContent.includes("/model"));
+  assert(!list.textContent.includes("/file"));
+  await edit("/comp");
+  assert(list.textContent.includes("/compact"));
+  assert(!list.textContent.includes("/model"));
+  assert.equal(requests.length, 1);
+  assert.equal(disconnects, 0);
+  await edit("/xyzzy");
+  assert(list.hidden);
+  await edit("/xyz");
+  await edit("/mo");
+  assert(list.textContent.includes("/model"));
+  assert.equal(requests.length, 1, "backspacing past a miss reuses the catalog");
+
+  await edit("$re");
+  assert(list.textContent.includes("render"));
+  await edit("$rev");
+  assert(list.textContent.includes("review"));
+  assert(!list.textContent.includes("render"));
+  assert.equal(requests.length, 2);
+  composer.close();
+  await edit("$rev");
+  assert.equal(requests.length, 3);
+
+  const stale = edit("/");
+  composer.close();
+  assert(requests[3].aborted);
+  await stale;
+  assert(list.hidden);
+
+  result = Promise.resolve({revision: null, commands: []});
+  await edit("/");
+  result = commands.promise;
+  await edit("/m");
+  assert.equal(requests.length, 6, "missing active-session catalog can be retried");
+});
+
 test("Add keeps the selection and offers files even while command discovery is pending", async () => {
   const {doc} = createFakeDoc();
   const input = doc.createElement("textarea");

@@ -502,6 +502,10 @@ the composer, span its width and scroll inside the available conversation
 area. At a viewport height of 320 px, a long draft in a blank conversation
 still leaves room for a full touch option. Add shows action descriptions
 first, with slash names as shortcuts.
+Edits to the same `/` or `$` query filter one catalog locally, even while
+the read is pending or when no rows match. Only the latest query populates
+the list. Dismissing the picker, leaving the query or replacing the draft
+or Session discards the catalog. File suggestions query the Host by path.
 Typing a slash puts the command names first. The workbench localizes
 its actions, including Goal and permission selection. Other Session commands
 keep their supplied descriptions. Opening a list leaves the controls in place.

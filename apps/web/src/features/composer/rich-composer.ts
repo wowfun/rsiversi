@@ -200,6 +200,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   tokenBar.hidden = true;
 
   let pending: AbortController | undefined;
+  let commands: ReturnType<RichComposerOptions["lookupCommands"]> | undefined;
+  let skills: ReturnType<RichComposerOptions["lookupSkills"]> | undefined;
   let caretAtOpen = -1;
   let selectedIndex = 0;
   let activeTrigger: ActiveTrigger | null = null;
@@ -228,18 +230,34 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     viewport.addEventListener("scroll", fitMenu);
   }
 
+  function startLookup() {
+    pending = new AbortController();
+    return pending.signal;
+  }
+
   function close(): void {
     pending?.abort();
     pending = undefined;
+    commands = undefined;
+    skills = undefined;
     caretAtOpen = -1;
     if (activeTrigger?.launched) launcher.setAttribute("aria-expanded", "false");
     activeTrigger = null;
+    clearOptions();
+    hideMenu();
+  }
+
+  function hideMenu() {
+    if (menu.hidden) return;
+    bounds?.disconnect();
+    viewport.removeEventListener("scroll", fitMenu);
+    menu.hidden = true;
+  }
+
+  function clearOptions() {
     activeOptions.length = 0;
     optionButtons.length = 0;
     if (!menu.hidden) {
-      bounds?.disconnect();
-      viewport.removeEventListener("scroll", fitMenu);
-      menu.hidden = true;
       list.replaceChildren();
       results.replaceChildren(list);
       menu.replaceChildren(results);
@@ -532,13 +550,18 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   async function refresh(drilled = false): Promise<void> {
-    close();
     syncTokens();
-    if (input.selectionStart !== input.selectionEnd) return;
     const pos = input.selectionStart;
+    if (pos !== input.selectionEnd) return close();
     const detected = detectComposerTrigger(input.value, pos, {
       hasCommandClaim: commandClaim !== null,
     });
+    if (detected && detected.trigger !== "@" && activeTrigger?.trigger === detected.trigger
+      && activeTrigger.start === detected.start && !activeTrigger.launched) {
+      clearOptions();
+    } else {
+      close();
+    }
     if (!detected) {
       dismissedHit = null;
       return;
@@ -577,14 +600,12 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   async function show(detected: ActiveTrigger, drilled = false) {
-    const request = new AbortController();
-    pending = request;
     caretAtOpen = input.selectionStart;
     activeTrigger = detected;
     let fileCount = 0;
     if (detected.trigger === "@") {
-      const files = await options.lookupFiles(detected.query, request.signal);
-      if (request.signal.aborted) return;
+      const files = await options.lookupFiles(detected.query, startLookup());
+      if (activeTrigger !== detected) return;
       for (const item of files) {
         const dir = item.kind === "directory";
         const displayPath = dir ? item.display_path + "/" : item.display_path;
@@ -613,8 +634,9 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         appendOptionButton(file, 0, "");
         showList();
       }
-      const hostResult = await options.lookupCommands(request.signal);
-      if (request.signal.aborted) return;
+      const hostResult = await (commands ??= options.lookupCommands(startLookup()));
+      if (activeTrigger !== detected) return;
+      if (!hostResult.revision && options.getSessionDirectory().activeSessionId) commands = undefined;
       const lowerQuery = detected.query.toLowerCase();
       const seen = new Set<string>();
       for (const cmd of hostResult.commands) {
@@ -647,10 +669,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         activeOptions.push(option);
       }
     } else {
-      const skills = await options.lookupSkills(request.signal);
-      if (request.signal.aborted) return;
+      const matches = await (skills ??= options.lookupSkills(startLookup()));
+      if (activeTrigger !== detected) return;
       const lowerQuery = detected.query.toLowerCase();
-      for (const sk of skills) {
+      for (const sk of matches) {
         if (lowerQuery && !sk.name.toLowerCase().includes(lowerQuery) && !sk.description.toLowerCase().includes(lowerQuery)) {
           continue;
         }
@@ -666,10 +688,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     const prefix = drilled ? detected.query : "";
     if (prefix) renderBreadcrumb(detected);
     if (!activeOptions.length) {
-      if (!prefix) {
-        close();
-        return;
-      }
+      if (!prefix) return hideMenu();
       const empty = doc.createElement("div");
       empty.setAttribute("role", "status");
       empty.textContent = t("files.noMatches");
@@ -697,9 +716,12 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
   function showList() {
     list.style.gridRow = "1 / span " + list.childElementCount;
-    if (!menu.hidden) return;
-    list.hidden = false;
-    openMenu();
+    if (menu.hidden) {
+      list.hidden = false;
+      openMenu();
+    } else if (activeTrigger?.launched) {
+      return;
+    }
     selectedIndex = 0;
     highlight(0, false);
   }
