@@ -271,9 +271,28 @@ impl SessionApprovalControl for ApprovalBroker {
             )
             .ok_or(SessionError::Capacity)
     }
-    async fn pending(&self, session: &SessionId) -> SessionResult<Vec<ApprovalRequest>> {
-        self.pending_for_sessions(std::slice::from_ref(session))
-            .await
+    async fn pending_identities(
+        &self,
+        sessions: &[&str],
+    ) -> SessionResult<Vec<rsi_user_questions_protocol::PendingIdentity>> {
+        let state = self
+            .state
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.stopped.is_cancelled() {
+            return Err(SessionError::ShuttingDown);
+        }
+        Ok(crate::changes::pending_identities(
+            sessions,
+            state.pending.iter().map(|((session, id), pending)| {
+                (
+                    session.as_str(),
+                    pending.request.subject.turn_id(),
+                    id.as_str(),
+                )
+            }),
+        ))
     }
     async fn pending_for_sessions(
         &self,
@@ -402,6 +421,25 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert!(
+            broker
+                .pending_identities(&["other"])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let ids = broker
+            .pending_identities(&["other", last_member.as_str()])
+            .await
+            .unwrap();
+        assert_eq!(
+            ids,
+            [rsi_user_questions_protocol::PendingIdentity {
+                session_index: 1,
+                turn_id: "turn-257".into(),
+                id: "appr-257".into()
+            }]
+        );
         let listed = broker.pending_for_sessions(&members_257).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "appr-257");
@@ -418,6 +456,13 @@ mod tests {
         assert_eq!(
             broker_task.await.unwrap().unwrap().unwrap().decision,
             ApprovalDecision::AllowOnce
+        );
+        assert!(
+            broker
+                .pending_identities(&[last_member.as_str()])
+                .await
+                .unwrap()
+                .is_empty()
         );
 
         let members_4096: Vec<SessionId> = (0..4_096)

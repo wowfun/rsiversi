@@ -1,5 +1,5 @@
 use futures_util::StreamExt as _;
-use rsi_user_questions_protocol::PendingChanges;
+use rsi_user_questions_protocol::{PendingChanges, PendingIdentity};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
@@ -7,6 +7,21 @@ use tokio::sync::watch;
 const MAXIMUM_SUBSCRIBERS: usize = 1024;
 const MAXIMUM_SESSIONS: usize = rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES;
 type Subscribers = BTreeMap<String, Vec<Weak<watch::Sender<u64>>>>;
+
+pub(super) fn pending_identities<'a>(
+    sessions: &[&str],
+    pending: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Vec<PendingIdentity> {
+    pending
+        .filter_map(|(session, turn_id, id)| {
+            Some(PendingIdentity {
+                session_index: sessions.binary_search(&session).ok()?,
+                turn_id: turn_id.to_owned(),
+                id: id.to_owned(),
+            })
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Changes(Arc<Mutex<Registry>>);

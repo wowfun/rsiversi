@@ -28,7 +28,7 @@ async fn collect(
     let approval_snapshot = approvals.pending_for_sessions(members).await?;
     let question_snapshot = match questions {
         Some(questions) => questions
-            .pending_for_sessions(&[root.as_str().to_owned()])
+            .pending(root.as_str())
             .await
             .map_err(map_question_error)?,
         None => Vec::new(),

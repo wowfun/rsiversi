@@ -135,16 +135,7 @@ impl UserQuestions for QuestionBroker {
             .ok_or(QuestionError::Capacity)
     }
     async fn pending(&self, session_id: &str) -> Result<Vec<QuestionRequest>> {
-        self.pending_for_sessions(&[session_id.to_owned()]).await
-    }
-    async fn pending_for_sessions(&self, sessions: &[String]) -> Result<Vec<QuestionRequest>> {
-        if sessions.len() > 256 {
-            return Err(QuestionError::Capacity);
-        }
-        for session in sessions {
-            validate_identity(session)?;
-        }
-        let selected = sessions.iter().collect::<std::collections::BTreeSet<_>>();
+        validate_identity(session_id)?;
         let state = self
             .inner
             .lock()
@@ -155,9 +146,31 @@ impl UserQuestions for QuestionBroker {
         Ok(state
             .pending
             .iter()
-            .filter(|((session, _), _)| selected.contains(session))
+            .filter(|((owner, _), _)| owner == session_id)
             .map(|(_, pending)| pending.request.clone())
             .collect())
+    }
+    async fn pending_identities(
+        &self,
+        sessions: &[&str],
+    ) -> Result<Vec<rsi_user_questions_protocol::PendingIdentity>> {
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.stopped.is_cancelled() {
+            return Err(QuestionError::Cancelled);
+        }
+        Ok(crate::changes::pending_identities(
+            sessions,
+            state.pending.iter().map(|((session, id), pending)| {
+                (
+                    session.as_str(),
+                    pending.request.turn_id.as_str(),
+                    id.as_str(),
+                )
+            }),
+        ))
     }
 
     async fn answer(

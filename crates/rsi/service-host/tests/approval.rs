@@ -78,7 +78,8 @@ async fn wait_pending(broker: &ApprovalBroker, count: usize) -> Vec<ApprovalRequ
     let session = SessionId::new("session-1").unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
-            let pending = SessionApprovalControl::pending(broker, &session)
+            let pending = broker
+                .pending_for_sessions(std::slice::from_ref(&session))
                 .await
                 .unwrap();
             if pending.len() == count {
@@ -102,7 +103,8 @@ async fn pending_is_session_scoped_and_first_valid_client_answer_wins() {
     });
     assert_eq!(wait_pending(&broker, 1).await, vec![request("approval-1")]);
     assert!(
-        SessionApprovalControl::pending(&broker, &SessionId::new("session-2").unwrap())
+        broker
+            .pending_for_sessions(&[SessionId::new("session-2").unwrap()])
             .await
             .unwrap()
             .is_empty()
@@ -219,7 +221,8 @@ async fn cancellation_and_host_stop_remove_live_requests_without_a_default_answe
     broker.stop();
     assert!(stopped.await.unwrap().is_err());
     assert!(
-        SessionApprovalControl::pending(&broker, &SessionId::new("session-1").unwrap())
+        broker
+            .pending_for_sessions(&[SessionId::new("session-1").unwrap()])
             .await
             .is_err()
     );

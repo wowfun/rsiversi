@@ -49,10 +49,29 @@ fn activity_service(
 }
 
 #[tokio::test]
-async fn simultaneous_activity_readers_wait_for_capacity_and_recheck_their_access() {
+async fn missing_residents_require_neither_interactions_nor_activity_cuts() {
     let store = Arc::new(MemoryStore::new());
     let roster = Arc::new(Roster {
-        ids: vec![SessionId::new("resident").unwrap()],
+        ids: vec![SessionId::new("missing").unwrap()],
+        present: true.into(),
+        revision: 0.into(),
+    });
+    let approvals = Arc::new(TreeApprovals::default());
+    let service = activity_service(store.clone(), roster, approvals.clone());
+    assert!(service.activity().await.unwrap().entries.is_empty());
+    assert_eq!(store.activity_read_counts().0, 0);
+    assert_eq!(approvals.route_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(approvals.reads.load(Ordering::SeqCst), 0);
+    service.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn simultaneous_activity_readers_wait_for_capacity_and_recheck_their_access() {
+    let store = Arc::new(MemoryStore::new());
+    let id = SessionId::new("resident").unwrap();
+    seed_attachment_history(&store, &id).await;
+    let roster = Arc::new(Roster {
+        ids: vec![id],
         present: true.into(),
         revision: 0.into(),
     });
@@ -168,7 +187,7 @@ async fn activity_revocation_during_collection_refuses_protected_and_device_deli
         assert_eq!(
             (
                 policy.reads.load(Ordering::SeqCst),
-                approvals.reads.load(Ordering::SeqCst)
+                approvals.route_reads.load(Ordering::SeqCst)
             ),
             (2, 1),
             "the exact reminder lookup and the activity collection both authorize the Session"
@@ -431,6 +450,12 @@ async fn activity_distinguishes_current_owner_from_durable_open_turn_and_bounds_
     for _ in 0..16 {
         service.activity().await.unwrap();
     }
+    assert_eq!(approvals.route_reads.load(Ordering::SeqCst), 17);
+    assert_eq!(
+        approvals.reads.load(Ordering::SeqCst),
+        0,
+        "activity must not fetch full approval payloads"
+    );
     assert_eq!(
         store.activity_read_counts().0,
         reads,

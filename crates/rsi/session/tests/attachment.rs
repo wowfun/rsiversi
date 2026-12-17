@@ -1008,6 +1008,7 @@ impl AgentSettingsSource for UnavailableSettings {
 
 #[derive(Debug, Default)]
 struct TreeApprovals {
+    route_reads: AtomicUsize,
     changes: Option<tokio::sync::watch::Sender<u64>>,
     reads: AtomicUsize,
     pending: Mutex<BTreeMap<SessionId, Vec<ApprovalRequest>>>,
@@ -1050,19 +1051,25 @@ impl SessionApprovalControl for TreeApprovals {
             },
         ))
     }
-    async fn pending(
+    async fn pending_identities(
         &self,
-        session_id: &SessionId,
-    ) -> rsi_session_protocol::Result<Vec<ApprovalRequest>> {
+        sessions: &[&str],
+    ) -> rsi_session_protocol::Result<Vec<rsi_user_questions_protocol::PendingIdentity>> {
+        self.route_reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .pending
             .lock()
             .await
-            .get(session_id)
-            .cloned()
-            .unwrap_or_default())
+            .iter()
+            .filter(|(id, _)| sessions.contains(&id.as_str()))
+            .flat_map(|(_, requests)| requests.iter())
+            .map(|r| rsi_user_questions_protocol::PendingIdentity {
+                session_index: sessions.binary_search(&r.subject.session_id()).unwrap(),
+                turn_id: r.subject.turn_id().to_owned(),
+                id: r.id.clone(),
+            })
+            .collect())
     }
-
     async fn answer(
         &self,
         session_id: &SessionId,
@@ -2260,12 +2267,12 @@ struct FailedQuestions(rsi_user_questions_protocol::QuestionError);
 
 #[async_trait]
 impl rsi_user_questions_protocol::UserQuestions for FailedQuestions {
-    async fn pending_for_sessions(
+    async fn pending_identities(
         &self,
-        _sessions: &[String],
-    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>>
+        _: &[&str],
+    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::PendingIdentity>>
     {
-        self.pending("session").await
+        Err(self.0.clone())
     }
     fn watch_pending(
         &self,

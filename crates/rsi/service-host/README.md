@@ -144,6 +144,12 @@ daemon writes a diagnostic to its owner log when an interval contains an
 anomaly, including the final interval at reload or shutdown. Each record includes
 the accepted connection count for that interval. Omitted anomaly counters are zero.
 
+The approval and question brokers expose the same identity-only projection to
+[Session activity](../session-protocol/README.md). It joins the visible Session
+selection to live registry keys in order. Neither payloads nor settled receipts
+enter this view. Dropping, cancelling or settling a waiter removes its route with
+the request.
+
 `ApprovalBrokerFactory` owns the standard Host's one waiting approval answerer,
 its answerer registration, and the injected Session approval control. Pending
 requests are live process state rather than Facts. Every capable client attached

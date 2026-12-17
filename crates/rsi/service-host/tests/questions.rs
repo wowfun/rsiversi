@@ -89,6 +89,21 @@ async fn same_host_reconnect_replays_exact_request_and_receipts_are_idempotent()
     );
     assert!(broker.pending("other").await.unwrap().is_empty());
     assert!(
+        broker
+            .pending_identities(&["other"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        broker.pending_identities(&["other", "root"]).await.unwrap(),
+        [rsi_user_questions_protocol::PendingIdentity {
+            session_index: 1,
+            turn_id: "turn".to_owned(),
+            id: "question".to_owned()
+        }]
+    );
+    assert!(
         !broker
             .answer("other", "question", answer("free text"))
             .await
@@ -126,6 +141,13 @@ async fn same_host_reconnect_replays_exact_request_and_receipts_are_idempotent()
     );
     assert_eq!(waiting.await.unwrap().unwrap(), answer("free text"));
     assert!(
+        broker
+            .pending_identities(&["root"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
         !QuestionBroker::default()
             .answer("root", "question", answer("free text"))
             .await
@@ -155,6 +177,13 @@ async fn cancellation_drop_and_shutdown_remove_waiters_without_answers() {
             assert_eq!(broker.pending("root").await, Err(QuestionError::Cancelled));
         } else {
             pending(&broker, 0).await;
+            assert!(
+                broker
+                    .pending_identities(&["root"])
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
             assert!(!broker.answer("root", "q", answer("late")).await.unwrap());
         }
     }

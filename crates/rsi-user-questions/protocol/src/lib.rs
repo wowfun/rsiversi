@@ -253,10 +253,21 @@ fn invalid(message: &str) -> QuestionError {
     QuestionError::Invalid(message.to_owned())
 }
 
+/// A live interaction's routing fields. Request content remains with its broker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingIdentity {
+    /// Index of the owning Session in the caller's sorted selection.
+    pub session_index: usize,
+    /// Turn that issued it.
+    pub turn_id: String,
+    /// Opaque identity to present to the same broker.
+    pub id: String,
+}
+
 /// Coalesced payload-free changes for one bounded Session selection.
 pub type PendingChanges = std::pin::Pin<Box<dyn futures_util::Stream<Item = ()> + Send>>;
 
-/// Live provider and client-control seam. Implementations revalidate all inputs.
+/// Live provider and client controls. Brokers validate request and answer documents.
 #[async_trait]
 pub trait UserQuestions: std::fmt::Debug + Send + Sync + 'static {
     /// Waits for the first valid answer until cancellation.
@@ -267,8 +278,8 @@ pub trait UserQuestions: std::fmt::Debug + Send + Sync + 'static {
     ) -> Result<QuestionAnswer>;
     /// Lists live pending requests for one exact Session.
     async fn pending(&self, session_id: &str) -> Result<Vec<QuestionRequest>>;
-    /// Collects selected Sessions in one bounded registry pass.
-    async fn pending_for_sessions(&self, sessions: &[String]) -> Result<Vec<QuestionRequest>>;
+    /// Lists current routes for a sorted selection, in Session and request order.
+    async fn pending_identities(&self, sessions: &[&str]) -> Result<Vec<PendingIdentity>>;
     /// Registers before snapshot collection; changes coalesce without a payload queue.
     fn watch_pending(&self, sessions: &[String]) -> Result<PendingChanges>;
     /// Settles or retries one answer; false means unavailable.

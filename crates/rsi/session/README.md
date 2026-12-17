@@ -447,8 +447,9 @@ Session-wide for authorized single-user clients, not a per-pane shell ACL.
 Activity caches at most 128 durable watermark/open-Turn pairs under the Kernel
 commit revision captured before the read. An unchanged revision avoids Store
 reads without allocating Session observers or generation pins. Providers without
-a revision fall back to fresh reads. Broker requests and resident running state
-are always sampled separately. A closed durable cut is Idle even when the earlier
+a revision fall back to fresh reads. Each collection with visible identities samples current approval and question
+routes independently of the durable cut cache. The brokers see the ordered
+visible selection only. Empty selections need no broker or cut reads. A closed durable cut is Idle even when the earlier
 resident sample reports running work; Idle does not establish effect settlement.
 Running requires both an open durable Turn and a sampled current owner.
 

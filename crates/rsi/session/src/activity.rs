@@ -186,6 +186,47 @@ impl LocalSessionService {
         Ok(selected.into_keys().collect())
     }
 
+    async fn activity_requests(&self, entries: &mut [SessionActivity]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let visible: Vec<_> = entries.iter().map(|row| row.session.as_str()).collect();
+        let approvals = self.approvals.pending_identities(&visible).await?;
+        let questions = match &self.questions {
+            Some(owner) => owner
+                .pending_identities(&visible)
+                .await
+                .map_err(super::map_question_error)?,
+            None => Vec::new(),
+        };
+        // The selected BTreeMap gives both the broker selection and these rows Session order.
+        for (request, approval) in approvals
+            .into_iter()
+            .map(|route| (route, true))
+            .chain(questions.into_iter().map(|route| (route, false)))
+        {
+            let row = &mut entries[request.session_index];
+            if row.requests.len() == 32 {
+                row.truncated = true;
+                continue;
+            }
+            let turn = TurnId::new(request.turn_id)
+                .map_err(|_| SessionError::Invalid("invalid interaction Turn".into()))?;
+            row.requests.push(if approval {
+                ActivityRequest::Approval {
+                    turn,
+                    request: request.id,
+                }
+            } else {
+                ActivityRequest::Question {
+                    turn,
+                    request: request.id,
+                }
+            });
+        }
+        Ok(())
+    }
+
     async fn activity_snapshot(&self) -> Result<SessionActivityPage> {
         let residents = self
             .projection_service
@@ -208,16 +249,6 @@ impl LocalSessionService {
             .retain_visible_activity(&mut selected, visibility.locations())
             .await?;
         let ids: Vec<_> = selected.keys().cloned().collect();
-        let reservation = self.interaction_retention.reserve_collection().await?;
-        let approvals = self.approvals.pending_for_sessions(&ids).await?;
-        let questions = match &self.questions {
-            Some(owner) => owner
-                .pending_for_sessions(&ids.iter().map(ToString::to_string).collect::<Vec<_>>())
-                .await
-                .map_err(super::map_question_error)?,
-            None => Vec::new(),
-        };
-        let interactions = reservation.retain(approvals, questions)?;
         let mut cuts = self.activity_cuts(&ids).await;
         let mut entries = Vec::new();
         for (session, running) in selected {
@@ -235,42 +266,15 @@ impl LocalSessionService {
                 Err(StoreError::NotFound(_)) if !running => continue,
                 Err(_) => ("0".into(), ActivityStatus::Unknown),
             };
-            let requests = interactions
-                .approvals()
-                .iter()
-                .filter(|request| request.subject.session_id() == session.as_str())
-                .map(|request| {
-                    Ok(ActivityRequest::Approval {
-                        turn: TurnId::new(request.subject.turn_id())
-                            .map_err(|_| SessionError::Invalid("invalid approval Turn".into()))?,
-                        request: request.id.clone(),
-                    })
-                })
-                .chain(
-                    interactions
-                        .questions()
-                        .iter()
-                        .filter(|request| request.session_id == session.as_str())
-                        .map(|request| {
-                            Ok(ActivityRequest::Question {
-                                turn: TurnId::new(&request.turn_id).map_err(|_| {
-                                    SessionError::Invalid("invalid question Turn".into())
-                                })?,
-                                request: request.id.clone(),
-                            })
-                        }),
-                )
-                .take(33)
-                .collect::<Result<Vec<_>>>()?;
-            let truncated = requests.len() > 32;
             entries.push(SessionActivity {
                 session,
                 fact_seq,
                 status,
-                requests: requests.into_iter().take(32).collect(),
-                truncated,
+                requests: Vec::new(),
+                truncated: false,
             });
         }
+        self.activity_requests(&mut entries).await?;
         self.check_origin()?;
         if leases
             .iter()

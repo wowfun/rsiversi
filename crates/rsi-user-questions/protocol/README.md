@@ -27,6 +27,10 @@ own control-character filtering. The standard CLI applies its terminal renderer
 to all these fields, while JSONL preserves them as escaped JSON strings.
 
 Live control clients may subscribe to coalesced changes for a bounded set of
-Session identities, then collect a bounded snapshot in one registry pass.
+Session identities. A full question read selects one Session. A multi-Session
+activity read takes an ordered selection of Session IDs and returns only live
+routing identities in Session and request order. Each result refers to the
+corresponding Session by index in that same selection. This local projection also
+serves approval indicators. It grants no answer authority.
 Subscribe before collecting to avoid a lost update. Notifications carry no
 payload history; dropping the subscription releases its registrations.

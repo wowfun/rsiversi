@@ -114,8 +114,11 @@ impl rsi_meta_contract::LocalContract for AgentSettingsContract {
 /// Live approval control injected into one Session adapter.
 #[async_trait]
 pub trait SessionApprovalControl: fmt::Debug + Send + Sync + 'static {
-    /// Lists bounded pending requests for one exact session.
-    async fn pending(&self, session_id: &SessionId) -> Result<Vec<ApprovalRequest>>;
+    /// Lists current routes for a sorted selection, in Session and request order.
+    async fn pending_identities(
+        &self,
+        sessions: &[&str],
+    ) -> Result<Vec<rsi_user_questions_protocol::PendingIdentity>>;
     /// Collects selected Sessions in one bounded registry pass.
     async fn pending_for_sessions(&self, sessions: &[SessionId]) -> Result<Vec<ApprovalRequest>>;
     /// Subscribes before collecting the selected Sessions.
@@ -155,7 +158,10 @@ impl SessionApprovalControl for NoApprovalControl {
     ) -> Result<rsi_user_questions_protocol::PendingChanges> {
         Ok(Box::pin(futures_util::stream::pending()))
     }
-    async fn pending(&self, _session_id: &SessionId) -> Result<Vec<ApprovalRequest>> {
+    async fn pending_identities(
+        &self,
+        _sessions: &[&str],
+    ) -> Result<Vec<rsi_user_questions_protocol::PendingIdentity>> {
         Ok(Vec::new())
     }
 

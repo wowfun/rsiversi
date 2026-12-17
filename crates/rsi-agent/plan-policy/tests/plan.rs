@@ -47,10 +47,10 @@ impl rsi_user_questions_protocol::UserQuestions for NoQuestions {
     {
         Ok(vec![])
     }
-    async fn pending_for_sessions(
+    async fn pending_identities(
         &self,
-        _: &[String],
-    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>>
+        _: &[&str],
+    ) -> rsi_user_questions_protocol::Result<Vec<rsi_user_questions_protocol::PendingIdentity>>
     {
         Ok(vec![])
     }

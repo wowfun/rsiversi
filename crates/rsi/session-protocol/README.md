@@ -240,9 +240,10 @@ watermark and current-owner running evidence. A durable open Turn without that
 evidence is `Unknown`; a closed durable cut is `Idle`, not proof that all external
 effects settled. Missing unpublished drafts are omitted. Truncation is explicit.
 At most two collections run concurrently. Callers wait in arrival order within
-the same 30-second deadline that covers collection. Each collection reserves the
-interaction payload budget before reading brokers, retains up to 32 interaction
-identities per Session and rechecks caller access before publication.
+the same 30-second deadline that covers collection. Each nonempty authorized selection reads only the brokers' live routing tuples.
+It selects up to 32 per Session, approvals first, and reports any overflow.
+No question body, review or interaction snapshot reservation is needed.
+Publication rechecks caller access and the live protection leases.
 The [Session implementation](../session/README.md) owns the batched Store reads.
 
 `SessionDraftControl` is a Local-only lifetime capability. It explicitly expires
