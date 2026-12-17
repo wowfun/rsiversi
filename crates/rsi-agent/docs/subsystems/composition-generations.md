@@ -113,6 +113,11 @@ Matching states keep their value after codec admission. Only the sealed Tool out
 catalog replaces a matching value when its declarations changed. Built-in plugin
 records with their exact codec keep their position even when no plugin declares
 that Domain. Other absent owners leave the active set.
+Each retained owner admits its state whether or not the generation registers
+private validators. Only registered validators need an ordered view of the full
+candidate state. They share that view in contribution order, including when the
+state set is empty. Cold preparation arms its cancellation and deadline for
+these callbacks only. Claim preparation keeps its enclosing deadline.
 
 A Kernel generation commit records selection metadata, changed Domain snapshots
 and explicit removals atomically. Unchanged state retains its revision and canonical

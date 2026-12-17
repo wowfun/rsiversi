@@ -1,6 +1,9 @@
 //! Exact generation adoption at a settled request boundary.
 use super::*;
-use rsi_agent_composition_protocol::{AgentGenerationSeed, ToolOutputCatalog};
+use rsi_agent_composition_protocol::{
+    AgentGenerationSeed, ContributionError, ContributionKind, ContributionRegistration,
+    GenerationValidator, ToolOutputCatalog,
+};
 use rsi_agent_session_protocol::{
     DomainMutationSource, DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateView,
     ExecutionOwner, PluginRecords,
@@ -199,12 +202,7 @@ impl AgentKernel {
         composition: &AgentCompositionPin,
         page: &rsi_agent_store_protocol::StoreDomainStatePage,
     ) -> TurnResult<Option<AtomicAgentCommit>> {
-        let seq = page
-            .durable_control_seq
-            .checked_add(1)
-            .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-        let adoption = adoption_states(composition, &page.states, seq)?;
-        validate_cold_state(header, composition, &adoption.states).await?;
+        let adoption = prepare_adoption(header, composition, page, None).await?;
         if page
             .generation
             .as_ref()
@@ -224,7 +222,7 @@ impl AgentKernel {
         .and_then(|commit| commit.with_removed(adoption.removed))
         .map_err(|error| TurnError::Composition(error.to_string()))?;
         let record = AgentControlRecord::new(
-            seq,
+            adoption.control_seq,
             self.inner.clock.now_ms().max(1),
             AgentControlRecordBody::DomainStateCommitted { commit },
         )
@@ -432,13 +430,8 @@ impl AgentKernel {
             .await
             .map_err(candidate_error)?
             .for_session_preset(claim.header().agent_preset_id());
-        let seq = page
-            .durable_control_seq
-            .checked_add(1)
-            .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-        let adoption = adoption_states(&composition, &page.states, seq)?;
-        validate_private_state(claim.header(), &composition, &adoption.states, cancellation)
-            .await?;
+        let adoption =
+            prepare_adoption(claim.header(), &composition, &page, Some(cancellation)).await?;
         let claim_composition = narrow(claim, composition.clone(), output)?;
         let commit = DomainStateCommit::new(
             None,
@@ -451,7 +444,7 @@ impl AgentKernel {
         .and_then(|commit| commit.with_removed(adoption.removed))
         .map_err(|error| TurnError::Composition(error.to_string()))?;
         let control = AgentControlRecord::new(
-            seq,
+            adoption.control_seq,
             self.inner.clock.now_ms().max(1),
             AgentControlRecordBody::DomainStateCommitted { commit },
         )
@@ -492,46 +485,57 @@ fn candidate_error(error: AgentCompositionError) -> TurnError {
     }
 }
 
-pub(super) async fn validate_cold_state(
-    header: &SessionHeader,
-    composition: &AgentCompositionPin,
-    states: &[rsi_agent_session_protocol::DomainStateView],
-) -> TurnResult<()> {
-    let cancellation = CancellationToken::new();
-    let _cancel = cancellation.clone().drop_guard();
-    tokio::time::timeout(
-        PREPARATION_BUDGET,
-        validate_private_state(header, composition, states, &cancellation),
-    )
-    .await
-    .map_err(|_| TurnError::Composition("current plugin validation exceeded 30 seconds".into()))?
+fn generation_validator(entry: &ContributionRegistration) -> Option<&dyn GenerationValidator> {
+    match entry.kind() {
+        ContributionKind::GenerationValidation(validator) => Some(validator.as_ref()),
+        _ => None,
+    }
 }
 
-pub(super) async fn validate_private_state(
+pub(super) async fn prepare_adoption(
     header: &SessionHeader,
     composition: &AgentCompositionPin,
-    states: &[rsi_agent_session_protocol::DomainStateView],
-    cancellation: &CancellationToken,
-) -> TurnResult<()> {
-    for entry in composition.contributions().entries() {
-        if let rsi_agent_composition_protocol::ContributionKind::GenerationValidation(validator) =
-            entry.kind()
-        {
+    page: &rsi_agent_store_protocol::StoreDomainStatePage,
+    claim: Option<&CancellationToken>,
+) -> TurnResult<Adoption> {
+    let mut validators = composition
+        .contributions()
+        .entries()
+        .iter()
+        .filter_map(generation_validator)
+        .peekable();
+    let adoption = adoption_states(composition, page, validators.peek().is_some())?;
+    let Some(states) = &adoption.states else {
+        return Ok(adoption);
+    };
+    let validate = async |cancellation: &CancellationToken| {
+        for validator in validators {
             tokio::select! {
                 biased;
                 () = cancellation.cancelled() => return Err(TurnError::Cancelled),
                 result = validator.validate(header, states, cancellation.clone()) => {
                     result.map_err(|error| match error {
-                        rsi_agent_composition_protocol::ContributionError::Closed
-                        | rsi_agent_composition_protocol::ContributionError::RegistrationUnavailable => TurnError::ExecutionUnavailable,
-                        rsi_agent_composition_protocol::ContributionError::Capacity => TurnError::Capacity,
+                        ContributionError::Closed | ContributionError::RegistrationUnavailable => TurnError::ExecutionUnavailable,
+                        ContributionError::Capacity => TurnError::Capacity,
                         other => TurnError::Composition(bounded_diagnostic(&other.to_string())),
                     })?;
                 }
             }
         }
+        Ok(())
+    };
+    if let Some(cancellation) = claim {
+        validate(cancellation).await?;
+    } else {
+        let cancellation = CancellationToken::new();
+        let _cancel = cancellation.clone().drop_guard();
+        tokio::time::timeout(PREPARATION_BUDGET, validate(&cancellation))
+            .await
+            .map_err(|_| {
+                TurnError::Composition("current plugin validation exceeded 30 seconds".into())
+            })??;
     }
-    Ok(())
+    Ok(adoption)
 }
 
 fn settled(turn: &TurnControl) -> TurnResult<()> {
@@ -552,9 +556,10 @@ fn settled(turn: &TurnControl) -> TurnResult<()> {
 }
 
 pub(super) struct Adoption {
-    pub(super) states: Vec<DomainStateView>,
-    pub(super) updates: Vec<DomainStateUpdate>,
-    pub(super) removed: Vec<rsi_agent_session_protocol::DomainIdentity>,
+    control_seq: u64,
+    states: Option<Vec<DomainStateView>>,
+    updates: Vec<DomainStateUpdate>,
+    removed: Vec<rsi_agent_session_protocol::DomainIdentity>,
 }
 
 impl Adoption {
@@ -563,33 +568,40 @@ impl Adoption {
         update: rsi_agent_session_protocol::Result<DomainStateUpdate>,
     ) -> TurnResult<()> {
         let update = update.map_err(|error| TurnError::Composition(error.to_string()))?;
-        self.states.push(DomainStateView {
-            revision: update.revision(),
-            snapshot: update.snapshot().clone(),
-        });
+        if let Some(states) = &mut self.states {
+            states.push(DomainStateView {
+                revision: update.revision(),
+                snapshot: update.snapshot().clone(),
+            });
+        }
         self.updates.push(update);
         Ok(())
     }
 }
 
-pub(super) fn adoption_states(
+fn adoption_states(
     composition: &AgentCompositionPin,
-    current: &[rsi_agent_store_protocol::StoreDomainState],
-    control_seq: u64,
+    page: &rsi_agent_store_protocol::StoreDomainStatePage,
+    collect_states: bool,
 ) -> TurnResult<Adoption> {
+    let control_seq = page
+        .durable_control_seq
+        .checked_add(1)
+        .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
     let outputs = ToolOutputCatalog::identity();
     let records = PluginRecords::domain_identity();
     let domains = composition.domains();
     let baseline = domains.baseline();
     let mut adoption = Adoption {
-        states: Vec::with_capacity(baseline.len() + 1),
+        control_seq,
+        states: collect_states.then(|| Vec::with_capacity(baseline.len() + 1)),
         updates: Vec::new(),
         removed: Vec::new(),
     };
     let mut pending = baseline.iter().peekable();
     let introduce =
         |initial: &DomainSnapshot| DomainStateUpdate::introduced(control_seq, initial.clone());
-    for state in current {
+    for state in &page.states {
         let identity = state.snapshot.identity();
         while let Some(initial) = pending.next_if(|initial| initial.identity().id() < identity.id())
         {
@@ -608,8 +620,8 @@ pub(super) fn adoption_states(
             && state.snapshot != *initial
         {
             adoption.apply(DomainStateUpdate::new(state.head.revision, initial.clone()))?;
-        } else {
-            adoption.states.push(DomainStateView {
+        } else if let Some(states) = &mut adoption.states {
+            states.push(DomainStateView {
                 revision: state.head.revision,
                 snapshot: state.snapshot.clone(),
             });

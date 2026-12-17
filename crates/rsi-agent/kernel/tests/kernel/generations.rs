@@ -673,10 +673,16 @@ impl rsi_agent_composition_protocol::GenerationValidator for ValidateState {
         cancellation: CancellationToken,
     ) -> rsi_agent_composition_protocol::ContributionResult<()> {
         assert!(!cancellation.is_cancelled());
+        let [introduced, retained] = domains else {
+            panic!("validation needs the complete candidate state");
+        };
+        assert_eq!(introduced.snapshot.identity().id(), "fixture.extra");
+        assert_eq!(introduced.snapshot.state().value(), &false);
+        assert_eq!(retained.snapshot.identity().id(), "fixture.state");
         self.calls.lock().unwrap().push((
             header.session_id().clone(),
-            domains[0].revision,
-            domains[0].snapshot.state().value().clone(),
+            retained.revision,
+            retained.snapshot.state().value().clone(),
         ));
         if let Some(error) = self.error.lock().unwrap().clone() {
             return Err(error);
@@ -719,7 +725,7 @@ async fn candidate_private_state_must_validate_before_selection_and_revalidate_a
     )])
     .unwrap();
     let (old, handle) = pin('a', 1, false, false);
-    let (next, _) = pin('b', 1, false, false);
+    let (next, _) = pin('b', 1, true, false);
     let next = AgentCompositionPin::new(
         AgentPresetId::new("test-agent").unwrap(),
         "b".repeat(64),
@@ -809,7 +815,11 @@ async fn candidate_private_state_must_validate_before_selection_and_revalidate_a
         .read_domain_states(run.claim.session_id(), None, None)
         .await
         .unwrap();
-    assert_eq!(committed.states[0].head.revision, DomainRevision::new(2));
+    assert_eq!(
+        committed.states[0].head.revision.get(),
+        committed.domain_control_seq
+    );
+    assert_eq!(committed.states[1].head.revision, DomainRevision::new(2));
     run.stop().await;
     assert!(owner.dispose().await.is_clean());
 }

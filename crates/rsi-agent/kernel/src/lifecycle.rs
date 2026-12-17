@@ -1121,12 +1121,7 @@ impl AgentKernel {
                 .map_err(turn_store_error)?;
             let composition = match async {
                 let composition = self.pin_cold_composition(&header, &page).await?;
-                let seq = page
-                    .durable_control_seq
-                    .checked_add(1)
-                    .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
-                let adoption = generations::adoption_states(&composition, &page.states, seq)?;
-                generations::validate_cold_state(&header, &composition, &adoption.states).await?;
+                generations::prepare_adoption(&header, &composition, &page, None).await?;
                 Ok(composition)
             }
             .await
