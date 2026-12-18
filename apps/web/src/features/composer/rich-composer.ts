@@ -154,12 +154,12 @@ function* inlineMentions(text: string) {
 
 export interface RichComposerController {
   readonly tokenBar: HTMLDivElement;
-  refresh(): Promise<void>;
+  refresh(text?: string): Promise<void>;
   close(): void;
   keyDown(event: KeyboardEvent): boolean;
   getCommandClaim(): CommandClaim | null;
   clearCommandClaim(): void;
-  syncTokens(): void;
+  syncTokens(value?: string): void;
   refreshLabels(): void;
   dispose(): void;
 }
@@ -296,7 +296,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
   }
 
-  function syncTokens(): void {
+  function syncTokens(value = input.value): void {
     const staged = options.getStagedReferences();
     let index = 0;
     function show(kind: "command" | "session" | "dir" | "file" | "skill", label: string, ref?: DraftReference) {
@@ -346,7 +346,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       }
     }
     for (const ref of staged) show("session", "@" + ref.label, ref);
-    for (const {label} of inlineMentions(input.value)) {
+    for (const {label} of inlineMentions(value)) {
       const kind = label.startsWith("$") ? "skill" : label.endsWith("/") ? "dir" : "file";
       show(kind, label);
     }
@@ -445,7 +445,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     replaceRange(mention, trigger);
     options.onEdited();
     input.focus();
-    void refresh(true);
+    void refresh(input.value, true);
   }
 
   function menuButton() {
@@ -557,11 +557,11 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
   }
 
-  async function refresh(drilled = false): Promise<void> {
-    syncTokens();
+  async function refresh(text = input.value, drilled = false): Promise<void> {
+    syncTokens(text);
     const pos = input.selectionStart;
     if (pos !== input.selectionEnd) return close();
-    const detected = detectComposerTrigger(input.value, pos, {
+    const detected = detectComposerTrigger(text, pos, {
       hasCommandClaim: commandClaim !== null,
     });
     if (!detected) {

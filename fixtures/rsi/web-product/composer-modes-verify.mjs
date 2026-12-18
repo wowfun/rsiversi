@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
+import {chromium, firefox} from 'playwright';
+import {browserNames} from './task-checks.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
 import {connectWithLocalLaunch, launchBrowserOptions, openWorkspaceSession, registerWorkspace, selectBlankWorkspace, waitForWorkbench} from './workbench-browser.mjs';
@@ -26,7 +27,8 @@ try {
       }
     },
   });
-  browser = await chromium.launch(launchBrowserOptions());
+  const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
+  browser = await {chromium,firefox}[engine].launch(launchBrowserOptions());
   const page = await browser.newPage({locale:'en', viewport:{width:1440,height:900}});
   await connectWithLocalLaunch(page, service.launchUrl);
   const workspace = await registerWorkspace(page, service.workspace);
@@ -146,7 +148,7 @@ try {
   await page.locator('.rsi-entry-assistant').first().waitFor();
   assert.equal(referenced, 1);
   assert.equal(service.provider.requests.length, 4);
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,draft_enter_exit:true,
+  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,engine,browser:browser.version(),draft_enter_exit:true,
     conversation_references:referenced,
     draft_model_requests:0,published_after_reload:true,compact_keyboard_exit:true,
     plan_model_requests:1, goal_model_requests:1, goal_paused_reopened_edited_cleared:true,

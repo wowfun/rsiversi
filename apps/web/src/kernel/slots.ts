@@ -108,6 +108,7 @@ export interface SlotOutletOptions {
   props?: Record<string, unknown> | ((isActionValid: () => boolean) => Record<string, unknown>);
   fallback?: Node | (() => Node | null);
   mountFallback?(host: HTMLElement): (() => void) | undefined;
+  onSelection?(outlet: HTMLElement | null): void;
   fallbackOnly?: boolean;
   focusOnRemoval?(): void;
   /** Chain kind only: keep fallback permanently mounted and hidden during election. */
@@ -909,6 +910,7 @@ export class SlotRegistry {
       if (disposed || !opts.visible || (noSession && !opts.mountFallback)) {
         clearAll();
         element.hidden = true;
+        opts.onSelection?.(null);
         return;
       }
 
@@ -972,6 +974,7 @@ export class SlotRegistry {
           } else renderFallback(element);
         }
         element.hidden = element.childNodes.length === 0;
+        opts.onSelection?.(winner ? element : null);
         return;
       }
 

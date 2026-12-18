@@ -326,6 +326,7 @@ export function mountWorkbenchApp(
   promptInput.className = "rsi-composer-input";
   promptInput.rows = 2;
   promptInput.name = "prompt";
+  let compositionTarget: EventTarget | null = null;
 
   const composerControls = doc.createElement("div");
   composerControls.className = "rsi-composer-bar";
@@ -496,7 +497,7 @@ export function mountWorkbenchApp(
 
   const permissionPresets = createPermissionPresets(doc, (mode, revision) =>
     controller.executeSessionCommand("rsi.permission.select", mode, revision),
-    () => updateSendButton());
+    updateComposer);
 
   const permissionHost = doc.createElement("div");
   const modelHost = doc.createElement("div");
@@ -643,7 +644,7 @@ export function mountWorkbenchApp(
     input: promptInput,
     transcript,
     quotes: controller.store.getSnapshot().draft.quotes,
-    onQuotesChange: () => updateSendButton(),
+    onQuotesChange: updateComposer,
   });
 
   // Give the gap its own hit area so touch adjustment cannot target the usage row.
@@ -666,12 +667,14 @@ export function mountWorkbenchApp(
   let recalledSeq: number | undefined;
   let replacingPrompt = false;
   let submittingCommand: CommandClaim | undefined;
-  let updateSendButton = () => {};
-  const edited = () => {
+  function edited() {
     recalledSeq = undefined;
-    controller.store.getSnapshot().draft.text = promptInput.value;
-    updateSendButton();
-  };
+    const state = controller.store.getSnapshot();
+    const text = promptInput.value;
+    state.draft.text = text;
+    updateComposer(state);
+    return text;
+  }
   function attachFiles(files: Iterable<File>) {
     for (const file of files) void controller.attachFile(file);
   }
@@ -724,20 +727,51 @@ export function mountWorkbenchApp(
     onEdited: edited,
   });
 
-  updateSendButton = () => {
-    const state = controller.store.getSnapshot();
+  let guidance = "";
+  const hint = doc.createElement("span");
+  function renderHint() {
+    const text = guidance === "session" ? hint.textContent.trim() : "";
+    const placeholder = text || (guidance && t(guidance === "session" ? "composer.placeholder" : guidance));
+    if (promptInput.placeholder !== placeholder) promptInput.placeholder = placeholder;
+    const description = text || null;
+    if (promptInput.ariaDescription !== description) promptInput.ariaDescription = description;
+  }
+  const hints = composition.handles["conversation.input.placeholder"]?.mountOutlet(hint, {
+    visible:false,
+    props:() => ({sessionId:slots.activeSessionId}),
+    onSelection:renderHint,
+  });
+  function syncHint(state: WorkbenchModelState, blocked: boolean, text = state.draft.text) {
+    let next = "";
+    if (!blocked && compositionTarget !== promptInput) {
+      if (!state.activeSessionId) next = state.activeWorkspaceId ? "composer.blank" : "composer.chooseWorkspace";
+      else next = state.connected && !text && state.activeSessionId === slots.activeSessionId
+        ? "session" : "composer.placeholder";
+    }
+    if (next === guidance) return;
+    const changeOutlet = next === "session" || guidance === "session";
+    guidance = next;
+    if (hints && changeOutlet) hints.show(next === "session");
+    else renderHint();
+  }
+  function refreshHint(state = controller.store.getSnapshot()) {
+    // Firefox can deliver compositionend before input copies the committed text to the draft.
+    syncHint(state, Boolean(state.draft.media.getSnapshot().files.length || suggestions.getCommandClaim()), promptInput.value);
+  }
+  function updateComposer(state = controller.store.getSnapshot()) {
     const {files, uploading} = state.draft.media.getSnapshot();
     const refs = state.draft.references.getSnapshot();
     const hasQuotes = state.draft.quotes.length > 0;
     const claim = suggestions.getCommandClaim();
+    syncHint(state, Boolean(files.length || claim));
     const disabled = state.draft.selectingPermission || uploading > 0
       || submittingCommand !== undefined && submittingCommand === claim
       || !referencesReady(refs)
-      || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(promptInput.value));
+      || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(state.draft.text));
     if (sendBtn.disabled !== disabled) sendBtn.disabled = disabled;
     const hidden = !state.activeSessionRunning || disabled;
     if (alternateSend.hidden !== hidden) alternateSend.hidden = hidden;
-  };
+  }
 
   const planStrip = doc.createElement("div");
   planStrip.className = "rsi-plan-mode";
@@ -842,8 +876,7 @@ export function mountWorkbenchApp(
   const setDraft = (value: string) => {
     suggestions.close();
     promptInput.value = value;
-    edited();
-    suggestions.syncTokens();
+    suggestions.syncTokens(edited());
   };
   const appendMentionPaths = (paths: readonly string[]) => {
     const activeWorkspace = controller.store.getSnapshot().workspaces.find(
@@ -949,14 +982,14 @@ export function mountWorkbenchApp(
     }).catch(() => {});
   });
   promptInput.addEventListener("input", event => {
-    edited();
+    const text = edited();
     const {inputType, isComposing, data} = event as InputEvent;
     if (isComposing || (inputType === "insertCompositionText" && data === "")) return;
     if (replacingPrompt || inputType === "historyUndo" || inputType === "historyRedo") {
       suggestions.close();
-      suggestions.syncTokens();
+      suggestions.syncTokens(text);
     } else {
-      void suggestions.refresh();
+      void suggestions.refresh(text);
     }
   });
   promptInput.addEventListener("compositionend", event => {
@@ -1013,7 +1046,7 @@ export function mountWorkbenchApp(
       }
       const text = promptInput.value;
       submittingCommand = claim;
-      updateSendButton();
+      updateComposer();
       void controller.executeSessionCommand(claim.id, text.trim(), claim.revision, files).then(accepted => {
         if (submittingCommand === claim) submittingCommand = undefined;
         if (accepted) {
@@ -1022,7 +1055,7 @@ export function mountWorkbenchApp(
             if (promptInput.value === text) setDraft("");
           }
         }
-        updateSendButton();
+        updateComposer();
       });
       return;
     }
@@ -1111,10 +1144,9 @@ export function mountWorkbenchApp(
   blankChoices.append(switcher.button, switcher.menu, preset.element, heroOptions);
   emptyPlaceholderEl.append(emptyHeading, blankChoices);
 
-  let composing = false;
   let compositionEnded = false;
   const isCompositionKey = (event: KeyboardEvent) =>
-    composing || compositionEnded || event.isComposing || event.keyCode === 229;
+    compositionTarget !== null || compositionEnded || event.isComposing || event.keyCode === 229;
   const toggleShortcuts = () => toggleKeyboardShortcuts(shell, shortcuts, isCompositionKey);
   const shortcutButton = doc.createElement("button");
   shortcutButton.id = "rsi-edit-shortcuts";
@@ -2004,7 +2036,7 @@ export function mountWorkbenchApp(
     alternateSend.setAttribute("aria-label", alternateSend.title);
     promptInput.enterKeyHint = web.submit_key === "enter" ? "send" : "enter";
     stopBtn.hidden = !busy;
-    updateSendButton();
+    updateComposer();
   };
   const unsubComposer = controller.preferences.store.subscribe(() => {
     syncLocale();
@@ -2016,13 +2048,9 @@ export function mountWorkbenchApp(
     sessionPanel.setFoldMode(controller.preferences.displayStore.getSnapshot().transcript_view);
     syncStatistics();
   });
-  const renderPromptHint = (state: WorkbenchModelState) => {
-    promptInput.placeholder = t(state.activeSessionId ? "composer.placeholder"
-      : state.activeWorkspaceId ? "composer.blank" : "composer.chooseWorkspace");
-  };
   const renderComposerLabels = () => {
-    renderPromptHint(controller.store.getSnapshot());
-    promptInput.setAttribute("aria-label", t("composer.input"));
+    renderHint();
+    promptInput.ariaLabel = t("composer.input");
     addButton.title = t("composer.actions");
     addButton.setAttribute("aria-label", addButton.title);
     stopBtn.textContent = t("composer.cancel");
@@ -3569,11 +3597,7 @@ export function mountWorkbenchApp(
         onActiveChange(active: boolean) { if (valid()) setActivityExpanded(active); },
       };
     },
-    mountFallback(host) {
-      setActivityExpanded(false);
-      if (host.firstChild) host.replaceChildren();
-      return undefined;
-    },
+    onSelection(host) { if (!host) setActivityExpanded(false); },
   });
   const syncPermissionLock = mountPicker("conversation.input.permission");
   const syncModelLock = mountPicker("conversation.input.model");
@@ -3593,7 +3617,7 @@ export function mountWorkbenchApp(
   function syncUploadControls() {
     const busy = String(controller.store.getSnapshot().draft.media.getSnapshot().uploading > 0);
     if (addButton.ariaBusy !== busy) addButton.ariaBusy = busy;
-    updateSendButton();
+    updateComposer();
   }
   function renderAttachments() {
     syncUploadControls();
@@ -3602,7 +3626,7 @@ export function mountWorkbenchApp(
   let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderAttachments);
   function renderReferences() {
     suggestions.syncTokens();
-    updateSendButton();
+    updateComposer();
   }
   let unsubReferences = controller.store.getSnapshot().draft.references.subscribe(renderReferences);
   const unsubModel = controller.store.subscribe(() => {
@@ -3630,7 +3654,6 @@ export function mountWorkbenchApp(
       syncUploadControls();
       attachments.update(sessionChanged);
     }
-    if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId) renderPromptHint(next);
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
     if (!sessionChanged && next.draft !== prevModel.draft) preset.sync();
     if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
@@ -3674,6 +3697,8 @@ export function mountWorkbenchApp(
         activity?.update();
       }
     }
+    if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
+        next.connected !== prevModel.connected) refreshHint(next);
     if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) showConnection();
     if (
       next.workspaces !== prevModel.workspaces ||
@@ -4166,10 +4191,21 @@ export function mountWorkbenchApp(
       const focused = doc.activeElement;
       if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
     };
-    const startComposition = () => { composing = true; };
-    const endComposition = () => { composing = false; compositionEnded = true; };
+    const startComposition = (event: CompositionEvent) => {
+      compositionTarget = event.target;
+      if (compositionTarget === promptInput) refreshHint();
+    };
+    const endComposition = () => {
+      const prompt = compositionTarget === promptInput;
+      compositionTarget = null;
+      compositionEnded = true;
+      if (prompt) refreshHint();
+    };
     const release = () => { compositionEnded = false; };
-    const reset = () => { composing = false; release(); };
+    const reset = () => {
+      if (compositionTarget) endComposition();
+      release();
+    };
     const onKey = (ev: KeyboardEvent) => {
       const guarded = isCompositionKey(ev);
       release();

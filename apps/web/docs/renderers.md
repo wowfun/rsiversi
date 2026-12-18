@@ -164,6 +164,14 @@ and enforce the complete client composition contract:
   Use compact actions with 44 pixel touch targets here and on the input card.
   On narrow surfaces these actions may wrap to keep the Session title visible.
   On removal, focused actions return focus to More conversation actions.
+- `conversation.input.placeholder` selects inline guidance by `sessionId`
+  for an empty, connected Session editor. The owner's textarea uses the
+  selected synchronous text as its native placeholder and accessible
+  description, keeping the [field name](presentation.md) stable.
+  Return short noninteractive text. Declining, throwing or leaving it
+  empty restores the localized default. A nonempty draft, a command
+  claim, an attached file or native composition retires this contribution.
+  A private draft keeps its own guidance.
 - `conversation.input.activity` places a compact Session control after
   the model picker. Call `onActiveChange(true)` to use the available
   toolbar width and `onActiveChange(false)` to collapse. Provide an
@@ -275,6 +283,10 @@ and enforce the complete client composition contract:
     resources only while its fallback is visible can supply
     `mountFallback(host)` in place of a fallback node. It owns the host
     contents and returns cleanup for replacement, hiding and disposal.
+    The same outlet kinds can project a selection into a native control
+    with `onSelection`. It receives the outlet after a successful mount,
+    or `null` for a fallback or cleared outlet. The callback is synchronous.
+    A retained winner does not republish its content when peers change.
   - `list`: mounts all matching entries in deterministic order (`only` filter
     supported), preserving unchanged sibling DOM, focus, and state across peer
     changes. Replacing owner props retires the old renderings and their

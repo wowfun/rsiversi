@@ -151,7 +151,8 @@ itself negotiates the service connection.
   compact icon at each width. Measure the caption separately from any
   teamwork indicator.
 - `composer-modes-verify.mjs` exercises the owner composer against an isolated
-  native Host. It enters and leaves Plan mode in a draft, then checks the
+  native Host using the selected `RSI_WEB_BROWSER` and reports the engine
+  and browser version. It enters and leaves Plan mode in a draft, then checks the
   published mode across reload and exits at the observed revision. Reopening
   a saved conversation expands its registered workspace in the sidebar when
   collapsed and selects the original Session ID, including from the mobile

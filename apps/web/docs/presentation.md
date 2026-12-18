@@ -327,8 +327,11 @@ of the composer, allowing space for the scrollbar. With a docked Session
 panel the column shifts only as far as needed to clear the panel. The reply,
 composer, statistics and width handles follow the same horizontal position.
 The composer's rounded surface carries the keyboard focus ring. The message
-field keeps its accessible name across workspace and Session changes. Its
-hint names the task or chat context, command shortcut and file or Session
+field keeps its accessible name across workspace and Session changes.
+Each input event shares one text value between the draft, its actions and
+suggestions. The [Session guidance](renderers.md) and the default hint
+both yield during composition, after attaching files and during a command
+claim. The default names the task or chat context, command shortcut and file or Session
 mention. Without a workspace the hint prompts selection first. Changing
 the hint preserves the draft. It fits a single line at 320 pixels with
 the default type size and has a contrast ratio of at least 4.5 to 1 in

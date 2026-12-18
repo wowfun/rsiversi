@@ -1471,3 +1471,21 @@ test("a Session picker keeps the owner's native controls on a private draft", ()
   outlet.dispose();
   assert.deepEqual(events, ["native","closed","A","released","native","closed"]);
 });
+
+test("native controls receive selected content once and release it on hide", () => {
+  const slots = new SlotRegistry();
+  slots.setActiveSession("s");
+  const host = createMiniDocument().createElement("span");
+  const slot = "conversation.input.placeholder";
+  const projected = [];
+  const outlet = slots.mountSlotOutlet(host,slot,{onSelection: node => projected.push(node?.textContent ?? null)});
+  const describe = (id,order) => slots.register({
+    id,slot,order,pluginId:"editor",render(el) { el.textContent = id; },
+  });
+  const stop = describe("A",1);
+  describe("B",2);
+  stop();
+  outlet.show(false);
+  outlet.dispose();
+  assert.deepEqual(projected,[null,"A","B",null]);
+});

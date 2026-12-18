@@ -1459,6 +1459,7 @@ window.__E2E__ = {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkInputHint(touch, serverOrigin, locale);
       await checkInputActivity(touch, serverOrigin, locale);
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
@@ -11231,6 +11232,112 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkInputHint(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:700});
+    await page.goto(origin+'/workbench');
+    const prompt = page.locator('textarea[name=prompt]');
+    await prompt.focus();
+    const guide = locale === "en" ? "Describe the bug" : "描述遇到的问题";
+    const normal = await prompt.getAttribute("placeholder");
+    const label = await prompt.getAttribute("aria-label");
+    await page.evaluate(guide => {
+      const env = window.__E2E__;
+      const plugin = env.slots.forGeneration("guide@1","guide");
+      const slot = "conversation.input.placeholder";
+      const log = env.guides = {select:0, sessions:[], retired:0};
+      plugin.register({slot, id:"broken",order:0,render(host) {
+        host.textContent = "discarded";
+        throw new Error("test");
+      }});
+      plugin.register({slot,id:"guide",order:1,
+        select(ctx) {
+          log.select++;
+          return !ctx.isActionValid() && ctx.props.sessionId === "sess_a";
+        },
+        render(host,ctx) {
+          log.sessions.push(ctx.sessionId);
+          const el = document.createElement("strong");
+          el.textContent = guide;
+          host.append(el);
+          return () => log.retired++;
+        },
+      });
+      plugin.register({slot,id:"other",order:2,render(host){ host.textContent=""; }});
+    },guide);
+    const check = async placeholder => {
+      assert.equal(await prompt.getAttribute("placeholder"),placeholder);
+      assert.equal(await page.getByRole("textbox",{name:label,exact:true}).evaluate(el => el.name), "prompt");
+      assert.equal(await prompt.getAttribute("aria-description"),placeholder === guide ? guide : null);
+    };
+    await check(guide);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'input-guide-'+locale+'.png')});
+    const counts = () => page.evaluate(() => window.__E2E__.guides);
+    const before = await counts();
+    assert.deepEqual(before,{select:1,sessions:["sess_a"],retired:0});
+    await prompt.pressSequentially("abc");
+    const mutations = await prompt.evaluate(el => {
+      const observer = new MutationObserver(() => {});
+      observer.observe(el,{attributes:true,attributeFilter:['aria-label','aria-description','placeholder']});
+      for (let i = 0; i < 100; ++i) el.dispatchEvent(new InputEvent("input",{bubbles:true}));
+      return observer.takeRecords().length;
+    });
+    assert.equal(mutations,0);
+    assert.equal(await prompt.getAttribute('aria-label'),label);
+    assert.deepEqual(await counts(),{...before,retired:1});
+    await prompt.fill("");
+    await check(guide);
+    const compose = type => prompt.evaluate((el,type) => el.dispatchEvent(
+      new CompositionEvent(type,{data:"",bubbles:true})), type);
+    await compose('compositionstart');
+    await check("");
+    await prompt.evaluate(el => el.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true})));
+    await check("");
+    await compose('compositionend');
+    await check(guide);
+    const files = count => page.evaluate(count => {
+      window.__E2E__.controller.store.getSnapshot().draft.media.setState({
+        files:count ? [{id:"f",name:"readme.txt",bytes:12}] : [],uploading:0,
+      });
+    },count);
+    await files(1);
+    await check("");
+    await files(0);
+    await check(guide);
+    await compose('compositionstart');
+    const during = await counts();
+    await prompt.evaluate(el => {
+      el.value = "中文";
+      el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:el.value}));
+      el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:"insertCompositionText",data:el.value}));
+    });
+    assert.deepEqual(await counts(),during,'compositionend sees committed text before the trailing input');
+    await prompt.fill('/plan');
+    await page.getByRole('option',{name:/\/plan\b/}).click();
+    const command = page.locator('[data-command-pill=plan]');
+    await command.waitFor();
+    assert.equal(await prompt.inputValue(),"");
+    await check("");
+    await command.getByRole("button").click();
+    await check(guide);
+    await page.evaluate(async () => { await window.__E2E__.controller.selectSession('sess_b'); });
+    await check(normal);
+    await page.evaluate(async () => { await window.__E2E__.controller.selectSession('sess_a'); });
+    await check(guide);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,connected:false})));
+    await check(normal);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,connected:true})));
+    await check(guide);
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration("guide@1"));
+    await check(normal);
+    const after = await counts();
+    console.info("guide lifecycle",JSON.stringify(after));
+    assert.deepEqual(after.sessions,Array(7).fill("sess_a"));
+    assert.equal(after.retired,7);
+  } finally { await page.close(); }
 }
 
 async function checkInputActivity(context, origin, locale) {
