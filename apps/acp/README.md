@@ -30,4 +30,7 @@ and Ctrl-Break retire the same protocol owner. The product supplies a private
 resident Service on Windows and Linux. Each stdio attachment proxies one
 authenticated local stream after checking the Host epoch and ACP wire descriptor.
 Its native backend lives inside the shared Host, with its own attached-session
-set and cleanup. Closing stdio closes that attachment and leaves the Host alive.
+set and cleanup. Stdio EOF closes the local stream and leaves the Host alive.
+The resident backend cancels pending preparation and reaps its private processes
+on disconnect. The proxy can exit while this cleanup is in progress. An explicit
+`session/close` response waits for the Session's private cleanup.

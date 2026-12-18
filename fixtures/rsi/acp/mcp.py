@@ -6,11 +6,11 @@ import signal
 
 assert os.environ["ACP_FIXTURE_SECRET"] == "private-mcp-secret-fixture"
 assert os.environ["ACP_FIXTURE_EMPTY"] == ""
-with open(sys.argv[1], "w") as marker:
-    marker.write(str(os.getpid()))
 stall = len(sys.argv) > 2 and sys.argv[2] == "stall"
 if stall:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1], "w") as marker:
+    marker.write(str(os.getpid()))
 for line in sys.stdin.buffer:
     if stall:
         continue

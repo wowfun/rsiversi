@@ -463,25 +463,30 @@ async fn disconnect_during_private_mcp_prepare_reaps_unpublished_process() {
         .await
     });
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !marker.exists() {
+        while !marker.metadata().is_ok_and(|info| info.len() > 0) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap();
-    let pid = std::fs::read_to_string(marker).unwrap();
+    let pid: u32 = std::fs::read_to_string(marker).unwrap().parse().unwrap();
     peer.close().await.unwrap();
     assert!(request.await.unwrap().is_err());
-    let output = tokio::time::timeout(Duration::from_secs(12), child.wait_with_output())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let output = child.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The resident Host owns reaping after the stdio proxy disconnects.
+        let process = std::path::PathBuf::from(format!("/proc/{pid}"));
+        while process.try_exists().unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("ACP proxy exit and private MCP reaping");
 }
 
 #[cfg(target_os = "linux")]

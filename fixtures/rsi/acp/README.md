@@ -62,8 +62,11 @@ through WebKitGTK. As in the Web fixture, set `RSI_WEB_BROWSER` for a single
 engine with a matching executable override.
 
 `mcp.py` is the independent private MCP byte fixture used by native ACP tests.
-Its optional call marker records fixture tool arguments, while credential checks
-never return credential values.
+Its PID marker becomes readable after startup, including signal setup for
+the stalled peer. On [stdio disconnect](../../../apps/acp/README.md) the CLI
+test checks that the resident Host reaps this PID within the shutdown deadline.
+It checks explicit Session close at the response. The optional call marker
+records fixture tool arguments. Credential checks never return credential values.
 
 `python3 fixtures/rsi/acp/opencode-live.py --bundle /absolute/paired-bundle --report
 /absolute/new-report` exercises an installed OpenCode through the actual RSI
