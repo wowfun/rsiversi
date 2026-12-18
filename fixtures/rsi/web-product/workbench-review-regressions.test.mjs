@@ -1438,6 +1438,7 @@ window.__E2E__ = {
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkDirectoryOwner(browser, serverOrigin, locale, webWinUa);
+    await checkDrawerLeading(browser, serverOrigin, locale);
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
@@ -5571,6 +5572,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await pin.click();
     await page.setViewportSize({width:390, height:844});
     await more.waitFor({state:'hidden'});
+    const opener = await nav.elementHandle();
     await nav.click();
     const drawer = page.locator('#rsi-navigation');
     assert.equal((await drawer.boundingBox()).width, 280);
@@ -5596,6 +5598,8 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(await focused(page.locator('#rsi-schedules-title')));
     const panel = page.locator('#rsi-main-panel');
     const panelNav = panel.locator('[data-action="toggle-navigation"]');
+    assert(await opener.evaluate(el => !!el.closest('#rsi-main-panel')),
+      'the drawer opener follows the active header');
     await action('filter-paused').click();
     await panel.getByRole('searchbox', {name:locale === 'en' ? 'Search automation tasks' : '搜索自动化任务'}).fill('unmatched');
     await panelNav.click();
@@ -5610,7 +5614,10 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await more.click();
     await action('browse-plugins').click();
     assert(await focused(page.locator('#rsi-plugins-title')));
+    assert(await opener.evaluate(el => !!el.closest('#rsi-main-panel')));
     await action('close-plugins').click();
+    assert(await opener.evaluate(el => !!el.closest('.rsi-topbar')));
+    await opener.dispose();
     const prompt = page.locator('textarea[name="prompt"]');
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
     await prompt.fill('Existing draft');
@@ -6474,6 +6481,79 @@ async function checkWorkspaceMenu(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkDrawerLeading(browser, origin, locale) {
+  const page = await browser.newPage({locale,hasTouch:true,viewport:{width:768,height:844}});
+  try {
+    await page.goto(origin + '/workbench');
+    const toggle = page.locator('[data-action="toggle-navigation"]:visible');
+    await toggle.waitFor();
+    await page.evaluate(() => {
+      const stats = window.__leading = {mounts:0, removed:0};
+      window.__E2E__.app.slots.forGeneration("opener@1","opener").register({
+        slot:"shell.leading", id:"drawer", order:0,
+        render(host, ctx) {
+          stats.mounts++;
+          const button = document.createElement("button");
+          button.className = "rsi-btn-ghost";
+          button.textContent = "☰";
+          button.setAttribute("aria-label","Navigation");
+          button.setAttribute("aria-controls",ctx.props.controls);
+          button.addEventListener("click",ctx.props.toggleSidebar);
+          stats.open = ctx.props.toggleSidebar;
+          host.append(button);
+          return () => stats.removed++;
+        },
+      });
+    });
+    const counts = () => page.evaluate(() => [window.__leading.mounts, window.__leading.removed]);
+    assert.deepEqual(await counts(),[0,0]);
+    await page.setViewportSize({width:767,height:844});
+    const button = page.getByRole("button",{name:"Navigation",exact:true});
+    await button.waitFor();
+    assert.equal(await button.getAttribute('aria-controls'),'rsi-navigation');
+    await page.setViewportSize({width:390,height:844});
+    const checkHit = async () => assert(await button.evaluate(el => {
+      const {width,height,x,y} = el.getBoundingClientRect();
+      return width >= 44 && height >= 44 && el.contains(document.elementFromPoint(x + width/2, y + height/2));
+    }),"the active header must expose the drawer opener");
+    await checkHit();
+    await button.tap();
+    await page.keyboard.press("Escape");
+    assert(await button.evaluate(el => el === document.activeElement));
+    await button.tap();
+    await page.locator('[data-action="more-panels"]').tap();
+    await page.locator('[data-action="open-schedules"]').tap();
+    await page.locator('#rsi-schedules-title').waitFor();
+    await checkHit();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'drawer-control-'+locale+'.png')});
+    await button.tap();
+    await page.locator('.rsi-drawer-scrim').tap({position:{x:375,y:400}});
+    await page.locator('[data-action="close-schedules"]').tap();
+    await button.tap();
+    await page.locator('[data-action="more-panels"]').tap();
+    await page.locator('[data-action="browse-plugins"]').tap();
+    await page.locator('#rsi-plugins-title').waitFor();
+    await checkHit();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'plugins-control-'+locale+'.png')});
+    await page.locator('[data-action="close-plugins"]').tap();
+    assert.deepEqual(await counts(),[1,0]);
+    await page.setViewportSize({width:768,height:844});
+    await toggle.waitFor();
+    assert.deepEqual(await counts(),[1,1]);
+    assert.equal(await page.evaluate(() => {
+      window.__leading.open();
+      return window.__E2E__.app.dock.store.getSnapshot().leftOpen;
+    }),false);
+    await page.setViewportSize({width:390,height:844});
+    await button.focus();
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("opener@1"));
+    assert.deepEqual(await counts(),[2,2]);
+    assert(await toggle.evaluate(el => el === document.activeElement));
+    await toggle.tap();
+    await page.keyboard.press("Escape");
+  } finally { await page.close(); }
 }
 
 async function checkDirectoryOwner(browser, origin, locale, userAgent) {
@@ -11148,6 +11228,8 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     await page.evaluate(() => window.__E2E__.app.dock.toggleRight());
     await page.setViewportSize({width:390,height:844});
     await start.focus();
+    assert.equal(await page.locator('[data-slot="shell.leading"]').count(), 0,
+      'the Desktop caption keeps navigation');
     await page.keyboard.press('Tab');
     assert(await application.evaluate(el => document.activeElement === el));
     await toggle.click();

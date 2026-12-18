@@ -11,7 +11,7 @@ type Update = {kind: "page"; index: number; sessions: ScheduleGroup[]} | {kind: 
 type Entry = {group: ScheduleGroup; rule: Reminder; executing: boolean};
 const api = `/api/v2/${SESSION_API}/session/`;
 
-export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchController, navigation: HTMLButtonElement | null, close: () => void,
+export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchController, navigation: HTMLElement | null, close: () => void,
   create: (prompt: string) => void, openSession: (id: string) => void,
   pickWorkspace: (picked: (id: string) => void) => void) {
   const {mux} = controller;
@@ -368,10 +368,6 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     units.clear();
     suggestions.replaceChildren();
     title.textContent = t("tasks.schedules");
-    if (navigation) {
-      navigation.title = t("nav.toggle");
-      navigation.setAttribute("aria-label", navigation.title);
-    }
     back.setAttribute("aria-label", t("plugins.back"));
     start.replaceChildren(icon(doc, "plus"), t("schedule.short"));
     start.title = chat.textContent = t("schedule.chat");

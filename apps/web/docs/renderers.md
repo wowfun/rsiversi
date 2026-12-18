@@ -531,6 +531,15 @@ The root list slot `shell.overlay` spans the workbench. Its contributions stay
 mounted across Session, panel and viewport changes. Only their rendered
 elements receive pointer input. Contributions own their dialog labels, focus
 and dismissal, and their disposers run when the generation or workbench closes.
+The single root slot `shell.leading` holds the navigation opener in a
+compact drawer layout without a Desktop caption menu. It moves between
+the conversation, Automations and Plugins headers without remounting the
+contribution. Provide a labeled button that controls the sidebar identified
+by `controls` and calls `toggleSidebar()`. The control becomes inert while
+the drawer is open. Dismissing the drawer returns focus to that button.
+The compact slot releases the contribution and its action on leaving the
+drawer layout. A Desktop caption keeps its own navigation control.
+
 The single root slot `shell.bottom` displays the winning contribution in
 a full-width row below the panes. Its content determines the row height. An
 empty slot occupies no space. Changing Sessions or viewport size preserves the

@@ -100,7 +100,7 @@ const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
 };
 
 export function mountPluginWorkspace(container: HTMLElement, controller: WorkbenchController,
-    navigation: HTMLButtonElement | null, close: () => void, slots: SlotRegistry,
+    navigation: HTMLElement | null, close: () => void, slots: SlotRegistry,
     handles: InstalledWorkbenchComposition["handles"]) {
   const doc = container.ownerDocument;
   const lifetime = new AbortController();
@@ -451,10 +451,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function labels() {
     title.textContent = t("nav.plugins");
     intro.textContent = t("plugins.intro");
-    if (navigation) {
-      navigation.title = t("nav.toggle");
-      navigation.setAttribute("aria-label", navigation.title);
-    }
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
     heading.textContent = t("pluginSettings.title");

@@ -1151,6 +1151,7 @@ export function mountWorkbenchApp(
     const {opener, dispose} = activePanel;
     dispose();
     activePanel = undefined;
+    syncHeaderEdges(dock.store.getSnapshot());
     opener.removeAttribute("aria-current");
     panelArea.hidden = true;
     mainArea.hidden = false;
@@ -1183,7 +1184,7 @@ export function mountWorkbenchApp(
     workspaceBrowser.updateSelection();
     renderRightDock();
     const close = () => showConversation(true);
-    const toggle = desktopMenu ? null : navigationToggle(false);
+    const toggle = leading?.element ?? null;
     const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles)
       : mountScheduleWorkspace(panelArea, controller, toggle, close, startDraftWith, id => {
         showConversation();
@@ -1409,11 +1410,16 @@ export function mountWorkbenchApp(
     mainArea.inert = panelArea.inert = bottom.element.inert = open;
   };
 
-  const toggleNavigation = () => {
+  function focusNavigation() {
+    const button = desktopMenu?.navigation ?? (leftAside.hidden
+      ? leading?.element.querySelector("button")
+      : leftAside.querySelector<HTMLButtonElement>('[data-action="toggle-navigation"]'));
+    button?.focus();
+  }
+  function toggleNavigation() {
     dock.toggleLeft();
-    (desktopMenu?.navigation ?? [...shell.querySelectorAll<HTMLButtonElement>('[data-action="toggle-navigation"]')]
-      .find(button => button.checkVisibility()))?.focus();
-  };
+    focusNavigation();
+  }
   const navigationToggle = (expanded: boolean) => {
     const button = doc.createElement("button");
     button.type = "button";
@@ -1506,10 +1512,19 @@ export function mountWorkbenchApp(
     logoutStatus.hidden = false;
     if (doc.activeElement === doc.body) logoutBtn.focus();
   }
-  let headerNavigation: HTMLButtonElement | undefined;
+  const headerNavigation = desktopMenu ? undefined : navigationToggle(false);
+  const leading = headerNavigation && singleRootSlot(composition.handles, "shell.leading",
+    doc.createElement("div"), headerNavigation, valid => ({
+      controls:leftAside.id,
+      toggleSidebar() { if (valid()) toggleNavigation(); },
+    }), () => queueMicrotask(() => {
+      if (doc.activeElement === doc.body) focusNavigation();
+    }));
+  let railToggle: HTMLButtonElement | undefined;
+  let sidebarToggle: HTMLButtonElement | undefined;
   function placeHeaderSessionButton() {
     if (!bridge.isDesktop || !leftAside.hidden) return;
-    const toggle = desktopMenu?.navigation ?? headerNavigation;
+    const toggle = desktopMenu?.navigation ?? leading?.element;
     if (toggle && toggle.nextElementSibling !== newBtn) toggle.after(newBtn);
   }
   const renderSidebarFrame = () => {
@@ -1550,11 +1565,13 @@ export function mountWorkbenchApp(
     footer.className = "rsi-sidebar-footer";
     footer.append(footerOutlet, settingsSlot.element);
     if (rail) {
-      const expand = navigationToggle(false);
-      expand.prepend(sidebarMark.element);
-      expand.append(badge.element);
-      expand.setAttribute("aria-describedby", badge.element.id);
-      leftAside.append(expand, newAction?.element ?? newBtn, panels.root, directoryHost, footer);
+      if (!railToggle) {
+        railToggle = navigationToggle(false);
+        railToggle.append(badge.element);
+        railToggle.setAttribute("aria-describedby", badge.element.id);
+      }
+      railToggle.prepend(sidebarMark.element);
+      leftAside.append(railToggle, newAction?.element ?? newBtn, panels.root, directoryHost, footer);
       settingsSlot.show(true, railSidebar);
       showFooterSlots(false);
       sidebarName.show(false);
@@ -1567,7 +1584,7 @@ export function mountWorkbenchApp(
     showConnection();
     brandBar.append(sidebarMark.element, sidebarName.element, connBadge);
 
-    if (!desktopMenu) brandBar.append(navigationToggle(true));
+    if (!desktopMenu) brandBar.append(sidebarToggle ??= navigationToggle(true));
 
     const disconnectLabel = t("nav.disconnect");
     logoutBtn.title = disconnectLabel;
@@ -1802,14 +1819,18 @@ export function mountWorkbenchApp(
   }
 
   function syncHeaderEdges(state: DockLayoutState) {
-    if (!desktopMenu && state.sidebarMode === "drawer") {
-      headerNavigation ??= navigationToggle(state.leftOpen);
-      const parent = identity.parentNode ? identity : topbar;
-      if (headerNavigation.parentNode !== parent) {
-        parent.prepend(headerNavigation);
-        placeHeaderSessionButton();
+    if (leading) {
+      const drawer = state.sidebarMode === "drawer";
+      if (!activePanel) {
+        const parent = identity.parentNode ? identity : topbar;
+        if (!drawer) leading.element.remove();
+        else if (leading.element.parentNode !== parent) {
+          parent.prepend(leading.element);
+          placeHeaderSessionButton();
+        }
       }
-    } else headerNavigation?.remove();
+      leading.show(drawer);
+    }
     if (!identity.parentNode || state.rightOpen) inspectorOpener.remove();
     else if (!inspectorOpener.parentNode) identity.insertBefore(inspectorOpener, headerCorner);
   }
@@ -1824,7 +1845,6 @@ export function mountWorkbenchApp(
     clearChoices();
 
     identity.replaceChildren();
-    headerNavigation = undefined;
     inspectorOpener.title = t("nav.workspaceInspector");
     inspectorOpener.setAttribute("aria-label", inspectorOpener.title);
     tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
@@ -3782,6 +3802,11 @@ export function mountWorkbenchApp(
 
   const unsubLocale = localeStore.subscribe(() => {
     desktopMenu?.localize();
+    for (const button of [sidebarToggle, railToggle, headerNavigation]) {
+      if (!button) continue;
+      button.title = t("nav.toggle");
+      button.setAttribute("aria-label", button.title);
+    }
     localizeShortcutButtons();
     leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
     rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
