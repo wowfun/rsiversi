@@ -260,7 +260,7 @@ and enforce the complete client composition contract:
     This applies both to declared outlets and to lists with custom hosts.
   - `keyed`: dispatches by `entryKey` with priority ordering and crash
     abdication to lower-priority entries for that key or `fallback`.
-    Both `single` and `keyed` preserve the current control and its focus on
+    Single, keyed and chain outlets preserve the current control and focus on
     unrelated registration changes, including after a higher priority
     entry failed. An owner can supply `focusOnRemoval` to move focus
     out of a control when registration changes replace it.
@@ -272,10 +272,15 @@ and enforce the complete client composition contract:
     `isActionValid`. Replacement, failed rendering and teardown retire
     them even if the container still displays fallback content. This
     includes closing a panel or dialog and starting a workspace request.
-    Chain selectors see only static props before an entry mounts.
-  - `chain`: evaluates entries in priority order via optional
-    `select(context) => boolean` (default `true`); first accepting non-throwing
-    entry wins, otherwise renders `fallback`. With `overlay: true` (used by
+  - `chain` evaluates entries in priority order. A pure `select(context)`
+    may decline based on the owner props. A throwing selector declines.
+    With no selector the entry accepts. Selection has no action authority.
+    A props builder supplies values for selection with an inactive action
+    guard. Only a mounted renderer receives live owner actions.
+    An accepted entry keeps its selection for the current owner props and
+    scope. Owners publish changes to routing data with `update` or new props.
+    The first accepting renderer that succeeds wins. If none succeed,
+    the outlet shows `fallback`. With `overlay: true` (used by
     `conversation.composer`), the fallback stays mounted and hidden (`hidden`)
     during election so draft text and focus survive takeover.
   - `hoc`: composes wrapper layers around owner `children`, merging wildcard

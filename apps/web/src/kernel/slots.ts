@@ -250,6 +250,7 @@ interface FactoryBucket {
   listeners: Set<() => void>;
 }
 
+const inactiveAction = () => false;
 const emptySlot: readonly RegisteredSlotContribution[] = [];
 
 function notifyBucket({listeners}: SlotBucket | FactoryBucket): void {
@@ -857,10 +858,9 @@ export class SlotRegistry {
     const list = spec.kind === "list" ? createSlotListRenderer<SlotScope>(element, tag, (item, host, scope) =>
       this.mountContribution(item, host, opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`, opts.props, scope)) : undefined;
     let listEpoch: number | undefined;
-    let winner: RegisteredSlotContribution | undefined;
+    // Undefined forces a new election. Null means the fallback is current.
+    let winner: RegisteredSlotContribution | null | undefined;
     let rejected: WeakSet<RegisteredSlotContribution> | undefined;
-    const eligible = (item: RegisteredSlotContribution) =>
-      (spec.kind !== "keyed" || item.key === opts.entryKey) && !rejected?.has(item);
     // For `single` / `keyed` / `chain` / `hoc`: active teardown callback.
     let singleCleanup: (() => void) | undefined;
     let overlayFallbackHost: HTMLElement | undefined;
@@ -882,38 +882,25 @@ export class SlotRegistry {
       else if (node !== target.firstChild || node.nextSibling) target.replaceChildren(node);
     };
 
-    const elect = (entries: readonly RegisteredSlotContribution[], scope: SlotScope) => {
-      for (const item of entries) {
-        if (!eligible(item)) continue;
-        if (spec.kind === "chain" && item.select) {
-          const capturedEpoch = this.#sessionEpoch;
-          try {
-            if (!item.select({
-              sessionId: scope === "root" ? null : this.#activeSessionId,
-              instanceId: opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
-              isActionValid: () => scope === "root" || this.#sessionEpoch === capturedEpoch,
-              props: typeof opts.props === "function" ? undefined : opts.props,
-            })) continue;
-          } catch {
-            continue;
-          }
+    const choose = (entries: readonly RegisteredSlotContribution[], scope: SlotScope, start: number) => {
+      if (spec.kind === "chain" && opts.fallbackOnly) return entries.length;
+      let preview: Record<string, unknown> | undefined;
+      for (let i = start; i < entries.length; i++) {
+        const item = entries[i]!;
+        if (rejected?.has(item) || (spec.kind === "keyed" && item.key !== opts.entryKey)) continue;
+        if (item === winner || spec.kind !== "chain" || !item.select) return i;
+        try {
+          if (item.select({
+            sessionId: scope === "root" ? null : this.#activeSessionId,
+            instanceId: opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
+            isActionValid: inactiveAction,
+            props: typeof opts.props === "function" ? preview ??= opts.props(inactiveAction) : opts.props,
+          })) return i;
+        } catch {
+          // A broken selector declines the slot.
         }
-        const host = doc.createElement(tag);
-        if (overlayFallbackHost) element.append(host);
-        else element.replaceChildren(host);
-        winner = item;
-        const mounted = this.#mountRenderer(
-          item,
-          host,
-          opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
-          opts.props,
-          scope,
-        );
-        if (mounted) return mounted;
-        host.remove();
-        winner = undefined;
-        if (spec.kind !== "chain") (rejected ??= new WeakSet()).add(item);
       }
+      return entries.length;
     };
 
     const refresh = createSlotRefresh(pending => {
@@ -939,14 +926,14 @@ export class SlotRegistry {
         return;
       }
 
-      // Keep the owner's live node connected while retiring wrappers around it.
-      const child = spec.kind === "hoc" && typeof opts.children !== "function" ? opts.children : undefined;
-      if (singleCleanup && child?.isConnected && element.contains(child)) placeChild(element, child);
-      singleCleanup?.();
-      singleCleanup = undefined;
-      winner = undefined;
-
       if (spec.kind !== "hoc") {
+        let index = choose(entries, scope, 0);
+        if (winner === (entries[index] ?? null)) return;
+        singleCleanup?.();
+        singleCleanup = undefined;
+        winner = undefined;
+        if (pending()) return;
+
         if (spec.kind === "chain" && opts.overlay) {
           if (!overlayFallbackHost) {
             overlayFallbackHost = doc.createElement(tag);
@@ -959,7 +946,23 @@ export class SlotRegistry {
           overlayFallbackHost = undefined;
         }
 
-        singleCleanup = spec.kind === "chain" && opts.fallbackOnly ? undefined : elect(entries, scope);
+        while (index < entries.length) {
+          const item = entries[index]!;
+          const host = doc.createElement(tag);
+          if (overlayFallbackHost) element.append(host);
+          else element.replaceChildren(host);
+          winner = item;
+          singleCleanup = this.#mountRenderer(
+            item, host, opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`, opts.props, scope,
+          );
+          if (singleCleanup) break;
+          host.remove();
+          winner = undefined;
+          (rejected ??= new WeakSet()).add(item);
+          if (pending()) return;
+          index = choose(entries, scope, index + 1);
+        }
+        if (!singleCleanup) winner = null;
         if (overlayFallbackHost) overlayFallbackHost.hidden = Boolean(singleCleanup);
         else if (!singleCleanup) {
           if (opts.mountFallback) {
@@ -971,6 +974,11 @@ export class SlotRegistry {
         return;
       }
 
+      // Keep the owner's live node connected while retiring wrappers around it.
+      const child = typeof opts.children !== "function" ? opts.children : undefined;
+      if (singleCleanup && child?.isConnected && element.contains(child)) placeChild(element, child);
+      singleCleanup?.();
+      singleCleanup = undefined;
       element.hidden = false;
       const layers = wrapperLayers(entries, opts.entryKey);
       if (!layers.length && child) {
@@ -1027,24 +1035,24 @@ export class SlotRegistry {
     // A notification may have captured this listener just before unsubscribe.
     const onSession = () => {
       if (disposed || !opts.visible || effectiveScope() === "root") return;
+      winner = undefined;
       rejected = undefined;
       refresh();
     };
     const onEntries = () => {
       if (disposed || !opts.visible) return;
-      if (spec.kind === "single" || spec.kind === "keyed") {
+      if (winner !== undefined && opts.focusOnRemoval && element.contains(doc.activeElement)) {
         const entries = this.contributionsFor(name);
-        const head = spec.kind === "single" && !rejected ? entries[0] : entries.find(eligible);
-        if (head === winner) return;
-        if (opts.focusOnRemoval && element.contains(doc.activeElement)) {
-          opts.focusOnRemoval();
-          if (disposed || !opts.visible) return;
-        }
+        if (winner === (entries[choose(entries, effectiveScope(), 0)] ?? null)) return;
+        // Focus recovery can synchronously release this host to another owner.
+        opts.focusOnRemoval();
+        if (disposed || !opts.visible) return;
       }
       refresh();
     };
 
     const sync = () => {
+      winner = undefined;
       rejected = undefined;
       if (opts.visible && !disposed) group.show(outlet, effectiveScope());
       else group.hide(outlet);

@@ -564,7 +564,7 @@ test("SlotRegistry enforces all 5 slot kinds (single, list, keyed, chain w/ over
 
 test("a peer registration preserves the selected control until its owner, winner or Session changes", () => {
   const doc = createMiniDocument();
-  for (const slot of ["conversation.chat.node", "conversation.approval.detail"]) {
+  for (const slot of ["conversation.chat.node", "conversation.approval.detail", "conversation.composer"]) {
     const slots = new SlotRegistry();
     slots.setActiveSession("first");
     const host = doc.createElement("div");
@@ -600,6 +600,68 @@ test("a peer registration preserves the selected control until its owner, winner
     assert.equal(host.childNodes.length, 0);
     outlet.dispose();
   }
+});
+
+test("chain selectors route guarded values with no action authority", () => {
+  const slots = new SlotRegistry();
+  const doc = createMiniDocument();
+  const host = doc.createElement("div");
+  const slot = "shell.quota-notice";
+  let builds = 0, actions = 0;
+  const choices = [];
+  const rendered = [];
+  for (const [order,id] of ["throws", "unrelated", "quota", "late"].entries()) {
+    slots.register({id,slot,order,pluginId:"test",
+      select(ctx) {
+        choices.push([id,ctx.props?.code,ctx.isActionValid()]);
+        ctx.props?.dismiss();
+        if (id === "throws") throw Error(id);
+        return ctx.props?.code === id;
+      },
+      render(el,ctx) {
+        rendered.push(ctx);
+        el.textContent = id;
+      },
+    });
+  }
+  const outlet = slots.mountSlotOutlet(host,slot,{props:valid => {
+    builds++;
+    return {code:"quota",dismiss() { if (valid()) actions++; }};
+  }});
+  assert.equal(host.textContent,"quota");
+  assert.deepEqual(choices,["throws","unrelated","quota"].map(id => [id,"quota",false]));
+  assert.equal(builds,2,"one selection preview, one render");
+  const remove = slots.register({slot,id:"end",pluginId:"test",order:6,render() {}});
+  remove();
+  assert.equal(choices.filter(([id]) => id === "quota").length,1,"the same winner needs no repeat selection");
+  assert.equal(rendered.length,1);
+  assert.equal(actions,0);
+  rendered[0].props.dismiss();
+  outlet.dispose();
+  rendered[0].props.dismiss();
+  assert.equal(actions,1);
+});
+
+test("a failing chain entry adding a peer is tried once per owner update", () => {
+  const slots = new SlotRegistry();
+  const slot = "shell.quota-notice";
+  const host = createMiniDocument().createElement("div");
+  let attempts = 0;
+  slots.register({slot, id:"broken", pluginId:"test", order:0, render() {
+    if (++attempts === 1) {
+      slots.register({slot,id:"later",pluginId:"test",order:1,render(el) { el.textContent = "later"; }});
+    }
+    throw Error("render");
+  }});
+  const outlet = slots.mountSlotOutlet(host,slot);
+  assert.equal(host.textContent,"later");
+  assert.equal(attempts,1);
+  const remove = slots.register({slot,id:"last",pluginId:"test",order:2,render() {}});
+  remove();
+  assert.equal(attempts,1);
+  outlet.update({});
+  assert.equal(attempts,2);
+  outlet.dispose();
 });
 
 test("installing a sibling from inside the winning render does not remount the winner", () => {
