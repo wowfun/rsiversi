@@ -2,7 +2,6 @@ import { icon } from "../primitives/icon.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import {
   ALL_SLOT_CATALOG,
-  CLIENT_FACTORY_CATALOG,
   type FactoryName,
   type FactoryRenderContext,
   type FactoryRenderer,
@@ -588,16 +587,7 @@ export function installWorkbenchComposition(
       return handles["sidebar.panellist.trailing"]?.mountOutlet(host, {only:id, props:{wide, active}}).dispose;
     },
   };
-  for (const name of Object.keys(CLIENT_FACTORY_CATALOG) as FactoryName[]) {
-    if (!slots.hasFactory(name)) {
-      const unregister = slots.registerFactory(name, {
-        pluginId: "workbench",
-        scope: CLIENT_FACTORY_CATALOG[name].scope,
-        render: factories[name],
-      });
-      scope.onDispose(unregister);
-    }
-  }
+  scope.onDispose(slots.installFactoryDefaults(factories));
 
   return {
     scope,

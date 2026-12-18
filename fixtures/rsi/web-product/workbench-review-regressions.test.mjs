@@ -5080,7 +5080,27 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     const wrap = page.locator('[data-wrap]');
     assert.equal(await glyph.textContent(),"◷");
     assert.equal(await schedule.locator("svg").count(),0);
-    assert(await action("open-plugins").locator("svg").isVisible());
+    const pluginIcon = action("open-plugins").locator("svg");
+    assert(await pluginIcon.isVisible());
+    assert.equal(await page.evaluate(() => {
+      const {slots} = window.__E2E__.app;
+      slots.forGeneration("alternative@1", "alternative").registerFactory("sidebar.panel.icon", {
+        render(host, ctx) {
+          host.textContent = ctx.props.id === "tasks" ? "T" : "P";
+          if (ctx.props.id === "tasks") window.__alternative = ctx;
+        },
+      });
+      return window.__panelGlyph.isActionValid();
+    }), false);
+    assert.equal(await glyph.innerText(), "T");
+    assert(await glyph.isVisible());
+    assert(await focused(startButton));
+    assert.equal(await page.evaluate(() => {
+      window.__E2E__.app.slots.discardGeneration("alternative@1");
+      return window.__alternative.isActionValid();
+    }), false);
+    assert.equal(await glyph.innerText(),"◷");
+    assert(await pluginIcon.isVisible());
     assert.equal(await wrap.getAttribute("data-wrap"),"true");
     assert(await focused(startButton), "wrapping keeps the active button");
     assert.deepEqual(await page.evaluate(() => window.__panelGlyph.props), {size:16,active:false});

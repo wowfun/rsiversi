@@ -167,7 +167,8 @@ interface SlotBucket {
   listeners: Set<() => void>;
 }
 
-interface ObservedOutlet extends SlotOutletController {
+interface ObservedOutlet {
+  dispose(): void;
   onEntries(): void;
   onSession(): void;
 }
@@ -179,11 +180,11 @@ class SlotOutlets {
   private stopSession?: () => void;
 
   private readonly registry: SlotRegistry;
-  private readonly name: SlotName;
+  private readonly subscribe: (update: () => void) => () => void;
 
-  constructor(registry: SlotRegistry, name: SlotName) {
+  constructor(registry: SlotRegistry, subscribe: (update: () => void) => () => void) {
     this.registry = registry;
-    this.name = name;
+    this.subscribe = subscribe;
   }
 
   private notify(event: "onEntries" | "onSession") {
@@ -196,7 +197,7 @@ class SlotOutlets {
 
   show(outlet: ObservedOutlet, scope: SlotScope) {
     this.visible.add(outlet);
-    this.stopEntries ??= this.registry.subscribe(this.name, () => this.notify("onEntries"));
+    this.stopEntries ??= this.subscribe(() => this.notify("onEntries"));
     if (scope !== "root") this.stopSession ??= this.registry.subscribeSession(() => this.notify("onSession"));
   }
 
@@ -228,14 +229,38 @@ interface PendingInjectRecord {
 }
 
 interface FactoryBucket {
-  entry: (FactoryRegistration & { scope: SlotScope }) | undefined;
+  entry?: FactoryRegistration;
+  outlets?: SlotOutlets;
   listeners: Set<() => void>;
 }
 
 const emptySlot: readonly RegisteredSlotContribution[] = [];
 
-function notifyBucket(bucket: SlotBucket): void {
-  for (const listener of [...bucket.listeners]) listener();
+function notifyBucket({listeners}: SlotBucket | FactoryBucket): void {
+  if (listeners.size < 2) {
+    for (const listener of listeners) return listener();
+  } else for (const listener of [...listeners]) listener();
+}
+
+// A renderer or its cleanup can synchronously change the registry. Collect
+// the current disposers before reconciling the latest state.
+function reconcile(render: (pending: () => boolean) => void) {
+  let rendering = false;
+  let pending = false;
+  const changed = () => pending;
+  return () => {
+    pending = true;
+    if (rendering) return;
+    rendering = true;
+    try {
+      while (pending) {
+        pending = false;
+        render(changed);
+      }
+    } finally {
+      rendering = false;
+    }
+  };
 }
 
 function wrapperLayers(entries: readonly RegisteredSlotContribution[], key?: string) {
@@ -321,6 +346,7 @@ export class SlotRegistry {
   readonly #declarations = new Map<SlotName, SlotDeclarationRecord>();
   readonly #injectors = new Map<SlotName, Set<PendingInjectRecord>>();
   readonly #factories = new Map<FactoryName, FactoryBucket>();
+  #defaults?: Readonly<Record<FactoryName, FactoryRenderer>>;
   readonly #sessionListeners = new Set<() => void>();
   #activeSessionId: string | null = null;
   #sessionEpoch = 1;
@@ -337,7 +363,7 @@ export class SlotRegistry {
   #factoryBucket(name: FactoryName): FactoryBucket {
     let bucket = this.#factories.get(name);
     if (!bucket) {
-      bucket = { entry: undefined, listeners: new Set() };
+      bucket = { listeners: new Set() };
       this.#factories.set(name, bucket);
     }
     return bucket;
@@ -656,29 +682,41 @@ export class SlotRegistry {
     for (const bucket of this.#factories.values()) {
       if (bucket.entry?.pluginGenerationId === pluginGenerationId) {
         bucket.entry = undefined;
-        for (const listener of [...bucket.listeners]) listener();
+        notifyBucket(bucket);
       }
     }
+  }
+
+  installFactoryDefaults(defaults: Readonly<Record<FactoryName, FactoryRenderer>>): () => void {
+    const notify = () => {
+      for (const bucket of this.#factories.values()) if (!bucket.entry) notifyBucket(bucket);
+    };
+    this.#defaults = defaults;
+    notify();
+    return () => {
+      if (this.#defaults !== defaults) return;
+      this.#defaults = undefined;
+      notify();
+    };
   }
 
   registerFactory(name: FactoryName, registration: FactoryRegistration): () => void {
     const normalized = {
       ...registration,
-      scope: registration.scope ?? CLIENT_FACTORY_CATALOG[name].scope,
       pluginGenerationId: registration.pluginGenerationId ?? registration.pluginId,
     };
     const bucket = this.#factoryBucket(name);
     bucket.entry = normalized;
-    for (const listener of [...bucket.listeners]) listener();
+    notifyBucket(bucket);
     return () => {
       if (bucket.entry !== normalized) return;
       bucket.entry = undefined;
-      for (const listener of [...bucket.listeners]) listener();
+      notifyBucket(bucket);
     };
   }
 
   hasFactory(name: FactoryName): boolean {
-    return this.#factories.get(name)?.entry !== undefined;
+    return !!this.#defaults?.[name] || this.#factories.get(name)?.entry !== undefined;
   }
 
   subscribeFactory(name: FactoryName, listener: () => void): () => void {
@@ -696,13 +734,43 @@ export class SlotRegistry {
     localSlots?: Record<string, SlotRenderer>,
     instanceId = `factory:${name}`,
   ): () => void {
-    const registration = this.#factories.get(name)?.entry;
-    if (!registration || (registration.scope === "session" && this.#activeSessionId === null)) {
-      container.replaceChildren();
-      return () => {};
-    }
-    return this.#mountRenderer(registration, container, instanceId, props, registration.scope, undefined, localSlots)
-      ?? showUnavailable(container, registration.pluginId);
+    const bucket = this.#factoryBucket(name);
+    const group = bucket.outlets ??= new SlotOutlets(this, notify => this.subscribeFactory(name, notify));
+    const scope = () => bucket.entry?.scope ?? CLIENT_FACTORY_CATALOG[name].scope;
+    let disposed = false;
+    let release: (() => void) | undefined;
+    const refresh = reconcile(pending => {
+      release?.();
+      release = undefined;
+      if (disposed || pending()) return;
+      const registration = bucket.entry ?? (this.#defaults && {pluginId:"workbench", render:this.#defaults[name]});
+      const current = scope();
+      if (!registration || (current === "session" && this.#activeSessionId === null)) {
+        if (container.firstChild) container.replaceChildren();
+        return;
+      }
+      if (container.hidden) container.hidden = false;
+      release = this.#mountRenderer(registration, container, instanceId, props, current, undefined, localSlots)
+        ?? showUnavailable(container, registration.pluginId);
+    });
+    const outlet: ObservedOutlet = {
+      onEntries() {
+        if (disposed) return;
+        group.show(outlet, scope());
+        refresh();
+      },
+      onSession() {
+        if (!disposed && scope() !== "root") refresh();
+      },
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        group.hide(outlet);
+        refresh();
+      },
+    };
+    outlet.onEntries();
+    return outlet.dispose;
   }
 
   /**
@@ -749,7 +817,8 @@ export class SlotRegistry {
 
     const opts: SlotOutletOptions = { visible: true, ...initialOptions };
     let disposed = false;
-    const group = owner ? owner.outlets ??= new SlotOutlets(this, name) : new SlotOutlets(this, name);
+    const group = owner?.outlets ?? new SlotOutlets(this, notify => this.subscribe(name, notify));
+    if (owner) owner.outlets ??= group;
 
     const list = spec.kind === "list" ? createSlotListRenderer<SlotScope>(element, tag, (item, host, scope) =>
       this.mountContribution(item, host, opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`, opts.props, scope)) : undefined;
@@ -813,7 +882,7 @@ export class SlotRegistry {
       }
     };
 
-    const render = () => {
+    const refresh = reconcile(pending => {
       const scope = effectiveScope();
       if (disposed || !opts.visible || (scope === "session" && this.#activeSessionId === null)) {
         clearAll();
@@ -905,7 +974,7 @@ export class SlotRegistry {
           }
           host = inner;
         }
-        if (pending) return;
+        if (pending()) return;
       }
       if (typeof opts.children === "function") {
         const release = opts.children(host);
@@ -914,25 +983,7 @@ export class SlotRegistry {
         if (host.firstChild) host.replaceChildren();
         placeChild(host, child);
       }
-    };
-
-    // A render or its cleanup can synchronously change the registry. Finish
-    // collecting the current disposers before reconciling the new state.
-    let rendering = false;
-    let pending = false;
-    const refresh = () => {
-      pending = true;
-      if (rendering) return;
-      rendering = true;
-      try {
-        while (pending) {
-          pending = false;
-          render();
-        }
-      } finally {
-        rendering = false;
-      }
-    };
+    });
 
     // A notification may have captured this listener just before unsubscribe.
     const onSession = () => {
@@ -961,7 +1012,7 @@ export class SlotRegistry {
       refresh();
     };
 
-    const outlet: ObservedOutlet = {
+    const outlet: ObservedOutlet & SlotOutletController = {
       element, onEntries, onSession,
       update(next) {
         requireOwner();

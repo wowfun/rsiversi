@@ -1149,6 +1149,110 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   }
 });
 
+test("a factory occurrence follows late registration, replacement, and generation loss", () => {
+  const slots = new SlotRegistry();
+  const host = createMiniDocument().createElement("div");
+  const name = "workspace.toast.content";
+  const renders = [];
+  const cleanups = [];
+  function register(label) {
+    return slots.forGeneration(label, "owner").registerFactory(name, {
+      render(el, ctx) {
+        el.textContent = label;
+        renders.push(ctx);
+        return () => cleanups.push(label);
+      },
+    });
+  }
+  const dispose = slots.mountFactory(name, host, {message:"default"});
+  const retire = register("initial");
+  assert.equal(host.textContent, "initial");
+  const workbench = installWorkbenchComposition(slots);
+  assert.equal(renders.length, 1);
+  register("new");
+  assert.equal(renders[0].isActionValid(), false);
+  retire();
+  slots.setActiveSession("other");
+  assert.equal(host.textContent, "new");
+  assert.equal(renders.length, 2);
+  slots.discardGeneration("new");
+  assert.equal(renders[1].isActionValid(), false);
+  assert.deepEqual(cleanups, ["initial", "new"]);
+  assert.equal(host.textContent, "default");
+  workbench.dispose();
+  assert.equal(host.childNodes.length, 0);
+  dispose();
+  register("after");
+  assert.equal(renders.length, 2);
+});
+
+test("a factory replacement during render cleans the first mount before entering its successor", () => {
+  const slots = new SlotRegistry();
+  const name = "sidebar.panel.icon";
+  const host = createMiniDocument().createElement("span");
+  const log = [];
+  slots.registerFactory(name, {
+    pluginId:"one", render() {
+      log.push("one");
+      slots.registerFactory(name, {
+        pluginId:"two", render(el) {
+          log.push("two");
+          el.textContent = "two";
+          return () => log.push("retired two");
+        },
+      });
+      return () => log.push("retired one");
+    },
+  });
+  const stop = slots.mountFactory(name, host);
+  assert.deepEqual(log, ["one", "retired one", "two"]);
+  assert.equal(host.textContent, "two");
+  slots.discardGeneration("two");
+  assert.equal(host.childNodes.length, 0);
+  stop();
+  assert.deepEqual(log, ["one", "retired one", "two", "retired two"]);
+});
+
+test("repeated factory mounts share observers and rebind only the active Session", () => {
+  const slots = new SlotRegistry();
+  const doc = createMiniDocument();
+  const name = "conversation.chat.user.content";
+  let observing = 0;
+  for (const key of ["subscribeSession", "subscribeFactory"]) {
+    const before = slots[key].bind(slots);
+    slots[key] = (...args) => {
+      const off = before(...args);
+      observing++;
+      return () => { observing--; off(); };
+    };
+  }
+  const entries = [];
+  const remove = slots.registerFactory(name, {
+    pluginId:"user", render(host, ctx) {
+      entries.push(ctx);
+      host.textContent = ctx.sessionId;
+    },
+  });
+  const hosts = Array.from({length:200}, () => doc.createElement("div"));
+  const stops = hosts.map(el => slots.mountFactory(name, el));
+  assert.equal(observing, 2);
+  assert.equal(entries.length, 0);
+  slots.setActiveSession("a");
+  assert.equal(entries.length, 200);
+  stops.pop()();
+  slots.setActiveSession("b");
+  assert.equal(entries.length, 399);
+  assert(entries.slice(0, 200).every(m => !m.isActionValid()));
+  assert.equal(hosts[0].textContent,"b");
+  slots.setActiveSession(null);
+  assert.equal(hosts[0].childNodes.length, 0);
+  for (const stop of stops) stop();
+  assert.equal(observing, 0);
+  slots.setActiveSession("c");
+  assert.equal(entries.length, 399);
+  remove();
+});
+
 test("User text factories share the mask control and retire its disclosure with the mount", () => {
   const doc = createMiniDocument();
   const slots = new SlotRegistry();

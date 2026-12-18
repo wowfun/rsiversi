@@ -33,6 +33,14 @@ Hiding the last outlet releases its subscriptions. Retiring a peer during
 notification cannot clear a host another owner has already reused. A hidden
 control has already released its host. Later disposal leaves that host alone.
 
+Mounted factories follow the current definition and its Session scope.
+A replacement or unload retires its controls and callbacks immediately.
+The workbench provides defaults for names without an active plugin definition.
+Installing defaults does not overwrite an active definition. On unload the
+default renders again if available. Cleanup runs before the next mount,
+including when a renderer changes its own definition. Occurrences of the
+same factory share change notifications. The last removal releases them.
+
 Each slot exposes an ordered snapshot and notifies its subscribers when its
 entries change. Moving a contribution publishes both slot snapshots before
 notifying either outlet. A composer contribution keeps its mounted controls,
