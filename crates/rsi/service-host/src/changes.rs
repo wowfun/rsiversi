@@ -1,12 +1,12 @@
 use futures_util::StreamExt as _;
 use rsi_user_questions_protocol::{PendingChanges, PendingIdentity};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 const MAXIMUM_SUBSCRIBERS: usize = 1024;
 const MAXIMUM_SESSIONS: usize = rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES;
-type Subscribers = BTreeMap<String, Vec<Weak<watch::Sender<u64>>>>;
+type Subscribers = BTreeMap<Arc<str>, Vec<watch::Sender<()>>>;
 
 pub(super) fn pending_identities<'a>(
     sessions: &[&str],
@@ -33,8 +33,8 @@ struct Registry {
 
 struct Registration {
     hub: Changes,
-    sessions: BTreeSet<String>,
-    sender: Arc<watch::Sender<u64>>,
+    sessions: Vec<Arc<str>>,
+    sender: watch::Sender<()>,
 }
 impl Drop for Registration {
     fn drop(&mut self) {
@@ -43,10 +43,9 @@ impl Drop for Registration {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let identity = Arc::downgrade(&self.sender);
         for session in &self.sessions {
             if let Some(subscribers) = registry.sessions.get_mut(session) {
-                subscribers.retain(|subscriber| !subscriber.ptr_eq(&identity));
+                subscribers.retain(|subscriber| !subscriber.same_channel(&self.sender));
                 if subscribers.is_empty() {
                     registry.sessions.remove(session);
                 }
@@ -57,13 +56,17 @@ impl Drop for Registration {
 }
 
 impl Changes {
-    pub(super) fn subscribe(&self, sessions: &[String]) -> Option<PendingChanges> {
+    pub(super) fn subscribe(&self, sessions: &[impl AsRef<str>]) -> Option<PendingChanges> {
         if sessions.len() > MAXIMUM_SESSIONS {
             return None;
         }
-        let sessions = sessions.iter().cloned().collect::<BTreeSet<_>>();
-        let (sender, receiver) = watch::channel(0_u64);
-        let sender = Arc::new(sender);
+        let mut sessions: Vec<Arc<str>> = sessions
+            .iter()
+            .map(|session| Arc::from(session.as_ref()))
+            .collect();
+        sessions.sort_unstable();
+        sessions.dedup();
+        let (sender, receiver) = watch::channel(());
         let mut registry = self
             .0
             .lock()
@@ -76,7 +79,7 @@ impl Changes {
                 .sessions
                 .entry(session.clone())
                 .or_default()
-                .push(Arc::downgrade(&sender));
+                .push(sender.clone());
         }
         registry.subscribers += 1;
         drop(registry);
@@ -102,8 +105,8 @@ impl Changes {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(subscribers) = registry.sessions.get(session) {
-            for sender in subscribers.iter().filter_map(Weak::upgrade) {
-                sender.send_modify(|revision| *revision = revision.wrapping_add(1));
+            for sender in subscribers {
+                sender.send_replace(());
             }
         }
     }
@@ -113,8 +116,8 @@ impl Changes {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for subscribers in registry.sessions.values() {
-            for sender in subscribers.iter().filter_map(Weak::upgrade) {
-                sender.send_modify(|revision| *revision = revision.wrapping_add(1));
+            for sender in subscribers {
+                sender.send_replace(());
             }
         }
     }
@@ -128,8 +131,9 @@ mod tests {
     #[tokio::test]
     async fn scoped_changes_coalesce_and_registration_drop_reclaims_keys() {
         let hub = Changes::default();
-        let mut first = hub.subscribe(&["first".into()]).unwrap();
-        let mut both = hub.subscribe(&["first".into(), "second".into()]).unwrap();
+        let mut first = hub.subscribe(&["first"]).unwrap();
+        let mut both = hub.subscribe(&["first", "second", "first"]).unwrap();
+        assert_eq!(hub.0.lock().unwrap().sessions["first"].len(), 2);
         hub.notify("unrelated");
         assert!(first.next().now_or_never().is_none());
         hub.notify("second");
@@ -137,7 +141,14 @@ mod tests {
         assert_eq!(both.next().now_or_never(), Some(Some(())));
         assert!(both.next().now_or_never().is_none());
         assert!(first.next().now_or_never().is_none());
+        hub.notify("first");
+        hub.notify("second");
+        assert_eq!(both.next().now_or_never(), Some(Some(())));
+        assert!(both.next().now_or_never().is_none());
+        assert_eq!(first.next().now_or_never(), Some(Some(())));
         drop(both);
+        hub.notify("first");
+        assert_eq!(first.next().now_or_never(), Some(Some(())));
         assert_eq!(hub.0.lock().unwrap().sessions.len(), 1);
         drop(first);
         let registry = hub.0.lock().unwrap();
@@ -149,12 +160,12 @@ mod tests {
     fn subscriptions_have_atomic_capacity_and_reuse_it_after_drop() {
         let hub = Changes::default();
         let mut subscriptions = (0..MAXIMUM_SUBSCRIBERS)
-            .map(|_| hub.subscribe(&["session".into()]).unwrap())
+            .map(|_| hub.subscribe(&["session"]).unwrap())
             .collect::<Vec<_>>();
-        assert!(hub.subscribe(&["other".into()]).is_none());
+        assert!(hub.subscribe(&["other"]).is_none());
         assert_eq!(hub.0.lock().unwrap().sessions.len(), 1);
         subscriptions.pop();
-        let replacement = hub.subscribe(&["other".into()]).unwrap();
+        let replacement = hub.subscribe(&["other"]).unwrap();
         drop(subscriptions);
         drop(replacement);
         assert!(hub.0.lock().unwrap().sessions.is_empty());
@@ -164,7 +175,7 @@ mod tests {
     async fn empty_selection_is_idle_and_drop_releases_its_subscriber_slot() {
         let hub = Changes::default();
         for _ in 0..=MAXIMUM_SUBSCRIBERS {
-            let mut subscription = hub.subscribe(&[]).unwrap();
+            let mut subscription = hub.subscribe(&[] as &[&str]).unwrap();
             hub.notify_all();
             assert!(subscription.next().now_or_never().is_none());
             assert_eq!(hub.0.lock().unwrap().subscribers, 1);

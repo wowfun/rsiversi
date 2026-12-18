@@ -99,20 +99,14 @@ impl rsi_meta::PluginFactory for ApprovalBrokerFactory {
 /// Host-generation approval broker shared by every capable Session client.
 #[derive(Clone, Debug)]
 pub struct ApprovalBroker {
-    state: Arc<State>,
+    inner: Arc<Mutex<Inner>>,
     stopped: CancellationToken,
     changes: crate::changes::Changes,
 }
 
 #[derive(Debug, Default)]
-struct State {
-    inner: Mutex<Inner>,
-}
-
-#[derive(Debug, Default)]
 struct Inner {
     pending_bytes: usize,
-    next_generation: u64,
     pending: BTreeMap<(String, String), Pending>,
     settled: BTreeMap<(String, String), ApprovalDecision>,
     settled_order: VecDeque<(String, String)>,
@@ -121,20 +115,38 @@ struct Inner {
 #[derive(Debug)]
 struct Pending {
     encoded_len: usize,
-    generation: u64,
     request: ApprovalRequest,
-    answer: Option<oneshot::Sender<ApprovalOutcome>>,
+    answer: oneshot::Sender<ApprovalOutcome>,
 }
 
-struct PendingRegistration {
-    broker: ApprovalBroker,
+struct PendingRegistration<'a> {
+    broker: &'a ApprovalBroker,
     key: (String, String),
-    generation: u64,
+    receiver: oneshot::Receiver<ApprovalOutcome>,
 }
 
-impl Drop for PendingRegistration {
+impl Drop for PendingRegistration<'_> {
     fn drop(&mut self) {
-        self.broker.remove_if_current(&self.key, self.generation);
+        if self.receiver.is_terminated() {
+            return;
+        }
+        let mut inner = self
+            .broker
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A completed delivery can outlive its receipt and a replacement with the same key.
+        if matches!(
+            self.receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) {
+            let pending = inner
+                .pending
+                .remove(&self.key)
+                .expect("live sender belongs to pending approval");
+            inner.pending_bytes -= pending.encoded_len;
+            self.broker.changes.notify(&self.key.0);
+        }
     }
 }
 
@@ -142,7 +154,7 @@ impl ApprovalBroker {
     /// Creates an empty accepting broker.
     pub fn new() -> Self {
         Self {
-            state: Arc::new(State::default()),
+            inner: Arc::default(),
             stopped: CancellationToken::new(),
             changes: crate::changes::Changes::default(),
         }
@@ -152,33 +164,12 @@ impl ApprovalBroker {
     pub fn stop(&self) {
         self.stopped.cancel();
         let mut inner = self
-            .state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.pending.clear();
         inner.pending_bytes = 0;
         self.changes.notify_all();
-    }
-
-    fn remove_if_current(&self, key: &(String, String), generation: u64) {
-        let mut inner = self
-            .state
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if inner
-            .pending
-            .get(key)
-            .is_some_and(|pending| pending.generation == generation)
-        {
-            let pending = inner
-                .pending
-                .remove(key)
-                .expect("current registration exists");
-            inner.pending_bytes -= pending.encoded_len;
-            self.changes.notify(&key.0);
-        }
     }
 }
 
@@ -201,9 +192,8 @@ impl ApprovalAnswerer for ApprovalBroker {
             return Err(ApprovalError::Cancelled);
         }
         let key = (request.subject.session_id().to_owned(), request.id.clone());
-        let (generation, receiver) = {
+        let receiver = {
             let mut inner = self
-                .state
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -222,36 +212,29 @@ impl ApprovalAnswerer for ApprovalBroker {
                     "Service Host received a duplicate pending approval identity".into(),
                 ));
             }
-            inner.next_generation = inner
-                .next_generation
-                .checked_add(1)
-                .ok_or_else(|| ApprovalError::Answerer("approval generation exhausted".into()))?;
-            let generation = inner.next_generation;
             let (sender, receiver) = oneshot::channel();
             inner.pending_bytes += encoded_len;
             inner.pending.insert(
                 key.clone(),
                 Pending {
                     encoded_len,
-                    generation,
                     request,
-                    answer: Some(sender),
+                    answer: sender,
                 },
             );
             self.changes.notify(&key.0);
-            (generation, receiver)
+            receiver
         };
-
-        let _registration = PendingRegistration {
-            broker: self.clone(),
+        let mut registration = PendingRegistration {
+            broker: self,
             key,
-            generation,
+            receiver,
         };
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(ApprovalError::Cancelled),
             () = self.stopped.cancelled() => Err(ApprovalError::Cancelled),
-            result = receiver => result.map(Some).map_err(|_| ApprovalError::Cancelled),
+            result = &mut registration.receiver => result.map(Some).map_err(|_| ApprovalError::Cancelled),
         }
     }
 }
@@ -263,12 +246,7 @@ impl SessionApprovalControl for ApprovalBroker {
         sessions: &[SessionId],
     ) -> SessionResult<rsi_user_questions_protocol::PendingChanges> {
         self.changes
-            .subscribe(
-                &sessions
-                    .iter()
-                    .map(|id| id.as_str().to_owned())
-                    .collect::<Vec<_>>(),
-            )
+            .subscribe(sessions)
             .ok_or(SessionError::Capacity)
     }
     async fn pending_identities(
@@ -276,7 +254,6 @@ impl SessionApprovalControl for ApprovalBroker {
         sessions: &[&str],
     ) -> SessionResult<Vec<rsi_user_questions_protocol::PendingIdentity>> {
         let state = self
-            .state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -309,7 +286,6 @@ impl SessionApprovalControl for ApprovalBroker {
             .map(SessionId::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         Ok(self
-            .state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -336,17 +312,8 @@ impl SessionApprovalControl for ApprovalBroker {
                 "approval id is empty or exceeds its byte limit".into(),
             ));
         }
-        let outcome = ApprovalOutcome {
-            decision,
-            answerer: "rsi.service-host".into(),
-            reason: None,
-        };
-        outcome
-            .validate()
-            .map_err(|error| SessionError::Backend(error.to_string()))?;
         let key = (session_id.as_str().to_owned(), approval_id.to_owned());
         let mut inner = self
-            .state
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -359,15 +326,17 @@ impl SessionApprovalControl for ApprovalBroker {
                 ))
             };
         }
-        let sender = inner.pending.remove(&key).and_then(|mut pending| {
-            inner.pending_bytes -= pending.encoded_len;
-            pending.answer.take()
-        });
-        self.changes.notify(&key.0);
-        let Some(sender) = sender else {
+        let Some(pending) = inner.pending.remove(&key) else {
             return Ok(false);
         };
-        if sender.send(outcome).is_err() {
+        inner.pending_bytes -= pending.encoded_len;
+        self.changes.notify(&key.0);
+        let outcome = ApprovalOutcome {
+            decision,
+            answerer: "rsi.service-host".into(),
+            reason: None,
+        };
+        if pending.answer.send(outcome).is_err() {
             return Ok(false);
         }
         if inner.settled_order.len() == MAXIMUM_SETTLED_APPROVALS
@@ -384,8 +353,78 @@ impl SessionApprovalControl for ApprovalBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt as _;
+    use futures_util::{FutureExt as _, StreamExt as _};
     use rsi_approval_protocol::ApprovalSubject;
+
+    fn request(id: String) -> ApprovalRequest {
+        ApprovalRequest {
+            subject: ApprovalSubject::new("session", "turn", "effect").unwrap(),
+            id,
+            action: "test".into(),
+            reason: "continue?".into(),
+            review: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn absent_approvals_and_retries_do_not_wake_observers() {
+        let broker = ApprovalBroker::new();
+        let owner = SessionId::new("session").unwrap();
+        let mut watch = broker.watch_pending(std::slice::from_ref(&owner)).unwrap();
+        let submit =
+            || SessionApprovalControl::answer(&broker, &owner, "one", ApprovalDecision::AllowOnce);
+        assert!(!submit().await.unwrap());
+        assert!(watch.next().now_or_never().is_none());
+        let mut waiter =
+            ApprovalAnswerer::answer(&broker, request("one".into()), CancellationToken::new());
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        assert_eq!(watch.next().now_or_never(), Some(Some(())));
+        assert!(submit().await.unwrap());
+        assert_eq!(watch.next().now_or_never(), Some(Some(())));
+        waiter.await.unwrap().unwrap();
+        assert!(submit().await.unwrap());
+        assert!(watch.next().now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn dropping_an_unpolled_delivery_preserves_a_replacement_and_its_charge() {
+        let broker = ApprovalBroker::new();
+        let owner = SessionId::new("session").unwrap();
+        let start =
+            |id: String| ApprovalAnswerer::answer(&broker, request(id), CancellationToken::new());
+        let mut old = start("reused".into());
+        assert!(futures_util::poll!(&mut old).is_pending());
+        assert!(
+            SessionApprovalControl::answer(&broker, &owner, "reused", ApprovalDecision::AllowOnce)
+                .await
+                .unwrap()
+        );
+        for i in 0..MAXIMUM_SETTLED_APPROVALS {
+            let id = i.to_string();
+            let mut waiter = start(id.clone());
+            assert!(futures_util::poll!(&mut waiter).is_pending());
+            assert!(
+                SessionApprovalControl::answer(&broker, &owner, &id, ApprovalDecision::AllowOnce)
+                    .await
+                    .unwrap()
+            );
+            waiter.await.unwrap().unwrap();
+        }
+        let mut new = start("reused".into());
+        assert!(futures_util::poll!(&mut new).is_pending());
+        drop(old);
+        let expected = request("reused".into());
+        assert_eq!(
+            broker.inner.lock().unwrap().pending_bytes,
+            expected.encoded_len().unwrap()
+        );
+        assert_eq!(
+            broker.pending_for_sessions(&[owner]).await.unwrap(),
+            [expected]
+        );
+        drop(new);
+        assert_eq!(broker.inner.lock().unwrap().pending_bytes, 0);
+    }
 
     #[tokio::test]
     async fn approval_broker_admits_4096_tree_members_and_surfaces_257th_descendant() {

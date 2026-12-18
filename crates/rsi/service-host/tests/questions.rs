@@ -25,7 +25,8 @@ fn answer(text: &str) -> QuestionAnswer {
 #[tokio::test]
 async fn dropping_an_old_settled_waiter_cannot_remove_a_reused_identity() {
     let broker = QuestionBroker::default();
-    let mut original = Box::pin(broker.ask(request("reused"), CancellationToken::new()));
+    let shared = request("reused");
+    let mut original = Box::pin(broker.ask(shared.clone(), CancellationToken::new()));
     assert!(futures_util::poll!(&mut original).is_pending());
     assert!(
         broker
@@ -45,7 +46,7 @@ async fn dropping_an_old_settled_waiter_cannot_remove_a_reused_identity() {
         );
         waiter.await.unwrap();
     }
-    let mut replacement = Box::pin(broker.ask(request("reused"), CancellationToken::new()));
+    let mut replacement = Box::pin(broker.ask(shared, CancellationToken::new()));
     assert!(futures_util::poll!(&mut replacement).is_pending());
     drop(original);
     assert_eq!(broker.pending("root").await.unwrap(), [request("reused")]);

@@ -22,7 +22,6 @@ pub struct QuestionBroker {
 
 #[derive(Debug, Default)]
 struct State {
-    next_generation: u64,
     pending: BTreeMap<Key, Pending>,
     receipts: BTreeMap<Key, QuestionAnswer>,
     order: VecDeque<Key>,
@@ -30,28 +29,30 @@ struct State {
 
 #[derive(Debug)]
 struct Pending {
-    generation: u64,
     request: QuestionRequest,
     sender: oneshot::Sender<QuestionAnswer>,
 }
 
-struct Registration {
-    broker: QuestionBroker,
+struct Registration<'a> {
+    broker: &'a QuestionBroker,
     key: Key,
-    generation: u64,
+    receiver: oneshot::Receiver<QuestionAnswer>,
 }
-impl Drop for Registration {
+impl Drop for Registration<'_> {
     fn drop(&mut self) {
+        if self.receiver.is_terminated() {
+            return;
+        }
         let mut state = self
             .broker
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state
-            .pending
-            .get(&self.key)
-            .is_some_and(|pending| pending.generation == self.generation)
-        {
+        // Only a pending entry can still hold this receiver's sender under the lock.
+        if matches!(
+            self.receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) {
             state.pending.remove(&self.key);
             self.broker.changes.notify(&self.key.0);
         }
@@ -78,7 +79,7 @@ impl UserQuestions for QuestionBroker {
         cancellation: CancellationToken,
     ) -> Result<QuestionAnswer> {
         let key = (request.session_id().to_owned(), request.id().to_owned());
-        let (generation, receiver) = {
+        let receiver = {
             let mut state = self
                 .inner
                 .lock()
@@ -93,32 +94,22 @@ impl UserQuestions for QuestionBroker {
                 return Err(QuestionError::Capacity);
             }
             let (sender, receiver) = oneshot::channel();
-            state.next_generation = state
-                .next_generation
-                .checked_add(1)
-                .ok_or(QuestionError::Capacity)?;
-            let generation = state.next_generation;
-            state.pending.insert(
-                key.clone(),
-                Pending {
-                    generation,
-                    request,
-                    sender,
-                },
-            );
+            state
+                .pending
+                .insert(key.clone(), Pending { request, sender });
             self.changes.notify(&key.0);
-            (generation, receiver)
+            receiver
         };
-        let _registration = Registration {
-            broker: self.clone(),
+        let mut registration = Registration {
+            broker: self,
             key,
-            generation,
+            receiver,
         };
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(QuestionError::Cancelled),
             () = self.stopped.cancelled() => Err(QuestionError::Cancelled),
-            answer = receiver => answer.map_err(|_| QuestionError::Cancelled),
+            answer = &mut registration.receiver => answer.map_err(|_| QuestionError::Cancelled),
         }
     }
 
@@ -191,14 +182,11 @@ impl UserQuestions for QuestionBroker {
                 Err(QuestionError::Conflict)
             };
         }
-        let Some(pending) = state.pending.get(&key) else {
+        let std::collections::btree_map::Entry::Occupied(pending) = state.pending.entry(key) else {
             return Ok(false);
         };
-        answer.validate_for(&pending.request)?;
-        let pending = state
-            .pending
-            .remove(&key)
-            .expect("validated pending request");
+        answer.validate_for(&pending.get().request)?;
+        let (key, pending) = pending.remove_entry();
         self.changes.notify(&key.0);
         if pending.sender.send(answer.clone()).is_err() {
             return Ok(false);

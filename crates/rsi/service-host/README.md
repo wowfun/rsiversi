@@ -148,7 +148,14 @@ The approval and question brokers expose the same identity-only projection to
 [Session activity](../session-protocol/README.md). It joins the visible Session
 selection to live registry keys in order. Neither payloads nor settled receipts
 enter this view. Dropping, cancelling or settling a waiter removes its route with
-the request.
+the request. Each pending entry owns the only sender to that waiter. Settlement
+removes the entry and sends the result under the same lock. Even after receipt
+eviction and identity reuse, a cancelled waiter can withdraw a request only
+while its own sender is still pending.
+
+A subscription coalesces route changes for its selected Sessions until polled.
+Answering an absent request or retrying a receipt leaves the view unchanged
+and does not wake its observers. Dropping a subscription releases its routes.
 
 `ApprovalBrokerFactory` owns the standard Host's one waiting approval answerer,
 its answerer registration, and the injected Session approval control. Pending
