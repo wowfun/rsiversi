@@ -33,7 +33,10 @@ exclude every later Session. The native Host retains deadlines and binds only a
 due Session. On restart it can recover the same intent from current domain
 heads, so no second scheduler database or cross-store write is needed. A prior
 acceptance keeps its original message identity and lifetime charge across
-restart. ProgramRun execution ownership remains distinct from fork lineage and
+restart. Retaining the exact Schedule input covers later edits and deletion.
+Keeping another prompt in each reservation would duplicate that authority
+and would still require checking the message against the canonical inbox.
+The Schedule codec checks the input framing and bounds the embedded prompt. ProgramRun execution ownership remains distinct from fork lineage and
 from a retired creator claim. Interrupted Programs require fresh authority.
 
 Continuation leases survive known precommit capacity and command-revision

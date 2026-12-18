@@ -12,7 +12,12 @@ The current Schedule callback and exact committed reservation must still match
 before the Kernel can claim it. Claimed or terminal occurrences keep their
 existing Turn identity.
 `SCHEDULE_CODEC_VERSION` owns the exact codec shared by domain registration and
-workflow continuation admission.
+workflow continuation admission. The current codec rejects prior versions.
+The reservation retains a single exact input. Its text consists of the
+reminder ID, UTC occurrence and round in a fixed header, the bounded prompt
+and the fixed automatic-work suffix. The reader checks that framing and the
+inner prompt even when the reminder has been edited or deleted. The accepted
+message remains the authority for delivery and recovery.
 
 The Host owner can schedule work in a retained root Session through the
 ordinary `rsi.schedule.change` Session command. It accepts one of two actions.

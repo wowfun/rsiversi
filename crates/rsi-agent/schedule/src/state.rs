@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const MIN_INTERVAL_MS: u64 = 60_000;
 const MAXIMUM_REMINDERS: usize = 16;
+const OWNER: &str = "schedule";
 
 /// Relative, absolute or calendar-based timer requested by the caller.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -106,9 +107,7 @@ impl Reminder {
 pub struct ScheduleReservation {
     /// Reminder selected at this admission.
     pub reminder_id: DomainRequestId,
-    /// Exact bounded prompt retained even after reminder deletion.
-    pub prompt: String,
-    /// Frozen allocation and input identity.
+    /// Exact allocation and rendered input, including the original prompt after edits or deletion.
     pub input: ContinuationInput,
     /// Latest anchored occurrence represented by a coalesced round.
     pub occurrence_ms: u64,
@@ -202,22 +201,25 @@ impl ScheduleState {
         }
         validate_reminders(self.reminders.iter())?;
         if let Some(reservation) = &self.reservation {
-            prompt(&reservation.prompt)?;
-            reservation.input.validate().map_err(|e| e.to_string())?;
-            if reservation.input.owner != owner()
-                || reservation.input.round != self.allocated_rounds
-                || reservation.input.message_id != message_id(self.allocated_rounds)?
+            let input = &reservation.input;
+            if input.owner.as_str() != OWNER
+                || input.round != self.allocated_rounds
+                || input.message_id != message_id(self.allocated_rounds)?
                 || reservation.occurrence_ms == 0
-                || reservation.input.text
-                    != render_input(
-                        &reservation.reminder_id,
-                        &reservation.prompt,
-                        reservation.occurrence_ms,
-                        self.allocated_rounds,
-                    )
             {
                 return Err("invalid frozen Schedule reservation".into());
             }
+            let header = input_header(
+                &reservation.reminder_id,
+                reservation.occurrence_ms,
+                input.round,
+            );
+            let body = input
+                .text
+                .strip_prefix(&header)
+                .and_then(|text| text.strip_suffix(INPUT_END))
+                .ok_or("invalid frozen Schedule input")?;
+            prompt(body)?;
         }
         Ok(())
     }
@@ -459,7 +461,6 @@ impl ScheduleState {
         self.allocated_rounds = input.round;
         let reservation = self.reservation.insert(ScheduleReservation {
             reminder_id: reminder.id.clone(),
-            prompt: reminder.prompt.clone(),
             input,
             occurrence_ms,
             settled: false,
@@ -485,7 +486,7 @@ impl ScheduleState {
 /// # Panics
 /// Only if the protocol stops accepting the constant `schedule` identity.
 pub fn owner() -> DomainRequestId {
-    DomainRequestId::new("schedule").expect("constant identity")
+    DomainRequestId::new(OWNER).expect("constant identity")
 }
 /// Stable internal request identity for an allocated round.
 ///
@@ -498,8 +499,8 @@ fn message_id(round: u64) -> Result<MessageId, String> {
     MessageId::new(format!("schedule-round-{round}")).map_err(|e| e.to_string())
 }
 fn prompt(text: &str) -> Result<(), String> {
-    if text.trim().is_empty()
-        || text.len() > 2048
+    if text.len() > 2048
+        || text.trim().is_empty()
         || text
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
@@ -511,10 +512,20 @@ fn prompt(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn render_input(id: &DomainRequestId, prompt: &str, occurrence_ms: u64, round: u64) -> String {
+const INPUT_END: &str = "\nThis finite round cannot create or replenish reminders.";
+
+fn input_header(id: &DomainRequestId, occurrence_ms: u64, round: u64) -> String {
     format!(
-        "Scheduled reminder {id} at UTC Unix ms {occurrence_ms}. Automatic parent round {round}/100.\n{prompt}\nThis finite round cannot create or replenish reminders."
+        "Scheduled reminder {id} at UTC Unix ms {occurrence_ms}. Automatic parent round {round}/100.\n"
     )
+}
+
+fn render_input(id: &DomainRequestId, prompt: &str, occurrence_ms: u64, round: u64) -> String {
+    let mut text = input_header(id, occurrence_ms, round);
+    text.reserve_exact(prompt.len() + INPUT_END.len());
+    text.push_str(prompt);
+    text.push_str(INPUT_END);
+    text
 }
 
 #[cfg(test)]

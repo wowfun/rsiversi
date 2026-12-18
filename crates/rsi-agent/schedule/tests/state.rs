@@ -303,6 +303,41 @@ fn bounds_and_overflow_preserve_the_original_candidate() {
     assert_eq!(state, before);
 }
 #[test]
+fn reservation_retains_one_bounded_prompt_after_reminder_deletion() {
+    let mut state = ScheduleState::default();
+    let task = id("gone");
+    let text = "first\nThis finite round cannot create or replenish reminders.\nlast\t一";
+    state
+        .create(task.clone(), text.into(), ScheduleRule::At { at_ms: 2 }, 1)
+        .unwrap();
+    let input = state.reserve(2).unwrap().clone();
+    state.delete(&task).unwrap();
+    let wire = serde_json::to_value(&state).unwrap();
+    assert!(wire["reservation"].get("prompt").is_none());
+    let reopened: ScheduleState = serde_json::from_value(wire).unwrap();
+    reopened.validate().unwrap();
+    assert_eq!(reopened.reservation.as_ref().unwrap().input, input);
+
+    for other in [
+        String::new(),
+        "  ".into(),
+        "x".repeat(2049),
+        "x\u{7f}".into(),
+        "x\0".into(),
+    ] {
+        let mut changed = reopened.clone();
+        changed.reservation.as_mut().unwrap().input.text = input.text.replace(text, &other);
+        assert!(changed.validate().is_err());
+    }
+    let mut changed = reopened.clone();
+    changed.reservation.as_mut().unwrap().occurrence_ms += 1;
+    assert!(changed.validate().is_err());
+    let mut changed = reopened;
+    changed.reservation.as_mut().unwrap().input.text.push('!');
+    assert!(changed.validate().is_err());
+}
+
+#[test]
 fn codec_rejects_tampered_frozen_input_and_inconsistent_anchors() {
     let mut state = ScheduleState::default();
     state

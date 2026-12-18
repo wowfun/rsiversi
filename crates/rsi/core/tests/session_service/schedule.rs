@@ -1226,7 +1226,13 @@ async fn operator_delete_stops_future_runs_and_preserves_a_claimed_sibling() {
         .await
         .unwrap();
     let accepted = state(&handle).await.reservation.unwrap();
-    assert_eq!(accepted.prompt, "Keep this delivery");
+    assert_eq!(
+        accepted.input.text,
+        format!(
+            "Scheduled reminder {} at UTC Unix ms {}. Automatic parent round 1/100.\nKeep this delivery\nThis finite round cannot create or replenish reminders.",
+            accepted.reminder_id, accepted.occurrence_ms
+        )
+    );
     assert!(
         service
             .delete_scheduled_task(task("Keep this delivery"))
