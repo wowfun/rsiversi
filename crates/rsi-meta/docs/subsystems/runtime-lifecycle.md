@@ -48,12 +48,13 @@ the proof reused by later attempts. Configuration numbers use the workspace's
 exact JSON representation, including decimal text that binary floating point
 cannot reproduce. Every preparation borrows that unchanged
 desired value without repeating boundary validation; it never receives a
-previous attempt's normalized output. Plugin-returned normalized configuration
-is independently validated before retention. Preparation has no generation
-Context and cannot read the services whose requirements it is deciding. It
-returns one `PreparedActivation` containing that attempt's
-normalized activation configuration, exact requirements, and at most one opaque
-`Send + 'static` state value. Configuration and requirements are immutable
+previous attempt's normalized output. A factory that accepts the desired value
+as-is returns `PreparedActivation::unchanged` or `unchanged_with_state`. The
+attempt shares the desired allocation and its existing reservation. An explicit
+replacement, including JSON null, is independently validated and charged even
+when it compares equal to the input. Preparation has no generation Context and
+cannot read the services whose requirements it is deciding. It selects exact
+requirements and at most one opaque `Send + 'static` state value. Configuration and requirements are immutable
 after preparation. An unapplied `PreparedPlugin` remains external admitted
 ownership: it retains its pessimistic Fiber and attempt reservations until it
 is consumed or dropped, so shutdown cannot report zero resources while a proof

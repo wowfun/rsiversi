@@ -569,8 +569,7 @@ async fn ordinary_client_plugin_withdraws_and_fences_escaped_capability_without_
         .unwrap();
     let config = serde_json::to_value(&harness.config).unwrap();
     assert!(!config.to_string().contains(TOKEN));
-    let prepared = HttpClientFactory::prepare_profile(&config).unwrap();
-    assert_eq!(prepared.config(), &config);
+    HttpClientFactory::prepare_profile(&config).unwrap();
     let client_factory = HttpClientFactory::try_from(harness.config.clone()).unwrap();
     assert!(rsi_meta::PluginFactory::prepare(&client_factory, &config).is_err());
     let factory = rsi_meta::ResolvedFactory::linked(

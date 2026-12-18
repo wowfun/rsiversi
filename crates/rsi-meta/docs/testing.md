@@ -26,7 +26,8 @@ Evidence covers:
 - bounded, Runtime-bound, single-use preparation with no Context or dependency
   access;
 - every attempt preparing from the retained desired configuration rather than
-  the preceding attempt's normalized output;
+  the preceding attempt's normalized output, with a single allocation and
+  byte charge when the attempt accepts the desired value unchanged;
 - package-only configuration parsing preserving exact decimal JSON text, so
   workspace feature unification cannot change convergence semantics;
 - per-attempt injection derived together with that attempt's normalized

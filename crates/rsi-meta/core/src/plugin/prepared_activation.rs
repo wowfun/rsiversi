@@ -64,10 +64,10 @@ impl Drop for PreparedState {
 /// Bounded configuration, exact requirements, and optional opaque state for
 /// one activation attempt.
 pub struct PreparedActivation {
-    config: ConfigValue,
-    requirements: Vec<Requirement>,
-    local_requirements: Vec<LocalRequirement>,
-    state: Option<PreparedState>,
+    pub(crate) replacement: Option<ConfigValue>,
+    pub(crate) requirements: Vec<Requirement>,
+    pub(crate) local_requirements: Vec<LocalRequirement>,
+    pub(crate) state: Option<PreparedState>,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -80,7 +80,10 @@ impl fmt::Debug for PreparedActivation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("PreparedActivation")
-            .field("config", &"<redacted>")
+            .field(
+                "replacement",
+                &self.replacement.as_ref().map(|_| "<redacted>"),
+            )
             .field("requirements", &self.requirements)
             .field("local_requirements", &self.local_requirements)
             .field("state", &self.state.as_ref().map(|_| "<redacted>"))
@@ -89,32 +92,50 @@ impl fmt::Debug for PreparedActivation {
 }
 
 impl PreparedActivation {
-    /// Creates a prepared activation with no requirements or opaque state.
-    pub fn new(config: ConfigValue) -> Self {
+    /// Reuses the desired configuration and its existing byte charge.
+    pub fn unchanged() -> Self {
         Self {
-            config,
+            replacement: None,
             requirements: Vec::new(),
             local_requirements: Vec::new(),
             state: None,
         }
     }
 
-    /// Creates a prepared activation owning one opaque attempt-local value.
+    /// Supplies a separately validated activation configuration.
+    pub fn new(config: ConfigValue) -> Self {
+        Self {
+            replacement: Some(config),
+            ..Self::unchanged()
+        }
+    }
+
+    /// Reuses the desired configuration with one opaque attempt-local value.
     ///
     /// `retained_bytes` is a trusted safe-Rust factory declaration. It must
     /// include all memory retained solely by `state` and is checked against the
     /// Runtime's per-attempt prepared-state bound before activation. Core keeps
     /// that charge until the attempt retires, including after activation takes
     /// the value, because the plugin may move it into generation-owned state.
+    pub fn unchanged_with_state<T>(state: T, retained_bytes: usize) -> Self
+    where
+        T: Send + 'static,
+    {
+        Self {
+            state: Some(PreparedState::new(state, retained_bytes)),
+            ..Self::unchanged()
+        }
+    }
+
+    /// Supplies a separate activation configuration with the state and byte
+    /// charge described by [`Self::unchanged_with_state`].
     pub fn with_state<T>(config: ConfigValue, state: T, retained_bytes: usize) -> Self
     where
         T: Send + 'static,
     {
         Self {
-            config,
-            requirements: Vec::new(),
-            local_requirements: Vec::new(),
-            state: Some(PreparedState::new(state, retained_bytes)),
+            replacement: Some(config),
+            ..Self::unchanged_with_state(state, retained_bytes)
         }
     }
 
@@ -135,29 +156,8 @@ impl PreparedActivation {
         self
     }
 
-    /// Borrows the normalized configuration.
-    pub fn config(&self) -> &ConfigValue {
-        &self.config
-    }
-
     /// Borrows the exact requirements selected by this attempt.
     pub fn requirements(&self) -> &[Requirement] {
         &self.requirements
-    }
-
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        ConfigValue,
-        Vec<Requirement>,
-        Vec<LocalRequirement>,
-        Option<PreparedState>,
-    ) {
-        (
-            self.config,
-            self.requirements,
-            self.local_requirements,
-            self.state,
-        )
     }
 }

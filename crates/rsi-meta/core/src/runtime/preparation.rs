@@ -38,6 +38,16 @@ pub(super) struct RetainedFactory {
 }
 
 impl RetainedFactory {
+    fn prepare_desired(&self, desired: &RetainedConfig) -> Result<crate::PreparedActivation> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.prepare(desired.as_value())
+        }))
+        .map_err(|payload| {
+            drop_catching_unwind(payload);
+            MetaError::InvalidConfig("plugin preparation panicked".to_owned())
+        })?
+    }
+
     pub(super) fn new(value: Arc<dyn PluginFactory>) -> Self {
         Self { value: Some(value) }
     }
@@ -395,21 +405,30 @@ impl Runtime {
     ) -> Result<PreparedAttempt> {
         let payloads = &self.inner.limits.payloads;
         let topology = &self.inner.limits.topology;
-        let normalized = Self::normalize_config(factory, desired, payloads)?;
+        let crate::PreparedActivation {
+            replacement,
+            requirements,
+            local_requirements,
+            state,
+        } = factory.prepare_desired(desired)?;
+        let replacement = replacement.map(configuration::OwnedJsonValue::new);
+        let config_bytes = match &replacement {
+            Some(config) => Self::validate_config(config.as_value(), payloads)?,
+            None => 0,
+        };
         let requirement_bytes = validate_requirements(
-            &normalized.requirements,
+            &requirements,
             topology.maximum_requirements_per_fiber,
             payloads.maximum_identifier_bytes,
         )?;
         let local_requirement_bytes = validate_local_requirements(
-            &normalized.local_requirements,
+            &local_requirements,
             topology.maximum_requirements_per_fiber,
             payloads.maximum_identifier_bytes,
         )?;
-        let requirement_count = normalized
-            .requirements
+        let requirement_count = requirements
             .len()
-            .checked_add(normalized.local_requirements.len())
+            .checked_add(local_requirements.len())
             .ok_or(MetaError::InvalidInput(
                 "prepared activation has too many requirements".to_owned(),
             ))?;
@@ -418,10 +437,7 @@ impl Runtime {
                 "prepared activation has too many requirements".to_owned(),
             ));
         }
-        let state_bytes = normalized
-            .state
-            .as_ref()
-            .map_or(0, PreparedState::retained_bytes);
+        let state_bytes = state.as_ref().map_or(0, PreparedState::retained_bytes);
         if state_bytes > payloads.maximum_prepared_state_bytes {
             return Err(MetaError::PayloadTooLarge {
                 maximum: payloads.maximum_prepared_state_bytes,
@@ -436,23 +452,27 @@ impl Runtime {
             .ok_or(MetaError::CapacityExhausted {
                 resource: "retained plugin bytes",
             })?;
-        let retained_bytes = non_config_bytes
-            .checked_add(normalized.encoded_bytes)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "retained plugin bytes",
-            })?;
+        let retained_bytes =
+            non_config_bytes
+                .checked_add(config_bytes)
+                .ok_or(MetaError::CapacityExhausted {
+                    resource: "retained plugin bytes",
+                })?;
         reservations.shrink_to(retained_bytes, requirement_count);
-        let config_reservation = reservations.split_retained_config(non_config_bytes);
+        let config = match replacement {
+            Some(config) => Arc::new(RetainedConfig::new_validated(
+                config.into_inner(),
+                reservations.split_retained_config(non_config_bytes),
+            )),
+            None => Arc::clone(desired),
+        };
         Ok(PreparedAttempt {
             id: self.next_attempt_id()?,
             desired_revision,
-            requirements: normalized.requirements.into(),
-            local_requirements: normalized.local_requirements.into(),
-            config: Arc::new(RetainedConfig::new_validated(
-                normalized.value.into_inner(),
-                config_reservation,
-            )),
-            state: normalized.state,
+            requirements: requirements.into(),
+            local_requirements: local_requirements.into(),
+            config,
+            state,
             consumed: false,
             _reservations: reservations,
         })

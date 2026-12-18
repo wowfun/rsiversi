@@ -21,10 +21,8 @@ impl HttpClientFactory {
                 .tls_ca
                 .as_ref()
                 .map_or(0, |path| path.as_os_str().len());
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, bytes)
-                .requiring_local::<CredentialsResolveContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, bytes)
+            .requiring_local::<CredentialsResolveContract>())
     }
 }
 #[async_trait]
