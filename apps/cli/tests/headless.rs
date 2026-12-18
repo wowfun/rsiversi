@@ -280,17 +280,20 @@ impl Drop for Fixture {
     }
 }
 
-async fn chat() -> Response {
-    let body = concat!(
-        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
-        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}\n\n",
-        "data: [DONE]\n\n"
-    );
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "text/event-stream")
-        .body(Body::from(body))
+async fn echo_task(axum::Json(request): axum::Json<serde_json::Value>) -> Response {
+    let user = request["messages"]
+        .as_array()
         .unwrap()
+        .iter()
+        .rev()
+        .take_while(|message| message["role"] != "assistant")
+        .filter(|message| message["role"] == "user")
+        .last()
+        .unwrap();
+    let [part] = user["content"].as_array().unwrap().as_slice() else {
+        panic!("expected one text part in the task");
+    };
+    completed_chat_response(part["text"].as_str().unwrap())
 }
 
 async fn server() -> (String, tokio::task::JoinHandle<()>) {
@@ -299,7 +302,7 @@ async fn server() -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().route("/v1/chat/completions", post(chat)),
+            Router::new().route("/v1/chat/completions", post(echo_task)),
         )
         .await
         .unwrap();
@@ -724,7 +727,7 @@ async fn crash_then_chat(State(state): State<CrashServerState>) -> Response {
         state.first_request_started.notify_one();
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
-    chat().await
+    completed_chat_response("hello")
 }
 
 async fn crash_server() -> (
@@ -912,7 +915,7 @@ async fn standard_profile_runs_fresh_and_resume_through_durable_plugins() {
         SessionFactBody::ModelAttemptSettled { attempt, .. }
             if attempt.events().any(|event| matches!(event, Ok((_, rsi_ai_protocol::LanguageEvent::ContentDelta {
                 delta: rsi_ai_protocol::ContentDelta::Text(text), ..
-            })) if text == "hello"))
+            })) if text == "/status"))
     )));
     let first_history = first_handle.history_before(None, 64).await.unwrap();
     assert!(first_history.facts.iter().any(|fact| matches!(
@@ -1074,7 +1077,7 @@ async fn built_binary_separates_jsonl_and_model_text_from_status_feedback() {
         "stderr: {}",
         String::from_utf8_lossy(&second.stderr)
     );
-    assert_eq!(second.stdout, b"hello\n");
+    assert_eq!(second.stdout, b"again\n");
     let status = String::from_utf8(second.stderr).unwrap();
     assert!(status.contains("accepted:") && status.contains("outcome: Completed"));
 
@@ -1106,7 +1109,7 @@ async fn built_binary_separates_jsonl_and_model_text_from_status_feedback() {
         third.status,
         String::from_utf8_lossy(&third.stderr)
     );
-    assert_eq!(third.stdout, b"hello\n");
+    assert_eq!(third.stdout, b"/from-stdin\n");
     assert!(
         String::from_utf8(third.stderr)
             .unwrap()
@@ -1138,7 +1141,7 @@ async fn built_binary_treats_help_after_separator_as_the_literal_task() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "hello\n");
+    assert_eq!(output.stdout, b"--help\n");
     server.abort();
 }
 

@@ -87,6 +87,10 @@ rsi-cli --features paired-web-tests --test service_host_cli web::`. The director
 must contain its paired `rsi`, `assets/` and receipt. Missing inputs fail explicitly;
 these tests never fall back to an ordinary Cargo executable and arbitrary assets.
 
+Headless task tests compare the local provider's echo with the exact submitted
+text. This covers arguments after `--`, resumed input and standard input.
+Terminal history tests wait for the source turn to settle and the new
+composer to replace the source transcript before issuing a query.
 Headless process tests synchronize the phase they exercise before sending a
 signal. PTY, headless and core upgrade fixtures use their private
 [personal home](../../crates/rsi/core/docs/launch.md) along with their product

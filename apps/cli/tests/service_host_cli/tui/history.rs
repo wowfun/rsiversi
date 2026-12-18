@@ -1,5 +1,17 @@
 use super::*;
 
+async fn open_history_query_session(terminal: &mut TerminalClient) {
+    terminal.until("hello from daemon").await;
+    terminal.until_idle().await;
+    terminal.send(b"\x10");
+    terminal.select_menu("New session").await;
+    terminal
+        .until_screen("new session ready for history search", |screen| {
+            screen.contains("Ctrl+J adds a line") && !screen.contains("hello from daemon")
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_tui_discovers_saved_text_without_a_conversation_id() {
     let (endpoint, state, provider) = gated_provider("history_search").await;
@@ -12,10 +24,7 @@ async fn history_tui_discovers_saved_text_without_a_conversation_id() {
     terminal.capture_name = "history-global".into();
     terminal.until("Ctrl+J adds a line").await;
     terminal.send("GLOBAL_NEEDLE 中文🦀材料\r".as_bytes());
-    terminal.until("hello from daemon").await;
-    terminal.send(b"\x10");
-    terminal.select_menu("New session").await;
-    terminal.until("Ctrl+J adds a line").await;
+    open_history_query_session(&mut terminal).await;
     terminal.send(b"/history GLOBAL_NEEDLE\r");
     terminal.until("Saved history").await;
     for _ in 0..3 {
@@ -78,10 +87,7 @@ async fn history_tui_indexes_opens_selects_and_freezes_an_original_without_model
     terminal.capture_name = "history".into();
     terminal.until("Ctrl+J adds a line").await;
     terminal.send("HISTORY_SOURCE 中文🦀材料\r".as_bytes());
-    terminal.until("hello from daemon").await;
-    terminal.send(b"\x10");
-    terminal.select_menu("New session").await;
-    terminal.until("Ctrl+J adds a line").await;
+    open_history_query_session(&mut terminal).await;
     terminal.send(b"/history session:tui-history-source HISTORY_SOURCE\r");
     terminal.until("More indexing needed").await;
     terminal.capture();
