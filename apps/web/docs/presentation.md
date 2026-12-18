@@ -523,6 +523,9 @@ The displayed mode, Session panel and workspace editing controls share the saved
 A permission update preserves the panel's other controls and keyboard focus.
 Submissions leave the sandbox override unset so the Host applies the current
 policy. An attached terminal reports its own OS sandbox independently.
+A draft goes to the Host only through an explicit composer action or its
+keyboard shortcut. Activating an extension control keeps the draft in
+place. Incomplete fields in an extension cannot block sending the draft.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
 The workbench shows the submitted message while acceptance is in flight.
 While a turn runs, pending messages appear immediately above the composer

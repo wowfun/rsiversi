@@ -1408,6 +1408,7 @@ window.__E2E__ = {
     await checkFailedContributions(context, serverOrigin);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
+      await checkComposerControls(touch, serverOrigin, locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
       await checkActionCards(touch,serverOrigin,locale,true);
@@ -2485,27 +2486,6 @@ window.__E2E__ = {
     await chips.first().getByRole('button').press('Enter');
     assert(await prompt.evaluate(el => el === document.activeElement));
     assert.equal(await send.isDisabled(), true);
-    const composing = await prompt.evaluate(el => {
-      let submits = 0;
-      const onSubmit = ev => { submits++; ev.preventDefault(); };
-      el.form.addEventListener('submit', onSubmit, true);
-      const primary = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? 'metaKey' : 'ctrlKey';
-      const press = extra => el.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter', [primary]: true, bubbles: true, cancelable: true, ...extra,
-      }));
-      const allowed = [press({ isComposing: true }), press({ keyCode: 229 })];
-      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-      allowed.push(press({}));
-      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
-      allowed.push(press({}));
-      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
-      const before = submits;
-      const ordinaryEnter = press({});
-      el.form.removeEventListener('submit', onSubmit, true);
-      return { allowed, before, ordinaryEnter, submits };
-    });
-    assert.deepEqual(composing, { allowed: [true, true, true, true], before: 0, ordinaryEnter: false, submits: 1 });
-
     // 1. R12 (at 390x844 mobile viewport!): Updating declarative transcript_card rev 1 -> 2 -> 3 throws ZERO NotFoundError!
     await page.evaluate(() => {
       const surf = window.__E2E__.streams.get('surf:sess_a');
@@ -4735,6 +4715,136 @@ window.__E2E__ = {
   } finally {
     await browser.close();
     await new Promise(resolveClose => server.close(resolveClose));
+  }
+}
+
+async function checkComposerControls(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440, height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const prompt = page.locator('textarea[name=prompt]');
+    const send = page.locator('[data-action="send-prompt"]');
+    await prompt.fill('Unsent draft');
+    assert(await send.isEnabled());
+    await page.evaluate(() => {
+      const {app:{slots}, controller} = window.__E2E__;
+      const plugin = slots.forGeneration('controls@1', 'controls');
+      window.__sends = [];
+      controller.submitPrompt = async text => {
+        window.__sends.push(text);
+        return {};
+      };
+      window.__releaseInspector = plugin.register({
+        slot:'conversation.composer.toolbar', id:'inspect', order:0,
+        render(host) {
+          const inspect = document.createElement('button');
+          inspect.textContent = 'Inspect';
+          inspect.onclick = () => { host.dataset.inspected = 'true'; };
+          host.append(inspect);
+        },
+      });
+    });
+    const inspect = page.getByRole('button',{name:'Inspect', exact:true});
+    await inspect.click();
+    assert.equal(await inspect.evaluate(el => el.parentNode.dataset.inspected), 'true');
+    assert.deepEqual(await page.evaluate(() => window.__sends), []);
+    assert.equal(await prompt.inputValue(), 'Unsent draft');
+    await inspect.evaluate(el => {
+      const field = document.createElement('input');
+      field.required = true;
+      el.after(field);
+    });
+    await send.click();
+    assert.deepEqual(await page.evaluate(() => window.__sends), ['Unsent draft']);
+    await prompt.fill('Composed input');
+    const composing = await prompt.evaluate(el => {
+      const primary = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? 'metaKey' : 'ctrlKey';
+      const press = extra => el.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', [primary]: true, bubbles: true, cancelable: true, ...extra,
+      }));
+      const allowed = [press({ isComposing: true }), press({ keyCode: 229 })];
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      allowed.push(press({}));
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      allowed.push(press({}));
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      const before = el.value;
+      const ordinaryEnter = press({});
+      return { allowed, before, ordinaryEnter, sends:window.__sends };
+    });
+    assert.deepEqual(composing, {
+      allowed:[true,true,true,true], before:'Composed input', ordinaryEnter:false,
+      sends:['Unsent draft','Composed input'],
+    });
+    await page.evaluate(() => window.__releaseInspector());
+    await prompt.fill('Keep editing');
+    await page.evaluate(() => {
+      const controls = window.__E2E__.app.slots.forGeneration('buttons@1', 'buttons');
+      window.__mounts = [];
+      window.__release = {};
+      for (const [name, label] of [
+        ['header.leading','A'], ['session.header.utilities','B'], ['session.header.corner','C'],
+        ['input.left','D'], ['input.right','E'], ['input.overlay','F'],
+      ]) {
+        window.__release[label] = controls.register({
+          slot:'conversation.' + name, id:label, order:0,
+          render(host, ctx) {
+            const button = document.createElement('button');
+            button.className = 'rsi-btn-ghost';
+            button.setAttribute('aria-label', 'Inspect ' + label);
+            button.textContent = label;
+            if (label === 'F') button.style.cssText = 'position:absolute; right:12px; top:4px';
+            button.onclick = () => { button.dataset.clicked = String(ctx.isActionValid()); };
+            host.append(button);
+            window.__mounts.push({label, ctx});
+          },
+        });
+      }
+    });
+    const button = label => page.getByRole('button', {name:'Inspect ' + label, exact:true});
+    for (const width of [1440,390,320]) {
+      await page.setViewportSize({width, height:844});
+      for (const label of 'ABCDEF') {
+        await button(label).click({timeout:3500});
+        assert.equal(await button(label).getAttribute('data-clicked'), 'true');
+        assert(await button(label).evaluate(el => {
+          if (!matchMedia('(pointer:coarse)').matches) return true;
+          const {x,width,height} = el.getBoundingClientRect();
+          return width >= 44 && height >= 44 && x >= 0 && x + width <= innerWidth;
+        }), 'touch target ' + label + ' at ' + width);
+      }
+      assert(await send.evaluate(el => {
+        const {x,y,width,height} = el.getBoundingClientRect();
+        return x >= 0 && x + width <= innerWidth && el.contains(document.elementFromPoint(x + width/2,y + height/2));
+      }), 'extensions leave Send reachable at ' + width);
+      assert(await page.locator('.rsi-conversation-identity h1').evaluate(el => el.clientWidth >= 40),
+        'extensions leave a readable title at ' + width);
+      assert.equal(await prompt.inputValue(), 'Keep editing');
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`composer-controls-${width}-${locale}.png`)});
+    }
+    assert.deepEqual(await page.evaluate(() => window.__sends), ['Unsent draft','Composed input']);
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
+    assert.deepEqual(await page.evaluate(() => window.__mounts.map(({label,ctx}) =>
+      [label, ctx.sessionId, ctx.isActionValid()]).sort()),
+      [['A', null, true], ...Array.from('BCDEF', label =>
+        [[label,'sess_a',false],[label,'sess_b',true]]).flat()].sort());
+    await button('D').focus();
+    await page.evaluate(() => window.__release.D());
+    assert(await prompt.evaluate(el => el === document.activeElement));
+    await button('C').focus();
+    await page.evaluate(() => window.__release.C());
+    assert(await page.locator('.rsi-tools-trigger').evaluate(el => el === document.activeElement));
+    await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
+    assert(await button('A').isVisible());
+    assert.deepEqual(await page.evaluate(() => window.__mounts.filter(({ctx}) =>
+      ctx.isActionValid()).map(({label}) => label)), ['A']);
+    await button('A').focus();
+    await page.evaluate(() => window.__release.A());
+    assert(await page.locator('.rsi-tools-trigger').evaluate(el => el === document.activeElement));
+  } finally {
+    await page.close();
   }
 }
 

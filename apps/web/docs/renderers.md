@@ -83,6 +83,19 @@ and enforce the complete client composition contract:
   `conversation.session.panel.section.actions` keyed by section ID. Keep
   siblings mounted across list edits. Closing the panel, changing its
   presentation or switching Sessions retires the current mounts.
+- `conversation.header.leading` precedes the conversation title and
+  remains available to private drafts. A Session can supply
+  `conversation.session.header.utilities` after its panel toggle and a
+  single `conversation.session.header.corner` at the far end.
+  Use compact actions with 44 pixel touch targets here and on the input card.
+  On narrow surfaces these actions may wrap to keep the Session title visible.
+  On removal, focused actions return focus to More conversation actions.
+- `conversation.input.left` and `conversation.input.right` add compact
+  Session controls after permissions and before model selection respectively.
+  `conversation.input.overlay` anchors Session content to the top of the
+  input card without occupying a row. Removing a focused action returns
+  focus to the prompt. Contributed controls, including those in
+  `conversation.composer.toolbar`, are independent of draft submission.
 - `conversation.session.header.actions` is the Session list between the
   title and Jobs. The built-in Agent preset label occupies order −10.
   Removing a focused contribution returns focus to More conversation actions.

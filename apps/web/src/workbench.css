@@ -1272,6 +1272,20 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   flex-wrap: wrap;
 }
 .rsi-composer-group { gap: 6px; }
+.rsi-contributed-controls {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  overflow-x: auto;
+}
+.rsi-contributed-controls:not(:has(> :not(:empty))) { display: none; }
+[data-slot="conversation.input.overlay"] {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 0;
+  overflow: visible;
+}
 .rsi-segmented { gap: 12px; margin-inline-start: -2px; }
 .rsi-conversation-identity {
   grid-column: 1 / -1;
@@ -1289,6 +1303,13 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   font: inherit;
   font-weight: 500;
   line-height: 28px;
+}
+.rsi-conversation-identity:has(> .rsi-contributed-controls:not([hidden])) {
+  flex-wrap: wrap;
+  & h1 { flex: 1 0 6ch; }
+  @container (width < 380px) {
+    & h1 { flex-basis: 60%; }
+  }
 }
 .rsi-conversation-identity [data-action="toggle-navigation"] {
   display: grid;
@@ -5188,6 +5209,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 @media (pointer: coarse) {
   .rsi-topbar > button { min-height: 44px; }
+  .rsi-contributed-controls:has(button),
+  .rsi-contributed-controls button { min-width: 44px; }
+  .rsi-contributed-controls button { min-height: 44px; }
   .rsi-topbar:has(.rsi-conversation-identity) { padding: 1px 4px 0; }
   .rsi-topbar .rsi-conversation-identity { gap: 0; }
   .rsi-conversation-identity [data-action="toggle-navigation"] { margin: 0; }

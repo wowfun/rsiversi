@@ -96,7 +96,7 @@ import {
 import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
-import { SlotRegistry, type RegisteredSlotContribution, type SlotOutletController } from "../kernel/slots.ts";
+import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
   WorkbenchController,
@@ -154,6 +154,12 @@ export function mountWorkbenchApp(
   syncLocale();
   const slots = options?.slots ?? new SlotRegistry();
   const composition = installWorkbenchComposition(slots);
+  function controls(name: SlotName, fallback: HTMLElement) {
+    const host = doc.createElement("div");
+    host.className = "rsi-contributed-controls";
+    composition.handles[name]?.mountOutlet(host, {focusOnRemoval: () => fallback.focus()});
+    return host;
+  }
   const bridge = options?.bridge ?? new DesktopBridgeClient();
   controller.attachDesktopBridge(bridge);
   slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
@@ -299,9 +305,9 @@ export function mountWorkbenchApp(
   interactionZone.className = "rsi-interactions";
   interactionZone.hidden = true;
 
-  const composerForm = doc.createElement("form");
-  composerForm.className = "rsi-composer";
-  composerForm.dataset.composerCard = "true";
+  const composerCard = doc.createElement("div");
+  composerCard.className = "rsi-composer";
+  composerCard.dataset.composerCard = "true";
   const attachmentStrip = doc.createElement("div");
   attachmentStrip.className = "rsi-attachments";
   const uploadStatus = doc.createElement("small");
@@ -469,6 +475,7 @@ export function mountWorkbenchApp(
     addButton,
     permissionPresets.button,
     permissionPresets.menu,
+    controls("conversation.input.left", promptInput),
     composerPluginOutlet,
   );
 
@@ -485,13 +492,13 @@ export function mountWorkbenchApp(
   });
 
   const sendBtn = doc.createElement("button");
-  sendBtn.type = "submit";
+  sendBtn.type = "button";
   sendBtn.className = "rsi-composer-icon rsi-send";
   sendBtn.append(icon(doc, "arrow-up"));
   sendBtn.dataset.action = "send-prompt";
 
   const alternateSend = doc.createElement("button");
-  alternateSend.type = "submit";
+  alternateSend.type = "button";
   alternateSend.className = "rsi-btn";
   alternateSend.dataset.action = "alternate-send";
   alternateSend.hidden = true;
@@ -615,10 +622,11 @@ export function mountWorkbenchApp(
   const composerSpace = doc.createElement("span");
   composerSpace.className = "rsi-composer-space";
   composerSpace.onclick = () => promptInput.focus({preventScroll:true});
-  rightComposerActions.append(composerSpace, modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
+  rightComposerActions.append(composerSpace, controls("conversation.input.right", promptInput),
+    modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
-  composerForm.addEventListener("click", event => {
-    if (event.target === composerForm || event.target === composerControls) {
+  composerCard.addEventListener("click", event => {
+    if (event.target === composerCard || event.target === composerControls) {
       promptInput.focus({preventScroll:true});
     }
   });
@@ -653,11 +661,11 @@ export function mountWorkbenchApp(
         picker.type = "file";
         picker.multiple = true;
         picker.hidden = true;
-        composerForm.append(picker);
+        composerCard.append(picker);
         picker.oncancel = () => picker.remove();
         picker.onchange = () => {
           picker.remove();
-          if (draft !== controller.store.getSnapshot().draft || !composerForm.isConnected) return;
+          if (draft !== controller.store.getSnapshot().draft || !composerCard.isConnected) return;
           for (const file of picker.files!) void controller.attachFile(file);
         };
         picker.click();
@@ -714,7 +722,8 @@ export function mountWorkbenchApp(
       if (row.scrollLeft !== previous) event.preventDefault();
     }, {passive:false});
   }
-  composerForm.append(
+  composerCard.append(
+    controls("conversation.input.overlay", promptInput),
     planOutlet,
     quotePreview.quoteStrip,
     suggestions.tokenBar,
@@ -726,7 +735,7 @@ export function mountWorkbenchApp(
   );
   transcriptArea.append(transcript, sessionPanel.panel);
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
-    interactionZone, inputDock, composerForm, statistics.dock, statistics.popup);
+    interactionZone, inputDock, composerCard, statistics.dock, statistics.popup);
   function syncStatistics() {
     statistics.update(displayedChat, activeTelemetry,
       controller.preferences.displayStore.getSnapshot().performance_usage);
@@ -822,35 +831,35 @@ export function mountWorkbenchApp(
   };
 
   const composerAddressable = () =>
-    composerForm.isConnected &&
+    composerCard.isConnected &&
     panelArea.hidden &&
     !root.querySelector("dialog[open]");
 
   let composerDragDepth = 0;
   const setComposerDropActive = (active: boolean) => {
-    if (active) composerForm.dataset.dropActive = "true";
-    else delete composerForm.dataset.dropActive;
+    if (active) composerCard.dataset.dropActive = "true";
+    else delete composerCard.dataset.dropActive;
   };
   const resetComposerDrop = () => {
     composerDragDepth = 0;
     setComposerDropActive(false);
   };
-  composerForm.addEventListener("dragenter", event => {
+  composerCard.addEventListener("dragenter", event => {
     if (!event.dataTransfer || !fileTransfers.canDrop(event.dataTransfer) || !composerAddressable()) return;
     event.preventDefault();
     composerDragDepth += 1;
     setComposerDropActive(true);
   });
-  composerForm.addEventListener("dragover", event => {
+  composerCard.addEventListener("dragover", event => {
     if (!event.dataTransfer || !fileTransfers.canDrop(event.dataTransfer) || !composerAddressable()) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   });
-  composerForm.addEventListener("dragleave", () => {
+  composerCard.addEventListener("dragleave", () => {
     composerDragDepth = Math.max(0, composerDragDepth - 1);
     if (composerDragDepth === 0) setComposerDropActive(false);
   });
-  composerForm.addEventListener("drop", event => {
+  composerCard.addEventListener("drop", event => {
     resetComposerDrop();
     const transfer = event.dataTransfer;
     if (!transfer || !composerAddressable()) return;
@@ -948,8 +957,7 @@ export function mountWorkbenchApp(
       replacingPrompt = false;
     }
   }
-  composerForm.addEventListener("submit", ev => {
-    ev.preventDefault();
+  function submitPrompt(alternate: boolean) {
     if (sendBtn.disabled) return;
     const claim = suggestions.getCommandClaim();
     const state = controller.store.getSnapshot();
@@ -985,7 +993,7 @@ export function mountWorkbenchApp(
     const rawText = promptInput.value;
     setDraft("");
     const delivery = submitDelivery(controller.preferences.store.getSnapshot().web,
-      state.activeSessionRunning, ev.submitter === alternateSend);
+      state.activeSessionRunning, alternate);
     const pending = controller.submitPrompt(rawText, delivery);
     quotePreview.showQuotes(state.draft.quotes);
     void pending.then(({restoreText}) => {
@@ -993,7 +1001,9 @@ export function mountWorkbenchApp(
       quotePreview.showQuotes(state.draft.quotes);
       if (!promptInput.value) setDraft(restoreText);
     });
-  });
+  }
+  sendBtn.onclick = () => submitPrompt(false);
+  alternateSend.onclick = () => submitPrompt(true);
 
   const markdownPrefixScratch = doc.createElement("div");
   let previousTranscriptMode: "chat" | "trajectory" | undefined;
@@ -1691,6 +1701,9 @@ export function mountWorkbenchApp(
   let extensions: HTMLDialogElement | undefined;
   const identity = doc.createElement("div");
   identity.className = "rsi-conversation-identity";
+  const headerLeading = controls("conversation.header.leading", tools);
+  const headerUtilities = controls("conversation.session.header.utilities", tools);
+  const headerCorner = controls("conversation.session.header.corner", tools);
   const dockToggles = doc.createElement("div");
   dockToggles.className = "rsi-inspector-choices";
   dockToggles.popover = "auto";
@@ -1718,7 +1731,7 @@ export function mountWorkbenchApp(
       }
     } else headerNavigation?.remove();
     if (!identity.parentNode || state.rightOpen) inspectorOpener.remove();
-    else if (!inspectorOpener.parentNode) identity.append(inspectorOpener);
+    else if (!inspectorOpener.parentNode) identity.insertBefore(inspectorOpener, headerCorner);
   }
 
   const renderTopbar = () => {
@@ -1740,7 +1753,8 @@ export function mountWorkbenchApp(
     tools.replaceChildren(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     if (state.activeSessionId) {
       renderConversationTitle();
-      identity.append(conversationHeading, headerActions, jobsButton, sessionPanel.toggleButton, tools);
+      identity.append(headerLeading, conversationHeading, headerActions, jobsButton,
+        sessionPanel.toggleButton, headerUtilities, tools, headerCorner);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
       const modeGroup = tabList(doc);
@@ -1766,7 +1780,7 @@ export function mountWorkbenchApp(
       transcript.tabIndex = 0;
       selectViewTab();
     } else {
-      topbar.append(tools);
+      topbar.append(headerLeading, tools);
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
@@ -3929,7 +3943,7 @@ export function mountWorkbenchApp(
         const accelerated = shortcuts.recorded(event) === "Mod+Enter" &&
           controller.preferences.store.getSnapshot().web.submit_key === "enter" &&
           controller.store.getSnapshot().activeSessionRunning;
-        composerForm.requestSubmit(accelerated ? alternateSend : sendBtn);
+        submitPrompt(accelerated);
       },
     });
     shortcuts.register({
@@ -4031,7 +4045,7 @@ export function mountWorkbenchApp(
       if (target === promptInput && ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey &&
           !ev.metaKey && controller.preferences.store.getSnapshot().web.submit_key === "enter") {
         ev.preventDefault();
-        composerForm.requestSubmit(sendBtn);
+        submitPrompt(false);
         return;
       }
       if (target === promptInput && ev.code === "KeyZ") {

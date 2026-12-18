@@ -272,7 +272,7 @@ try {
     const gap = await bar.evaluate(row => {
       const left = row.querySelector('[data-action=permission-options]').getBoundingClientRect().right;
       const right = row.querySelector('[data-action=model-options]').getBoundingClientRect().left;
-      return {left,right,y:row.closest('form').getBoundingClientRect().bottom - 4};
+      return {left,right,y:row.closest('.rsi-composer').getBoundingClientRect().bottom - 4};
     });
     assert.ok(gap.right - gap.left >= 6, JSON.stringify(gap));
     for (const x of new Set([gap.left+3, (gap.left+gap.right)/2, gap.right-3])) {
