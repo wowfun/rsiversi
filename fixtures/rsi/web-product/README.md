@@ -78,6 +78,8 @@ itself negotiates the service connection.
   disclosure, tab and page boundaries while retaining ordinary fields.
   It covers all six Installed shortcuts, including stale drafts, live
   scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
+  Widen the Installed list, switch to a phone viewport and back, and
+  check that the list width and unsaved Shell timeout both survive.
   The MCP shortcut and Connectors must share the same server editor.
   Import synthetic Codex and Claude Code files there. Verify local review,
   retained choices across tab switches, cancellation, existing names, mutually exclusive selections, stale saves

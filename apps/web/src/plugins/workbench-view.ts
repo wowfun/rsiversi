@@ -75,14 +75,17 @@ import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
-import { createInspectorDivider, createInspectorDrag, createSplitDivider } from "../primitives/inspector-divider.ts";
+import { createPanelDrag, createSplitDivider, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { createVirtualList, nearListEnd, type VirtualListUpdateOptions } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   BUILTIN_RIGHT_DOCK_TABS,
+  RIGHTBAR_DEFAULT_RATIO,
+  RIGHTBAR_MIN,
   SIDEBAR_COLLAPSED,
   SIDEBAR_DEFAULT,
   createDockStore,
+  maxInspectorWidth,
   pluginDockKey,
   rightDockTabDatasetValue,
   rightDockTabEquals,
@@ -196,12 +199,17 @@ export function mountWorkbenchApp(
   rightAside.className = "rsi-pane-right";
   rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
 
-  const inspectorDrag = createInspectorDrag(doc);
-  const inspectorSize = createInspectorDivider(shell, rightAside, inspectorDrag.bind);
+  const inspectorDrag = createPanelDrag(doc);
+  const inspectorSize = createWidthDivider(rightAside, inspectorDrag.bind, {
+    className: "rsi-inspector-divider", edge: "left", minimum: RIGHTBAR_MIN,
+    resize: width => shell.style.setProperty("--rsi-inspector-width", width + "px"),
+  });
   const syncInspectorWidth = () => {
     const state = dock.store.getSnapshot();
     if (state.rightOpen && !state.isCompactViewport && !state.floatMode) {
-      inspectorSize.sync(window.innerWidth, state.leftOpen ? SIDEBAR_DEFAULT : windowMenu ? 0 : SIDEBAR_COLLAPSED);
+      const sidebar = state.leftOpen ? SIDEBAR_DEFAULT : windowMenu ? 0 : SIDEBAR_COLLAPSED;
+      const viewport = window.innerWidth;
+      inspectorSize.sync(maxInspectorWidth(viewport, sidebar), Math.round(viewport * RIGHTBAR_DEFAULT_RATIO));
     }
   };
   const overlayOutlet = doc.createElement("div");

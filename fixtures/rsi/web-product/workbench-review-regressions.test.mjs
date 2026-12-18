@@ -9202,6 +9202,8 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await inventoryReads(), unopened);
     const settings = main.locator('[data-settings-page]');
     assert.equal(await settings.count(), 6);
+    const resize = main.getByRole('separator', {name:locale === 'en' ? 'Resize plugin list' : '调整插件列表宽度'});
+    assert.equal(await resize.count(), compact ? 0 : 1);
     const toggle = main.locator('[data-action="toggle-navigation"]');
     if (compact) {
       const original = page.viewportSize();
@@ -9273,6 +9275,24 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await openDiagnostics.getAttribute('aria-current'), 'page');
     assert.equal(await filter.isVisible(), !compact);
     if (!compact) {
+      const width = () => resize.evaluate(el => {
+        const list = document.getElementById(el.getAttribute('aria-controls'));
+        return [list.offsetWidth, Number(el.getAttribute('aria-valuenow'))];
+      });
+      assert.deepEqual(await width(), [228, 228]);
+      await openDiagnostics.press('Tab');
+      assert(await resize.evaluate(el => el === document.activeElement));
+      for (const [key, size] of [['End',320], ['ArrowLeft',304], ['Home',228], ['ArrowRight',244]]) {
+        await resize.press(key);
+        assert.deepEqual(await width(), [size, size]);
+      }
+      const {x,y} = await resize.boundingBox();
+      await page.mouse.move(x + 4, y + 50);
+      await page.mouse.down();
+      await page.mouse.move(x + 44, y + 50);
+      await page.mouse.up();
+      assert.deepEqual(await width(), [284, 284]);
+      assert.equal(await filter.inputValue(), 'diagnostics');
       await openDiagnostics.press('Enter');
       assert(await diagnostics.evaluate(input => input.isConnected));
       assert(await main.locator('.rsi-plugin-detail h2').evaluate(el => document.activeElement === el));
@@ -9951,6 +9971,10 @@ async function checkDesktopMenus(context, origin, locale, platform) {
     assert.equal((await page.locator('.rsi-pane-main:visible').boundingBox()).width,400);
     await toggle.click();
     assert.equal((await page.locator('.rsi-pane-right').boundingBox()).width,420);
+    await divider.click();
+    await toggle.click();
+    assert.equal((await page.locator('.rsi-pane-right').boundingBox()).width,700);
+    await toggle.click();
     await page.evaluate(() => window.__E2E__.app.dock.toggleRight());
     await page.setViewportSize({width:390,height:844});
     await start.focus();

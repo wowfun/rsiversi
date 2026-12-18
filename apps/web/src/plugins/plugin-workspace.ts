@@ -1,4 +1,5 @@
 import { tabList } from "../primitives/tab-list.ts";
+import { createPanelDrag, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
@@ -130,6 +131,13 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   let settings: {entry: HTMLButtonElement; view: ReturnType<typeof mountPluginSettings>} | undefined;
   const {element, button} = pluginControls(doc);
   const directory = element("div", "", "rsi-plugin-directory");
+  directory.id = "rsi-plugin-directory";
+  const drag = createPanelDrag(doc);
+  const listSize = createWidthDivider(directory, drag.bind, {
+    className: "rsi-plugin-divider", edge: "right", minimum: 228,
+    resize: width => content.style.setProperty("--rsi-plugin-list-width", width + "px"),
+  });
+  listSize.sync(320);
   const field = element("label", "", "rsi-list-search");
   const filter = element("input");
   filter.type = "search";
@@ -303,7 +311,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (name === tab) panel.hidden = false;
       else if (!panel.hidden) {
         panel.hidden = true;
-        if (name === "installed") settings?.view.dismiss?.();
+        if (name === "installed") {
+          drag.cancel();
+          settings?.view.dismiss?.();
+        }
         if (name === "connectors") connectors?.dismiss?.();
       }
     }
@@ -312,7 +323,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (tab === "workspace" && !workspaceActions) updateWorkspace();
       return;
     }
-    if (tab === "installed") panel.append(directory, overview, detail);
+    if (tab === "installed") panel.append(directory, listSize.divider, overview, detail);
     if (tab === "discover") stopMarket = mountPackageMarket(panel, controller.mux);
     if (tab === "connectors") {
       const servers = doc.createElement("div");
@@ -378,6 +389,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
     heading.textContent = t("pluginSettings.title");
+    listSize.divider.setAttribute("aria-label", t("pluginSettings.resize"));
     filter.placeholder = t("pluginSettings.filter");
     filter.setAttribute("aria-label", filter.placeholder);
     empty.textContent = t("pluginSettings.noMatch");
@@ -421,6 +433,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     showProfile: () => select("profile"),
     dispose() {
       lifetime.abort();
+      drag.cancel();
       workspaceActions?.abort();
       stopModel();
       stopSetup();

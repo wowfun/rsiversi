@@ -11,7 +11,7 @@ import {
 } from "../src/kernel/dockkit.ts";
 import { fileBlob, saveFile } from "../src/features/files/file-actions.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
-import { createInspectorDrag } from "../src/primitives/inspector-divider.ts";
+import { createPanelDrag } from "../src/primitives/inspector-divider.ts";
 
 test("file saves write just the requested view and abort after a failed write or close", async () => {
   const frame = Uint8Array.of(11,12,13,14);
@@ -54,7 +54,7 @@ test("file saves write just the requested view and abort after a failed write or
 test("inspector handles share a gesture through early capture loss and release all listeners on exit", () => {
   const view = new EventTarget();
   const shields = new Set();
-  const drag = createInspectorDrag({
+  const drag = createPanelDrag({
     defaultView:view,
     createElement:() => ({remove() { shields.delete(this); }}),
     body:{append(el) { shields.add(el); }},

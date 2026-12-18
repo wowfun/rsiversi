@@ -82,6 +82,15 @@ async function exercise(locale) {
   await input('timeout_ms').fill('0');
   assert(!(await input('timeout_ms').evaluate(el => el.checkValidity())));
   await input('timeout_ms').fill('3271');
+  const listSize = page.getByRole('separator', {name:zh ? '调整插件列表宽度':'Resize plugin list'});
+  await listSize.press('End');
+  await page.setViewportSize(phone);
+  assert(await listSize.isHidden());
+  assert.equal(await input('timeout_ms').inputValue(),'3271');
+  await page.setViewportSize(desktop);
+  assert.equal(await listSize.getAttribute('aria-valuenow'),'320');
+  assert.equal(await input('timeout_ms').inputValue(),'3271');
+  await listSize.press('Home');
   const changed = await api('settings','set_fields','mutation',{
     namespace:'rsi.shell',expected:{scope_id:shell.scope_id,revision:shell.revision},fields:{output_bytes:8101},
   });

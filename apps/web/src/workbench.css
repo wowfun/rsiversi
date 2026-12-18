@@ -751,16 +751,17 @@ pre,
   z-index: 66;
   touch-action: none;
 }
-.rsi-inspector-divider {
+.rsi-inspector-divider, .rsi-plugin-divider {
   position: absolute;
   z-index: 22;
   inset-block: 0;
-  right: calc(var(--rsi-inspector-width) - 4px);
   width: 8px;
   cursor: col-resize;
   touch-action: none;
 }
-.rsi-inspector-divider:is(:hover, :focus-visible, :active)::after {
+.rsi-inspector-divider { right: calc(var(--rsi-inspector-width) - 4px); }
+.rsi-inspector-divider:is(:hover, :focus-visible, :active)::after,
+.rsi-plugin-divider:is(:focus-visible, :active)::after {
   content: "";
   display: block;
   margin: auto;
@@ -4702,6 +4703,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-plugins .rsi-card-header > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .rsi-plugins .rsi-composer-group { flex-wrap: wrap; }
 #rsi-plugins-installed { width: 100%; padding: 0; }
+.rsi-plugin-divider { display: none; }
 .rsi-plugin-directory { padding: 14px; }
 .rsi-plugin-directory .rsi-list-search {
   min-height: 32px;
@@ -4765,7 +4767,12 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-plugin-status summary { cursor: pointer; padding-block: 12px; font-weight: 500; }
 .rsi-plugin-status[open] + p { display: none; }
 @container (width >= 680px) {
-  #rsi-plugins-installed { display: grid; grid-template-columns: 228px minmax(0, 1fr); }
+  #rsi-plugins-installed {
+    display: grid;
+    position: relative;
+    grid-template-columns: var(--rsi-plugin-list-width) minmax(0, 1fr);
+  }
+  .rsi-plugin-divider { display: block; left: calc(var(--rsi-plugin-list-width) - 4px); }
   #rsi-plugins-installed > div { overflow: auto; }
   .rsi-plugin-directory { border-inline-end: 1px solid var(--rsi-border); }
   .rsi-plugin-shortcuts button { grid-template-columns: auto 1fr; min-height: 34px; }

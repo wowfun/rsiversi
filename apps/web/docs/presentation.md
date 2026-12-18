@@ -1356,8 +1356,9 @@ offline. A workbook may span up to 250,000 cells.
 
 On desktop, drag the divider at the left edge of the inspector to adjust its
 width. With the divider focused, the Left and Right arrows adjust its width,
-and Home and End select its minimum and maximum. The workbench keeps the width
-for the current window.
+and Home and End select its minimum and maximum. The workbench keeps the
+chosen width for the current window. A temporary constraint from the sidebar
+or window size leaves that choice intact until the user changes the width.
 
 Sent user text, including each leading quotation, masks recognized provider
 tokens, private keys and passwords in connection URLs. Each value can be
@@ -1658,8 +1659,12 @@ focused states. Touch controls in the header provide 44 CSS pixels in each
 dimension.
 
 Installed keeps a list of built-in settings beside the selected page where
-space permits. On a narrow panel the page replaces the list. Each row names
-its control. Brief descriptions remain available on keyboard focus, through
+space permits. Its labelled separator adjusts the list from 228 to 320 CSS
+pixels by dragging, with Left and Right for 16-pixel steps and Home and End
+for the limits. The width belongs to the open Plugins view. Resizing keeps
+the selection, filter and unsaved fields. On a narrow panel the page replaces
+the list and the separator leaves the tab order. Each row names its control.
+Brief descriptions remain available on keyboard focus, through
 assistive technology and in the setting itself. Filtering matches names,
 short descriptions and the English setting key locally. The filter belongs
 to this view. It never searches drafts or fetches Host data. Escape clears

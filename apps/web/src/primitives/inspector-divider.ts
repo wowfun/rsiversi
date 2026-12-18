@@ -1,17 +1,14 @@
 import {
   DOCK_SPLIT_MAX_FRACTION,
   DOCK_SPLIT_MIN_FRACTION,
-  RIGHTBAR_DEFAULT_RATIO,
-  RIGHTBAR_MIN,
   clampWidth,
-  maxInspectorWidth,
 } from "../kernel/dockkit.ts";
 
 type Move = (event: PointerEvent) => void;
 
 type BindDrag = (handle: HTMLElement, start: (event: PointerEvent) => Move) => void;
 
-export function createInspectorDrag(doc: Document) {
+export function createPanelDrag(doc: Document) {
   const view = doc.defaultView!;
   let stop: (() => void) | undefined;
   const bind: BindDrag = (handle, start) => {
@@ -89,33 +86,43 @@ export function createSplitDivider(inspector: HTMLElement, set: (fraction: numbe
   return { divider, sync };
 }
 
-export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElement, bindDrag: BindDrag) {
-  const minimum = RIGHTBAR_MIN;
-  const divider = separator(inspector, "rsi-inspector-divider", minimum);
+export function createWidthDivider(panel: HTMLElement, bindDrag: BindDrag, options: {
+  className: string;
+  edge: "left" | "right";
+  minimum: number;
+  resize(width: number): void;
+}) {
+  const {minimum} = options;
+  const direction = options.edge === "right" ? 1 : -1;
+  const divider = separator(panel, options.className, minimum);
   let preferred: number;
   let maximum: number;
   let width: number;
 
-  function apply() {
-    width = Math.min(preferred, maximum);
-    shell.style.setProperty("--rsi-inspector-width", width + "px");
+  function display(next: number) {
+    width = next;
+    options.resize(width);
     divider.setAttribute("aria-valuenow", String(width));
   }
 
-  function sync(viewport: number, sidebar: number) {
-    preferred ??= Math.round(viewport * RIGHTBAR_DEFAULT_RATIO);
-    maximum = maxInspectorWidth(viewport, sidebar);
+  function sync(limit: number, initial = minimum) {
+    if (limit === maximum) return;
+    preferred ??= initial;
+    maximum = limit;
     divider.setAttribute("aria-valuemax", String(maximum));
-    apply();
+    const next = Math.min(preferred, maximum);
+    if (next !== width) display(next);
   }
   function set(value: number) {
-    preferred = clampWidth(value, minimum, maximum);
-    apply();
+    const next = clampWidth(value, minimum, maximum);
+    if (next === width) return;
+    preferred = next;
+    display(next);
   }
   divider.addEventListener("keydown", event => {
     switch (event.key) {
-      case "ArrowLeft": set(width + 16); break;
-      case "ArrowRight": set(width - 16); break;
+      case "ArrowLeft": set(width - direction * 16); break;
+      case "ArrowRight": set(width + direction * 16); break;
       case "Home": set(minimum); break;
       case "End": set(maximum); break;
       default: return;
@@ -124,7 +131,7 @@ export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElemen
   });
   bindDrag(divider, event => {
     const initial = width;
-    return move => set(initial + event.clientX - move.clientX);
+    return move => set(initial + direction * (move.clientX - event.clientX));
   });
   return { divider, sync };
 }
