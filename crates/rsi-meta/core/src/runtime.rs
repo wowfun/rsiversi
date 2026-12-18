@@ -810,11 +810,11 @@ impl Runtime {
                     .children
                     .push(Arc::clone(&fiber));
             }
-            for slot in &required_slots {
-                state.dependents.entry(slot.clone()).or_default().insert(id);
+            for slot in required_slots {
+                state.dependents.entry(slot).or_default().insert(id);
             }
-            for slot in &required_local_slots {
-                state.local_dependents.entry(*slot).or_default().insert(id);
+            for slot in required_local_slots {
+                state.local_dependents.entry(slot).or_default().insert(id);
             }
             state.fibers.insert(id, Arc::clone(&fiber));
             state.advance_revision();

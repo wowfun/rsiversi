@@ -188,6 +188,72 @@ async fn reconfigure_retains_the_fresh_prepared_injection_and_updates_dependents
     assert!(runtime.shutdown().await.is_complete());
 }
 
+#[tokio::test]
+async fn same_service_key_keeps_the_watcher_and_resolves_the_new_version() {
+    #[derive(Debug)]
+    struct ByVersion;
+
+    #[async_trait]
+    impl PluginFactory for ByVersion {
+        fn prepare(&self, config: &Value) -> Result<PreparedActivation> {
+            let version = ContractVersion(config.as_u64().unwrap().try_into().unwrap());
+            Ok(PreparedActivation::unchanged().requiring(Requirement::new(
+                "versioned",
+                "test.endpoint",
+                version,
+            )))
+        }
+        async fn activate(&self, plan: ActivationPlan) -> Result<()> {
+            assert!(plan.inject("versioned").is_some());
+            Ok(())
+        }
+    }
+    let runtime = Runtime::default();
+    let provider = |version| {
+        crate::resolved(Arc::new(EndpointFactory::new(
+            FactoryIdentity::linked("versioned-provider", "1"),
+            "versioned",
+            "test.endpoint",
+            version,
+            Arc::new(Echo),
+        )))
+    };
+    let first = runtime
+        .root()
+        .apply(provider(V1), Value::Null)
+        .await
+        .unwrap();
+    let consumer = runtime
+        .root()
+        .apply(crate::resolved(Arc::new(ByVersion)), json!(1))
+        .await
+        .unwrap();
+    support::wait_active(&consumer).await;
+    let snapshot = consumer.reconfigure(json!(2)).await.unwrap();
+    let FiberState::Pending(pending) = snapshot.state else {
+        panic!("a new version requires a matching provider")
+    };
+    assert!(matches!(
+        pending.reasons.as_slice(),
+        [rsi_meta::PendingReason::ContractMismatch {
+            expected_version: ContractVersion(2),
+            actual_version: V1,
+            ..
+        }]
+    ));
+    assert!(first.dispose().await.is_clean());
+    let second = runtime
+        .root()
+        .apply(provider(ContractVersion(2)), Value::Null)
+        .await
+        .unwrap();
+    support::wait_active(&consumer).await;
+    assert!(consumer.dispose().await.is_clean());
+    assert_eq!(runtime.resource_snapshot().dependency_edges.current, 0);
+    assert!(second.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_complete());
+}
+
 #[derive(Debug)]
 struct TaggedEndpoint(&'static [u8]);
 

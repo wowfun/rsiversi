@@ -3,6 +3,48 @@
 use super::*;
 use crate::Requirement;
 use crate::plugin::LocalRequirement;
+use std::hash::Hash;
+
+// The Fiber's isolation does not change across revisions. Compare identities
+// before constructing scoped slots. Resolution still uses the new contracts.
+fn replace_watchers<'a, T, K: Ord, S: Eq + Hash>(
+    index: &mut HashMap<S, BTreeSet<FiberId>>,
+    id: FiberId,
+    previous: &'a [T],
+    next: &'a [T],
+    identity: impl Fn(&'a T) -> K,
+    slot: impl Fn(K) -> S,
+) {
+    if previous
+        .iter()
+        .map(&identity)
+        .eq(next.iter().map(&identity))
+    {
+        return;
+    }
+    let mut stale = previous.iter().map(&identity).collect::<BTreeSet<_>>();
+    for key in next.iter().map(identity) {
+        if !stale.remove(&key) {
+            index.entry(slot(key)).or_default().insert(id);
+        }
+    }
+    for key in stale {
+        unwatch(index, slot(key), id);
+    }
+}
+
+pub(super) fn unwatch<S: Eq + Hash>(
+    index: &mut HashMap<S, BTreeSet<FiberId>>,
+    slot: S,
+    id: FiberId,
+) {
+    if let std::collections::hash_map::Entry::Occupied(mut entry) = index.entry(slot) {
+        entry.get_mut().remove(&id);
+        if entry.get().is_empty() {
+            entry.remove();
+        }
+    }
+}
 
 impl Runtime {
     pub(super) fn reconcile_fiber(&self, fiber: Arc<Fiber>) -> BoxFuture<'static, ()> {
@@ -277,55 +319,22 @@ impl Runtime {
         previous: &PreparedAttempt,
         next: &PreparedAttempt,
     ) {
-        let previous_portable = previous
-            .required_services()
-            .map(|key| fiber.base_context.service_slot(key))
-            .collect::<BTreeSet<_>>();
-        let next_portable = next
-            .required_services()
-            .map(|key| fiber.base_context.service_slot(key))
-            .collect::<BTreeSet<_>>();
-        for slot in previous_portable.difference(&next_portable) {
-            let remove_slot = state.dependents.get_mut(slot).is_some_and(|fibers| {
-                fibers.remove(&fiber.id);
-                fibers.is_empty()
-            });
-            if remove_slot {
-                state.dependents.remove(slot);
-            }
-        }
-        for slot in next_portable.difference(&previous_portable) {
-            state
-                .dependents
-                .entry(slot.clone())
-                .or_default()
-                .insert(fiber.id);
-        }
-
-        let previous_local = previous
-            .required_local_services()
-            .map(|requirement| fiber.base_context.local_slot(requirement.contract))
-            .collect::<BTreeSet<_>>();
-        let next_local = next
-            .required_local_services()
-            .map(|requirement| fiber.base_context.local_slot(requirement.contract))
-            .collect::<BTreeSet<_>>();
-        for slot in previous_local.difference(&next_local) {
-            let remove_slot = state.local_dependents.get_mut(slot).is_some_and(|fibers| {
-                fibers.remove(&fiber.id);
-                fibers.is_empty()
-            });
-            if remove_slot {
-                state.local_dependents.remove(slot);
-            }
-        }
-        for slot in next_local.difference(&previous_local) {
-            state
-                .local_dependents
-                .entry(*slot)
-                .or_default()
-                .insert(fiber.id);
-        }
+        replace_watchers(
+            &mut state.dependents,
+            fiber.id,
+            &previous.requirements,
+            &next.requirements,
+            |req| &req.key,
+            |key| fiber.base_context.service_slot(key),
+        );
+        replace_watchers(
+            &mut state.local_dependents,
+            fiber.id,
+            &previous.local_requirements,
+            &next.local_requirements,
+            |req| req.contract,
+            |contract| fiber.base_context.local_slot(contract),
+        );
     }
 
     pub(super) fn promote_replacement_attempt(&self, fiber: &Fiber) {

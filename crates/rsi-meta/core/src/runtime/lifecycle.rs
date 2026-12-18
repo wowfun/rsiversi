@@ -435,44 +435,40 @@ impl Runtime {
         }
         let report = self.unload_generation(&fiber).await;
         fiber.set_state(FiberState::Disposed);
-        let (required_slots, required_local_slots) = {
-            let data = fiber.data.lock().expect("fiber state poisoned");
-            let attempt = data
-                .attempt
-                .as_ref()
-                .expect("registered Fiber retains its prepared attempt");
-            let portable = attempt
-                .required_services()
-                .map(|service| fiber.base_context.service_slot(service))
-                .collect::<Vec<_>>();
-            let local = attempt
-                .required_local_services()
-                .map(|requirement| fiber.base_context.local_slot(requirement.contract))
-                .collect::<Vec<_>>();
-            (portable, local)
-        };
-        {
+        let retired = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             state.fibers.remove(&id);
             state.reconciliations.remove_queued(id);
-            for slot in required_slots {
-                let remove_entry = state.dependents.get_mut(&slot).is_some_and(|fibers| {
-                    fibers.remove(&id);
-                    fibers.is_empty()
-                });
-                if remove_entry {
-                    state.dependents.remove(&slot);
+            let retired = {
+                let mut data = fiber.data.lock().expect("fiber state poisoned");
+                let attempt = data
+                    .attempt
+                    .as_ref()
+                    .expect("registered Fiber retains its prepared attempt");
+                for key in attempt.required_services() {
+                    attempts::unwatch(
+                        &mut state.dependents,
+                        fiber.base_context.service_slot(key),
+                        id,
+                    );
                 }
-            }
-            for slot in required_local_slots {
-                let remove_entry = state.local_dependents.get_mut(&slot).is_some_and(|fibers| {
-                    fibers.remove(&id);
-                    fibers.is_empty()
-                });
-                if remove_entry {
-                    state.local_dependents.remove(&slot);
+                for req in attempt.required_local_services() {
+                    attempts::unwatch(
+                        &mut state.local_dependents,
+                        fiber.base_context.local_slot(req.contract),
+                        id,
+                    );
                 }
-            }
+                (
+                    data.fiber_reservation.take(),
+                    data.position.take(),
+                    data.factory.take(),
+                    data.desired.take(),
+                    data.attempt.take(),
+                    data.replacement.take(),
+                    data.last_attempt.take(),
+                )
+            };
             if let Some(parent) = fiber.parent
                 && let Some(parent_fiber) = state.fibers.get(&parent.fiber)
             {
@@ -492,22 +488,9 @@ impl Runtime {
                 }
             }
             state.advance_revision();
-        }
-        // Capacity belongs to registry membership, not to management handles
-        // that may outlive disposal.
-        let retired = {
-            let mut data = fiber.data.lock().expect("fiber state poisoned");
-            let retired = (
-                data.fiber_reservation.take(),
-                data.position.take(),
-                data.factory.take(),
-                data.desired.take(),
-                data.attempt.take(),
-                data.replacement.take(),
-            );
-            data.last_attempt = None;
             retired
         };
+        // Release capacity and plugin-owned state outside both locks.
         drop(retired);
         fiber.reconciliation.finish(&fiber.snapshot());
         report
