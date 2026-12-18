@@ -93,6 +93,15 @@ and enforce the complete client composition contract:
   wraps the live New Session button in the sidebar, receives `wide` and
   releases its layers when the drawer closes. A desktop title bar then
   reuses the native action without sidebar layers.
+- The single root slot `sidebar.workspaces` owns the directory area or its
+  rail entry. It receives `wide` and `expandSidebar()`. Only a mounted
+  entry can expand the rail. A replacement suspends native directory
+  updates, row providers and header actions. Search suspends either
+  renderer. Closing search or unloading a replacement restores the latest
+  directory in one pass. If the search opener was replaced, focus moves
+  to the restored directory's first available control. A hidden drawer
+  holds neither renderer. The flat list saves its visible anchor and
+  releases its virtual rows and observers when hidden.
 - `sidebar.session.row.leading` and `sidebar.session.row.trailing` render
   inline marks for published Sessions. Both receive only `sessionId`.
   Rows needing attention and archived rows omit the leading mark.
@@ -226,6 +235,10 @@ and enforce the complete client composition contract:
     `pluginGenerationId`). A renderer receives its host inside the outlet.
     If it throws, the next candidate gets a fresh host. If none succeeds,
     the owner supplies the fallback. Root outlets use the same election.
+    For `single`, `keyed` or a non-overlay `chain`, an owner that needs
+    resources only while its fallback is visible can supply
+    `mountFallback(host)` in place of a fallback node. It owns the host
+    contents and returns cleanup for replacement, hiding and disposal.
   - `list`: mounts all matching entries in deterministic order (`only` filter
     supported), preserving unchanged sibling DOM, focus, and state across peer
     changes. Replacing owner props retires the old renderings and their

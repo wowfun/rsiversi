@@ -1437,6 +1437,7 @@ window.__E2E__ = {
     await checkSessionPreset(context, serverOrigin, locale);
     await checkWorkspaceMarks(context, serverOrigin, locale);
     await checkWorkspaceRefresh(context, serverOrigin, locale);
+    await checkDirectoryOwner(browser, serverOrigin, locale, webWinUa);
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
@@ -4461,6 +4462,7 @@ window.__E2E__ = {
     assert.equal(await page.locator('[data-action="select-workspace"][aria-current]').getAttribute('data-workspace-id'), 'ws_extra');
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
       button === button.ownerDocument.activeElement), true);
+    const addWorkspaceControl = await page.locator('[data-action="add-workspace"]').elementHandle();
     await page.keyboard.press('Control+Alt+k');
     const search = page.locator('search.rsi-history-search');
     const query = search.getByRole('searchbox');
@@ -4497,14 +4499,12 @@ window.__E2E__ = {
     await query.fill('ssnb');
     assert.equal(await search.locator('[data-history="recent"] button').count(), 1);
     assert.equal(await search.locator('[data-history="recent"] button').textContent(), 'Session B');
-    const addWorkspaceControl = await page.locator('[data-action="add-workspace"]').elementHandle();
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
       ...s, sessions:s.sessions.map(row => row.sessionId === 'sess_b' ? {...row,title:'Renamed during search'} : row),
     })));
     await query.fill('renamed during search');
     assert.deepEqual(await search.locator('[data-history="recent"] button').allTextContents(), ['Renamed during search']);
-    assert.equal(await addWorkspaceControl.evaluate(button => button.isConnected), true);
-    await addWorkspaceControl.dispose();
+    assert.equal(await addWorkspaceControl.evaluate(button => button.isConnected), false);
     await query.press('Enter');
     await search.getByText('indexed excerpt', {exact: true}).waitFor();
     await search.getByRole('button', {name:'External conversation'}).click();
@@ -4529,8 +4529,9 @@ window.__E2E__ = {
     ]);
     await query.press('Escape');
     await search.waitFor({state:'detached'});
-    assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
+    assert.equal(await addWorkspaceControl.evaluate(button =>
       button === button.ownerDocument.activeElement), true);
+    await addWorkspaceControl.dispose();
     assert.deepEqual(pageErrors, []);
 
     const sessionOpener = page.locator('.rsi-session-item[data-session-id="sess_b"]');
@@ -6473,6 +6474,153 @@ async function checkWorkspaceMenu(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkDirectoryOwner(browser, origin, locale, userAgent) {
+  // This scenario changes the persisted directory grouping.
+  const page = await browser.newPage({locale, userAgent, viewport:{width:1440, height:900}});
+  try {
+    await page.goto(origin + "/workbench");
+    const row = page.locator('.rsi-session-item[data-session-id="sess_a"]');
+    await row.waitFor();
+    const title = row.locator(".rsi-session-title");
+    const search = page.locator('[data-action="search-history"]');
+    const prior = await title.elementHandle();
+    await search.click();
+    const writes = await prior.evaluate(label => {
+      const {controller} = window.__E2E__;
+      const observed = new MutationObserver(() => {});
+      observed.observe(label, {
+        subtree:true, characterData:true, childList:true,
+      });
+      for (let i = 0; i < 20; i++) {
+        controller.store.setState(s => ({...s,sessions:s.sessions.map(item => item.sessionId === "sess_a" ?
+          {...item,title:"Update " + i} : item)}));
+      }
+      return observed.takeRecords().length;
+    });
+    console.info("hidden directory writes", writes);
+    assert.equal(writes,0);
+    await page.keyboard.press("Escape");
+    assert.equal(await title.innerText(), "Update 19");
+    const nav = page.locator('[data-action="toggle-navigation"]:visible');
+    const custom = page.locator('[data-test="workspace-section"]');
+    const marks = await page.evaluate(() => {
+      const {slots} = window.__E2E__.app;
+      const stats = window.__counts = {mounted:0, disposed:0};
+      slots.forGeneration("row@1","row").register({
+        slot:"sidebar.session.row.trailing", id:"title", order:0,
+        render(host, ctx) {
+          if (ctx.props.sessionId !== "sess_a") return;
+          stats.mounted++;
+          host.textContent = "3";
+          return () => stats.disposed++;
+        },
+      });
+      return stats;
+    });
+    assert.deepEqual(marks,{mounted:1,disposed:0});
+    await row.focus();
+    await page.evaluate(() => {
+      const {slots} = window.__E2E__.app;
+      slots.forGeneration("section@1","section").register({
+        slot:"sidebar.workspaces", id:"alternative", order:1200,
+        render(host, ctx) {
+          const button = document.createElement("button");
+          button.dataset.test = "workspace-section";
+          button.className = "rsi-btn-ghost";
+          button.setAttribute("aria-label","Workspaces");
+          button.textContent = ctx.props.wide ? "Workspaces" : "W";
+          button.onclick = ctx.props.expandSidebar;
+          (window.__directoryLayouts ??= []).push(ctx.props.wide);
+          window.__section = ctx;
+          host.append(button);
+        },
+      });
+    });
+    const focused = el => el.evaluate(node => document.activeElement === node);
+    assert(await focused(nav));
+    assert.equal(await row.count(),0);
+    assert.deepEqual(await page.evaluate(() => window.__counts),{mounted:1,disposed:1});
+    await custom.press("Control+Alt+k");
+    await page.locator('.rsi-history-search').waitFor();
+    assert.equal(await custom.count(),0);
+    assert(!await page.evaluate(() => window.__section.isActionValid()));
+    await page.keyboard.press("Escape");
+    assert(await focused(custom), "the replacement regains keyboard focus after search");
+    await nav.click();
+    assert.equal(await custom.innerText(),"W");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"directory-rail-"+locale+".png")});
+    await page.evaluate(() => { window.__directoryLayouts = []; });
+    await custom.press("Control+Alt+k");
+    await page.locator('.rsi-history-search').waitFor();
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await page.evaluate(() => window.__directoryLayouts),[false],
+      "search from the rail should not mount the expanded directory");
+    await page.evaluate(() => { window.__rail = window.__section; });
+    await custom.press("Enter");
+    assert.equal(await custom.innerText(),"Workspaces");
+    await nav.click();
+    await page.evaluate(() => window.__rail.props.expandSidebar());
+    assert.equal(await custom.innerText(),"W", "an old callback cannot reopen the sidebar");
+    await page.setViewportSize({width:390,height:780});
+    await custom.waitFor({state:"detached"});
+    assert(!await page.evaluate(() => window.__section.isActionValid()));
+    await nav.click();
+    await custom.focus();
+    await page.evaluate(() => {
+      const {controller, app} = window.__E2E__;
+      controller.store.setState(s => ({...s, sessions:s.sessions.map(item =>
+        item.sessionId === "sess_a" ? {...item,title:"Visible again"} : item)}));
+      app.slots.discardGeneration("section@1");
+    });
+    assert.equal(await title.innerText(), "Visible again");
+    assert.deepEqual(await page.evaluate(() => window.__counts), {mounted:2,disposed:1});
+    assert(await focused(page.locator('#rsi-navigation [data-action="toggle-navigation"]')));
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("row@1"));
+    await page.locator('[data-action="session-view-options"]').click();
+    await page.locator('[data-action="toggle-session-grouping"]').click();
+    await page.evaluate(() => {
+      const {controller,wsA} = window.__E2E__;
+      controller.store.setState(s => ({...s, activeSessionId:null,
+        sessions:Array.from({length:3000}, (_, i) => ({
+          workspaceId:wsA, sessionId:"test-" + i, title:"Session " + i, lastActivityMs:4000-i,
+        }))}));
+    });
+    const list = await page.locator(".rsi-session-scroll").elementHandle();
+    await list.evaluate(el => el.scrollTop = 1400*34 + 7);
+    const middle = page.locator('[data-session-id="test-1400"]');
+    await middle.waitFor();
+    const before = (await middle.boundingBox()).y;
+    await search.click();
+    const mounted = await list.evaluate(el => el.querySelectorAll(".rsi-session-item").length);
+    console.info("flat rows during search", mounted);
+    assert.equal(mounted,0);
+    await page.keyboard.press("Escape");
+    await middle.waitFor();
+    assert(Math.abs((await middle.boundingBox()).y - before) < 1, "flat rows restore their scroll anchor");
+    await page.locator('#rsi-navigation [data-action="toggle-navigation"]').click();
+    await nav.click();
+    assert(await middle.isVisible(), "reopening the drawer must retain the flat-list anchor");
+    assert(Math.abs((await middle.boundingBox()).y - before) < 1);
+    await page.setViewportSize({width:1440, height:900});
+    await page.locator('#rsi-navigation.is-rail').waitFor();
+    assert.equal(await middle.count(),0);
+    await nav.click();
+    assert(await middle.isVisible(), "expanding from the rail must retain the flat-list anchor");
+    await page.setViewportSize({width:390,height:780});
+    await page.locator('#rsi-navigation.is-drawer[hidden]').waitFor({state:"attached"});
+    await nav.click();
+    await middle.waitFor();
+    await page.setViewportSize({width:1440,height:900});
+    await page.locator('#rsi-navigation:not(.is-rail, .is-drawer)').waitFor();
+    assert(await middle.isVisible(), "docking an open drawer must not jump to the top");
+    for (const action of ["open-plugins", "new-session"]) {
+      await search.click();
+      await page.locator('[data-action="' + action + '"]').click();
+      assert(await search.isVisible(), action + " restores the wide directory after search");
+    }
+  } finally { await page.close(); }
 }
 
 async function checkWorkspaceRefresh(context, origin, locale) {

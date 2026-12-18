@@ -587,26 +587,26 @@ test("row effects stop when a registration hides its own directory or retires du
       slot, id:"status", order:1,
       render(host, ctx) {
         issued.push(ctx);
-        if (mode === "cleanup") return () => browser.show(false);
+        if (mode === "cleanup") return () => browser.hide();
         if (mode === "replace") {
           if (issued.length === 1) {
-            browser.show(false);
-            browser.show(true);
+            browser.hide();
+            browser.render();
           }
           return;
         }
-        if (mode === "hide" || mode === "reopen") browser.show(false);
+        if (mode === "hide" || mode === "reopen") browser.hide();
         else slots.discardGeneration("ext@1");
       },
     });
-    if (mode === "notify") slots.subscribe(slot, () => browser.show(false));
+    if (mode === "notify") slots.subscribe(slot, () => browser.hide());
     if (mode === "early") register();
     browser = createWorkspaceBrowser(doc, {store,hasRetainedWorkspaceDraft:()=>false}, () => {}, () => {}, () => true, slots);
     doc.body.append(browser.root);
     browser.render();
-    if (mode === "reopen") browser.show(false);
+    if (mode === "reopen") browser.hide();
     if (mode !== "early") register();
-    if (mode === "reopen") browser.show(true);
+    if (mode === "reopen") browser.render();
     if (mode === "replace") {
       assert.equal(issued.length, 3);
       assert.deepEqual(issued.map(ctx => ctx.isActionValid()), [false,true,true]);

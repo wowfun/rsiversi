@@ -107,6 +107,7 @@ export interface SlotOutletOptions {
   only?: string;
   props?: Record<string, unknown> | ((isActionValid: () => boolean) => Record<string, unknown>);
   fallback?: Node | (() => Node | null);
+  mountFallback?(host: HTMLElement): (() => void) | undefined;
   fallbackOnly?: boolean;
   focusOnRemoval?(): void;
   /** Chain kind only: keep fallback permanently mounted and hidden during election. */
@@ -120,7 +121,7 @@ export interface SlotOutletOptions {
 export interface SlotOutletController {
   readonly element: HTMLElement;
   update(options?: Partial<SlotOutletOptions>): void;
-  show(visible: boolean, nextProps?: Record<string, unknown>): void;
+  show(visible: boolean, nextProps?: SlotOutletOptions["props"]): void;
   dispose(): void;
 }
 
@@ -960,7 +961,12 @@ export class SlotRegistry {
 
         singleCleanup = spec.kind === "chain" && opts.fallbackOnly ? undefined : elect(entries, scope);
         if (overlayFallbackHost) overlayFallbackHost.hidden = Boolean(singleCleanup);
-        else if (!singleCleanup) renderFallback(element);
+        else if (!singleCleanup) {
+          if (opts.mountFallback) {
+            element.hidden = false;
+            singleCleanup = opts.mountFallback(element);
+          } else renderFallback(element);
+        }
         element.hidden = element.childNodes.length === 0;
         return;
       }

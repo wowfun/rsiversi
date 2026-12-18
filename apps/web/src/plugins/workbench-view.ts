@@ -1163,9 +1163,9 @@ export function mountWorkbenchApp(
   }
   function openPanel(kind: "plugins" | "schedules") {
     actionCards.closePage();
-    clearHistorySearch();
     const opener = panels[kind];
     dock.closeCompactDrawers();
+    clearHistorySearch();
     if (activePanel?.opener === opener) {
       panelArea.querySelector("h1")?.focus();
       return;
@@ -1208,8 +1208,8 @@ export function mountWorkbenchApp(
     startSessionIn(controller.store.getSnapshot().activeWorkspaceId);
   }
   function startSessionIn(workspace: string | null) {
-    clearHistorySearch();
     navigateToConversation();
+    clearHistorySearch();
     if (workspace) {
       void controller.startNewSession(workspace);
       promptInput.focus();
@@ -1237,15 +1237,114 @@ export function mountWorkbenchApp(
   sidebarScroll.className = "rsi-sidebar-scroll";
   const directorySection = doc.createElement("div");
   directorySection.className = "rsi-sidebar-directory";
-  const workspaceActions = doc.createElement("div");
-  workspaceActions.className = "rsi-workspace-actions";
   let historySearch: ReturnType<typeof createHistorySearch> | undefined;
+  function directoryToolbar() {
+    const element = doc.createElement("div");
+    element.className = "rsi-workspace-actions";
+    const heading = doc.createElement("h2");
+    heading.className = "rsi-section-label";
+    const options = doc.createElement("button");
+    options.type = "button";
+    options.className = "rsi-btn-ghost";
+    options.dataset.action = "session-view-options";
+    options.append(icon(doc, "sliders"));
+    const menu = doc.createElement("div");
+    menu.popover = "auto";
+    menu.className = "rsi-directory-options";
+    menu.setAttribute("role", "group");
+    options.popoverTargetElement = menu;
+    const grouping = doc.createElement("button");
+    grouping.type = "button";
+    grouping.dataset.action = "toggle-session-grouping";
+    function updateGrouping() {
+      const mode = workspaceBrowser.getGroupBy();
+      heading.textContent = t(mode === "flat" ? "nav.sessionList" : "nav.workspaceList");
+      grouping.dataset.groupMode = mode;
+      grouping.textContent = t(mode === "flat" ? "nav.groupByWorkspace" : "nav.groupFlat");
+    }
+    grouping.onclick = () => {
+      menu.hidePopover();
+      workspaceBrowser.setGroupBy(workspaceBrowser.getGroupBy() === "flat" ? "workspace" : "flat");
+      updateGrouping();
+    };
+    const refreshSessions = doc.createElement("button");
+    refreshSessions.type = "button";
+    refreshSessions.dataset.action = "refresh-sessions";
+    refreshSessions.onclick = () => {
+      menu.hidePopover();
+      void controller.refreshRecentSessions("first");
+    };
+    menu.append(grouping, refreshSessions);
+    menu.addEventListener("beforetoggle", event => {
+      if (event.newState === "open") {
+        const rect = options.getBoundingClientRect();
+        menu.style.left = Math.max(8, rect.right - 208) + "px";
+        menu.style.top = Math.min(rect.bottom + 4, window.innerHeight - 100) + "px";
+      }
+    });
+
+    element.append(heading, searchBtn, options, menu, workspaceAdd.group);
+    function localize() {
+      options.title = t("nav.viewOptions");
+      options.setAttribute("aria-label", options.title);
+      menu.setAttribute("aria-label", options.title);
+      refreshSessions.textContent = t("tasks.refresh");
+      updateGrouping();
+    }
+    localize();
+    return {element, heading, localize};
+  }
+
+  let toolbar: ReturnType<typeof directoryToolbar> | undefined;
+  const directoryHost = doc.createElement("div");
+  directoryHost.className = "rsi-directory-host";
+  let directoryScroll = 0;
+  function mountDirectory(host: HTMLElement) {
+    if (!dock.store.getSnapshot().leftOpen) {
+      host.replaceChildren(searchBtn);
+      return;
+    }
+    toolbar ??= directoryToolbar();
+    if (searchBtn.parentNode !== toolbar.element) toolbar.heading.after(searchBtn);
+    const list = workspaceBrowser.root;
+    host.replaceChildren(toolbar.element, list);
+    workspaceBrowser.render();
+    workspaceAdd.show(true);
+    if (directoryScroll) list.scrollTop = directoryScroll;
+    return () => {
+      directoryScroll = workspaceBrowser.getGroupBy() === "flat" ? 0 : list.scrollTop;
+      workspaceBrowser.hide();
+      workspaceAdd.show(false);
+    };
+  }
+  const directorySlot = composition.handles["sidebar.workspaces"]?.mountOutlet(directoryHost, {
+    visible:false, mountFallback:mountDirectory,
+    focusOnRemoval:() => (leftAside.querySelector<HTMLButtonElement>('[data-action="toggle-navigation"]') ?? newBtn).focus(),
+  });
+  function directoryProps(wide: boolean) {
+    return (valid: () => boolean) => ({wide, expandSidebar() {
+      if (!wide && valid()) toggleNavigation();
+    }});
+  }
+  const wideDirectory = directoryProps(true);
+  const railDirectory = directoryProps(false);
+  let releaseDirectory: (() => void) | undefined;
+  function showDirectory(visible: boolean, wide = true) {
+    if (directorySlot) directorySlot.show(visible, wide ? wideDirectory : railDirectory);
+    else {
+      releaseDirectory?.();
+      directoryHost.hidden = !visible;
+      releaseDirectory = visible ? mountDirectory(directoryHost) : undefined;
+      if (!visible) directoryHost.replaceChildren();
+    }
+  }
   // A wheel gesture can cross from the panel shortcuts to the list in one step.
   let lastSplit = -Infinity;
   sidebarScroll.addEventListener("wheel", event => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || !event.deltaY ||
         Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     const rows = historySearch?.scroll ?? workspaceBrowser.root;
+    if (!rows.isConnected) return;
     const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
       : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? sidebarScroll.clientHeight : 1;
     const delta = event.deltaY * scale;
@@ -1273,9 +1372,7 @@ export function mountWorkbenchApp(
     historySearch.dispose();
     historySearch.element.remove();
     historySearch = undefined;
-    workspaceActions.hidden = false;
-    workspaceAdd.show(dock.store.getSnapshot().leftOpen);
-    workspaceBrowser.show(dock.store.getSnapshot().leftOpen);
+    if (dock.store.getSnapshot().leftOpen) showDirectory(true);
   }
   function searchConversations() {
     if (historySearch) {
@@ -1285,22 +1382,22 @@ export function mountWorkbenchApp(
     shell.querySelector(".rsi-archive-notice")?.remove();
     const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
     const expand = !dock.store.getSnapshot().leftOpen;
-    if (expand) dock.toggleLeft();
     historySearch = createHistorySearch(doc, controller, selected => {
-      clearHistorySearch();
       if (expand || (selected && dock.store.getSnapshot().sidebarMode === "drawer")) dock.toggleLeft();
+      else clearHistorySearch();
       if (selected) {
         showConversation();
         promptInput.focus();
       } else {
         const previous = opener?.isConnected ? opener : findSidebarControl(leftAside, opener);
-        (previous ?? leftAside.querySelector<HTMLElement>('[data-action="search-history"]') ?? promptInput).focus({preventScroll:true});
+        const target = previous ?? directoryHost.querySelector<HTMLElement>(
+          ':is(button, a[href], input, [tabindex="0"]):not(:disabled, [hidden], [hidden] *)');
+        (target ?? promptInput).focus({preventScroll:true});
       }
     });
-    workspaceActions.hidden = true;
-    workspaceAdd.show(false);
-    workspaceBrowser.show(false);
-    workspaceActions.after(historySearch.element);
+    if (expand) dock.toggleLeft();
+    else showDirectory(false);
+    directorySection.append(historySearch.element);
     historySearch.focus();
   }
   const renderDrawerScrim = () => {
@@ -1416,15 +1513,14 @@ export function mountWorkbenchApp(
     if (toggle && toggle.nextElementSibling !== newBtn) toggle.after(newBtn);
   }
   const renderSidebarFrame = () => {
-    const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
-    if (!dockState.leftOpen) {
-      clearHistorySearch();
-      workspaceAdd.show(false);
-      workspaceBrowser.show(false);
-    }
     (desktopMenu?.navigation ?? headerNavigation)?.setAttribute("aria-expanded", String(dockState.leftOpen));
     const rail = !desktopMenu && dockState.sidebarMode !== "drawer" && !dockState.leftOpen;
+    if (!dockState.leftOpen) {
+      clearHistorySearch();
+      // Capture the current rows while the directory still has a viewport.
+      showDirectory(rail, false);
+    }
     leftAside.classList.toggle("is-drawer", dockState.sidebarMode === "drawer");
     leftAside.hidden = !dockState.leftOpen && !rail;
     leftAside.classList.toggle("is-rail", rail);
@@ -1458,7 +1554,7 @@ export function mountWorkbenchApp(
       expand.prepend(sidebarMark.element);
       expand.append(badge.element);
       expand.setAttribute("aria-describedby", badge.element.id);
-      leftAside.append(expand, newAction?.element ?? newBtn, panels.root, searchBtn, footer);
+      leftAside.append(expand, newAction?.element ?? newBtn, panels.root, directoryHost, footer);
       settingsSlot.show(true, railSidebar);
       showFooterSlots(false);
       sidebarName.show(false);
@@ -1473,69 +1569,16 @@ export function mountWorkbenchApp(
 
     if (!desktopMenu) brandBar.append(navigationToggle(true));
 
-    const heading = doc.createElement("h2");
-    heading.className = "rsi-section-label";
-    const options = doc.createElement("button");
-    options.type = "button";
-    options.className = "rsi-btn-ghost";
-    options.dataset.action = "session-view-options";
-    options.title = t("nav.viewOptions");
-    options.setAttribute("aria-label", options.title);
-    options.append(icon(doc, "sliders"));
-    const menu = doc.createElement("div");
-    menu.popover = "auto";
-    menu.className = "rsi-directory-options";
-    menu.setAttribute("role", "group");
-    menu.setAttribute("aria-label", options.title);
-    options.popoverTargetElement = menu;
-    const grouping = doc.createElement("button");
-    grouping.type = "button";
-    grouping.dataset.action = "toggle-session-grouping";
-    function updateGrouping() {
-      const mode = workspaceBrowser.getGroupBy();
-      heading.textContent = t(mode === "flat" ? "nav.sessionList" : "nav.workspaceList");
-      grouping.dataset.groupMode = mode;
-      grouping.textContent = t(mode === "flat" ? "nav.groupByWorkspace" : "nav.groupFlat");
-    }
-    updateGrouping();
-    grouping.onclick = () => {
-      menu.hidePopover();
-      workspaceBrowser.setGroupBy(workspaceBrowser.getGroupBy() === "flat" ? "workspace" : "flat");
-      updateGrouping();
-    };
-    const refreshSessions = doc.createElement("button");
-    refreshSessions.type = "button";
-    refreshSessions.dataset.action = "refresh-sessions";
-    refreshSessions.textContent = t("tasks.refresh");
-    refreshSessions.onclick = () => {
-      menu.hidePopover();
-      void controller.refreshRecentSessions("first");
-    };
-    menu.append(grouping, refreshSessions);
-    menu.addEventListener("beforetoggle", event => {
-      if (event.newState === "open") {
-        const rect = options.getBoundingClientRect();
-        menu.style.left = Math.max(8, rect.right - 208) + "px";
-        menu.style.top = Math.min(rect.bottom + 4, window.innerHeight - 100) + "px";
-      }
-    });
-
-    workspaceActions.replaceChildren(heading, searchBtn, options, menu, workspaceAdd.group);
-    workspaceBrowser.render();
-    workspaceBrowser.show(!historySearch);
-    const sessionContainer = workspaceBrowser.root;
-
     const disconnectLabel = t("nav.disconnect");
     logoutBtn.title = disconnectLabel;
     logoutBtn.setAttribute("aria-label", disconnectLabel);
     logoutBtn.replaceChildren(icon(doc, "sign-out"));
     logoutStatus.textContent = t("nav.logoutFailed");
     footer.append(logoutBtn, logoutStatus);
-    directorySection.replaceChildren(workspaceActions, sessionContainer);
+    if (directoryHost.parentElement !== directorySection) directorySection.prepend(directoryHost);
     sidebarScroll.replaceChildren(panels.root, directorySection);
     leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
-    if (historySearch) workspaceActions.after(historySearch.element);
-    workspaceAdd.show(!historySearch);
+    showDirectory(!historySearch);
     settingsSlot.show(true, expandedSidebar);
     showFooterSlots(true);
     sidebarMark.show(true);
@@ -1550,7 +1593,7 @@ export function mountWorkbenchApp(
     else {
       const scrollTop = directory.scrollTop;
       renderSidebarFrame();
-      directory.scrollTop = scrollTop;
+      if (scrollTop) directory.scrollTop = scrollTop;
     }
     if (focused && focused !== doc.activeElement) {
       (leftAside.contains(focused) ? focused : findSidebarControl(leftAside, focused))?.focus({preventScroll:true});
@@ -3763,6 +3806,8 @@ export function mountWorkbenchApp(
     syncPresetSettings();
     preset.sync();
     panels.localize();
+    toolbar?.localize();
+    if (workspaceBrowser.root.isConnected) workspaceBrowser.render();
     renderLeftSidebar();
     renderTopbar();
     renderComposerLabels();
@@ -4137,6 +4182,7 @@ export function mountWorkbenchApp(
       inheritedHistory?.rows.dispose();
       durableRows.dispose();
       historySearch?.dispose();
+      showDirectory(false);
       workspaceBrowser.dispose();
       readingWidth.dispose();
       sessionPanel.dispose();
@@ -4185,7 +4231,6 @@ export function mountWorkbenchApp(
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);
-      workspaceAdd.show(false);
       switcher.sync(false);
       showHeroOptions(undefined);
       showOverlay(undefined);

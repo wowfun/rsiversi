@@ -438,6 +438,11 @@ pre,
 }
 .rsi-sidebar-scroll > .rsi-panel-list { margin-block: 12px 8px; }
 
+.rsi-directory-host { display: contents; }
+.rsi-sidebar-directory > .rsi-directory-host > div:not(.rsi-workspace-actions) {
+  min-height: 0;
+  overflow: auto;
+}
 .rsi-sidebar-directory {
   display: flex;
   flex-direction: column;

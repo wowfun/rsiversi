@@ -15,7 +15,7 @@ import {
   type WorkspaceItem,
 } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
-import { createVirtualList, type VirtualListController } from "../primitives/virtual-list.ts";
+import { createVirtualList, type VirtualListAnchor, type VirtualListController } from "../primitives/virtual-list.ts";
 
 interface Group {
   workspace?: WorkspaceLabel;
@@ -71,7 +71,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let groupBy: "workspace" | "flat" = loadPersistedGroupBy(doc);
   let lastSelected: string | null = null;
   let revealedSession: string | undefined;
-  let revealPage: (offset: number) => HTMLElement | null | undefined;
+  let revealPage: ((offset: number) => HTMLElement | null | undefined) | undefined;
   let flatVirtual: VirtualListController<SessionSummaryItem, "flat"> | null = null;
   let flatContainer: HTMLDivElement | null = null;
   let catalog: WorkspaceItem[] | undefined;
@@ -180,24 +180,30 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const menu = sessionMenu(root, slots, handles, bindingFor, rename);
   const hasEffects = () => extensions.size || preview.active || menu.active;
   let watchers: (() => void)[] | undefined;
-  function show(visible: boolean) {
-    if (visible === !!watchers) return;
-    root.hidden = !visible;
-    if (visible) {
-      const owner = watchers = [preview.watch(), menu.watch()];
-      watchRowSlot(owner, "leading", "sidebar.session.row.leading");
-      watchRowSlot(owner, "trailing", "sidebar.session.row.trailing");
-      watchRowSlot(owner, "action", "sidebar.workspaces.session.row.action");
-    } else {
-      for (const stop of watchers!) stop();
-      watchers = undefined;
-      if (extensions.size) {
-        extensions.clear();
-        for (const row of root.querySelectorAll(".rsi-session-item")) releaseRow(row.parentElement!);
-      }
-    }
+  let anchor: VirtualListAnchor | null = null;
+  function render() {
+    drawDirectory();
+    if (watchers) return;
+    const owner = watchers = [preview.watch(), menu.watch()];
+    watchRowSlot(owner, "leading", "sidebar.session.row.leading");
+    watchRowSlot(owner, "trailing", "sidebar.session.row.trailing");
+    watchRowSlot(owner, "action", "sidebar.workspaces.session.row.action");
   }
-  show(true);
+
+  function hide() {
+    if (!watchers) return;
+    for (const stop of watchers) stop();
+    watchers = undefined;
+    if (extensions.size) {
+      extensions.clear();
+      for (const row of root.querySelectorAll(".rsi-session-item")) releaseRow(row.parentElement!);
+    }
+    if (flatVirtual) {
+      anchor = root.scrollTop ? flatVirtual.captureAnchor() : null;
+      clearFlatVirtual();
+    }
+    revealPage = undefined;
+  }
 
   function releaseRow(wrapper: HTMLElement) {
     const binding = rowBindings.get(wrapper)!;
@@ -253,7 +259,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         more.removeAttribute("aria-busy");
         const view = controller.store.getSnapshot();
         if (view.recentError || !root.isConnected || (doc.activeElement !== more && doc.activeElement !== doc.body)) return;
-        const target = revealPage(recentError ? 0 : sessions.length)
+        const target = revealPage?.(recentError ? 0 : sessions.length)
           ?? (more.isConnected ? more : root.parentElement?.querySelector<HTMLElement>('[data-action="search-history"]'));
         target?.focus();
       };
@@ -617,7 +623,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   const sections = new Map<string, ReturnType<typeof createSection>>();
 
-  function render() {
+  function drawDirectory() {
     const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
       recentNext, recentError} = controller.store.getSnapshot();
     root.setAttribute("aria-label", t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList"));
@@ -665,7 +671,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           },
         });
       }
-      flatVirtual.update(sorted, "flat");
+      flatVirtual.update(sorted, "flat", anchor ? {anchor} : undefined);
+      anchor = null;
       revealPage = offset => {
         const item = offset === 0 ? sorted[0] : sessions[offset];
         return item && flatVirtual?.scrollToKey(item.sessionId)?.querySelector<HTMLElement>(".rsi-session-item");
@@ -760,7 +767,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
   return {
     root,
-    show,
+    hide,
     labels,
     render,
     updateSelection,
@@ -772,9 +779,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       render();
     },
     dispose() {
-      show(false);
+      hide();
       clearSections();
-      clearFlatVirtual();
     },
   };
 }

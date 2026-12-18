@@ -686,6 +686,35 @@ test("a list renderer that moves to another Session releases the outgoing action
   assert(!renders[1].isActionValid());
 });
 
+test("an exclusive fallback keeps resources only while it owns the outlet", () => {
+  const slots = new SlotRegistry();
+  const doc = createMiniDocument();
+  const host = doc.createElement("div");
+  const events = [];
+  const slot = "sidebar.workspaces";
+  const outlet = slots.mountSlotOutlet(host, slot, {visible:false, mountFallback(container) {
+    events.push("mount");
+    container.textContent = "builtin";
+    return () => events.push("release");
+  }});
+  assert.deepEqual(events,[]);
+  outlet.show(true);
+  assert.equal(host.textContent, "builtin");
+  const remove = slots.register({slot, id:"source", pluginId:"custom", order:42, render(container) {
+    events.push("custom");
+    container.textContent = "custom";
+    return () => events.push("retire");
+  }});
+  assert.equal(host.textContent, "custom");
+  remove();
+  assert.equal(host.textContent, "builtin");
+  outlet.show(false);
+  assert.equal(host.textContent, "");
+  outlet.show(true);
+  outlet.dispose();
+  assert.deepEqual(events,["mount","release","custom","retire","mount","release","mount","release"]);
+});
+
 test("visible outlets of one owner share registration and Session notifications", () => {
   const slots = new SlotRegistry();
   const owner = slots.declareSlot("conversation.input.model.label");
