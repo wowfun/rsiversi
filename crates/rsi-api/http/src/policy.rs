@@ -64,9 +64,12 @@ impl HttpConfig {
         self.validated_authority().map(|_| ())
     }
 
-    pub(crate) fn policy(&self) -> Result<Policy> {
-        let authority = self.validated_authority()?;
-        Ok(Policy::new(authority.as_str(), self.tls.is_some()))
+    pub(crate) fn admit(self) -> Result<ListenerConfig> {
+        Ok(ListenerConfig {
+            authority: self.validated_authority()?,
+            bind: self.bind,
+            tls: self.tls,
+        })
     }
 
     fn validated_authority(&self) -> Result<http::uri::Authority> {
@@ -75,50 +78,39 @@ impl HttpConfig {
         }
         let canonical = url::Url::parse(&self.public_origin)
             .map_err(|_| ApiError::Invalid("public origin is invalid".into()))?;
-        if canonical.origin().ascii_serialization() != self.public_origin
-            || !canonical.username().is_empty()
-            || canonical.password().is_some()
-            || canonical.query().is_some()
-            || canonical.fragment().is_some()
-            || canonical.path() != "/"
-        {
+        if canonical.origin().ascii_serialization() != self.public_origin {
             return Err(ApiError::Invalid(
                 "public origin must be a canonical scheme and authority".into(),
             ));
         }
-        let uri: http::Uri = self
-            .public_origin
-            .parse()
-            .map_err(|_| ApiError::Invalid("public origin is invalid".into()))?;
-        let authority = uri
-            .authority()
-            .ok_or_else(|| ApiError::Invalid("public origin requires an authority".into()))?;
-        if authority.as_str().contains('@')
-            || uri.query().is_some()
-            || !matches!(uri.path(), "" | "/")
-        {
-            return Err(ApiError::Invalid(
-                "public origin must contain only scheme and authority".into(),
-            ));
-        }
-        let secure = self.tls.is_some();
-        if secure {
-            if self.allow_loopback_http || uri.scheme_str() != Some("https") {
+        if self.tls.is_some() {
+            if self.allow_loopback_http || canonical.scheme() != "https" {
                 return Err(ApiError::Invalid(
                     "TLS requires an HTTPS origin and no insecure opt-in".into(),
                 ));
             }
         } else if !self.allow_loopback_http
             || !self.bind.ip().is_loopback()
-            || uri.scheme_str() != Some("http")
-            || !matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]")
+            || canonical.scheme() != "http"
+            || !matches!(
+                canonical.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]")
+            )
         {
             return Err(ApiError::Invalid(
                 "HTTP requires explicit loopback development configuration".into(),
             ));
         }
-        Ok(authority.clone())
+        canonical[url::Position::BeforeHost..url::Position::AfterPort]
+            .parse()
+            .map_err(|_| ApiError::Invalid("public origin requires an HTTP authority".into()))
     }
+}
+
+pub(crate) struct ListenerConfig {
+    pub bind: SocketAddr,
+    pub authority: http::uri::Authority,
+    pub tls: Option<TlsFiles>,
 }
 
 pub(crate) fn one<'a>(headers: &'a http::HeaderMap, name: &str) -> Result<Option<&'a str>> {
@@ -133,7 +125,40 @@ pub(crate) fn one<'a>(headers: &'a http::HeaderMap, name: &str) -> Result<Option
     Ok(value)
 }
 
+#[test]
+fn browser_authority_uses_the_bound_socket_or_the_validated_frontend() {
+    for (address, expected) in [
+        ("127.0.0.1:80", "http://127.0.0.1"),
+        ("[::1]:80", "http://[::1]"),
+        ("127.0.0.1:8080", "http://127.0.0.1:8080"),
+    ] {
+        let address = address.parse().unwrap();
+        assert_eq!(Policy::loopback(address, None).origin, expected);
+        let frontend = LoopbackBrowserOrigin::new("http://[::1]:8888".into()).unwrap();
+        assert_eq!(
+            Policy::loopback(address, Some(&frontend)).origin,
+            frontend.as_str()
+        );
+    }
+    for invalid in [
+        "http://localhost:0",
+        "http://127.0.0.1:80",
+        "http://remote.test",
+        "https://localhost",
+    ] {
+        assert!(LoopbackBrowserOrigin::new(invalid.into()).is_err());
+    }
+}
+
 impl Policy {
+    pub(crate) fn loopback(address: SocketAddr, frontend: Option<&LoopbackBrowserOrigin>) -> Self {
+        if let Some(origin) = frontend {
+            return Self::new(&origin.as_str()["http://".len()..], false);
+        }
+        let authority = address.to_string();
+        Self::new(authority.strip_suffix(":80").unwrap_or(&authority), false)
+    }
+
     pub(crate) fn new(authority: &str, secure: bool) -> Self {
         use sha2::{Digest, Sha256};
         Self {

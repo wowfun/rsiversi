@@ -11,7 +11,10 @@ types. Their URL authority and retained-byte limits are unchanged.
 `LoopbackBrowserOrigin` admits an explicit canonical loopback HTTP frontend
 Origin for a caller-owned local proxy. The supplying application must establish
 and retain that proxy's socket ownership before constructing the listener.
-`LocalBrowserHttpFactory` otherwise derives its Origin from its own socket.
+`LocalBrowserHttpFactory` retains only the requested port during preparation.
+Without an explicit frontend it derives its Origin from the selected loopback
+socket, omitting the default HTTP port. The listener captures its actual
+address once and exposes it through `HttpServer::local_addr`.
 Both modes keep the same exact Host/Origin, device cookie and CSRF checks;
 forwarded headers cannot select or override the admitted Origin.
 
@@ -155,7 +158,9 @@ Production listeners require explicit PEM certificate and key files. HTTP
 and HTTPS origins must use their canonical URL spelling at configuration
 admission: lowercase hostnames, normalized IP literals, no default port or trailing
 slash. Noncanonical values fail before opening sockets or TLS files, matching
-the native client configuration contract.
+the native client configuration contract. A prepared HTTP plugin carries the
+validated authority and TLS selection through activation. Direct callers of
+`bind` and `from_listener` supply fresh configuration at those boundaries.
 Insecure HTTP requires explicit development configuration, a loopback listener and a loopback
 public origin. The adapter never trusts forwarded headers or silently assumes an
 external TLS terminator. TLS negotiates HTTP/2 or HTTP/1.1; explicit development

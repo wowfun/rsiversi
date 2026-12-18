@@ -1,4 +1,4 @@
-use crate::{HttpConfig, HttpServer, HttpServices};
+use crate::{HttpConfig, HttpServer, HttpServices, policy::ListenerConfig};
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiDispatchContract, ApiError, ConnectionDescriptionContract, DeviceAuthenticationContract,
@@ -7,6 +7,7 @@ use rsi_api_protocol::{
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
+use serde::Deserialize;
 use std::{fmt, net::SocketAddr, sync::Arc};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -74,25 +75,32 @@ impl HttpFactory {
         self
     }
 }
+fn require_services(prepared: PreparedActivation) -> PreparedActivation {
+    prepared
+        .requiring_local::<ApiDispatchContract>()
+        .requiring_local::<DeviceAuthenticationContract>()
+        .requiring_local::<ConnectionDescriptionContract>()
+}
+
+fn prepare_http(desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+    let config = HttpConfig::deserialize(desired)
+        .map_err(|error| MetaError::InvalidInput(error.to_string()))?
+        .admit()
+        .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
+    let bytes = size_of::<ListenerConfig>()
+        + config.authority.as_str().len()
+        + config.tls.as_ref().map_or(0, |files| {
+            files.certificate.as_os_str().len() + files.key.as_os_str().len()
+        });
+    Ok(require_services(PreparedActivation::unchanged_with_state(
+        config, bytes,
+    )))
+}
+
 #[async_trait]
 impl PluginFactory for HttpFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: HttpConfig = serde_json::from_value(desired.clone())
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        config
-            .validate()
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let bytes = std::mem::size_of::<HttpConfig>()
-            + config.public_origin.len()
-            + config.tls.as_ref().map_or(0, |files| {
-                files.certificate.as_os_str().len() + files.key.as_os_str().len()
-            });
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, bytes)
-                .requiring_local::<ApiDispatchContract>()
-                .requiring_local::<DeviceAuthenticationContract>()
-                .requiring_local::<ConnectionDescriptionContract>(),
-        )
+        prepare_http(desired)
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         activate(plan, None, None, None, self.upstream.clone(), None).await
@@ -125,9 +133,7 @@ impl StaticHttpFactory {
 #[async_trait]
 impl PluginFactory for StaticHttpFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        Ok(HttpFactory::default()
-            .prepare(desired)?
-            .requiring_local::<crate::HttpAssetsContract>())
+        Ok(prepare_http(desired)?.requiring_local::<crate::HttpAssetsContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let assets = plan.local::<crate::HttpAssetsContract>()?;
@@ -146,11 +152,10 @@ async fn activate(
     mut plan: ActivationPlan,
     assets: Option<Arc<dyn crate::HttpAssets>>,
     bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
-    frontend_origin: Option<crate::LoopbackBrowserOrigin>,
+    frontend_origin: Option<&crate::LoopbackBrowserOrigin>,
     upstream: Option<Arc<crate::ApplicationRoutes>>,
     session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
 ) -> rsi_meta::Result<()> {
-    let mut config = plan.take_state::<HttpConfig>()?;
     let execution = plan.context().runtime().execution().clone();
     let description = plan.local::<ConnectionDescriptionContract>()?;
     let services = HttpServices {
@@ -159,33 +164,29 @@ async fn activate(
         endpoint: description.endpoint_id.clone(),
         epoch: description.host_epoch.clone(),
     };
-    let server = if let Some(bootstrap) = bootstrap {
-        let listener = tokio::net::TcpListener::bind(config.bind)
-            .await
-            .map_err(|error| {
-                MetaError::Activation(format!(
-                    "Cannot listen on {}; use --port to select another port: {error}",
-                    config.bind
-                ))
-            })?;
-        config.bind = listener
-            .local_addr()
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        config.public_origin = if let Some(origin) = frontend_origin {
-            origin.as_str().to_owned()
-        } else if config.bind.port() == 80 {
-            "http://127.0.0.1".into()
-        } else {
-            format!("http://{}", config.bind)
-        };
-        HttpServer::from_listener(execution.clone(), listener, config, services)
-            .await
-            .and_then(|server| server.with_browser_bootstrap(bootstrap))
+    let mut server = if let Some(bootstrap) = bootstrap {
+        let bind = SocketAddr::from(([127, 0, 0, 1], plan.take_state::<u16>()?));
+        let listener = tokio::net::TcpListener::bind(bind).await.map_err(|error| {
+            MetaError::Activation(format!(
+                "Cannot listen on {bind}; use --port to select another port: {error}",
+            ))
+        })?;
+        HttpServer::browser(
+            execution.clone(),
+            listener,
+            frontend_origin,
+            services,
+            bootstrap,
+        )
     } else {
-        HttpServer::bind(execution.clone(), config, services).await
+        HttpServer::bind_admitted(
+            execution.clone(),
+            plan.take_state::<ListenerConfig>()?,
+            services,
+        )
+        .await
     }
     .map_err(|error| MetaError::Activation(error.to_string()))?;
-    let mut server = server;
     server.set_browser_owner(plan.context().lookup_local::<crate::BrowserOwnerContract>());
     server.set_browser_session_bootstrap(session_bootstrap.or_else(|| {
         plan.context()
@@ -208,9 +209,7 @@ async fn activate(
         Some(upstream) => server.with_application_upstream(upstream),
         None => server,
     };
-    let address = server
-        .local_addr()
-        .map_err(|error| MetaError::Activation(error.to_string()))?;
+    let address = server.local_addr();
     let stop = CancellationToken::new();
     let diagnostics = server.diagnostics();
     let guard = stop.clone().drop_guard();
@@ -305,19 +304,13 @@ impl LocalBrowserHttpFactory {
 #[async_trait]
 impl PluginFactory for LocalBrowserHttpFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let port: u16 = serde_json::from_value(desired.clone())
+        let port = u16::deserialize(desired)
             .map_err(|_| MetaError::InvalidInput("invalid local Web port".into()))?;
-        let config = HttpConfig {
-            bind: ([127, 0, 0, 1], port).into(),
-            public_origin: "http://127.0.0.1".into(),
-            tls: None,
-            allow_loopback_http: true,
-        };
-        let config = serde_json::to_value(config)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        Ok(HttpFactory::default()
-            .prepare(&config)?
-            .requiring_local::<crate::HttpAssetsContract>())
+        Ok(require_services(PreparedActivation::unchanged_with_state(
+            port,
+            size_of::<u16>(),
+        ))
+        .requiring_local::<crate::HttpAssetsContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let assets = plan.local::<crate::HttpAssetsContract>()?;
@@ -325,7 +318,7 @@ impl PluginFactory for LocalBrowserHttpFactory {
             plan,
             Some(assets),
             Some(self.bootstrap.clone()),
-            self.frontend_origin.clone(),
+            self.frontend_origin.as_ref(),
             self.upstream.clone(),
             self.session_bootstrap.clone(),
         )

@@ -1441,6 +1441,11 @@ fn noncanonical_origins_are_rejected_before_transport_startup() {
         "https://[0:0:0:0:0:0:0:1]:8080",
         "https://localhost:65536",
         "https://localhost:08080",
+        "https://user@localhost",
+        "https://localhost?query",
+        "https://localhost#fragment",
+        "https://localhost/path",
+        "ftp://localhost",
     ] {
         config.public_origin = origin.into();
         assert!(
@@ -1985,6 +1990,45 @@ impl rsi_meta::PluginFactory for EmptyWebAssets {
         )
     }
 }
+#[tokio::test]
+async fn local_browser_preparation_only_retains_the_port() {
+    use rsi_api_http::LocalBrowserHttpFactory;
+    use rsi_meta::{ResolvedFactory, Runtime, RuntimeLimits, UpdateMode};
+    let mut limits = RuntimeLimits::default();
+    limits.payloads.maximum_config_bytes = 5;
+    limits.payloads.maximum_prepared_state_bytes = size_of::<u16>();
+    let runtime = Runtime::new(limits).unwrap();
+    let prepare = |config| {
+        runtime.prepare(
+            ResolvedFactory::linked(
+                "http",
+                "test",
+                UpdateMode::Replayable,
+                Arc::new(LocalBrowserHttpFactory::new(Arc::new(Bootstrap(
+                    std::sync::atomic::AtomicBool::new(false),
+                )))),
+            ),
+            config,
+        )
+    };
+    for port in [0, u16::MAX] {
+        let prepared = prepare(serde_json::json!(port)).unwrap();
+        drop(prepared);
+    }
+    for invalid in [
+        serde_json::json!(65536),
+        serde_json::json!(-1),
+        serde_json::json!("1"),
+    ] {
+        assert!(matches!(
+            prepare(invalid),
+            Err(rsi_meta::MetaError::InvalidInput(_))
+        ));
+    }
+    assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 0);
+    assert!(runtime.shutdown().await.is_complete());
+}
+
 #[tokio::test]
 async fn local_browser_factory_admits_only_the_owned_frontend_origin_and_never_rewrites_csrf() {
     use rsi_api_http::{HttpListenerContract, LocalBrowserHttpFactory, LoopbackBrowserOrigin};

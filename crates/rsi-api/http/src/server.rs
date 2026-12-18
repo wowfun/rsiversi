@@ -2,7 +2,7 @@ use crate::{
     HttpConfig,
     access::Access,
     delivery::{Delivery, Flush, FlushIo},
-    policy::{Policy, one},
+    policy::{ListenerConfig, Policy, one},
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -77,6 +77,7 @@ pub(crate) struct State {
 /// Native listener whose shutdown releases transports independently of admitted mutations.
 pub struct HttpServer {
     listener: TcpListener,
+    address: SocketAddr,
     state: State,
     tls: Option<TlsAcceptor>,
 }
@@ -114,15 +115,27 @@ impl HttpServer {
         config: HttpConfig,
         services: HttpServices,
     ) -> Result<Self> {
-        let policy = config.policy()?;
-        let tls = match &config.tls {
-            Some(files) => Some(crate::tls::acceptor(files).await?),
-            None => None,
-        };
+        Self::bind_admitted(execution, config.admit()?, services).await
+    }
+
+    pub(crate) async fn bind_admitted(
+        execution: Execution,
+        config: ListenerConfig,
+        services: HttpServices,
+    ) -> Result<Self> {
+        let tls = config.acceptor().await?;
         let listener = TcpListener::bind(config.bind)
             .await
             .map_err(|_| ApiError::Backend("HTTP bind failed".into()))?;
-        Ok(Self::new(execution, listener, policy, tls, services))
+        let address = bound_address(&listener)?;
+        Ok(Self::new(
+            execution,
+            listener,
+            address,
+            config.policy(),
+            tls,
+            services,
+        ))
     }
 
     /// Uses an already-bound listener, preserving all configured security validation.
@@ -132,26 +145,41 @@ impl HttpServer {
         config: HttpConfig,
         services: HttpServices,
     ) -> Result<Self> {
-        if listener
-            .local_addr()
-            .map_err(|_| ApiError::Invalid("listener address unavailable".into()))?
-            != config.bind
-        {
+        let address = bound_address(&listener)?;
+        if address != config.bind {
             return Err(ApiError::Invalid(
                 "listener differs from configured bind address".into(),
             ));
         }
-        let policy = config.policy()?;
-        let tls = match &config.tls {
-            Some(files) => Some(crate::tls::acceptor(files).await?),
-            None => None,
-        };
-        Ok(Self::new(execution, listener, policy, tls, services))
+        let config = config.admit()?;
+        let tls = config.acceptor().await?;
+        Ok(Self::new(
+            execution,
+            listener,
+            address,
+            config.policy(),
+            tls,
+            services,
+        ))
+    }
+
+    pub(crate) fn browser(
+        execution: Execution,
+        listener: TcpListener,
+        frontend: Option<&crate::LoopbackBrowserOrigin>,
+        services: HttpServices,
+        bootstrap: Arc<dyn crate::BrowserBootstrap>,
+    ) -> Result<Self> {
+        let address = bound_address(&listener)?;
+        let policy = Policy::loopback(address, frontend);
+        Self::new(execution, listener, address, policy, None, services)
+            .with_browser_bootstrap(bootstrap)
     }
 
     fn new(
         execution: Execution,
         listener: TcpListener,
+        address: SocketAddr,
         policy: Policy,
         tls: Option<TlsAcceptor>,
         services: HttpServices,
@@ -159,6 +187,7 @@ impl HttpServer {
         let fallback_browser_principal = State::default_browser_principal(&services.endpoint);
         Self {
             listener,
+            address,
             state: State {
                 assets: None,
                 upstream: None,
@@ -224,16 +253,15 @@ impl HttpServer {
         mut self,
         bootstrap: Arc<dyn crate::BrowserBootstrap>,
     ) -> Result<Self> {
-        validate_bootstrap(self.local_addr()?, self.tls.is_some())?;
+        validate_bootstrap(self.address, self.tls.is_some())?;
         self.state.bootstrap = Some(bootstrap);
         Ok(self)
     }
 
     /// Returns the actual listener address, including its selected ephemeral port.
-    pub fn local_addr(&self) -> Result<SocketAddr> {
-        self.listener
-            .local_addr()
-            .map_err(|_| ApiError::Backend("listener address unavailable".into()))
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
     }
 
     /// Observes API failures without retaining the listener or any request payload.
@@ -955,6 +983,25 @@ pub(crate) fn failure(error: ApiError) -> Response<Body> {
         .headers_mut()
         .insert("content-length", http::HeaderValue::from(length));
     response
+}
+
+fn bound_address(listener: &TcpListener) -> Result<SocketAddr> {
+    listener
+        .local_addr()
+        .map_err(|_| ApiError::Backend("listener address unavailable".into()))
+}
+
+impl ListenerConfig {
+    async fn acceptor(&self) -> Result<Option<TlsAcceptor>> {
+        match &self.tls {
+            Some(files) => crate::tls::acceptor(files).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn policy(&self) -> Policy {
+        Policy::new(self.authority.as_str(), self.tls.is_some())
+    }
 }
 
 fn validate_bootstrap(address: SocketAddr, tls: bool) -> Result<()> {
