@@ -159,6 +159,15 @@ and enforce the complete client composition contract:
   release the outgoing body. A focused control returns to the panel toggle
   when its renderer is removed. Keep the keyboard focus outline visible
   even at the bottom of the scrollable panel.
+- The Chat panel toggle can show the inline
+  `conversation.session.panel.activity.icon` keyed by `subagents` while
+  the last observed subtree has running or waiting Agents. Keep the
+  native glyph when no renderer succeeds. The activity count has a
+  localized description on the button. Closing the panel keeps this
+  indicator without initiating activity reads. Keep the count inside the
+  viewport on touch screens. Removing the icon leaves
+  keyboard focus on the toggle. Idle Agents and a different Session do
+  not keep the old indicator.
 - The Session panel owns two Session lists, `conversation.session.panel.environment.row`
   and `conversation.session.panel.section`. Both receive `presentation`
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay

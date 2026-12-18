@@ -105,6 +105,7 @@ export interface SessionPanelController {
   dismissOverlay(): void;
   refreshTools(): void;
   getLayoutMode(): "closed" | "docked" | "overlay";
+  releaseSession(): void;
   hasNativeBody(): boolean;
   detailsVisible(): boolean;
   setFoldMode(mode: TranscriptViewMode): void;
@@ -122,6 +123,7 @@ export interface SessionPanelOptions {
   panelSlots?: ActivitySlots & {
     "conversation.session.panel.section.actions"?: SlotAuthorityHandle;
     "conversation.chat.aside"?: SlotAuthorityHandle;
+    "conversation.session.panel.activity.icon"?: SlotAuthorityHandle;
   };
   onSelectSubagent: (id: string) => void;
   onInspectSubagent?: (agent: Subagent) => void;
@@ -166,7 +168,16 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const toggleBadge = doc.createElement("span");
   toggleBadge.className = "rsi-session-panel-badge";
   toggleBadge.hidden = true;
-  toggleButton.append(icon(doc, "list"), toggleBadge);
+  const listIcon = icon(doc, "list");
+  toggleButton.append(listIcon, toggleBadge);
+  const activityIcon = options.panelSlots?.["conversation.session.panel.activity.icon"]?.mountOutlet(doc.createElement("span"), {
+    entryKey:"subagents", visible:false,
+    onSelection(host) {
+      const glyph = host ?? listIcon;
+      if (toggleButton.firstElementChild !== glyph) toggleButton.replaceChildren(glyph, toggleBadge);
+    },
+  });
+  activityIcon?.element.setAttribute("aria-hidden", "true");
 
   const panel = doc.createElement("aside");
   panel.id = "rsi-session-panel";
@@ -439,7 +450,16 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   function updateIndicators(): number {
     const activeTurns = lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0;
-    const subagents = lastData.details?.subagents?.activeCount ?? 0;
+    const subagents = lastData.sessionId && lastData.viewMode === "chat"
+      ? lastData.details?.subagents?.activeCount ?? 0 : 0;
+    activityIcon?.show(subagents > 0);
+    const agents = subagents ? t("sessionPanel.subagents") + " · " + subagents : null;
+    const description = activeTurns
+      ? t("sessionPanel.activeTurns") + (agents ? " · " + agents : "") : agents;
+    if (toggleButton.getAttribute("aria-description") !== description) {
+      if (description) toggleButton.setAttribute("aria-description", description);
+      else toggleButton.removeAttribute("aria-description");
+    }
     const totalActive = activeTurns + subagents;
     const badge = totalActive ? String(totalActive) : "";
     if (toggleBadge.textContent !== badge) {
@@ -633,6 +653,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     dismissOverlay,
     refreshTools,
     getLayoutMode: () => layoutMode,
+    releaseSession() {
+      aside?.show(false);
+      activityIcon?.show(false);
+    },
     hasNativeBody,
     detailsVisible: () => !details.hidden,
     setFoldMode,
@@ -685,6 +709,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     dispose() {
       doc.removeEventListener("pointerdown", onPointerDown);
       onEndInsetChange?.(0);
+      activityIcon?.dispose();
       if (aside) aside.dispose();
       else if (hasNativeBody()) releaseBody();
       heading.actions?.dispose();

@@ -5411,6 +5411,13 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-topbar .rsi-segmented { margin-inline-start: 6px; }
   .rsi-topbar [role="tab"] { min-height: 30px; padding-block: 5px 9px; }
 }
+[data-slot="conversation.session.panel.activity.icon"] {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+}
 .rsi-session-panel-badge {
   position: absolute;
   top: -2px;

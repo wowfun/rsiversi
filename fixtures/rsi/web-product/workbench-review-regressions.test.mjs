@@ -1446,6 +1446,7 @@ window.__E2E__ = {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkActivityGlyph(context, serverOrigin, locale);
     await checkChatAside(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
     await checkWorkflowSettlement(context, serverOrigin, locale);
@@ -6163,6 +6164,80 @@ async function checkWorkflowSettlement(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkActivityGlyph(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:780});
+    await page.goto(origin+"/workbench");
+    const toggle = page.locator("[data-action=toggle-session-panel]");
+    const badge = toggle.locator(".rsi-session-panel-badge");
+    const glyph = toggle.locator('[data-slot="conversation.session.panel.activity.icon"]');
+    await toggle.waitFor();
+    const reads = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/session/agent-subtree/1/read")).length);
+    await page.evaluate(async ()=>{
+      const {icon}=await import("/document/assets/primitives/icon.js");
+      const env=window.__E2E__;
+      env.childPaneProbe=true;
+      env.icons=[];
+      env.install=()=>env.slots.forGeneration("island@1","island").register({
+        slot:"conversation.session.panel.activity.icon",key:"subagents",id:"agents",order:1,
+        render(host,ctx) {
+          host.append(icon(document,"team"));
+          env.icons.push(ctx);
+        },
+      });
+    });
+    const prior=await reads();
+    await toggle.click();
+    await badge.waitFor();
+    await toggle.click();
+    assert.equal(await badge.textContent(),"1");
+    const loaded=await reads();
+    assert.equal(loaded,prior+1);
+    await toggle.focus();
+    await page.evaluate(()=>{ const env=window.__E2E__;env.remove=env.install(); });
+    assert(await glyph.isVisible(),"active Agents can replace the panel glyph");
+    assert(await glyph.locator('[data-icon="team"]').isVisible());
+    const {y}=await badge.boundingBox();
+    console.info("count offset",y);
+    assert(y>=0,"activity count stays in the viewport");
+    assert.equal(await glyph.getAttribute("aria-hidden"),"true");
+    assert(await toggle.locator('[data-icon="list"]').isHidden());
+    assert.match(await toggle.getAttribute("aria-description"),locale==="en"?/Subagents.*1/:/子智能体.*1/);
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"activity-glyph-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.remove());
+    assert(await toggle.locator('[data-icon="list"]').isVisible());
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>{ const env=window.__E2E__;env.install();env.childRemoved=true; });
+    assert.equal(await reads(),loaded);
+    await toggle.click();
+    await badge.waitFor({state:"hidden"});
+    assert.equal(await toggle.getAttribute("aria-description"),null);
+    assert(await glyph.isHidden());
+    await toggle.click();
+    await page.evaluate(()=>window.__E2E__.childRemoved=false);
+    await toggle.click();
+    await glyph.waitFor();
+    await toggle.click();
+    await page.evaluate(async ()=>{
+      const env=window.__E2E__;
+      env.childPaneProbe=false;
+      await env.controller.selectSession("sess_b");
+    });
+    assert(await badge.isHidden());
+    assert(await glyph.isHidden());
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.discardGeneration("island@1");
+    });
+    const totals=await page.evaluate(()=>window.__E2E__.icons.map(ctx=>[ctx.sessionId,ctx.isActionValid()]));
+    assert.deepEqual(totals,[["sess_a",false],["sess_a",false],["sess_a",false]]);
+    assert.equal(await reads()-prior,3);
+    console.info("activity glyph",JSON.stringify({totals,reads:await reads()-prior}));
+  } finally { await page.close(); }
 }
 
 async function checkChatAside(context, origin, locale) {

@@ -833,10 +833,10 @@ export function mountWorkbenchApp(
   let frameHero = false;
   mainArea.append(replacement, topbar, errorBanner, trajectoryTools, heroFrame ? frame : conversationBody);
 
-  function syncStagePanels(visible = !transcript.hidden) {
+  function syncStagePanels() {
     const state = controller.store.getSnapshot();
     sessionPanel.update({
-      sessionId: visible ? state.activeSessionId : null,
+      sessionId: transcript.hidden ? null : state.activeSessionId,
       viewMode: state.viewMode,
       cwd: state.activeSummary?.cwd || state.activeWorkspace?.path,
       location: state.activeWorkspace?.location,
@@ -3880,7 +3880,7 @@ export function mountWorkbenchApp(
       lineage?.show(false);
       conversationHeading.removeAttribute("title");
       showHeaderActions(undefined);
-      if (sessionPanel.getLayoutMode() !== "closed") syncStagePanels(false);
+      sessionPanel.releaseSession();
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {
