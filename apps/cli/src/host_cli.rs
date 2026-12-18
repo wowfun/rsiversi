@@ -7,8 +7,6 @@ use super::{
     report_error, standard_paths,
 };
 use rsi_service_host::{HostOwnerMetadata, LifecycleIdentity, LifecycleOwner};
-#[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 
@@ -346,50 +344,6 @@ pub(super) fn write_service_host_anomalies(
     true
 }
 
-fn open_daemon_log(host_paths: &ServiceHostPaths) -> rsi::Result<std::fs::File> {
-    #[cfg(windows)]
-    use std::io::Seek as _;
-    #[cfg(windows)]
-    {
-        let directory =
-            rsi_files_native_fs::open_absolute_directory_no_follow(host_paths.owner_directory())
-                .map_err(boot)?;
-        let name = std::path::Path::new("owner.log");
-        let file =
-            match rsi_files_native_fs::create_relative_private_file_no_follow(&directory, name) {
-                Ok(file) => file,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    rsi_files_native_fs::open_relative_file_read_write_no_follow(&directory, name)
-                        .map_err(boot)?
-                }
-                Err(error) => return Err(boot(error)),
-            };
-        rsi_files_native_fs::verify_private_file(&file).map_err(boot)?;
-        let mut file = file;
-        file.seek(std::io::SeekFrom::End(0)).map_err(boot)?;
-        Ok(file)
-    }
-    #[cfg(unix)]
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let log = options
-            .open(host_paths.owner_log())
-            .map_err(|error| RsiError::Boot(format!("open Service Host log: {error}")))?;
-        if !log.metadata().map_err(boot)?.is_file() {
-            return Err(RsiError::Boot(
-                "Service Host log is not a regular file".into(),
-            ));
-        }
-        log.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| RsiError::Boot(format!("chmod Service Host log: {error}")))?;
-        Ok(log)
-    }
-}
-
 pub(super) async fn start_host_daemon(profile_id: &HostProfileId) -> rsi::Result<()> {
     launch::maintain()?;
     let owner = start_host_daemon_inner(profile_id, &standard_paths()?, false).await?;
@@ -537,7 +491,7 @@ where
     // The coordinator remains live through readiness. The child owns both leases;
     // no provider is activated in this short acquisition preflight.
     drop(rsi_service_host::HostOwnerLease::try_acquire(host_paths.clone()).map_err(boot)?);
-    let log = open_daemon_log(host_paths)?;
+    let log = host_paths.open_owner_log().map_err(boot)?;
     let stderr = log
         .try_clone()
         .map_err(|error| RsiError::Boot(format!("clone Service Host log: {error}")))?;

@@ -459,6 +459,32 @@ impl ServiceHostPaths {
         &self.owner_log
     }
 
+    /// Opens the private detached log for append under startup coordination.
+    #[cfg(windows)]
+    pub fn open_owner_log(&self) -> Result<File, ServiceHostError> {
+        let directory =
+            rsi_files_native_fs::open_absolute_directory_no_follow(self.owner_directory())
+                .map_err(io_error)?;
+        directory
+            .open_private_append_file(Path::new(OWNER_LOG_FILE))
+            .map_err(io_error)
+    }
+
+    /// Opens the private detached log for append under startup coordination.
+    #[cfg(unix)]
+    pub fn open_owner_log(&self) -> Result<File, ServiceHostError> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.owner_log())
+            .map_err(io_error)?;
+        admit_private_writer(&file, &file.metadata().map_err(io_error)?)?;
+        Ok(file)
+    }
+
     /// Private runtime directory containing the published endpoint.
     pub fn runtime_directory(&self) -> &Path {
         &self.runtime_directory
@@ -1049,11 +1075,6 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), ServiceHostErro
 fn validate_lease_file(path: &Path, file: &File) -> Result<(), ServiceHostError> {
     let path_metadata = fs::symlink_metadata(path).map_err(io_error)?;
     let file_metadata = file.metadata().map_err(io_error)?;
-    if !path_metadata.is_file() || !file_metadata.is_file() {
-        return Err(ServiceHostError::Invalid(
-            "home lease is not a regular file".into(),
-        ));
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
@@ -1063,14 +1084,21 @@ fn validate_lease_file(path: &Path, file: &File) -> Result<(), ServiceHostError>
                 "home lease changed while opening".into(),
             ));
         }
-        if file_metadata.nlink() != 1 {
-            return Err(ServiceHostError::Invalid(
-                "home lease must have a single link".into(),
-            ));
-        }
-        if file_metadata.mode() & 0o7777 != 0o600 {
-            set_file_mode(file, 0o600)?;
-        }
+        admit_private_writer(file, &file_metadata)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn admit_private_writer(file: &File, metadata: &fs::Metadata) -> Result<(), ServiceHostError> {
+    use std::os::unix::fs::MetadataExt as _;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(ServiceHostError::Invalid(
+            "Service Host writer requires a singly linked regular file".into(),
+        ));
+    }
+    if metadata.mode() & 0o7777 != 0o600 {
+        set_file_mode(file, 0o600)?;
     }
     Ok(())
 }

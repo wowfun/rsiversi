@@ -19,6 +19,77 @@ fn paths(root: &Path, config: &str, state: &str) -> ServiceHostPaths {
 }
 
 #[test]
+fn detached_log_appends_across_independent_opens_and_rejects_hard_links() {
+    use std::io::Write as _;
+    let root = tempfile::tempdir().unwrap();
+    let selected = paths(root.path(), "config", "state");
+    let _startup = rsi_service_host::HostStartupLease::try_acquire(&selected).unwrap();
+    let mut first = selected.open_owner_log().unwrap();
+    first.write_all(b"one").unwrap();
+    let mut second = selected.open_owner_log().unwrap();
+    first.write_all(b"two").unwrap();
+    second.write_all(b"three").unwrap();
+    drop((first, second));
+    assert_eq!(std::fs::read(selected.owner_log()).unwrap(), b"onetwothree");
+    std::fs::hard_link(selected.owner_log(), root.path().join("alias")).unwrap();
+    assert!(selected.open_owner_log().is_err());
+}
+
+#[test]
+fn detached_log_preserves_preceding_output_across_child_redirection() {
+    use std::io::Write as _;
+    let root = tempfile::tempdir().unwrap();
+    let selected = paths(root.path(), "config", "state");
+    let _startup = rsi_service_host::HostStartupLease::try_acquire(&selected).unwrap();
+    let mut log = selected.open_owner_log().unwrap();
+    log.write_all(b"previous:").unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--list", "detached_log_preserves"])
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .status()
+        .unwrap();
+    assert!(child.success());
+    let recorded = std::fs::read_to_string(selected.owner_log()).unwrap();
+    assert!(recorded.starts_with("previous:"));
+    assert!(recorded.contains("detached_log_preserves"));
+}
+
+#[cfg(windows)]
+#[test]
+fn detached_log_leaves_an_inherited_dacl_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let selected = paths(root.path(), "config", "state");
+    let _startup = rsi_service_host::HostStartupLease::try_acquire(&selected).unwrap();
+    std::fs::write(selected.owner_log(), b"keep").unwrap();
+    assert!(selected.open_owner_log().is_err());
+    let file = std::fs::File::open(selected.owner_log()).unwrap();
+    assert!(rsi_files_native_fs::verify_private_file(&file).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_log_requires_a_private_regular_file_without_following_links() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let selected = paths(root.path(), "config", "state");
+    let _startup = rsi_service_host::HostStartupLease::try_acquire(&selected).unwrap();
+    let path = selected.owner_log();
+    let other = root.path().join("other");
+    std::fs::write(&other, b"other").unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&other, path).unwrap();
+    assert!(selected.open_owner_log().is_err());
+    std::fs::remove_file(path).unwrap();
+    std::fs::hard_link(&other, path).unwrap();
+    assert!(selected.open_owner_log().is_err());
+    assert_eq!(std::fs::metadata(&other).unwrap().mode() & 0o777, 0o644);
+    std::fs::remove_file(&other).unwrap();
+    let log = selected.open_owner_log().unwrap();
+    assert_eq!(log.metadata().unwrap().mode() & 0o777, 0o600);
+}
+
+#[test]
 fn ownership_fences_either_shared_home_and_releases_partial_acquisitions() {
     let root = tempfile::tempdir().unwrap();
     let first = HostOwnerLease::try_acquire(paths(root.path(), "b-config", "c-state")).unwrap();

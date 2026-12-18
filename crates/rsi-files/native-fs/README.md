@@ -52,6 +52,9 @@ both for the lease lifetime. The lock is opened or created in one relative
 operation with a private creation descriptor. It grants read and lock
 access plus DACL repair for a file owned by the current user. Ownership,
 type, spelling and the single link are checked before any repair.
+Windows private append handles use the same no-follow, single-link open
+and creation policy. They require an exact private descriptor, grant
+append access without overwrite rights, and never repair a DACL.
 Windows also exposes explicit rename of a private regular file or private directory
 through its retained parent. The caller selects replacement. The source handle
 must match the requested type and private policy. The parent may have an

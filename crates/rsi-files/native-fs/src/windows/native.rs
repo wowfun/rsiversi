@@ -287,44 +287,48 @@ pub(super) fn writable_relative(parent: &File, name: &[u16], directory: bool) ->
 }
 
 pub(super) fn open_lock_file(parent: &File, name: &[u16]) -> io::Result<File> {
-    lock_file(parent, name, None)
+    let (file, _) = open_single_link_file(parent, name, 0x0012_019f, None)?;
+    Ok(file)
 }
 
 pub(super) fn private_lock_file(parent: &Directory, name: &[u16]) -> io::Result<File> {
     let parent = parent.private_handle()?;
-    lock_file(
-        parent,
-        name,
-        Some(&security::PrivateDescriptor::new(false)?),
-    )
+    let private = security::PrivateDescriptor::new(false)?;
+    let access = FILE_READ | 0x40000; // WRITE_DAC, no content writes
+    let (file, receipt) = open_single_link_file(parent, name, access, Some(&private))?;
+    match private.verify(&file) {
+        // FILE_OPENED. Only an existing object can need DACL repair.
+        Err(e) if receipt == 1 && e.kind() == io::ErrorKind::PermissionDenied => {
+            private.apply(&file)?;
+        }
+        result => result?,
+    }
+    Ok(file)
 }
 
-fn lock_file(
+pub(super) fn private_append_file(parent: &Directory, name: &[u16]) -> io::Result<File> {
+    let parent = parent.private_handle()?;
+    let private = security::PrivateDescriptor::new(false)?;
+    // SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_APPEND_DATA.
+    // No FILE_WRITE_DATA: each write appends even across independent open handles.
+    let (file, _) = open_single_link_file(parent, name, 0x0012_0084, Some(&private))?;
+    private.verify(&file)?;
+    Ok(file)
+}
+
+fn open_single_link_file(
     parent: &File,
     name: &[u16],
+    access: u32,
     private: Option<&security::PrivateDescriptor>,
-) -> io::Result<File> {
-    let access = if private.is_some() {
-        FILE_READ | 0x40000 // WRITE_DAC, no content writes
-    } else {
-        0x0012_019f
-    };
+) -> io::Result<(File, usize)> {
     let (file, receipt) =
         acquire_with_access(parent, name, false, private, access, FILE_OPEN_IF, 3)?;
     check_opened(&file, name, false)?;
     if length_and_links(&file)?.1 != 1 {
-        return Err(names::invalid("expected a singly linked lock file"));
+        return Err(names::invalid("expected a singly linked file"));
     }
-    if let Some(private) = private {
-        match private.verify(&file) {
-            // FILE_OPENED. Only an existing object can need DACL repair.
-            Err(e) if receipt == 1 && e.kind() == io::ErrorKind::PermissionDenied => {
-                private.apply(&file)?;
-            }
-            result => result?,
-        }
-    }
-    Ok(file)
+    Ok((file, receipt))
 }
 
 pub(super) fn create_workspace_file(parent: &File, name: &[u16]) -> io::Result<File> {

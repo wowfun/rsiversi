@@ -155,6 +155,11 @@ impl Directory {
         Ok((file, pinned))
     }
 
+    /// Open or create one singly linked, private regular child for append-only writes.
+    pub fn open_private_append_file(&self, name: &Path) -> io::Result<File> {
+        native::private_append_file(self, &single_name(name)?)
+    }
+
     /// Hard-link a private child through retained parents without replacement.
     pub fn link_child(
         &self,

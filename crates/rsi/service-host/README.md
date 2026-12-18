@@ -116,7 +116,12 @@ Accepted Service source revisions are republished after Profile convergence
 without changing the home authority, process epoch or existing attachment identity.
 
 The persistent lease, strict owner metadata and detached log live below
-`<state>/session-host/`. Owner metadata schema 4 records the process start identity and mode, launch key,
+`<state>/session-host/`. A detached launch appends stdout and stderr to
+`owner.log`. The Host path owner opens a private regular file with one link
+and returns an append handle. A new launch preserves preceding startup and
+shutdown diagnostics. An alias must fail before a permission change or write.
+
+Owner metadata schema 4 records the process start identity and mode, launch key,
 EndpointId, HostEpoch, daemon endpoint and any admitted installation provenance.
 Host readiness requires the selected process and negotiated interfaces.
 Readers take one bounded snapshot from the opened no-follow regular file.
