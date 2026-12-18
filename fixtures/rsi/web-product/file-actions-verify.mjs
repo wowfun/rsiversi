@@ -112,9 +112,13 @@ try {
     const directory = nav.getByRole('button', {name:folder, exact:true});
     if (name !== folder && await directory.getAttribute('aria-expanded') !== 'true') await directory.click();
     await nav.getByRole('button', {name:'File actions: ' + name, exact:true}).click();
-    await page.locator('[data-file-action="' + action + '"]').click();
+    await page.locator('[data-menu-action="' + action + '"]').click();
   }
   const form = nav.locator('form');
+  const [download] = await Promise.all([page.waitForEvent('download'), menu(filename, 'download')]);
+  assert.equal(download.suggestedFilename(), filename);
+  assert.deepEqual(await readFile(await download.path()), await readFile(join(service.workspace, original)));
+  await download.delete();
   await menu(filename, 'rename');
   assert.equal(await form.getByRole('textbox').inputValue(), original);
   await form.getByRole('textbox').fill(renamed);
@@ -211,7 +215,7 @@ try {
   assert.equal(await previous.evaluate(el => el.isConnected),false);
   assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
-    ok:true, engine, browser:browser.version(), emptyWorkbench, toolbar, original, renamed, created, watchedPreview:true, pathCompletion:true,
+    ok:true, engine, browser:browser.version(), emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
     preview,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   }, null, 2));

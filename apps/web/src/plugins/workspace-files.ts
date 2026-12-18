@@ -6,16 +6,15 @@ import {
 } from "../kernel/dockkit.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, parseFrameJson } from "../kernel/mux-client.ts";
+import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { createVirtualList } from "../primitives/virtual-list.ts";
 import {
   copyImage,
   fileBlob,
-  createFileContextMenu,
   saveFile,
   saveFilePicker,
-  type FileActionItem,
 } from "../features/files/file-actions.ts";
 import { localFileTarget, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { FileTransferManager } from "../features/files/file-drag.ts";
@@ -79,7 +78,7 @@ export function mountWorkspaceFiles(
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
   const listeners = {signal: lifetime.signal};
-  const contextMenu = createFileContextMenu(doc);
+  const contextMenu = createContextMenu(doc);
   const {mux} = controller;
   const files = workspaceFiles(mux, target);
 
@@ -249,6 +248,7 @@ export function mountWorkspaceFiles(
   const heading = doc.createElement("strong");
   const previewActionsBtn = button(t("files.actions"), "more");
   previewActionsBtn.dataset.fileActionTrigger = "preview";
+  previewActionsBtn.setAttribute("aria-haspopup", "menu");
   const back = button(t("files.close"), "close");
   const toggle = button(t("files.navigator"), "folder");
   toggle.setAttribute("aria-controls", tree.id);
@@ -452,8 +452,8 @@ export function mountWorkspaceFiles(
     }
   }
 
-  function buildActionsForEntry(entry: TreeEntry): FileActionItem[] {
-    const items: FileActionItem[] = [];
+  function buildActionsForEntry(entry: TreeEntry): ContextAction[] {
+    const items: ContextAction[] = [];
     const blocked = Boolean(mutationBlock());
 
     if (entry.kind === "file") {
@@ -520,16 +520,12 @@ export function mountWorkspaceFiles(
 
   previewActionsBtn.addEventListener("click", () => {
     if (!selected) return;
-    const rect = previewActionsBtn.getBoundingClientRect();
     const entry: TreeEntry = {
       name: selected.name,
       path: selected.path,
       kind: "file",
     };
-    contextMenu.open(
-      { x: rect.left, y: rect.bottom + 4, opener: previewActionsBtn },
-      buildActionsForEntry(entry),
-    );
+    contextMenu.open(previewActionsBtn, buildActionsForEntry(entry));
   }, listeners);
 
   toggle.addEventListener("click", () => {
@@ -537,7 +533,9 @@ export function mountWorkspaceFiles(
     if (!tree.hidden) focusSelection();
   }, listeners);
   tree.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (isMenuKey(event)) return openRowMenu(event);
+    if (event.key !== "Escape") return;
     if (inlinePrompt) {
       event.preventDefault();
       inlinePrompt.close();
@@ -601,8 +599,7 @@ export function mountWorkspaceFiles(
     if (button === row.lastElementChild) {
       event.preventDefault();
       event.stopPropagation();
-      const rect = button.getBoundingClientRect();
-      contextMenu.open({x: rect.left, y: rect.bottom + 4, opener: button}, buildActionsForEntry(entry));
+      contextMenu.open(button, buildActionsForEntry(entry));
     } else if (entry.kind === "directory") {
       const item = row.parentElement!;
       const expanded = directories.get(item);
@@ -630,15 +627,14 @@ export function mountWorkspaceFiles(
     });
   }, listeners);
 
-  tree.addEventListener("contextmenu", event => {
-    const row = event.target instanceof Element ? event.target.closest<HTMLElement>(".rsi-file-row") : null;
+  function openRowMenu(event: MouseEvent | KeyboardEvent) {
+    const row = event.target instanceof Element ? event.target.closest(".rsi-file-row") : null;
     if (!row) return;
     event.preventDefault();
-    contextMenu.open(
-      {x: event.clientX, y: event.clientY, opener: row.lastElementChild as HTMLButtonElement},
-      buildActionsForEntry(rowEntries.get(row)!),
-    );
-  }, listeners);
+    contextMenu.open(row.lastElementChild as HTMLButtonElement, buildActionsForEntry(rowEntries.get(row)!),
+      event instanceof MouseEvent ? event : undefined);
+  }
+  tree.addEventListener("contextmenu", openRowMenu, listeners);
 
   function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview) {
     const {frame} = view;
@@ -772,6 +768,7 @@ export function mountWorkspaceFiles(
     const trigger = button("⋯");
     trigger.classList.add("rsi-file-row-menu");
     trigger.title = t("files.actions");
+    trigger.setAttribute("aria-haspopup", "menu");
     trigger.setAttribute("aria-label", `${t("files.actions")}: ${name}`);
     row.append(main, trigger);
     item.append(row);
@@ -779,6 +776,7 @@ export function mountWorkspaceFiles(
   }
 
   function releaseRow(item: Element) {
+    if (contextMenu.opener && item.contains(contextMenu.opener)) contextMenu.close();
     directories.get(item)?.dispose();
   }
 
