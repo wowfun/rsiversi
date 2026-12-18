@@ -441,7 +441,12 @@ Changes to the inspector choices retire the old
 menu contents and use the current set on the next open. The opener appears while the
 inspector is closed. It restores the selected tab just like the inspector
 shortcut. Restoring a tab does not start a new terminal or reset a review. The second row keeps Chat and Trajectory (对话 and 轨迹 in
-Chinese) visible beside any local Open in control. The two rows normally occupy 76 pixels
+Chinese) visible beside any local Open in control by default. Session plugins
+can add views. In a workbench with a More views menu, narrow rows keep Chat
+and fold additional tabs into that menu. Opening a view leaves its pin
+unchanged. Removing the active view returns to the built-in transcript
+and preserves the composer. The More views button names the active view
+when its tab is folded. A tab only references a mounted panel. The two rows normally occupy 76 pixels
 including the bottom rule. On touch screens the navigation, action and
 panel buttons retain 44 pixel targets. Keyboard order follows the visible rows.
 More conversation actions groups Service extensions, the export formats

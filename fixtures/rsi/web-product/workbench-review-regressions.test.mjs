@@ -1404,6 +1404,7 @@ window.__E2E__ = {
     await checkConnectorTabs(context, serverOrigin, locale);
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
+    await checkContributedViews(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);
     await checkFailedContributions(context, serverOrigin);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
@@ -4844,6 +4845,157 @@ async function checkComposerControls(context, origin, locale) {
     await button('A').focus();
     await page.evaluate(() => window.__release.A());
     assert(await page.locator('.rsi-tools-trigger').evaluate(el => el === document.activeElement));
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkContributedViews(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440, height:900});
+    await page.goto(origin + '/workbench');
+    const prompt = page.locator('textarea[name=prompt]');
+    await prompt.fill('Unsent notes');
+    const chat = page.locator('#rsi-tab-chat');
+    const alt = page.getByRole('tab', {name:'Notes', exact:true});
+    const notes = page.getByRole('textbox', {name:'Editor'});
+    const more = page.locator('[data-action=more-views]');
+    await page.evaluate(() => {
+      const plugin = window.__E2E__.app.slots.forGeneration('extra@1','extra');
+      window.__retireTitle = plugin.register({
+        slot:'conversation.session.header.lineage', id:'lineage', order:1,
+        render(host, ctx) {
+          window.__titleContext = ctx;
+          const button = document.createElement('button');
+          button.textContent = '+';
+          button.className = 'rsi-btn-ghost';
+          button.setAttribute('aria-label', 'Related to ' + ctx.props.displayTitle);
+          button.dataset.current = ctx.props.lineageSessionId;
+          host.append(button);
+        },
+      });
+      window.__views = [];
+      window.__retireNotes = plugin.register({
+        slot:'conversation.view', id:'notes', title:'Notes', order:4,
+        render(host, ctx) {
+          const input = document.createElement('textarea');
+          input.className = 'rsi-input';
+          input.setAttribute('aria-label', 'Editor');
+          const back = document.createElement('button');
+          back.className = 'rsi-btn-ghost';
+          back.textContent = 'Show chat';
+          back.onclick = () => ctx.props.openView('chat');
+          host.append(input, back);
+          window.__views.push(ctx);
+        },
+      });
+      window.__addPeer = () => plugin.register({
+        slot:'conversation.view', id:'activity', title:'Activity', order:5,
+        render(host) { host.textContent = 'Activity log'; },
+      });
+    });
+    const related = page.getByRole('button',{name:'Related to Session A'});
+    assert(await related.evaluate(el => el.getBoundingClientRect().left -
+      document.querySelector('.rsi-session-rename').getBoundingClientRect().right < 32),
+      'lineage remains adjacent to the conversation title');
+    assert.equal(await related.getAttribute('data-current'), 'sess_a');
+    await page.evaluate(() => {
+      const slots = window.__E2E__.app.slots;
+      const plugin = slots.forGeneration('jump@1','jump');
+      window.__removeJump = plugin.register({
+        slot:'conversation.view', id:'jump', title:'Jump', order:7,
+        render(host, ctx) {
+          window.__jump = ctx;
+          ctx.props.openView('chat');
+        },
+      });
+    });
+    await page.getByRole('tab',{name:'Jump',exact:true}).click();
+    assert(await page.locator('.rsi-transcript').isVisible(), 'a view may redirect while mounting');
+    assert(await page.evaluate(() => !window.__jump.isActionValid()));
+    await page.evaluate(() => window.__removeJump());
+    assert.equal(await page.evaluate(() => window.__views.length), 0);
+    assert(!(await more.isVisible()));
+    const validTargets = () => page.locator('.rsi-view-navigation [aria-controls]').evaluateAll(controls =>
+      controls.every(button => document.getElementById(button.getAttribute('aria-controls')) !== null));
+    assert(await validTargets(), 'a hidden view has no mounted panel');
+    await chat.press('End');
+    assert(await alt.evaluate(el => el === document.activeElement && el.ariaSelected === 'true'));
+    assert(await validTargets());
+    await notes.fill('keep');
+    const input = await notes.elementHandle();
+    await page.evaluate(() => { window.__removePeer = window.__addPeer(); });
+    assert(await input.evaluate(el => el.isConnected && el === document.activeElement && el.value === 'keep'));
+    await page.getByRole('button',{name:'Show chat'}).click();
+    assert.equal(await notes.count(), 0);
+    assert(await page.evaluate(() => !window.__views[0].isActionValid()));
+    assert.equal(await prompt.inputValue(), 'Unsent notes');
+    await page.evaluate(() => {
+      const plugin = window.__E2E__.app.slots.forGeneration('pin@1','pin');
+      window.__retireMore = plugin.register({
+        slot:'conversation.session.header.views.actions', id:'pin', order:0,
+        render(host, ctx) {
+          window.__menuContext = ctx;
+          const {entries, onOpen, onPinnedChange} = ctx.props;
+          for (const {id,label,pinned} of entries) {
+            const button = document.createElement('button');
+            button.textContent = label;
+            button.onclick = () => onOpen(id);
+            const pin = document.createElement('button');
+            pin.textContent = (pinned ? 'Hide ' : 'Show ') + label;
+            pin.onclick = () => onPinnedChange(id, !pinned);
+            const row = document.createElement('div');
+            row.style.display = 'flex';
+            row.style.justifyContent = 'space-between';
+            button.className = pin.className = 'rsi-btn-ghost';
+            row.append(button, pin);
+            host.append(row);
+          }
+        },
+      });
+    });
+    await page.setViewportSize({width:390, height:844});
+    await alt.waitFor({state:'hidden'});
+    await more.click();
+    const openNotes = page.getByRole('button',{name:'Notes',exact:true});
+    await openNotes.waitFor();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`folded-views-${locale}.png`)});
+    await page.getByRole('button',{name:'Hide Notes'}).click();
+    await more.click();
+    assert(await page.getByRole('button',{name:'Show Notes'}).isVisible());
+    await openNotes.click();
+    await notes.waitFor();
+    assert((await more.getAttribute('aria-label')).includes('Notes'));
+    await page.evaluate(() => window.__menuContext.props.onOpen('activity'));
+    assert(await notes.isVisible(), 'a closed menu cannot switch views');
+    await page.setViewportSize({width:1440, height:900});
+    await page.getByRole('tab',{name:'Activity'}).waitFor();
+    assert(!(await alt.isVisible()), 'the explicit pin choice survives a resize');
+    await more.click();
+    await page.getByRole('button',{name:'Show Notes'}).click();
+    await alt.waitFor();
+    await notes.focus();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`active-view-${locale}.png`)});
+    await page.locator('[data-action=open-plugins]').click();
+    assert(await page.evaluate(() => !window.__views.at(-1).isActionValid()), 'hiding a view retires its actions');
+    await page.locator('[data-action=close-plugins]').click();
+    await notes.waitFor();
+    await notes.focus();
+    await page.evaluate(() => window.__retireNotes());
+    assert(await chat.evaluate(el => el === document.activeElement && el.ariaSelected === 'true'));
+    assert.equal(await prompt.inputValue(), 'Unsent notes');
+    await page.getByRole('tab',{name:'Activity'}).click();
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
+    assert(await page.locator('.rsi-transcript').isVisible());
+    assert(await page.evaluate(() => window.__views.every(ctx => !ctx.isActionValid())));
+    await page.evaluate(() => {
+      window.__removePeer();
+      window.__retireTitle();
+      window.__retireMore();
+    });
+    assert(!(await more.isVisible()));
+    assert(await page.evaluate(() => !window.__titleContext.isActionValid()));
   } finally {
     await page.close();
   }

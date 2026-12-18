@@ -10,6 +10,7 @@ import { agentPresetPicker, mountPresetLabel } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
+import { createConversationViews } from "../features/conversation/views.ts";
 import { createChildChat } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import type { SessionMetrics } from "../models/usage.ts";
@@ -240,6 +241,11 @@ export function mountWorkbenchApp(
   renameTitle.className = "rsi-session-rename";
   renameTitle.title = t("rename.title");
   renameTitle.onclick = renameActiveSession;
+  const lineageHost = doc.createElement("div");
+  lineageHost.className = "rsi-contributed-controls";
+  const lineage = composition.handles["conversation.session.header.lineage"]?.mountOutlet(lineageHost, {
+    visible:false, focusOnRemoval: () => (renameTitle.isConnected ? renameTitle : tools).focus(),
+  });
 
   function activeSummary() {
     const state = controller.store.getSnapshot();
@@ -263,6 +269,9 @@ export function mountWorkbenchApp(
     } else {
       if (renameTitle.textContent !== title) renameTitle.textContent = title;
       if (conversationHeading.firstChild !== renameTitle) conversationHeading.replaceChildren(renameTitle);
+    }
+    if (conversationHeading.title !== title) {
+      lineage?.show(true, {lineageSessionId:slots.activeSessionId, displayTitle:title});
     }
     conversationHeading.title = title;
   }
@@ -1053,9 +1062,10 @@ export function mountWorkbenchApp(
     showHeroOptions(visible ? slots.activeSessionId ?? undefined : undefined);
   }
   function showHome() {
-    const visible = !mainArea.hidden && !!emptyPlaceholderEl.parentElement;
+    const visible = !mainArea.hidden && !transcript.hidden && !!emptyPlaceholderEl.parentElement;
     if (visible !== frameHero) {
       frameHero = visible;
+      mainArea.classList.toggle("rsi-new-conversation", visible);
       heroFrame?.update({props:{hero:visible}});
     }
     showChoices(visible);
@@ -1143,6 +1153,7 @@ export function mountWorkbenchApp(
     opener.removeAttribute("aria-current");
     panelArea.hidden = true;
     mainArea.hidden = false;
+    views?.syncVisibility();
     showHome();
     panels.syncMarks();
     workspaceBrowser.updateSelection();
@@ -1161,6 +1172,7 @@ export function mountWorkbenchApp(
     activePanel?.dispose();
     activePanel?.opener.removeAttribute("aria-current");
     mainArea.hidden = true;
+    views?.syncVisibility();
     showHome();
     panelArea.className = "rsi-pane-main rsi-" + kind;
     panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
@@ -1570,13 +1582,8 @@ export function mountWorkbenchApp(
     else toggleNavigation();
   }
 
-  const selectViewTab = () => {
-    const { viewMode } = controller.store.getSnapshot();
-    const tabs = topbar.querySelectorAll<HTMLButtonElement>("[data-view-mode]");
-    // Changing the focused tab's tabindex can flush pending style changes.
-    for (const tab of tabs) tab.tabIndex = tab.dataset.viewMode === viewMode ? 0 : -1;
-    for (const tab of tabs) tab.setAttribute("aria-selected", String(tab.tabIndex === 0));
-  };
+  const unpinnedViews = new Set<string>();
+  let views: ReturnType<typeof createConversationViews> | undefined;
 
   const sessionOpenInApp = localLauncher.button({
     getTargetPath: () => controller.store.getSnapshot().activeSessionId ? controller.localSessionWorkspace ?? null : null,
@@ -1773,32 +1780,23 @@ export function mountWorkbenchApp(
     tools.replaceChildren(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     if (state.activeSessionId) {
       renderConversationTitle();
-      identity.append(headerLeading, conversationHeading, headerActions, jobsButton,
+      identity.append(headerLeading, conversationHeading, lineageHost, headerActions, jobsButton,
         sessionPanel.toggleButton, headerUtilities, tools, headerCorner);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
-      const modeGroup = tabList(doc);
-      modeGroup.className = "rsi-segmented";
-      modeGroup.setAttribute("aria-label", t("view.tabs"));
-      for (const mode of ["chat", "trajectory"] as const) {
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        btn.id = `rsi-tab-${mode}`;
-        btn.dataset.viewMode = mode;
-        btn.setAttribute("role", "tab");
-        btn.setAttribute("aria-controls", transcript.id);
-        btn.className = "rsi-seg-btn";
-        btn.textContent = t(`view.${mode}`);
-        btn.addEventListener("click", () => {
-          controller.store.setState(s => s.viewMode === mode ? s : { ...s, viewMode: mode });
-        });
-        modeGroup.appendChild(btn);
-      }
+      if (views) views.refresh();
+      else views = createConversationViews({
+        controller, slots, mainArea, transcript, unpinned:unpinnedViews,
+        actions:composition.handles["conversation.session.header.views.actions"],
+        onVisibilityChange() {
+          syncHistoryControls(controller.store.getSnapshot());
+          showHome();
+        },
+      });
       sessionOpenInApp.refresh();
-      topbar.append(modeGroup, sessionOpenInApp.element);
+      topbar.append(views.element, sessionOpenInApp.element);
       transcript.setAttribute("role", "tabpanel");
       transcript.tabIndex = 0;
-      selectViewTab();
     } else {
       topbar.append(headerLeading, tools);
       mainArea.removeAttribute("aria-labelledby");
@@ -2832,8 +2830,8 @@ export function mountWorkbenchApp(
     const transferFocus = hideEarlier && doc.activeElement === earlierHistory;
     earlierHistory.hidden = hideEarlier;
     earlierHistory.ariaDisabled = String(state.loadingEarlierHistory);
-    trajectoryTools.hidden = !state.activeSessionId || state.viewMode !== "trajectory";
-    if (trajectoryTools.hidden && trajectoryFilter.value) {
+    trajectoryTools.hidden = transcript.hidden || !state.activeSessionId || state.viewMode !== "trajectory";
+    if (!transcript.hidden && trajectoryTools.hidden && trajectoryFilter.value) {
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
     }
@@ -2857,7 +2855,7 @@ export function mountWorkbenchApp(
     const keepRow = !anchorToEnd && (prepended || modeChanged);
     const inheritedAnchor = keepRow ? inheritedHistory?.rows.captureAnchor() : null;
     const anchor = keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null;
-    if (modeChanged && !sessionChanged) selectViewTab();
+    if (modeChanged && !sessionChanged) views?.selectNative();
     if (modeChanged || sessionChanged) syncStagePanels();
     const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
     if (transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
@@ -2883,14 +2881,12 @@ export function mountWorkbenchApp(
         previewLabel.textContent = t("empty.preview");
       }
       if (!emptyPlaceholderEl.parentElement) {
-        mainArea.classList.add("rsi-new-conversation");
         transcript.insertBefore(emptyPlaceholderEl, surfaceStrip);
       }
     } else if (emptyPlaceholderEl.parentElement) {
-      mainArea.classList.remove("rsi-new-conversation");
       emptyPlaceholderEl.remove();
     }
-    if (empty || frameHero) showHome();
+    if (empty || frameHero || sessionChanged) showHome();
     const chat = !empty && state.viewMode === "chat" ? state.activeSessionId : null;
     const changed = displayedChat !== chat;
     if (changed) {
@@ -3540,6 +3536,10 @@ export function mountWorkbenchApp(
       childChat.close();
       // The slot switch synchronously rebinds visible controls to the new Session.
       if (frameHero) showChoices(false);
+      views?.dispose();
+      views = undefined;
+      lineage?.show(false);
+      conversationHeading.removeAttribute("title");
       showHeaderActions(undefined);
       teamMode.bind(undefined);
       showModelLabel("");
@@ -4157,6 +4157,9 @@ export function mountWorkbenchApp(
       inputQueue.dispose();
       goalBar.dispose();
       teamMode.dispose();
+      views?.dispose();
+      views = undefined;
+      lineage?.show(false);
       showHeaderActions(undefined);
       releasePresetLabel();
       showInputDock(undefined);

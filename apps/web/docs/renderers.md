@@ -102,6 +102,26 @@ and enforce the complete client composition contract:
   input card without occupying a row. Removing a focused action returns
   focus to the prompt. Contributed controls, including those in
   `conversation.composer.toolbar`, are independent of draft submission.
+- `conversation.session.header.lineage` can put a control beside the
+  current Session title. It receives `lineageSessionId` and `displayTitle`.
+  Keep the title available for rename. There is no ancestor callback
+  for the current Session. An updated title retires the old rendering.
+- `conversation.view` contributes a Session tab using the registration
+  ID and title. The first registration for an ID supplies that view.
+  `chat` and `trajectory` have native fallbacks. Only the selected view
+  mounts. `openView(id)` selects another available view in this Session.
+  Unrelated registrations keep the selected view, its focus and its
+  pending edits intact. A view can redirect during mount. Leaving the
+  Session or switching away from its view retires its controls before
+  the new view is interactive. Hiding the conversation releases the active
+  view. Returning to that Session mounts its selected view again.
+- `conversation.session.header.views.actions` supplies a More views
+  menu. This root list receives the folded `entries` in view order, with
+  `id`, `label`, `pinned` and `active`, plus `onOpen(id)`,
+  `onPinnedChange(id, pinned)` and `onDismiss()`. These callbacks expire
+  on close or replacement of their menu. Chat remains pinned. Pin choices
+  apply across Sessions in this workbench and stay in memory. The row
+  observes its width only when the menu has providers.
 - `conversation.session.header.actions` is the Session list between the
   title and Jobs. The built-in Agent preset label occupies order −10.
   Removing a focused contribution returns focus to More conversation actions.

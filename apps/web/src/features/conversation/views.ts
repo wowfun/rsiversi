@@ -1,0 +1,260 @@
+import { t } from "../../kernel/i18n.ts";
+import type { RegisteredSlotContribution, SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
+import type { WorkbenchController } from "../../models/session-store.ts";
+import { icon } from "../../primitives/icon.ts";
+import { tabList } from "../../primitives/tab-list.ts";
+
+interface ActiveView {
+  entry: RegisteredSlotContribution;
+  panel: HTMLElement;
+  release?: () => void;
+}
+
+interface View {
+  button: HTMLButtonElement;
+  id: string;
+  label: string;
+  renderer?: RegisteredSlotContribution;
+}
+
+interface ViewOptions {
+  controller: WorkbenchController;
+  slots: SlotRegistry;
+  actions?: SlotAuthorityHandle;
+  mainArea: HTMLElement;
+  transcript: HTMLElement;
+  unpinned: Set<string>;
+  onVisibilityChange(): void;
+}
+
+export function createConversationViews({controller, slots, actions, mainArea, transcript, unpinned, onVisibilityChange}: ViewOptions) {
+  const doc = transcript.ownerDocument;
+  const row = doc.createElement("div");
+  row.className = "rsi-view-navigation";
+  const tabs = tabList(doc);
+  tabs.className = "rsi-segmented";
+  row.append(tabs);
+
+  let views = new Map<string, View>();
+  let extra: string | undefined;
+  let active: ActiveView | undefined;
+  let menu: ReturnType<typeof createMenu> | undefined;
+  let limit = Infinity;
+
+  const selected = () => extra ?? controller.store.getSnapshot().viewMode;
+
+  function open(id: string) {
+    if (id === "chat" || id === "trajectory") {
+      extra = undefined;
+      if (controller.store.getSnapshot().viewMode !== id) {
+        controller.store.setState(s => ({...s, viewMode:id}));
+        return;
+      }
+    } else {
+      if (!views.has(id)) return;
+      extra = id;
+    }
+    select();
+  }
+
+  function select() {
+    const id = selected();
+    const current = views.get(id)!;
+    const visible = current.button.parentElement === tabs;
+    for (const {button, renderer} of views.values()) {
+      const chosen = button === current.button;
+      const tabbable = visible ? chosen : button.dataset.viewMode === "chat";
+      const tabIndex = tabbable ? 0 : -1;
+      if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
+      if (button.getAttribute("aria-selected") !== String(chosen)) button.setAttribute("aria-selected", String(chosen));
+      const panel = renderer ? (chosen && !mainArea.hidden ? "rsi-session-view" : null) : transcript.id;
+      if (button.getAttribute("aria-controls") !== panel) {
+        if (panel) button.setAttribute("aria-controls", panel);
+        else button.removeAttribute("aria-controls");
+      }
+    }
+    if (menu) {
+      menu.button.toggleAttribute("data-current", !visible);
+      const label = t("view.moreViews");
+      menu.button.title = visible ? label : label + " · " + current.label;
+      menu.button.setAttribute("aria-label", menu.button.title);
+    }
+
+    const entry = mainArea.hidden ? undefined : current.renderer;
+    if (active?.entry === entry) return;
+    const restore = active?.panel.contains(doc.activeElement);
+    closeView();
+    transcript.hidden = !!entry;
+    if (entry) {
+      const panel = doc.createElement("section");
+      panel.id = "rsi-session-view";
+      panel.dataset.slot = "conversation.view";
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-label", current.label);
+      panel.tabIndex = 0;
+      transcript.after(panel);
+      const view: ActiveView = {entry, panel};
+      active = view;
+      const release = slots.mountContribution(entry, panel, "view:" + id, valid => ({
+        openView(next: string) { if (valid() && active === view) open(next); },
+      }));
+      // A renderer may redirect or unregister before returning its disposer.
+      if (active !== view) { release(); return; }
+      view.release = release;
+    }
+    onVisibilityChange();
+    if (restore) (visible ? current.button : menu?.button)?.focus();
+  }
+
+  function closeView() {
+    const previous = active;
+    active = undefined;
+    previous?.release?.();
+    previous?.panel.remove();
+  }
+
+  function draw() {
+    const focused = tabs.contains(doc.activeElement) ? doc.activeElement : null;
+    const folded: View[] = [];
+    let cursor = tabs.firstElementChild;
+    let count = 0;
+    for (const view of views.values()) {
+      if (menu && view.id !== "chat" && (unpinned.has(view.id) || count >= limit)) {
+        folded.push(view);
+        continue;
+      }
+      count++;
+      if (cursor === view.button) cursor = cursor.nextElementSibling;
+      else tabs.insertBefore(view.button, cursor);
+    }
+    while (tabs.childElementCount > count) tabs.lastElementChild!.remove();
+    menu?.update(folded);
+    select();
+    if (focused && !focused.isConnected) (menu?.button ?? views.get(selected())?.button)?.focus();
+  }
+
+  function createTab(id:string) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    if (id === "chat" || id === "trajectory") button.id = "rsi-tab-" + id;
+    button.dataset.viewMode = id;
+    button.setAttribute("role", "tab");
+    button.className = "rsi-seg-btn";
+    button.onclick = () => { if (button.parentElement === tabs) open(id); };
+    return button;
+  }
+
+  function createMenu(handle: SlotAuthorityHandle) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-btn-ghost";
+    button.append(icon(doc,"more"));
+    button.dataset.action = "more-views";
+    button.setAttribute("aria-haspopup", "dialog");
+    const panel = doc.createElement("div");
+    panel.className = "rsi-view-choices";
+    panel.popover = "auto";
+    panel.setAttribute("role","dialog");
+    panel.setAttribute("aria-label", t("view.moreViews"));
+    button.popoverTargetElement = panel;
+    row.append(button, panel);
+    const outlet = handle.mountOutlet(panel, {visible:false, focusOnRemoval: () => button.focus()});
+    let entries: View[] = [];
+    function dismiss() {
+      panel.hidePopover();
+      button.focus();
+    }
+    panel.onbeforetoggle = event => {
+      if (event.newState === "closed") { outlet.show(false); return; }
+      outlet.update({visible:true, props: valid => ({
+        entries: entries.map(({id,label}) => ({id,label,pinned:!unpinned.has(id),active:id===selected()})),
+        onOpen(id:string) {
+          if (!valid()) return;
+          dismiss();
+          open(id);
+        },
+        onPinnedChange(id:string, pinned:boolean) {
+          if (!valid() || id === "chat") return;
+          if (pinned) unpinned.delete(id);
+          else unpinned.add(id);
+          dismiss();
+          draw();
+        },
+        onDismiss() { if (valid()) dismiss(); },
+      })});
+    };
+    panel.ontoggle = () => {
+      if (panel.matches(":popover-open")) panel.querySelector<HTMLElement>("button:enabled")?.focus();
+    };
+    const resize = new ResizeObserver(([entry]) => {
+      const next = Math.max(1, Math.floor((entry!.contentRect.width - 48) / 120));
+      if (limit === next) return;
+      limit = next;
+      draw();
+    });
+    resize.observe(row);
+    return {
+      button, panel,
+      update(next:View[]) {
+        if (panel.matches(":popover-open")) dismiss();
+        entries = next;
+      },
+      dispose() {
+        resize.disconnect();
+        outlet.dispose();
+        panel.remove();
+        button.remove();
+      },
+    };
+  }
+
+  function refresh() {
+    const entries = slots.contributionsFor("conversation.view");
+    const previous = views;
+    views = new Map();
+    function add(id:string, label:string, renderer?:RegisteredSlotContribution) {
+      const button = previous.get(id)?.button ?? createTab(id);
+      if (button.textContent !== label) button.textContent = label;
+      if (renderer) button.title = label;
+      else button.removeAttribute("title");
+      views.set(id, {id, label, renderer, button});
+    }
+    add("chat", t("view.chat"));
+    add("trajectory", t("view.trajectory"));
+    for (const entry of entries) {
+      if (!views.get(entry.id)?.renderer) add(entry.id, entry.title ?? entry.id, entry);
+    }
+    if (extra && !views.has(extra)) extra = undefined;
+    for (const id of unpinned) if (!views.has(id)) unpinned.delete(id);
+    tabs.setAttribute("aria-label", t("view.tabs"));
+    if (actions && slots.contributionsFor(actions.name).length) {
+      menu ??= createMenu(actions);
+    } else if (menu) {
+      menu.dispose();
+      menu = undefined;
+      limit = Infinity;
+    }
+    row.classList.toggle("is-extended", !!menu || !!entries.length);
+    draw();
+  }
+
+  const releaseViews = slots.subscribe("conversation.view", refresh);
+  const releaseMenu = actions && slots.subscribe(actions.name, refresh);
+  refresh();
+  return {
+    element:row, refresh,
+    syncVisibility() {
+      if (mainArea.hidden && menu?.panel.matches(":popover-open")) menu.panel.hidePopover();
+      select();
+    },
+    selectNative() { extra = undefined; select(); },
+    dispose() {
+      releaseViews();
+      releaseMenu?.();
+      menu?.dispose();
+      closeView();
+      transcript.hidden = false;
+      tabs.replaceChildren();
+    },
+  };
+}
