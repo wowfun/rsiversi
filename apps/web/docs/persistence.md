@@ -44,6 +44,11 @@ content identity.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
 Image previews use document-local object URLs keyed by the published content ID.
+Before submission, removing the last draft occurrence releases its URL.
+Drafts sharing the same content share the preview. A successful message or
+command transfers it to the document cache until eviction or teardown.
+A late receipt cannot retain or revoke another upload generation's URL.
+Removing a discarded occurrence makes no draft change.
 The composer, submitted message, claimed input and conversation page each supply
 the ordered file references. Every occurrence uses its own filename. No URL
 enters the submission, persistent Session facts or browser storage. Losing the

@@ -1421,6 +1421,7 @@ window.__E2E__ = {
     await checkUsageControls(context, serverOrigin, locale);
     await checkWorkspaceDockStyle(page, locale);
     await checkPromptRecall(page);
+    await checkDraftPreviews(context, serverOrigin);
     await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
@@ -8311,6 +8312,38 @@ async function checkSettingsSections(page, name) {
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook@1'));
 }
 
+async function checkDraftPreviews(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.route('**/api/v2/media/publish-file', async route => {
+      const name = decodeURIComponent(route.request().headers()['x-rsi-upload-name']);
+      await route.fulfill({json:{id:'a'.repeat(64),name,bytes:route.request().postDataBuffer().length}});
+    });
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => !!window.__E2E__);
+    const states = await page.evaluate(async () => {
+      const {controller} = window.__E2E__;
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>';
+      const upload = name => controller.attachFile(new File([svg],name,{type:"image/svg+xml"}));
+      await upload("one.svg");
+      await upload("copy.svg");
+      const images = document.querySelectorAll(".rsi-attachment-thumb img");
+      const url = images[0].src;
+      const readable = async () => {
+        try { return await (await fetch(url)).text() === svg; }
+        catch { return false; }
+      };
+      const both = url === images[1].src && await readable();
+      const remove = () => document.querySelector(".rsi-chip-remove").click();
+      remove();
+      const one = await readable();
+      remove();
+      return [both,one,await readable()];
+    });
+    assert.deepEqual(states,[true,true,false]);
+  } finally { await page.close(); }
+}
+
 async function checkComposerSubmission(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -8450,7 +8483,7 @@ async function checkComposerSubmission(context, origin, locale) {
       bridge.readClipboardImage = () => read.promise;
       const paste = (clipboardData = new DataTransfer()) =>
         document.querySelector('textarea[name=prompt]').dispatchEvent(
-          new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
+          Object.assign(new Event('paste', {bubbles:true, cancelable:true}), {clipboardData}));
       if (paste()) throw new Error('Native paste was ignored');
       await controller.selectSession('sess_b');
       read.resolve({mediaType:'image/png', bytes:new Uint8Array([0,1,2,0]).subarray(1,3)});

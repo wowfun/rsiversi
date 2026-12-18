@@ -1006,7 +1006,6 @@ export function mountWorkbenchApp(
       void controller.executeSessionCommand(claim.id, text.trim(), claim.revision, files).then(accepted => {
         if (submittingCommand === claim) submittingCommand = undefined;
         if (accepted) {
-          if (files.length) state.draft.media.setState(s => ({...s, files:s.files.filter(file => !files.includes(file))}));
           if (suggestions.getCommandClaim() === claim) {
             suggestions.clearCommandClaim();
             if (promptInput.value === text) setDraft("");

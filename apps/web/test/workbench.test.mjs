@@ -64,6 +64,87 @@ test("upload completion cannot recreate released image previews", async t => {
   assert.equal(controller.getAttachmentPreviewUrl(second.id), null);
 });
 
+test("draft images share one preview until the last removal or a successful submission", async t => {
+  const revoked = [];
+  let created = 0;
+  t.mock.method(URL,"createObjectURL",() => "blob:draft/" + ++created);
+  t.mock.method(URL,"revokeObjectURL",url => revoked.push(url));
+  const file = {id:"a".repeat(64),name:"same.png",bytes:3};
+  t.mock.method(globalThis,"fetch",async () => Response.json(file));
+  let fail = true;
+  const controller = new WorkbenchController({
+    bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),onStatusChange() {},close() {},
+    async call(path) {
+      if (path.includes("/session/submit/") && fail) throw Error("Declined");
+      return {};
+    },
+  });
+  controller.store.setState(s => ({...s,activeSessionId:"session",historyLoaded:true}));
+  const media = controller.store.getSnapshot().draft.media;
+  const upload = () => controller.attachFile(new File(["one"],file.name));
+  const first = await upload(), second = await upload();
+  controller.removePendingAttachment(first);
+  assert.equal(controller.getAttachmentPreviewUrl(file.id),"blob:draft/1");
+  assert.equal(media.getSnapshot().files[0],second);
+  controller.removePendingAttachment(second);
+  assert.equal(controller.getAttachmentPreviewUrl(file.id),null);
+  assert.deepEqual(revoked,["blob:draft/1"]);
+  const third = await upload();
+  const before = media.getSnapshot();
+  controller.removePendingAttachment(first);
+  assert.equal(media.getSnapshot(),before);
+  await controller.submitPrompt("Try");
+  assert.equal(media.getSnapshot().files[0],third);
+  controller.removePendingAttachment(third);
+  assert.equal(controller.getAttachmentPreviewUrl(file.id),null);
+  const accepted = await upload();
+  fail = false;
+  await controller.submitPrompt("Send");
+  assert.equal(media.getSnapshot().files.length,0);
+  const copy = await upload();
+  controller.removePendingAttachment(copy);
+  assert.equal(controller.getAttachmentPreviewUrl(accepted.id),"blob:draft/3");
+  controller.dispose();
+  assert.deepEqual(revoked,["blob:draft/1","blob:draft/2","blob:draft/3"]);
+});
+
+test("a delayed command consumes only its submitted files and cannot retain newer image URLs", async t => {
+  const revoked = [];
+  let created = 0, status;
+  t.mock.method(URL,"createObjectURL",() => "blob:command/" + ++created);
+  t.mock.method(URL,"revokeObjectURL",url => revoked.push(url));
+  const file = {id:"a".repeat(64),name:"same.png",bytes:3};
+  t.mock.method(globalThis,"fetch",async () => Response.json(file));
+  const controller = new WorkbenchController({
+    bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),
+    onStatusChange(fn) { status = fn; }, close() {},
+  });
+  controller.store.setState(s => ({...s,activeSessionId:"session",activeWorkspaceId:"original"}));
+  const media = controller.store.getSnapshot().draft.media;
+  const upload = () => controller.attachFile(new File(["one"],file.name));
+  const receipt = Promise.withResolvers();
+  controller.dispatchSessionCommand = () => receipt.promise;
+  await upload();
+  const pending = controller.executeSessionCommand("save","draft",null,media.getSnapshot().files);
+  status(false);
+  const after = await upload();
+  receipt.resolve();
+  assert(await pending);
+  assert.equal(media.getSnapshot().files.length,1);
+  assert.equal(media.getSnapshot().files[0],after);
+  assert.equal(controller.getAttachmentPreviewUrl(file.id),"blob:command/2");
+  controller.removePendingAttachment(after);
+  assert.equal(controller.getAttachmentPreviewUrl(file.id),null);
+  await upload();
+  assert(await controller.executeSessionCommand("save","draft",null,media.getSnapshot().files));
+  assert.equal(media.getSnapshot().files.length,0);
+  controller.removePendingAttachment(await upload());
+  assert.equal(controller.getAttachmentPreviewUrl(file.id),"blob:command/3");
+  controller.selectWorkspace(null,"blank");
+  assert.deepEqual(revoked,["blob:command/1","blob:command/2","blob:command/3"]);
+  controller.dispose();
+});
+
 test("sending during an upload retains the draft and publishes the completed file in its message", async t => {
   const response = Promise.withResolvers();
   t.mock.method(globalThis, "fetch", () => response.promise);

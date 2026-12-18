@@ -68,6 +68,11 @@ itself negotiates the service connection.
   reopens the conversation. It checks the exact preview order and verifies that
   typing a filename in brackets does not display a previous upload.
 
+- The workbench interaction fixture checks that duplicates share one
+  readable draft image URL until the last removal. Its simulated paste
+  supplies a DataTransfer directly to the composer listener. The desktop
+  fixture owns native clipboard verification.
+
 - The reminders workspace test checks keyboard and pointer access to manual
   setup, the selected target, preservation of the original schedule on a
   text-only edit, and command identity across a lost acknowledgement. It
