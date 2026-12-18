@@ -40,18 +40,21 @@ async function openPlugins(page) {
     return;
   }
   await page.getByRole('button', {name:/^(Plugins|插件)$/}).click();
-  await page.getByRole('heading', {name:/^(Built-in plugin settings|内置插件配置)$/}).waitFor();
+  const panel = page.locator('[data-plugin-panel]');
+  await panel.getByRole('button', {name:/^(Shell|终端)$/}).waitFor();
   if (surface === 'plugins') return;
   const discover = surface === 'discover';
-  const tab = page.getByRole('tab', {name:discover ? /^(Discover|发现)$/ : /^(Connectors|连接器)$/});
-  if (!await tab.count()) {
-    await page.getByRole('switch', {
-      name:discover ? /Custom plugin indexes|插件索引/ : /Connectors|连接器/,
-    }).click();
+  const toggle = panel.getByRole('switch', {
+    name:discover ? /Custom plugin indexes|插件索引/ : /Connectors|连接器/,
+  });
+  if (await toggle.getAttribute('aria-checked') === 'false') await toggle.press('Space');
+  if (discover) {
+    await panel.getByRole('tab', {name:/^(Discover|发现)$/}).click();
+    await panel.getByText(/^(No plugin indexes yet|还没有插件索引)$/).waitFor();
+  } else {
+    await panel.locator('[data-mine-group="connectors"]')
+      .getByRole('button', {name:/^(Add MCP server|添加 MCP 服务器)$/}).waitFor();
   }
-  await tab.click();
-  if (discover) await page.getByText(/^(No plugin indexes yet|还没有插件索引)$/).waitFor();
-  else await page.getByRole('heading', {name:/^(Custom MCP servers|自定义 MCP 服务器)$/}).waitFor();
 }
 
 let browser;
