@@ -2,6 +2,7 @@
 
 use super::*;
 use futures_util::future::{BoxFuture, Shared, WeakShared};
+use futures_util::stream::BoxStream;
 use rsi_agent_composition_protocol::{SessionProjectionAdapter, SessionProjectionContext};
 use rsi_agent_session_protocol::{DomainStateView, ProjectionCursor, SessionProjectionSnapshot};
 use rsi_agent_turn_protocol::SessionProjections;
@@ -129,20 +130,18 @@ impl SessionProjections for AgentKernel {
         &self,
         session_id: &SessionId,
     ) -> TurnResult<rsi_agent_turn_protocol::SessionProjectionChanges> {
-        self.watch_changes(self.inner.session_changes.session(session_id))
+        self.watch_changes(
+            self.inner.session_changes.session(session_id),
+            notifications::SessionWatch::mark_seen,
+        )
     }
 
-    fn watch_edited_domain(
-        &self,
-        domain: &str,
-    ) -> TurnResult<rsi_agent_turn_protocol::SessionProjectionChanges> {
-        self.watch_changes(self.inner.session_changes.edited_domain(domain))
+    fn watch_edited_domain(&self, domain: &str) -> TurnResult<BoxStream<'static, ()>> {
+        self.watch_changes(self.inner.session_changes.edited_domain(domain), |_| ())
     }
 
-    fn watch_activity(
-        &self,
-    ) -> TurnResult<Option<rsi_agent_turn_protocol::SessionProjectionChanges>> {
-        match self.watch_changes(self.inner.session_changes.directory()) {
+    fn watch_activity(&self) -> TurnResult<Option<BoxStream<'static, ()>>> {
+        match self.watch_changes(self.inner.session_changes.directory(), |_| ()) {
             Err(TurnError::ObserverCapacity) => Ok(None),
             result => result.map(Some),
         }
@@ -171,19 +170,20 @@ impl SessionProjections for AgentKernel {
 }
 
 impl AgentKernel {
-    fn watch_changes(
+    fn watch_changes<T: Send + 'static>(
         &self,
         watch: notifications::SessionWatch,
-    ) -> TurnResult<rsi_agent_turn_protocol::SessionProjectionChanges> {
+        hint: fn(&mut notifications::SessionWatch) -> T,
+    ) -> TurnResult<BoxStream<'static, T>> {
         let observer = ObserverLease::acquire(&self.inner, ObserverKind::Projection)?;
         let inner = Arc::downgrade(&self.inner);
         Ok(stream::unfold(
             (watch, inner, observer),
-            |(mut watch, owner, observer)| async move {
+            move |(mut watch, owner, observer)| async move {
                 let inner = owner.upgrade()?;
                 tokio::select! {
                     () = inner.stop_worker.cancelled() => None,
-                    () = watch.changed() => Some(((), (watch, owner, observer))),
+                    () = watch.changed() => Some((hint(&mut watch), (watch, owner, observer))),
                 }
             },
         )

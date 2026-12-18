@@ -25,6 +25,7 @@ use rsi_agent_session_protocol::{
 struct Toggle {
     handle: DomainHandle<bool>,
     calls: AtomicUsize,
+    projections: AtomicUsize,
     hold_inputs: std::sync::atomic::AtomicBool,
     entered: Semaphore,
     release: Semaphore,
@@ -38,6 +39,7 @@ impl rsi_agent_composition_protocol::SessionProjection for Toggle {
         context: &rsi_agent_composition_protocol::SessionProjectionContext,
         token: CancellationToken,
     ) -> ContributionResult<rsi_agent_session_protocol::ProjectionValue> {
+        self.projections.fetch_add(1, Ordering::Relaxed);
         let gate = self.view_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             gate.tokens.lock().unwrap().push(token);
@@ -159,6 +161,7 @@ impl Fixture {
         let callback = Arc::new(Toggle {
             handle: domains.bind(&definition).unwrap(),
             calls: AtomicUsize::new(0),
+            projections: AtomicUsize::new(0),
             hold_inputs: std::sync::atomic::AtomicBool::new(false),
             entered: Semaphore::new(0),
             release: Semaphore::new(0),

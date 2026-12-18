@@ -1,6 +1,7 @@
 //! Independent read-only extension view capture.
 
 use async_trait::async_trait;
+use futures_util::stream::BoxStream;
 use rsi_agent_session_protocol::{SessionId, SessionProjectionSnapshot};
 use rsi_meta_contract::LocalContract;
 use std::fmt;
@@ -50,7 +51,9 @@ pub enum ResidentComposition {
 }
 
 /// Coalesced requery hints with no durable payload or execution capability.
-pub type SessionProjectionChanges = std::pin::Pin<Box<dyn futures_util::Stream<Item = ()> + Send>>;
+/// A Session hint reports committed positions. An unpositioned notification
+/// (such as retirement) always requires a fresh read.
+pub type SessionProjectionChanges = BoxStream<'static, Option<crate::ObservationCursor>>;
 
 /// A metadata-only observation of one currently retained Kernel Session.
 #[derive(Clone, Debug)]
@@ -74,12 +77,12 @@ pub struct ResidentActivityPage {
 pub trait SessionProjections: fmt::Debug + Send + Sync + 'static {
     /// Subscribes before a directory capture. Each wake invalidates the previous activity view.
     /// Providers without publication notifications return no subscription.
-    fn watch_activity(&self) -> crate::Result<Option<SessionProjectionChanges>> {
+    fn watch_activity(&self) -> crate::Result<Option<BoxStream<'static, ()>>> {
         Ok(None)
     }
     /// Coalesced hints for edits above baseline, Domain removal or Session retirement.
     /// Subscribe before reading. Hints are Local and carry no caller visibility.
-    fn watch_edited_domain(&self, _domain: &str) -> crate::Result<SessionProjectionChanges> {
+    fn watch_edited_domain(&self, _domain: &str) -> crate::Result<BoxStream<'static, ()>> {
         Err(crate::TurnError::Invalid(
             "domain observation unavailable".into(),
         ))

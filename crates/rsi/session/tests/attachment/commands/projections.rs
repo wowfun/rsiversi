@@ -127,6 +127,17 @@ async fn draft_projection_reconnect_coalesces_changes_and_follows_actual_publica
         durable.snapshot().entries()[0].view().unwrap().value(),
         &true
     );
+    let captures = fixture.callback.projections.load(Ordering::Relaxed);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), stream.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fixture.callback.projections.load(Ordering::Relaxed),
+        captures,
+        "publication was already covered by the delivered durable snapshot"
+    );
     let invocation = fixture.invoke(&handle, "durable-off", false).await;
     fixture.callback.release.add_permits(1);
     handle.execute_command(invocation).await.unwrap();

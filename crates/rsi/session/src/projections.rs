@@ -65,7 +65,16 @@ impl LocalSessionHandle {
                     biased;
                     () = handle.projection_stopped.cancelled() => break,
                     changed = draft_changes.changed() => { if changed.is_err() { break; } }
-                    changed = durable_changes.next() => { if changed.is_none() { break; } }
+                    changed = durable_changes.next() => {
+                        let Some(head) = changed else { break };
+                        if let (Some(head), ProjectionCursor::Durable { fact_seq, control_seq }) =
+                            (head, cursor)
+                            && head.fact_seq <= fact_seq
+                            && head.control_seq <= control_seq
+                        {
+                            continue;
+                        }
+                    }
                 }
                 // Mark before capture: a mutation during the callback remains unseen.
                 draft_changes.borrow_and_update();

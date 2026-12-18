@@ -197,7 +197,8 @@ async fn capture_deadline_includes_cold_generation_resolution_and_releases_admis
 
 #[tokio::test]
 async fn projection_commit_hints_are_scoped_coalesced_and_end_on_shutdown() {
-    let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
+    let store = Arc::new(MemoryStore::new());
+    let fixture = Fixture::start(store.clone(), false).await;
     let mut changes = fixture
         .kernel
         .watch_projection_changes(&fixture.session_id)
@@ -223,7 +224,10 @@ async fn projection_commit_hints_are_scoped_coalesced_and_end_on_shutdown() {
             .unwrap();
         assert_eq!(fixture.kernel.activity_revision(), Some(before + 1));
     }
-    changes.next().await.unwrap();
+    let head = store.read_watermarks(&fixture.session_id).await.unwrap();
+    let hint = changes.next().await.unwrap().unwrap();
+    assert_eq!(hint.fact_seq, head.durable_fact_seq);
+    assert_eq!(hint.control_seq, head.durable_control_seq);
     assert!(
         tokio::time::timeout(Duration::from_millis(10), changes.next())
             .await
