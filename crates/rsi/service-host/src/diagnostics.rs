@@ -10,6 +10,7 @@ pub struct ServiceHostDiagnostics {
 
 #[derive(Debug, Default)]
 struct ServiceHostDiagnosticsInner {
+    anomaly: tokio::sync::Notify,
     accepted_connections: AtomicU64,
     accept_errors: AtomicU64,
     peer_credential_errors: AtomicU64,
@@ -62,24 +63,38 @@ impl ServiceHostDiagnostics {
 
 #[cfg(any(unix, windows, test))]
 impl ServiceHostDiagnostics {
+    /// Waits for a native or HTTP anomaly. A single reporter consumes the hints.
+    pub async fn wait_for_anomaly(&self) {
+        tokio::select! {
+            biased;
+            () = self.inner.anomaly.notified() => {}
+            () = self.api.wait_for_anomaly() => {}
+        }
+    }
+
+    fn record_anomaly(&self, counter: &AtomicU64, amount: u64) {
+        increment(counter, amount);
+        self.inner.anomaly.notify_one();
+    }
+
     pub(crate) fn accepted_connection(&self) {
         increment(&self.inner.accepted_connections, 1);
     }
 
     pub(crate) fn accept_error(&self) {
-        increment(&self.inner.accept_errors, 1);
+        self.record_anomaly(&self.inner.accept_errors, 1);
     }
 
     pub(crate) fn peer_credential_error(&self) {
-        increment(&self.inner.peer_credential_errors, 1);
+        self.record_anomaly(&self.inner.peer_credential_errors, 1);
     }
 
     pub(crate) fn foreign_uid_rejection(&self) {
-        increment(&self.inner.foreign_uid_rejections, 1);
+        self.record_anomaly(&self.inner.foreign_uid_rejections, 1);
     }
 
     pub(crate) fn capacity_rejection(&self) {
-        increment(&self.inner.capacity_rejections, 1);
+        self.record_anomaly(&self.inner.capacity_rejections, 1);
     }
 
     #[cfg(any(unix, windows))]
@@ -91,15 +106,15 @@ impl ServiceHostDiagnostics {
     }
 
     pub(crate) fn service_failure(&self) {
-        increment(&self.inner.service_failures, 1);
+        self.record_anomaly(&self.inner.service_failures, 1);
     }
 
     pub(crate) fn connection_task_panic(&self) {
-        increment(&self.inner.connection_task_panics, 1);
+        self.record_anomaly(&self.inner.connection_task_panics, 1);
     }
 
     pub(crate) fn drain_aborted_connections(&self, count: usize) {
-        increment(
+        self.record_anomaly(
             &self.inner.drain_aborted_connections,
             u64::try_from(count).unwrap_or(u64::MAX),
         );
@@ -165,6 +180,23 @@ fn increment(counter: &AtomicU64, amount: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn accepts_do_not_wake_the_reporter_but_native_anomalies_do() {
+        use std::time::Duration;
+        let diagnostics = ServiceHostDiagnostics::default();
+        diagnostics.accepted_connection();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), diagnostics.wait_for_anomaly())
+                .await
+                .is_err()
+        );
+        diagnostics.accept_error();
+        tokio::time::timeout(Duration::from_secs(1), diagnostics.wait_for_anomaly())
+            .await
+            .unwrap();
+        assert_eq!(diagnostics.snapshot().accepted_connections, 1);
+    }
 
     #[test]
     fn snapshot_and_delta_preserve_named_monotonic_counters() {

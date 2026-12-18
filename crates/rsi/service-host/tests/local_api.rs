@@ -363,7 +363,14 @@ async fn local_listener_reports_shared_protocol_failures_and_identity_rejections
     let mut response = Vec::new();
     foreign.read_to_end(&mut response).await.unwrap();
     assert!(response.starts_with(b"HTTP/1.1 401"));
-    let snapshot = listener.diagnostics().snapshot();
+    let diagnostics = listener.diagnostics();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        diagnostics.wait_for_anomaly(),
+    )
+    .await
+    .unwrap();
+    let snapshot = diagnostics.snapshot();
     assert_eq!(snapshot.accepted_connections, 2);
     assert_eq!(snapshot.api.rejected_requests, 1);
     assert_eq!(snapshot.api.connection_failures, 1);

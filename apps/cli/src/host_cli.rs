@@ -135,13 +135,13 @@ fn acquire_daemon_owner(
     Ok(lease)
 }
 
-#[cfg(target_os = "linux")]
 pub(super) async fn serve_host_daemon(
     profile_id: &HostProfileId,
     detached_child: bool,
 ) -> rsi::Result<()> {
     let paths = standard_paths()?;
     let owner_lease = acquire_daemon_owner(&paths, detached_child)?;
+    #[cfg(target_os = "linux")]
     let [mut terminate, mut interrupt, mut reload] = daemon_signals()?;
     let profile = selected_host_profile(&paths, profile_id)?;
     let (composition, presets) = prepare_standard_composition(None, paths).await?;
@@ -152,72 +152,81 @@ pub(super) async fn serve_host_daemon(
             return Err(error);
         }
     };
+    #[cfg(target_os = "linux")]
     let running = daemon.running();
     let diagnostics = daemon.diagnostics();
     let cancellation = CancellationToken::new();
-    let diagnostics_stop = CancellationToken::new();
-    let diagnostics_task = tokio::spawn(log_service_host_diagnostics(
-        diagnostics,
-        diagnostics_stop.clone(),
-    ));
     let mut daemon_task = tokio::spawn(daemon.run(cancellation.clone()));
-    let mut reload_open = true;
     let mut reload_task = None;
-    let daemon_result = loop {
-        let reload_signal_enabled = reload_open && reload_task.is_none();
-        match next_daemon_control_event(
-            &mut daemon_task,
-            terminate.recv(),
-            interrupt.recv(),
-            reload.recv(),
-            reload_signal_enabled,
-            reload_task.as_mut(),
-        )
-        .await
-        {
-            DaemonControlEvent::Daemon(result) => {
-                break result;
-            }
-            DaemonControlEvent::Stop => {
-                reload_open = false;
-                cancellation.cancel();
-                stop_reload_task(&mut reload_task).await;
-            }
-            DaemonControlEvent::ReloadSignal(signal) => {
-                if signal.is_none() {
-                    let _ = writeln!(std::io::stderr(), "Service Host SIGHUP listener closed");
+
+    #[cfg(target_os = "linux")]
+    let control = async {
+        let mut reload_open = true;
+        loop {
+            let reload_signal_enabled = reload_open && reload_task.is_none();
+            match next_daemon_control_event(
+                &mut daemon_task,
+                terminate.recv(),
+                interrupt.recv(),
+                reload.recv(),
+                reload_signal_enabled,
+                reload_task.as_mut(),
+            )
+            .await
+            {
+                DaemonControlEvent::Daemon(result) => {
+                    break result;
+                }
+                DaemonControlEvent::Stop => {
                     reload_open = false;
-                } else {
-                    reload_task = Some(tokio::spawn(reload_host_profile(Arc::clone(&running))));
+                    cancellation.cancel();
+                    stop_reload_task(&mut reload_task).await;
                 }
-            }
-            DaemonControlEvent::ReloadFinished(result) => {
-                if let Err(error) = result {
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "Service Host reload task failed: {error}"
-                    );
+                DaemonControlEvent::ReloadSignal(signal) => {
+                    if signal.is_none() {
+                        let _ = writeln!(std::io::stderr(), "Service Host SIGHUP listener closed");
+                        reload_open = false;
+                    } else {
+                        reload_task = Some(tokio::spawn(reload_host_profile(Arc::clone(&running))));
+                    }
                 }
-                reload_task = None;
+                DaemonControlEvent::ReloadFinished(result) => {
+                    if let Err(error) = result {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "Service Host reload task failed: {error}"
+                        );
+                    }
+                    reload_task = None;
+                }
             }
         }
     };
-    finish_daemon_shutdown(
-        daemon_result,
-        &mut reload_task,
-        diagnostics_stop,
-        diagnostics_task,
-        async {
-            let shutdown = presets.shutdown().await;
-            if !shutdown.is_clean() {
-                return Err(RsiError::Boot(format!(
-                    "Agent-preset daemon shutdown reported {} cleanup failures",
-                    shutdown.report().total_failures()
-                )));
+    #[cfg(windows)]
+    let control = async {
+        tokio::select! {
+            result = &mut daemon_task => result,
+            signal = tokio::signal::ctrl_c() => {
+                cancellation.cancel();
+                let result = daemon_task.await;
+                match signal {
+                    Ok(()) => result,
+                    Err(error) => Ok(Err(RsiError::Boot(format!("console control: {error}")))),
+                }
             }
-            Ok(())
-        },
-    )
+        }
+    };
+    let (daemon_result, ()) = tokio::join!(control, log_service_host_diagnostics(diagnostics));
+    finish_daemon_shutdown(daemon_result, &mut reload_task, async {
+        let shutdown = presets.shutdown().await;
+        if !shutdown.is_clean() {
+            return Err(RsiError::Boot(format!(
+                "Agent-preset daemon shutdown reported {} cleanup failures",
+                shutdown.report().total_failures()
+            )));
+        }
+        Ok(())
+    })
     .await
 }
 
@@ -248,71 +257,12 @@ fn selected_host_profile(
     }
 }
 
-#[cfg(windows)]
-pub(super) async fn serve_host_daemon(
-    profile_id: &HostProfileId,
-    detached_child: bool,
-) -> rsi::Result<()> {
-    let paths = standard_paths()?;
-    let lease = acquire_daemon_owner(&paths, detached_child)?;
-    let profile = selected_host_profile(&paths, profile_id)?;
-    let (composition, presets) = prepare_standard_composition(None, paths).await?;
-    let daemon = match StandardServiceDaemon::start(composition, &profile, lease).await {
-        Ok(daemon) => daemon,
-        Err(error) => {
-            presets.shutdown().await;
-            return Err(error);
-        }
-    };
-    let diagnostics_stop = CancellationToken::new();
-    let diagnostics_task = tokio::spawn(log_service_host_diagnostics(
-        daemon.diagnostics(),
-        diagnostics_stop.clone(),
-    ));
-    let stop = CancellationToken::new();
-    let mut task = tokio::spawn(daemon.run(stop.clone()));
-    let result = tokio::select! {
-        result = &mut task => result,
-        signal = tokio::signal::ctrl_c() => {
-            stop.cancel();
-            let result = task.await;
-            match signal {
-                Ok(()) => result,
-                Err(error) => Ok(Err(RsiError::Boot(format!("console control: {error}")))),
-            }
-        }
-    };
-    finish_daemon_shutdown(
-        result,
-        &mut None,
-        diagnostics_stop,
-        diagnostics_task,
-        async {
-            let cleanup = presets.shutdown().await;
-            if !cleanup.is_clean() {
-                return Err(RsiError::Boot("Agent-preset daemon cleanup failed".into()));
-            }
-            Ok(())
-        },
-    )
-    .await
-}
-
 pub(super) async fn finish_daemon_shutdown(
     daemon_result: std::result::Result<rsi::Result<()>, tokio::task::JoinError>,
     reload_task: &mut Option<JoinHandle<()>>,
-    diagnostics_stop: CancellationToken,
-    diagnostics_task: JoinHandle<()>,
     presets: impl std::future::Future<Output = rsi::Result<()>>,
 ) -> rsi::Result<()> {
     stop_reload_task(reload_task).await;
-    diagnostics_stop.cancel();
-    if let Err(error) = diagnostics_task.await {
-        let _ = writeln!(
-            std::io::stderr(),
-            "Service Host diagnostics task failed during shutdown: {error}"
-        );
-    }
     let shutdown = presets.await;
     daemon_result
         .map_err(|error| RsiError::Boot(format!("Service Host task failed: {error}")))??;
@@ -333,40 +283,30 @@ async fn reload_host_profile(running: Arc<rsi::RunningRsi>) {
 
 pub(super) async fn log_service_host_diagnostics(
     mut generations: tokio::sync::watch::Receiver<ServiceHostDiagnostics>,
-    stop: CancellationToken,
 ) {
     let mut diagnostics = generations.borrow_and_update().clone();
-    let mut generations_open = true;
     let mut previous = ServiceHostDiagnosticsSnapshot::default();
-    let mut interval = tokio::time::interval_at(
-        tokio::time::Instant::now() + HOST_DIAGNOSTICS_INTERVAL,
-        HOST_DIAGNOSTICS_INTERVAL,
-    );
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        tokio::select! {
+        let change = tokio::select! {
             biased;
-            changed = generations.changed(), if generations_open => {
-                if changed.is_err() {
-                    generations_open = false;
-                    continue;
-                }
-                let delta = diagnostics.snapshot().saturating_delta_since(previous);
-                write_service_host_anomalies(std::io::stderr(), delta, true);
+            change = generations.changed() => Some(change),
+            () = async {
+                diagnostics.wait_for_anomaly().await;
+                tokio::time::sleep(HOST_DIAGNOSTICS_INTERVAL).await;
+            } => None,
+        };
+        let current = diagnostics.snapshot();
+        let delta = current.saturating_delta_since(previous);
+        if write_service_host_anomalies(std::io::stderr(), delta, change.is_some()) {
+            previous = current;
+        }
+        match change {
+            None => {}
+            Some(Ok(())) => {
                 diagnostics = generations.borrow_and_update().clone();
                 previous = ServiceHostDiagnosticsSnapshot::default();
             }
-            () = stop.cancelled() => {
-                let delta = diagnostics.snapshot().saturating_delta_since(previous);
-                write_service_host_anomalies(std::io::stderr(), delta, true);
-                return;
-            }
-            _ = interval.tick() => {
-                let current = diagnostics.snapshot();
-                let delta = current.saturating_delta_since(previous);
-                previous = current;
-                write_service_host_anomalies(std::io::stderr(), delta, false);
-            }
+            Some(Err(_)) => return,
         }
     }
 }
@@ -375,10 +315,10 @@ pub(super) fn write_service_host_anomalies(
     mut output: impl Write,
     delta: ServiceHostDiagnosticsSnapshot,
     final_delta: bool,
-) {
+) -> bool {
     use std::fmt::Write as _;
     if !delta.has_anomaly() {
-        return;
+        return false;
     }
     let mut line = format!(
         "Service Host diagnostics final={final_delta} accepted_connections={}",
@@ -403,6 +343,7 @@ pub(super) fn write_service_host_anomalies(
     }
     line.push('\n');
     let _ = output.write_all(line.as_bytes());
+    true
 }
 
 fn open_daemon_log(host_paths: &ServiceHostPaths) -> rsi::Result<std::fs::File> {

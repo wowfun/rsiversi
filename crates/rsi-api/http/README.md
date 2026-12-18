@@ -93,6 +93,9 @@ and TLS handshake failures. Cancellation during listener retirement is not a
 failure. A response counter describes the generated status, not successful peer
 delivery; later write failure may also increment the connection counter. Unix
 socket acceptance and process ownership diagnostics remain with their publisher.
+A rejection or failure wakes one listener observer. The wake is a coalescing
+hint. The counters retain every occurrence, including failures before the
+observer starts. Successful responses leave the observer asleep.
 TCP accept failures retry after 100 ms without cancelling existing connections;
 shutdown and completed connection jobs remain observable during this backoff.
 

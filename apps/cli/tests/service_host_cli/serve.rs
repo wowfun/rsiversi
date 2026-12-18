@@ -26,6 +26,34 @@ async fn foreground_host_executor_reload_retains_listener_and_closes_quietly() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn foreground_host_accounts_for_pending_anomalies_once_across_shutdown() {
+    let fixture = CliFixture::new("http://127.0.0.1:1");
+    let child = fixture.serve_host().await;
+    let owner = std::fs::read(fixture.paths.state().join("session-host/owner.json")).unwrap();
+    let owner: rsi_service_host::HostOwnerMetadata = serde_json::from_slice(&owner).unwrap();
+    let address = owner.socket_path.unwrap();
+    for _ in 0..2 {
+        let client = tokio::net::UnixStream::connect(&address).await.unwrap();
+        check_unauthenticated(client, "rsi.local").await;
+    }
+    fixture.assert_success(&["host", "stop"]);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    let rejected = stderr
+        .lines()
+        .filter(|line| line.starts_with("Service Host diagnostics "))
+        .flat_map(str::split_whitespace)
+        .filter_map(|item| item.strip_prefix("api_rejected_requests="))
+        .map(|count| count.parse::<u64>().unwrap())
+        .sum::<u64>();
+    assert_eq!(rejected, 2, "{stderr}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn foreground_serve_supports_local_clients_reload_and_exact_host_stop() {
     let (endpoint, provider) = provider().await;
@@ -92,6 +120,23 @@ plugin = "rsi.application.serve"
     .unwrap();
 }
 
+async fn check_unauthenticated(
+    mut socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    address: &str,
+) {
+    let version = rsi_api_protocol::API_WIRE_VERSION;
+    socket.write_all(format!("POST /api/v2/rsi-api-protocol/{version}/connection/describe/1/read HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        socket.take(64 * 1024).read_to_end(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 401"));
+}
+
 async fn verify_serve(fixture: &CliFixture, child: &mut tokio::process::Child) {
     let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
     let ready = tokio::time::timeout(std::time::Duration::from_secs(15), lines.next_line())
@@ -102,17 +147,8 @@ async fn verify_serve(fixture: &CliFixture, child: &mut tokio::process::Child) {
     let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();
     assert_eq!(ready["event"], "serving");
     let address = ready["bind"].as_str().unwrap();
-    let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
-    socket.write_all(format!("POST /api/v2/rsi-api-protocol/6/connection/describe/1/read HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await.unwrap();
-    let mut response = Vec::new();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        socket.take(64 * 1024).read_to_end(&mut response),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(response.starts_with(b"HTTP/1.1 401"));
+    let socket = tokio::net::TcpStream::connect(address).await.unwrap();
+    check_unauthenticated(socket, address).await;
     check_device_management(fixture, address, &format!("http://{address}")).await;
     fixture.assert_success(&["host", "status"]);
     fixture.assert_success(&["host", "reload"]);

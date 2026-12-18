@@ -76,7 +76,7 @@ fn nested_help_precedes_option_values_but_respects_literal_arguments() {
 
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
-async fn daemon_join_failure_drains_reload_diagnostics_and_presets_before_returning() {
+async fn daemon_join_failure_drains_reload_and_presets_before_returning() {
     let daemon = tokio::spawn(async { panic!("injected daemon failure") });
     let result = daemon.await;
     assert!(result.is_err());
@@ -86,32 +86,37 @@ async fn daemon_join_failure_drains_reload_diagnostics_and_presets_before_return
         let _guard = guard;
         std::future::pending::<()>().await;
     }));
-    let diagnostics_stop = CancellationToken::new();
-    let diagnostics_done = CancellationToken::new();
-    let stopped = diagnostics_done.clone();
-    let stop = diagnostics_stop.clone();
-    let diagnostics = tokio::spawn(async move {
-        stop.cancelled().await;
-        stopped.cancel();
-    });
     let presets_done = CancellationToken::new();
-    let finalizing = super::host_cli::finish_daemon_shutdown(
-        result,
-        &mut reload,
-        diagnostics_stop,
-        diagnostics,
-        async {
-            assert!(reload_done.is_cancelled() && diagnostics_done.is_cancelled());
-            presets_done.cancel();
-            Ok(())
-        },
-    );
+    let finalizing = super::host_cli::finish_daemon_shutdown(result, &mut reload, async {
+        assert!(reload_done.is_cancelled());
+        presets_done.cancel();
+        Ok(())
+    });
     let error = tokio::time::timeout(Duration::from_secs(1), finalizing)
         .await
         .unwrap()
         .unwrap_err();
     assert!(error.to_string().contains("Service Host task failed"));
     assert!(reload.is_none() && presets_done.is_cancelled());
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test(start_paused = true)]
+async fn a_quiet_host_wakes_diagnostics_only_when_the_generation_closes() {
+    let (publisher, generations) = tokio::sync::watch::channel(ServiceHostDiagnostics::default());
+    let observer = tokio::spawn(async move {
+        let mut report = std::pin::pin!(super::host_cli::log_service_host_diagnostics(generations));
+        let mut polls = 0;
+        std::future::poll_fn(|cx| {
+            polls += 1;
+            report.as_mut().poll(cx)
+        })
+        .await;
+        polls
+    });
+    tokio::time::sleep(HOST_DIAGNOSTICS_INTERVAL * 3 + Duration::from_millis(1)).await;
+    drop(publisher);
+    assert_eq!(observer.await.unwrap(), 2);
 }
 
 #[cfg(any(target_os = "linux", windows))]

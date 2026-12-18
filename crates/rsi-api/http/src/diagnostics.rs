@@ -9,6 +9,7 @@ pub struct HttpDiagnostics(Arc<Counters>);
 
 #[derive(Debug, Default)]
 struct Counters {
+    anomaly: tokio::sync::Notify,
     rejected_requests: AtomicU64,
     failed_requests: AtomicU64,
     connection_failures: AtomicU64,
@@ -38,19 +39,33 @@ impl HttpDiagnostics {
             tls_failures: self.0.tls_failures.load(Ordering::Relaxed),
         }
     }
+    /// Waits for a rejection or failure. One observer consumes coalesced hints.
+    /// Read the counters for the number and kind of events.
+    pub async fn wait_for_anomaly(&self) {
+        self.0.anomaly.notified().await;
+    }
+
     pub(crate) fn response(&self, status: http::StatusCode) {
         if status.is_client_error() {
-            increment(&self.0.rejected_requests);
-        }
-        if status.is_server_error() {
-            increment(&self.0.failed_requests);
+            self.record(&self.0.rejected_requests);
+        } else if status.is_server_error() {
+            self.record(&self.0.failed_requests);
         }
     }
+
     pub(crate) fn connection_failure(&self) {
-        increment(&self.0.connection_failures);
+        self.record(&self.0.connection_failures);
     }
+
     pub(crate) fn tls_failure(&self) {
-        increment(&self.0.tls_failures);
+        self.record(&self.0.tls_failures);
+    }
+
+    fn record(&self, counter: &AtomicU64) {
+        let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            Some(value.saturating_add(1))
+        });
+        self.0.anomaly.notify_one();
     }
 }
 
@@ -78,8 +93,31 @@ impl HttpDiagnosticsSnapshot {
     }
 }
 
-fn increment(counter: &AtomicU64) {
-    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_add(1))
-    });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_errors_wake_the_listener_and_bursts_share_a_hint() {
+        use futures_util::FutureExt as _;
+        let diagnostics = HttpDiagnostics::default();
+        diagnostics.response(http::StatusCode::OK);
+        diagnostics.response(http::StatusCode::NOT_MODIFIED);
+        assert!(diagnostics.wait_for_anomaly().now_or_never().is_none());
+        diagnostics.response(http::StatusCode::NOT_FOUND);
+        diagnostics.response(http::StatusCode::INTERNAL_SERVER_ERROR);
+        diagnostics.connection_failure();
+        diagnostics.tls_failure();
+        assert!(diagnostics.wait_for_anomaly().now_or_never().is_some());
+        assert!(diagnostics.wait_for_anomaly().now_or_never().is_none());
+        assert_eq!(
+            diagnostics.snapshot(),
+            HttpDiagnosticsSnapshot {
+                rejected_requests: 1,
+                failed_requests: 1,
+                connection_failures: 1,
+                tls_failures: 1,
+            }
+        );
+    }
 }

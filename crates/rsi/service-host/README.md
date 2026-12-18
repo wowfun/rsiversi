@@ -139,10 +139,13 @@ metadata discovery does not require a bindable client runtime directory.
 The diagnostic handle combines native socket acceptance, peer identity,
 connection capacity, service/task failure and forced-drain counters with the
 shared [HTTP diagnostics](../../rsi-api/http/README.md). Each owner maintains its
-own monotonic, saturating counters without retaining payloads. The standard
-daemon writes a diagnostic to its owner log when an interval contains an
-anomaly, including the final interval at reload or shutdown. Each record includes
-the accepted connection count for that interval. Omitted anomaly counters are zero.
+own monotonic, saturating counters without retaining payloads. A native
+failure or HTTP anomaly wakes the reporting owner. Ordinary accepts and
+successful requests require no scheduled sampling. The standard daemon
+groups failures for up to five seconds from the first signal and flushes
+pending counts at listener replacement and shutdown. Each nonempty report
+includes the connections accepted since the previous report or the start
+of that listener. Omitted anomaly counters are zero.
 
 The approval and question brokers expose the same identity-only projection to
 [Session activity](../session-protocol/README.md). It joins the visible Session
