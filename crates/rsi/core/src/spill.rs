@@ -17,14 +17,12 @@ impl PluginFactory for StandardSpillFactory {
             .requiring_local::<rsi_service_host::ServiceOwnerContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let authority = plan
-            .local::<rsi_service_host::ServiceOwnerContract>()?
-            .paths()
-            .home_authority()
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let owner = plan.local::<rsi_service_host::ServiceOwnerContract>()?;
         rsi_spill_local::activate_local_store(
             plan,
-            rsi_spill_local::SpillLocalConfig::new(self.0.join("spill").join(authority)),
+            rsi_spill_local::SpillLocalConfig::new(
+                self.0.join("spill").join(owner.home_authority()),
+            ),
         )
         .await
     }

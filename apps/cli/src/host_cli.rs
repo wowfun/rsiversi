@@ -490,7 +490,7 @@ where
     selected_host_profile(paths, profile_id)?;
     // The coordinator remains live through readiness. The child owns both leases;
     // no provider is activated in this short acquisition preflight.
-    drop(rsi_service_host::HostOwnerLease::try_acquire(host_paths.clone()).map_err(boot)?);
+    rsi_service_host::HostOwnerLease::check_available(host_paths).map_err(boot)?;
     let log = host_paths.open_owner_log().map_err(boot)?;
     let stderr = log
         .try_clone()

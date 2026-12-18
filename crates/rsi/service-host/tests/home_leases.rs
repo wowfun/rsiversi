@@ -90,6 +90,15 @@ fn detached_log_requires_a_private_regular_file_without_following_links() {
 }
 
 #[test]
+fn a_failed_first_home_does_not_initialize_later_homes() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("config"), b"not a directory").unwrap();
+    let selected = paths(root.path(), "config", "state");
+    assert!(HostOwnerLease::try_acquire(selected).is_err());
+    assert!(!root.path().join("state").exists());
+}
+
+#[test]
 fn ownership_fences_either_shared_home_and_releases_partial_acquisitions() {
     let root = tempfile::tempdir().unwrap();
     let first = HostOwnerLease::try_acquire(paths(root.path(), "b-config", "c-state")).unwrap();
@@ -142,7 +151,14 @@ fn data_authority_is_exclusive_even_with_distinct_config_and_state() {
 #[test]
 fn identical_homes_use_one_authority() {
     let root = tempfile::tempdir().unwrap();
-    let first = HostOwnerLease::try_acquire(paths(root.path(), "shared", "shared")).unwrap();
+    let selected = paths(root.path(), "shared", "shared");
+    HostOwnerLease::check_available(&selected).unwrap();
+    let first = HostOwnerLease::try_acquire(selected.clone()).unwrap();
+    assert_eq!(first.home_authority(), selected.home_authority().unwrap());
+    assert_eq!(
+        HostOwnerLease::check_available(&selected),
+        Err(ServiceHostError::OwnerActive)
+    );
     assert_eq!(
         HostOwnerLease::try_acquire(paths(root.path(), "shared", "elsewhere")).unwrap_err(),
         ServiceHostError::OwnerActive,

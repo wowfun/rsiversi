@@ -180,7 +180,7 @@ impl PluginFactory for LifecycleFactory {
             process_start_token: crate::owner::current_process_start_token().map_err(activation)?,
             mode: HostOwnerMode::Daemon,
             host_epoch: (*plan.local::<HostGenerationContract>()?).clone(),
-            home_authority: Some(owner.paths().home_authority().map_err(activation)?),
+            home_authority: Some(owner.home_authority().to_owned()),
             socket_path: Some(owner.paths().socket().into()),
         };
         let paths = owner.paths().lifecycle();

@@ -217,6 +217,32 @@ fn metadata_discovery_does_not_require_a_bindable_client_runtime_path() {
 }
 
 #[test]
+fn publication_rejects_a_home_alias_changed_after_locking() {
+    let root = TempDir::new().unwrap();
+    let alias = root.path().join("config");
+    let first = root.path().join("first");
+    let other = root.path().join("other");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&first, &alias).unwrap();
+    let paths = paths(&root);
+    let owner = HostOwnerLease::try_acquire(paths.clone()).unwrap();
+    let mut metadata = daemon_metadata(&paths);
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    assert_ne!(owner.home_authority(), paths.home_authority().unwrap());
+    assert!(matches!(
+        owner.publish(&mut metadata),
+        Err(ServiceHostError::Invalid(_))
+    ));
+    assert!(!paths.owner_metadata().exists());
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&first, &alias).unwrap();
+    owner.publish(&mut metadata).unwrap();
+    assert_eq!(paths.read_metadata().unwrap(), Some(metadata));
+}
+
+#[test]
 fn a_symlink_cannot_be_used_as_the_owner_lock() {
     let root = TempDir::new().unwrap();
     let paths = paths(&root);

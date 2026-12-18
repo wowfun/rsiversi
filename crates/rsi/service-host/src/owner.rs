@@ -371,27 +371,42 @@ pub struct ServiceHostPaths {
     socket: PathBuf,
 }
 
+fn canonical_home(directory: &Path) -> Result<PathBuf, ServiceHostError> {
+    let home = directory
+        .parent()
+        .expect("owner directory is a child of its home");
+    fs::canonicalize(home).map_err(io_error)
+}
+
+fn home_authority(roots: &[PathBuf; 3]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"rsi.home-authority.v2\0");
+    for root in roots {
+        let bytes = root.as_os_str().as_encoded_bytes();
+        digest.update((bytes.len() as u64).to_be_bytes());
+        digest.update(bytes);
+    }
+    hex::encode(digest.finalize())
+}
+
 impl ServiceHostPaths {
-    /// Stable authority of canonical config/data/state roots, independent of applications.
+    fn map_homes<'a, T>(
+        &'a self,
+        select: impl Fn(&'a Path) -> Result<T, ServiceHostError>,
+    ) -> Result<[T; 3], ServiceHostError> {
+        Ok([
+            select(&self.config_owner_directory)?,
+            select(&self.data_owner_directory)?,
+            select(&self.owner_directory)?,
+        ])
+    }
+
+    /// Current authority of the selected config/data/state roots, independent of applications.
     /// Homes must already exist; callers may acquire the startup coordinator first.
     pub fn home_authority(&self) -> Result<String, ServiceHostError> {
-        let mut digest = Sha256::new();
-        digest.update(b"rsi.home-authority.v2\0");
-        for directory in [
-            &self.config_owner_directory,
-            &self.data_owner_directory,
-            &self.owner_directory,
-        ] {
-            let root = directory
-                .parent()
-                .ok_or_else(|| ServiceHostError::Invalid("owner root has no home".into()))?;
-            let canonical = fs::canonicalize(root).map_err(io_error)?;
-            let bytes = canonical.as_os_str().as_encoded_bytes();
-            digest.update((bytes.len() as u64).to_be_bytes());
-            digest.update(bytes);
-        }
-        Ok(hex::encode(digest.finalize()))
+        Ok(home_authority(&self.map_homes(canonical_home)?))
     }
+
     /// Resolves persistent paths without depending on a login-session runtime directory.
     pub fn from_host_paths(paths: &HostPaths) -> Result<Self, ServiceHostError> {
         Self::from_host_paths_with_runtime(paths, None)
@@ -668,6 +683,7 @@ pub(crate) fn sibling_endpoint(endpoint: &Path, name: &str) -> Result<PathBuf, S
 pub struct HostOwnerLease {
     _locks: Vec<HomeLock>,
     paths: ServiceHostPaths,
+    home_authority: String,
     published_epoch: Mutex<Option<HostEpoch>>,
     pub(crate) endpoint: tokio::sync::Mutex<Option<(String, rsi_api_protocol::EndpointId)>>,
 }
@@ -675,13 +691,26 @@ pub struct HostOwnerLease {
 impl HostOwnerLease {
     /// Acquires all three home authorities in canonical order without waiting.
     pub fn try_acquire(paths: ServiceHostPaths) -> Result<Self, ServiceHostError> {
-        let locks = acquire_home_locks(&paths, OWNER_LOCK_FILE)?;
+        let (locks, directories) = acquire_home_locks(&paths, OWNER_LOCK_FILE)?;
+        let home_authority = home_authority(&directories);
         Ok(Self {
             _locks: locks,
             paths,
+            home_authority,
             published_epoch: Mutex::new(None),
             endpoint: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// Checks for competing owners without retaining ownership or issuing an identity.
+    /// The launching child still has to acquire its own lease.
+    pub fn check_available(paths: &ServiceHostPaths) -> Result<(), ServiceHostError> {
+        acquire_home_locks(paths, OWNER_LOCK_FILE).map(drop)
+    }
+
+    /// Canonical config/data/state binding captured by the exclusive lease.
+    pub fn home_authority(&self) -> &str {
+        &self.home_authority
     }
 
     /// Returns the exact paths protected by this owner lease.
@@ -696,21 +725,22 @@ impl HostOwnerLease {
                 "cannot publish owner metadata for an incompatible protocol or format".into(),
             ));
         }
+        let mut published = self
+            .published_epoch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let authority = self.paths.home_authority()?;
-        if metadata
-            .home_authority
-            .as_ref()
-            .is_some_and(|value| value != &authority)
+        if self.home_authority != authority
+            || metadata
+                .home_authority
+                .as_ref()
+                .is_some_and(|value| value != &authority)
         {
             return Err(ServiceHostError::Invalid(
                 "owner publication belongs to different homes".into(),
             ));
         }
         metadata.home_authority = Some(authority);
-        let mut published = self
-            .published_epoch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         #[cfg(not(windows))]
         create_private_directories(self.paths.owner_directory())?;
         let bytes = serde_json::to_vec(metadata)
@@ -731,7 +761,7 @@ impl HostStartupLease {
     /// Attempts to coordinate all three homes without waiting or opening product configuration.
     pub fn try_acquire(paths: &ServiceHostPaths) -> Result<Self, ServiceHostError> {
         Ok(Self {
-            _locks: acquire_home_locks(paths, "startup.lock")?,
+            _locks: acquire_home_locks(paths, "startup.lock")?.0,
         })
     }
 }
@@ -754,23 +784,23 @@ impl Drop for HomeLock {
 fn acquire_home_locks(
     paths: &ServiceHostPaths,
     name: &str,
-) -> Result<Vec<HomeLock>, ServiceHostError> {
-    let mut ordered = std::collections::BTreeMap::new();
-    for directory in [
-        &paths.config_owner_directory,
-        &paths.data_owner_directory,
-        &paths.owner_directory,
-    ] {
+) -> Result<(Vec<HomeLock>, [PathBuf; 3]), ServiceHostError> {
+    let homes = paths.map_homes(|directory| {
         let root = create_private_directories(directory)?;
-        // Canonical identity orders aliases consistently; acquisition still uses the
-        // admitted original spelling, including Windows long-name validation.
-        let identity = fs::canonicalize(directory).map_err(io_error)?;
-        ordered.entry(identity).or_insert(root);
+        Ok((canonical_home(directory)?, root))
+    })?;
+    // Keep the binding in config/data/state order. Order and deduplicate only the lock attempts.
+    let mut ordered = homes.each_ref();
+    ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut locks = Vec::with_capacity(ordered.len());
+    for group in ordered.chunk_by(|a, b| a.0 == b.0) {
+        #[cfg(windows)]
+        let root = &group[0].1;
+        #[cfg(not(windows))]
+        let root = group[0].1;
+        locks.push(HomeLock::acquire(root, name)?);
     }
-    ordered
-        .values()
-        .map(|directory| HomeLock::acquire(directory, name))
-        .collect()
+    Ok((locks, homes.map(|(path, _)| path)))
 }
 
 impl HomeLock {

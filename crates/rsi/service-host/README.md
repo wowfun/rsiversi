@@ -17,7 +17,8 @@ state homes for embedded and daemon execution. Each home retains its own
 `session-host/owner.lock`; changing only one home cannot open another writer for
 the shared home. Acquisition orders canonical directory identities and releases
 every partial acquisition on failure. Startup coordination uses distinct
-`startup.lock` files under the same three authorities. The child acquires its own
+`startup.lock` files under the same three authorities. A failed directory preparation
+leaves subsequent homes untouched. The child acquires its own
 owner leases before provider activation; no inherited standard stream acts as
 an ownership capability. Linux and Windows provide resident daemon endpoints.
 
@@ -31,8 +32,14 @@ child paused between fork and exec cannot extend the parent's ownership through
 an inherited close-on-exec descriptor.
 The local-stream API compiles on Unix and Windows; resident product daemon
 admission remains restricted to Linux and Windows.
-The daemon keeps the identity it published under its owner lease. The lease
-binds the canonical home authority to that record on publication. On an accepted
+The owner lease binds the canonical config, data and state roots used
+for acquisition, in that order even when two refer to the same directory.
+The Lifecycle identity and Spill partition share that binding. Discovery
+uses the reader's current selection. Publication checks the selected roots
+against the lease before writing, including before the first publication.
+Moving an alias cannot transfer the lease to a new set of homes. The launcher
+can test availability under startup coordination without issuing an identity.
+On an accepted
 Profile revision change, the supervisor updates only the revision in the live
 record and releases the Profile read guard before publishing. The file is a
 discovery record for other processes. Its contents do not select the running
