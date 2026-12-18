@@ -1949,7 +1949,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body {
   --rsi-column-width: min(calc(100% - 34px - var(--rsi-scrollbar-width)), calc(var(--rsi-reading-width) + 32px));
 }
-.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, [data-slot="conversation.input.dock"], .rsi-interactions) {
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-composer-slot > div:not([data-slot-role]), .rsi-stat-dock, [data-slot="conversation.input.dock"], .rsi-interactions) {
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
@@ -2019,6 +2019,15 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   .rsi-new-conversation .rsi-empty-state { --rsi-workspace-gap: 0px; }
   button:is(.rsi-workspace-chip, .rsi-preset-trigger) { padding-inline: 4px; gap: 3px; }
 }
+.rsi-composer-slot:not([hidden]),
+.rsi-composer-slot > [data-slot-role="fallback"]:not([hidden]) { display: contents; }
+.rsi-composer-slot > div:not([data-slot-role]) {
+  flex: none;
+  align-self: center;
+  width: var(--rsi-column-width);
+  margin-block-end: max(16px, env(safe-area-inset-bottom));
+}
+.rsi-new-conversation .rsi-composer-slot > div:not([data-slot-role]) { margin-block-end: auto; }
 .rsi-new-conversation .rsi-composer {
   flex: none;
   margin-bottom: auto;
@@ -2031,7 +2040,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-conversation-body { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
-  .rsi-new-conversation [data-slot="conversation.input.dock"]:not(:has(.rsi-goal-bar)) + .rsi-composer {
+  .rsi-new-conversation .rsi-composer-slot > div:not([data-slot-role]),
+  .rsi-new-conversation [data-slot="conversation.input.dock"]:not(:has(.rsi-goal-bar)) + .rsi-composer-slot .rsi-composer {
     position: sticky;
     bottom: 0;
   }
@@ -5360,9 +5370,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 @media (pointer: coarse) {
   .rsi-topbar > button { min-height: 44px; }
-  .rsi-contributed-controls:has(button),
-  .rsi-contributed-controls button { min-width: 44px; }
-  .rsi-contributed-controls button { min-height: 44px; }
+  .rsi-contributed-controls:has(button) { min-width: 44px; }
+  .rsi-contributed-controls button,
+  .rsi-composer-slot > div:not([data-slot-role]) button,
   [data-slot="shell.leading"] button { min-width: 44px; min-height: 44px; }
   .rsi-topbar:has(.rsi-conversation-identity) { padding: 1px 4px 0; }
   .rsi-topbar .rsi-conversation-identity { gap: 0; }

@@ -251,7 +251,8 @@ class FakeElement extends FakeNode {
   }
   append(...nodes) {
     for (const n of nodes) {
-      this.appendChild(typeof n === "string" ? new FakeText(n, this.ownerDocument) : n);
+      if (n.nodeType === 11) this.append(...n.childNodes);
+      else this.appendChild(typeof n === "string" ? new FakeText(n, this.ownerDocument) : n);
     }
   }
   prepend(...nodes) {
@@ -435,6 +436,11 @@ function createFakeEnv() {
     defaultView: win,
     getSelection() { return null; },
     activeElement: null,
+    createDocumentFragment() {
+      const fragment = new FakeElement("#document-fragment", doc);
+      fragment.nodeType = 11;
+      return fragment;
+    },
     createElement(tag) {
       return new FakeElement(tag, doc);
     },

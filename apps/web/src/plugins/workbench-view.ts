@@ -696,6 +696,7 @@ export function mountWorkbenchApp(
       return !standardActions.hidden && button.isConnected && !button.hidden && !button.disabled;
     },
     onExecuteBuiltinCommand: builtin => {
+      if (takeover || customBar) return;
       if (builtin === "file") {
         const {draft} = controller.store.getSnapshot();
         const picker = doc.createElement("input");
@@ -706,7 +707,7 @@ export function mountWorkbenchApp(
         picker.oncancel = () => picker.remove();
         picker.onchange = () => {
           picker.remove();
-          if (draft !== controller.store.getSnapshot().draft || !composerCard.isConnected) return;
+          if (draft !== controller.store.getSnapshot().draft || !composerAddressable()) return;
           attachFiles(picker.files!);
         };
         picker.click();
@@ -810,7 +811,7 @@ export function mountWorkbenchApp(
   );
   transcriptArea.append(transcript, sessionPanel.panel);
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
-    interactionZone, inputDock, composerCard, statistics.dock, statistics.popup);
+    interactionZone);
   function syncStatistics() {
     statistics.update(displayedChat, activeTelemetry,
       controller.preferences.displayStore.getSnapshot().performance_usage);
@@ -905,7 +906,7 @@ export function mountWorkbenchApp(
   };
 
   const composerAddressable = () =>
-    composerCard.isConnected &&
+    !takeover && !customBar && composerCard.isConnected &&
     panelArea.hidden &&
     !root.querySelector("dialog[open]");
 
@@ -1032,7 +1033,7 @@ export function mountWorkbenchApp(
     }
   }
   function submitPrompt(alternate: boolean) {
-    if (sendBtn.disabled) return;
+    if (sendBtn.disabled || takeover || customBar) return;
     const claim = suggestions.getCommandClaim();
     const state = controller.store.getSnapshot();
     if (claim) {
@@ -2980,12 +2981,7 @@ export function mountWorkbenchApp(
     }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
-    const creatingForSend = state.draft.creating && state.draft.submitting;
-    const empty = !trajectoryQuery && !state.entries.length && !state.inheritedEntries.length &&
-      !state.liveEntries.length && state.earlierHistoryBefore === null &&
-      !state.activeSessionRunning && !state.queue.items.length &&
-      (!state.activeSessionId || state.historyLoaded ||
-        (!!state.activeSummary?.draftKind && !creatingForSend));
+    const empty = isBlank(state);
     if (empty) {
       if (localeChanged || !emptyPlaceholderEl.parentElement) {
         headingText.textContent = t("empty.heading");
@@ -3054,6 +3050,8 @@ export function mountWorkbenchApp(
   });
 
   const renderInteractions = createInteractionCards(interactionZone, controller);
+  let interactionKey = 0;
+  renderInteractions();
 
   let fileOnMount: WorkspaceFileSelection | undefined;
   function openPresentedFile(file: WorkspaceFileSelection) {
@@ -3583,9 +3581,7 @@ export function mountWorkbenchApp(
     // Focus or popover callbacks can synchronously unload the active control.
     leftComposerActions.hidden = standardActions.hidden = active;
     if (!active) return;
-    suggestions.close();
-    if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
-    if (permissionPresets.menu.matches(":popover-open")) permissionPresets.menu.hidePopover();
+    closeComposerMenus();
     if (restore) promptInput.focus();
   }
   const activity = composition.handles["conversation.input.activity"]?.mountOutlet(activityHost, {
@@ -3601,6 +3597,83 @@ export function mountWorkbenchApp(
   });
   const syncPermissionLock = mountPicker("conversation.input.permission");
   const syncModelLock = mountPicker("conversation.input.model");
+
+  function isBlank(state: WorkbenchModelState) {
+    return !trajectoryQuery && !state.entries.length && !state.inheritedEntries.length &&
+      !state.liveEntries.length && state.earlierHistoryBefore === null &&
+      !state.activeSessionRunning && !state.queue.items.length &&
+      (!state.activeSessionId || state.historyLoaded ||
+        (!!state.activeSummary?.draftKind && !(state.draft.creating && state.draft.submitting)));
+  }
+
+  const composerStack = doc.createElement("div");
+  const composerBar = doc.createElement("div");
+  composerStack.className = composerBar.className = "rsi-composer-slot";
+  let takeover: HTMLElement | null = null;
+  let customBar: HTMLElement | null = null;
+
+  function closeComposerMenus() {
+    suggestions.close();
+    if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
+    if (permissionPresets.menu.matches(":popover-open")) permissionPresets.menu.hidePopover();
+  }
+
+  function syncReplacement(selected: HTMLElement | null, restore: boolean) {
+    if (selected) {
+      closeComposerMenus();
+      if (statistics.popup.matches(":popover-open")) statistics.popup.hidePopover();
+      if (composerDragDepth) resetComposerDrop();
+    }
+    if (!restore) return;
+    const active = takeover ?? customBar;
+    const target = active
+      ? active.lastElementChild?.querySelector<HTMLElement>(
+        'textarea:enabled, input:enabled:not([type=hidden]), button:enabled, a[href], [tabindex="0"], [contenteditable="true"]')
+      : promptInput;
+    target?.focus({preventScroll:true});
+  }
+
+  const nativeBar = doc.createDocumentFragment();
+  nativeBar.append(composerCard, statistics.dock, statistics.popup);
+  const barOutlet = composition.handles["conversation.composer.bar"]?.mountOutlet(composerBar, {
+    overlay:true, fallback:nativeBar,
+    props(valid) {
+      const state = controller.store.getSnapshot();
+      const variant = isBlank(state) ? "hero" : "composer";
+      return state.activeWorkspaceId ? {variant,occurrence:"main"} : {
+        variant, occurrence:"main", disabled:true, placeholder:t("composer.chooseWorkspace"),
+        onRequestWorkspace() {
+          if (valid() && !takeover && customBar && panelArea.hidden) chooseDraftDirectory();
+        },
+      };
+    },
+    onSelection(host, restore) {
+      customBar = host;
+      syncReplacement(host, restore);
+    },
+  });
+  const nativeStack = doc.createDocumentFragment();
+  nativeStack.append(inputDock, barOutlet ? composerBar : nativeBar);
+  const stackOutlet = composition.handles["conversation.composer"]?.mountOutlet(composerStack, {
+    overlay:true, fallback:nativeStack,
+    props() {
+      const state = controller.store.getSnapshot();
+      const sessionId = state.activeSessionId;
+      const question = state.questions[0];
+      const kind = state.approvals.length ? "approval"
+        : question ? question.review ? "plan-review" : "question" : undefined;
+      const pendingInteraction = kind && {key:String(interactionKey), sessionId, kind};
+      return {
+        sessionId, session: {sessionId, running:state.activeSessionRunning, blank:isBlank(state)},
+        pendingInteraction,
+      };
+    },
+    onSelection(host, restore) {
+      takeover = host;
+      syncReplacement(host, restore);
+    },
+  });
+  conversationBody.append(stackOutlet ? composerStack : nativeStack);
 
   const stopOwner = controller.hostOwner.subscribe(() => {
     preset.sync();
@@ -3639,6 +3712,12 @@ export function mountWorkbenchApp(
       reviewView = {mode:reviewView.mode, page:1};
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    const previousInteraction = interactionKey;
+    if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
+      const first = interactionZone.firstElementChild;
+      renderInteractions();
+      if (first !== interactionZone.firstElementChild) interactionKey++;
+    }
     if (sessionChanged) fileTransfers.cancel();
     if ((sessionChanged || next.draft !== prevModel.draft) && modelMenu.matches(":popover-open")) {
       modelMenu.hidePopover();
@@ -3768,8 +3847,14 @@ export function mountWorkbenchApp(
         promptInput.focus();
       }
     }
-    if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
-      renderInteractions();
+    if (!sessionChanged) {
+      const chain = slots.contributionsFor("conversation.composer").length;
+      if (chain || customBar) {
+        const blankChanged = isBlank(next) !== isBlank(prevModel);
+        if (customBar && (blankChanged || !!next.activeWorkspaceId !== !!prevModel.activeWorkspaceId)) barOutlet?.update();
+        if (chain && (blankChanged || next.activeSessionRunning !== prevModel.activeSessionRunning ||
+            previousInteraction !== interactionKey)) stackOutlet?.update();
+      }
     }
     const {rightOpen, rightTab, secondaryTab} = dock.store.getSnapshot();
     const splitReview = rightOpen && secondaryTab === "review";
@@ -3917,6 +4002,7 @@ export function mountWorkbenchApp(
     renderTranscript();
     sessionSurfacesView.sync();
     renderInteractions(true);
+    if (customBar && !observedModel.activeWorkspaceId) barOutlet?.update();
     renderRightDock();
     syncStagePanels();
     syncStatistics();
@@ -4267,7 +4353,6 @@ export function mountWorkbenchApp(
   renderErrorBanner();
   renderTranscript(false, true);
   sessionSurfacesView.sync();
-  renderInteractions();
   renderRightDock();
 
   return {

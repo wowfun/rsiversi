@@ -164,6 +164,26 @@ and enforce the complete client composition contract:
   Use compact actions with 44 pixel touch targets here and on the input card.
   On narrow surfaces these actions may wrap to keep the Session title visible.
   On removal, focused actions return focus to More conversation actions.
+- `conversation.composer` selects a temporary Session replacement for the
+  input dock and bar. Its props include `sessionId`, a `session` snapshot
+  with `sessionId`, `running` and `blank`, and the first pending interaction
+  when present. This descriptor supplies `key`, `sessionId` and `kind`
+  (`approval`, `plan-review` or `question`) in the order shown by the native
+  cards. The opaque key changes when the first card is replaced, including
+  a revision under the same request ID. Neither the review binding nor the
+  arguments enter these props. The Session is the one showing the card.
+  The cards and their decision controls remain outside the replacement.
+- `conversation.composer.bar` replaces the input bar below the dock in
+  the main conversation, including private drafts. It receives
+  `occurrence: "main"` and `variant` (`hero` or `composer`). Without a
+  workspace it also receives `disabled`, a localized `placeholder` and
+  `onRequestWorkspace()`, active only for the current visible bar.
+  A private draft in an existing workspace is editable before publication.
+  Each replacement should offer a labeled keyboard target. Buttons have a
+  minimum 44 pixel target on coarse pointers. Taking over
+  preserves the native editor and its selection, closes floating controls
+  and suspends native submission, file picking, paste and drop. Focus
+  follows the active editor if it was inside the replaced controls.
 - `conversation.input.placeholder` selects inline guidance by `sessionId`
   for an empty, connected Session editor. The owner's textarea uses the
   selected synchronous text as its native placeholder and accessible

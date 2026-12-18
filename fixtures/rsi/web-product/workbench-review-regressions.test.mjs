@@ -1459,6 +1459,7 @@ window.__E2E__ = {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkComposerReplacement(touch, serverOrigin, locale);
       await checkInputHint(touch, serverOrigin, locale);
       await checkInputActivity(touch, serverOrigin, locale);
       await checkPickerSeats(touch, serverOrigin, locale);
@@ -11232,6 +11233,144 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkComposerReplacement(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:700});
+    await page.goto(origin+'/workbench');
+    const prompt = page.locator('textarea[name=prompt]');
+    const draft = 'Keep this text';
+    await prompt.fill(draft);
+    const greeting = locale === "en" ? "Continue editing" : "继续编辑";
+    const choose = locale === "en" ? "Choose folder" : "选择目录";
+    await prompt.evaluate((el, greeting) => {
+      const env = window.__E2E__;
+      env.input = el;
+      el.setSelectionRange(1, 7);
+      env.mounts = 0;
+      env.releases = 0;
+      const plugin = env.slots.forGeneration("resume@1","resume");
+      env.release = plugin.register({slot:"conversation.composer",id:"resume",order:0,
+        select: ctx => ctx.props.sessionId === "sess_a",
+        render(host,ctx) {
+          env.composer = ctx;
+          env.mounts++;
+          const button = document.createElement("button");
+          button.className = "rsi-btn";
+          button.textContent = greeting;
+          button.onclick = () => { if (ctx.isActionValid()) env.release(); };
+          host.append(button);
+          return () => { env.releases++; };
+        },
+      });
+    },greeting);
+    const button = page.getByRole('button',{name:greeting,exact:true});
+    const focused = loc => loc.evaluate(el => document.activeElement === el);
+    assert(await prompt.isHidden(), "a selected composer hides the native editor");
+    const checkFocus = async control => {
+      assert(await focused(control));
+      if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) {
+        const box = await control.boundingBox();
+        console.info("composer action",box.height);
+        assert(box.height >= 44 && box.width >= 44);
+        assert(await control.evaluate(el => {
+          const {x,y,width,height} = el.getBoundingClientRect();
+          return [-21,0,21].every(dy=>el.contains(document.elementFromPoint(x+width/2,y+height/2+dy)));
+        }));
+      }
+    };
+    await checkFocus(button);
+    const snapshot = () => page.evaluate(() => {
+      const env = window.__E2E__;
+      const {session,pendingInteraction} = env.composer.props;
+      return [env.mounts, env.releases, session, pendingInteraction ?? null];
+    });
+    const session = {sessionId:"sess_a",running:false,blank:true};
+    assert.deepEqual(await snapshot(),[1,0,session,null]);
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      const send = document.querySelector('[data-action=send-prompt]');
+      send.click();
+      controller.store.setState(s=>({...s,lastError:""}));
+    });
+    assert.equal(await prompt.inputValue(), draft);
+    assert.deepEqual(await snapshot(),[1,0,session,null]);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s=>({...s,
+      questions:[{id:"q1",turn_id:"t1",questions:[{id:"which",prompt:"Which folder?",options:[]}]}],
+    })));
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s=>({...s,
+      approvals:[],questions:s.questions.map(q=>({...q})),
+    })));
+    console.info("composer status",JSON.stringify(await snapshot()));
+    const key = (await snapshot())[3].key;
+    assert.equal(typeof key, "string");
+    assert.deepEqual(await snapshot(),[2,1,session,{key,sessionId:"sess_a",kind:"question"}]);
+    assert(await focused(button));
+    assert(await page.getByText("Which folder?", {exact:true}).isVisible());
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"composer-replacement-"+locale+".png")});
+    const replacePlan = binding => page.evaluate(binding => window.__E2E__.controller.store.setState(s=>({...s,
+      questions:[{...s.questions[0],review:{binding, choices:[{id:"request_changes",label:"Revise"}]}}],
+    })), binding);
+    await replacePlan("first");
+    const first = (await snapshot())[3];
+    assert.deepEqual(first, {key:first.key, sessionId:"sess_a", kind:"plan-review"});
+    assert.notEqual(first.key,key);
+    await replacePlan("second");
+    const second = (await snapshot())[3];
+    assert.notEqual(first.key,second.key);
+    assert.notEqual(second.key,"second");
+    assert(await focused(button));
+    await button.click();
+    assert(await focused(prompt));
+    assert.deepEqual(await prompt.evaluate(el=>[el===window.__E2E__.input,el.value,el.selectionStart,el.selectionEnd]),
+      [true,draft,1,7]);
+    assert.equal(await page.evaluate(()=>window.__E2E__.composer.isActionValid()),false);
+    await page.evaluate(()=> {
+      const {controller,slots}=window.__E2E__;
+      slots.discardGeneration("resume@1");
+      controller.selectWorkspace(null,"blank");
+    });
+    await prompt.focus();
+    await page.evaluate(choose => {
+      const env = window.__E2E__;
+      env.seats = [];
+      env.slots.forGeneration("bar@1","bar").register({slot:"conversation.composer.bar",id:"bar",order:1,
+        render(host,ctx) {
+          const {occurrence,variant,disabled,placeholder,onRequestWorkspace} = ctx.props;
+          env.seats.push([ctx.sessionId,occurrence,variant,Boolean(disabled),Boolean(placeholder)]);
+          if (disabled) env.choose = onRequestWorkspace;
+          const button = document.createElement('button');
+          button.textContent = choose;
+          button.onclick = onRequestWorkspace;
+          host.append(button);
+        },
+      });
+    },choose);
+    const workspace = page.getByRole("button",{name:choose,exact:true});
+    await checkFocus(workspace);
+    await workspace.click();
+    const dialog = page.locator("dialog.rsi-workspace-picker");
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"detached"});
+    await page.evaluate(async()=>{
+      const {controller,wsA,choose}=window.__E2E__;
+      controller.selectWorkspace(wsA,"blank");
+      choose();
+      await controller.selectSession("sess_b");
+    });
+    assert.equal(await dialog.count(),0);
+    const seats = await page.evaluate(()=>window.__E2E__.seats);
+    console.info("composer bars",JSON.stringify(seats));
+    assert.deepEqual(seats,[[null,"main","hero",true,true],[null,"main","hero",false,false],["sess_b","main","composer",false,false],
+      ["sess_b","main","hero",false,false]]);
+    await workspace.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("bar@1"));
+    assert(await focused(prompt));
+    assert(await prompt.evaluate(el=>el===window.__E2E__.input));
+  } finally { await page.close(); }
 }
 
 async function checkInputHint(context, origin, locale) {
