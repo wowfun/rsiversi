@@ -233,6 +233,12 @@ export function mountWorkbenchApp(
   bottom.show(true);
   showOverlay(true);
 
+  const replacement = doc.createElement("header");
+  replacement.className = "rsi-custom-header";
+  const sharedHeader = doc.createElement("div");
+  const sessionHeader = doc.createElement("div");
+  replacement.append(sharedHeader, sessionHeader);
+  sharedHeader.hidden = sessionHeader.hidden = replacement.hidden = true;
   const topbar = doc.createElement("header");
   topbar.className = "rsi-topbar";
   const conversationHeading = doc.createElement("h1");
@@ -822,7 +828,7 @@ export function mountWorkbenchApp(
     children:conversationBody, props:{hero:false},
   });
   let frameHero = false;
-  mainArea.append(topbar, errorBanner, trajectoryTools, heroFrame ? frame : conversationBody);
+  mainArea.append(replacement, topbar, errorBanner, trajectoryTools, heroFrame ? frame : conversationBody);
 
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
@@ -1876,11 +1882,48 @@ export function mountWorkbenchApp(
     dockToggles.replaceChildren();
   }
 
+  let activeHeader: HTMLElement | undefined;
+
+  function syncHeader(_host: HTMLElement | null, restore: boolean) {
+    const target = !sharedHeader.hidden ? sharedHeader : !sessionHeader.hidden ? sessionHeader : undefined;
+    if (target !== activeHeader) {
+      restore ||= topbar.contains(doc.activeElement);
+      activeHeader = target;
+      if (target) topbar.querySelector<HTMLElement>(":popover-open")?.hidePopover();
+      topbar.hidden = !!target;
+      replacement.hidden = !target;
+      syncHeaderEdges(dock.store.getSnapshot());
+    }
+    if (restore) {
+      const control = target
+        ? target.querySelector<HTMLElement>('button:enabled, a[href], input:enabled, [tabindex="0"]') ?? promptInput
+        : tools;
+      control.focus({preventScroll:true});
+    }
+  }
+
+  const scopedHeader = composition.handles["conversation.session.header"]?.mountOutlet(sessionHeader, {
+    visible:false, props:() => ({hideChrome:isBlank(controller.store.getSnapshot())}),
+    onSelection:syncHeader,
+  });
+  const shared = composition.handles["conversation.header"]?.mountOutlet(sharedHeader, {
+    onSelection(host, restore) {
+      scopedHeader?.show(!host);
+      syncHeader(host, restore);
+    },
+  });
+  if (!shared) scopedHeader?.show(true);
+
   function syncHeaderEdges(state: DockLayoutState) {
+    const native = identity.parentNode ? identity : topbar;
+    const row = activeHeader === sessionHeader ? replacement : native;
+    if (headerLeading.parentNode !== row && tools.parentNode) {
+      row.insertBefore(headerLeading, row === replacement ? sessionHeader : identity.parentNode ? conversationHeading : tools);
+    }
     if (leading) {
       const drawer = state.sidebarMode === "drawer";
       if (!activePanel) {
-        const parent = identity.parentNode ? identity : topbar;
+        const parent = activeHeader ? replacement : native;
         if (!drawer) leading.element.remove();
         else if (leading.element.parentNode !== parent) {
           parent.prepend(leading.element);
@@ -1911,7 +1954,7 @@ export function mountWorkbenchApp(
     tools.replaceChildren(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     if (state.activeSessionId) {
       renderConversationTitle();
-      identity.append(headerLeading, conversationHeading, lineageHost, headerActions, jobsButton,
+      identity.append(conversationHeading, lineageHost, headerActions, jobsButton,
         sessionPanel.toggleButton, headerUtilities, tools, headerCorner);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
@@ -1929,7 +1972,7 @@ export function mountWorkbenchApp(
       transcript.setAttribute("role", "tabpanel");
       transcript.tabIndex = 0;
     } else {
-      topbar.append(headerLeading, tools);
+      topbar.append(tools);
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
@@ -3847,8 +3890,9 @@ export function mountWorkbenchApp(
     }
     if (!sessionChanged) {
       const chain = slots.contributionsFor("conversation.composer").length;
-      if (chain || customBar) {
+      if (chain || customBar || activeHeader === sessionHeader) {
         const blankChanged = isBlank(next) !== isBlank(prevModel);
+        if (blankChanged && activeHeader === sessionHeader) scopedHeader?.update();
         if (customBar && (blankChanged || !!next.activeWorkspaceId !== !!prevModel.activeWorkspaceId)) barOutlet?.update();
         if (chain && (blankChanged || next.activeSessionRunning !== prevModel.activeSessionRunning ||
             previousInteraction !== interactionKey)) stackOutlet?.update();

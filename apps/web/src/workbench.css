@@ -1333,6 +1333,21 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-tasks-section p:empty { display: none; }
 .rsi-tasks-section .rsi-btn { margin: 6px 6px 0 0; }
 
+.rsi-custom-header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  min-height: 48px;
+  padding-inline: 12px;
+  border-block-end: 1px solid var(--rsi-border-l3);
+}
+.rsi-custom-header [data-slot] :focus-visible { outline-offset: -2px; }
+.rsi-custom-header > :is([data-slot="conversation.header"], [data-slot="conversation.session.header"]) {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
 .rsi-topbar {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -1391,7 +1406,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
     }
   }
 }
-.rsi-conversation-identity [data-slot="shell.leading"] button {
+:is(.rsi-conversation-identity, .rsi-custom-header) [data-slot="shell.leading"] button {
   display: grid;
   place-items: center;
   flex: none;
@@ -5372,6 +5387,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-topbar > button { min-height: 44px; }
   .rsi-contributed-controls:has(button) { min-width: 44px; }
   .rsi-contributed-controls button,
+  .rsi-custom-header button,
   .rsi-composer-slot > div:not([data-slot-role]) button,
   [data-slot="shell.leading"] button { min-width: 44px; min-height: 44px; }
   .rsi-topbar:has(.rsi-conversation-identity) { padding: 1px 4px 0; }

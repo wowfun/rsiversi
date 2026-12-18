@@ -909,9 +909,10 @@ export class SlotRegistry {
       const noSession = scope === "session" && this.#activeSessionId === null;
       const overlay = opts.overlay && (spec.kind === "chain" || spec.kind === "single");
       if (disposed || !opts.visible || (noSession && !opts.mountFallback && !overlay)) {
+        const hadFocus = !!(!disposed && opts.onSelection && element.contains(doc.activeElement));
         clearAll();
         element.hidden = true;
-        opts.onSelection?.(null, false);
+        if (!disposed) opts.onSelection?.(null, hadFocus);
         return;
       }
 
@@ -933,7 +934,7 @@ export class SlotRegistry {
       if (spec.kind !== "hoc") {
         let index = choose(entries, scope, 0);
         if (winner === (entries[index] ?? null)) return;
-        const hadFocus = !!(overlay && opts.onSelection && element.contains(doc.activeElement));
+        const hadFocus = !!(opts.onSelection && element.contains(doc.activeElement));
         singleCleanup?.();
         singleCleanup = undefined;
         winner = undefined;
@@ -978,7 +979,7 @@ export class SlotRegistry {
         }
         const empty = element.childNodes.length === 0;
         if (element.hidden !== empty) element.hidden = empty;
-        opts.onSelection?.(winner ? element : null, hadFocus);
+        if (!disposed) opts.onSelection?.(winner ? element : null, hadFocus);
         return;
       }
 

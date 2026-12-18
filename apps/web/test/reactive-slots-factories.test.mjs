@@ -68,6 +68,9 @@ class MiniElement extends MiniNode {
     this.alt = "";
     this.selected = false;
   }
+  contains(node) {
+    return this === node || !!this.find(el => el === node);
+  }
   get firstChild() {
     return this.childNodes[0] ?? null;
   }
@@ -914,6 +917,30 @@ test("stable overlay visibility and scope do not repeat attribute writes", () =>
   outlet.update({scope:"root"});
   assert.equal(host.dataset.slotScope, "root");
   outlet.dispose();
+});
+
+test("selection transfers focus across updates and stops before owner disposal", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  const owner = slots.declareSlot("conversation.header");
+  const el = doc.createElement("div");
+  const focus = [];
+  let retired = 0;
+  slots.register({slot:owner.name,id:"top",pluginId:"header",order:0,render(host) {
+    host.append(doc.createElement("button"));
+    return () => retired++;
+  }});
+  const outlet = owner.mountOutlet(el, {
+    onSelection(_selected, hadFocus) { focus.push(hadFocus); },
+  });
+  doc.activeElement = el.firstChild.firstChild;
+  outlet.update();
+  doc.activeElement = el.firstChild.firstChild;
+  outlet.show(false);
+  outlet.show(true);
+  owner.dispose();
+  assert.equal(retired,3);
+  assert.deepEqual(focus,[false,true,true,false]);
 });
 
 test("focus recovery can give a replaced control to its new owner", () => {

@@ -157,6 +157,14 @@ and enforce the complete client composition contract:
   `conversation.session.panel.section.actions` keyed by section ID. Keep
   siblings mounted across list edits. Closing the panel, changing its
   presentation or switching Sessions retires the current mounts.
+- `conversation.header` supplies the conversation header even in a private
+  draft. While it is selected, `conversation.session.header` has no mount.
+  Otherwise a published Session can replace the native title, actions and
+  view controls. Its `hideChrome` prop follows the blank home. Both headers
+  leave the compact drawer opener available. The Session replacement
+  also keeps the resident leading controls. Keep the keyboard focus ring
+  inside the visible scroll area. A failed render falls back to
+  the next header. Retiring a focused header restores keyboard access.
 - `conversation.header.leading` precedes the conversation title and
   remains available to private drafts. A Session can supply
   `conversation.session.header.utilities` after its panel toggle and a
@@ -315,8 +323,10 @@ and enforce the complete client composition contract:
     contents and returns cleanup for replacement, hiding and disposal.
     These outlet kinds can project a selection into a native control
     with `onSelection`. It receives the outlet after a successful mount,
-    or `null` for a fallback or cleared outlet. The callback is synchronous.
-    A retained winner does not republish its content when peers change.
+    or `null` for fallback or hiding. Its second argument reports whether
+    the previous content held focus. The callback is synchronous. A
+    retained winner does not republish its content when peers change.
+    Disposal tears down mounts without publishing into a retiring owner.
   - `list`: mounts all matching entries in deterministic order (`only` filter
     supported), preserving unchanged sibling DOM, focus, and state across peer
     changes. Replacing owner props retires the old renderings and their
@@ -351,9 +361,8 @@ and enforce the complete client composition contract:
     A `single` or `chain` with `overlay: true` keeps its fallback node
     mounted for the lifetime of the visible outlet, including Session
     switches and private drafts. A successful contribution hides the
-    fallback until release. The second argument to `onSelection` tells
-    the overlay owner whether the previous content held focus, so it can
-    transfer focus to the newly visible control.
+    fallback until release. Use `onSelection` to transfer focus to the
+    newly visible control.
   - `hoc`: composes wrapper layers around owner `children`, merging wildcard
     layers (no `key`) with exact-`entryKey` layers (exact `key` overrides
     wildcard within the same contribution `id`) and rendering `children`

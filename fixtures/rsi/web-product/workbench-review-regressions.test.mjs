@@ -1459,6 +1459,7 @@ window.__E2E__ = {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkHeaderSelection(touch, serverOrigin, locale);
       await checkDecisionControls(touch, serverOrigin, locale);
       await checkComposerReplacement(touch, serverOrigin, locale);
       await checkInputHint(touch, serverOrigin, locale);
@@ -11234,6 +11235,113 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkHeaderSelection(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:320,height:700});
+    await page.goto(origin+"/workbench");
+    const prompt = page.locator("textarea[name=prompt]");
+    await prompt.fill("Title draft");
+    const header = page.locator(".rsi-topbar");
+    await header.locator('[data-action="conversation-actions"]').focus();
+    const title = locale === "en" ? "Project notes" : "项目笔记";
+    const summary = locale === "en" ? "Overview" : "概览";
+    await page.evaluate(({title,summary}) => {
+      const env = window.__E2E__;
+      const plugin = env.slots.forGeneration("header@1","header");
+      env.headers = [];
+      const register = (id,slot,label) => plugin.register({id,slot,order:0,render(host,ctx) {
+        const button = document.createElement("button");
+        button.textContent = label;
+        button.className = "rsi-btn";
+        host.append(button);
+        env[id] = ctx;
+        env.headers.push([id,ctx.sessionId,ctx.props?.hideChrome]);
+        return () => env.headers.push([id,"retired"]);
+      }});
+      register("leading","conversation.header.leading","A");
+      register("title","conversation.session.header",title);
+      env.replace = () => { env.release = register("whole","conversation.header",summary); };
+    },{title,summary});
+    const get = name => page.getByRole("button",{name,exact:true});
+    const leading = get("A");
+    const active = btn => btn.evaluate(el=>el===document.activeElement);
+    const current = key => page.evaluate(key=>window.__E2E__[key].isActionValid(),key);
+    const button = get(title);
+    assert(await header.isHidden(),"Session headers can replace the built-in navigation");
+    assert(await active(button));
+    assert(await leading.isVisible());
+    const drawer = async () => {
+      const toggle = page.locator('main [data-action=toggle-navigation]:visible');
+      const box = await toggle.boundingBox();
+      assert(box.width>=44 && box.height>=44);
+      await toggle.tap();
+      const nav = page.locator("#rsi-navigation");
+      await nav.waitFor();
+      await page.keyboard.press("Escape");
+      await nav.waitFor({state:"hidden"});
+      assert(await active(toggle));
+    };
+    await drawer();
+    await button.focus();
+    const hide = () => page.evaluate(()=>window.__E2E__.title.props.hideChrome);
+    assert.equal(await hide(),true);
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,
+      entries:[{id:"header",role:"user",text:"Meeting"}],
+    })));
+    assert.equal(await hide(),false);
+    assert(await active(button),"the first message keeps keyboard focus");
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    assert(await active(button));
+    const ring = await button.evaluate(el => {
+      const style = getComputedStyle(el);
+      const edge = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const box = el.getBoundingClientRect();
+      const host = el.closest("[data-slot]").getBoundingClientRect();
+      return [box.left-host.left-edge,box.top-host.top-edge,host.bottom-box.bottom-edge];
+    });
+    console.info("visible header ring",JSON.stringify(ring));
+    assert(ring.every(space=>space>=0));
+    assert.equal(await prompt.inputValue(),"Title draft");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"session-header-"+locale+".png")});
+    await button.focus();
+    await page.evaluate(()=>window.__E2E__.replace());
+    assert.equal(await current("title"),false);
+    assert(await get(summary).isVisible());
+    assert(await leading.isHidden());
+    await drawer();
+    await page.evaluate(()=>window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA,"blank"));
+    assert.equal(await page.evaluate(()=>window.__E2E__.whole.sessionId),null);
+    assert(await get(summary).isVisible());
+    await get(summary).focus();
+    await page.evaluate(()=>window.__E2E__.release());
+    assert.equal(await current("whole"),false);
+    assert(await header.isVisible());
+    assert(await header.locator('[data-action="workspace-tools"]').evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    assert(await button.isVisible());
+    await button.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("header@1"));
+    assert(await header.isVisible());
+    assert(await active(header.locator('[data-action="conversation-actions"]')));
+    const releases = await page.evaluate(() => {
+      const {app,slots} = window.__E2E__;
+      let n = 0;
+      slots.inject("conversation.header",()=>()=>{ n++; });
+      app.dispose();
+      return n;
+    });
+    assert.equal(releases,1,"header disposal releases active injectors");
+    const log = await page.evaluate(()=>window.__E2E__.headers);
+    console.info("header lifecycle",JSON.stringify(log));
+    for (const name of ["title","whole"]) {
+      const rows = log.filter(row=>row[0]===name);
+      assert(rows.length>1 && rows.every((row,i)=>(row[1]==="retired")===!!(i%2)));
+    }
+  } finally { await page.close(); }
 }
 
 async function checkDecisionControls(context, origin, locale) {
