@@ -56,6 +56,10 @@ and enforce the complete client composition contract:
   `dismissOverlay` for closing a floating panel after navigation. Details
   and content receive the item identity during expansion. All four share
   the active Session's contribution lifetime.
+- Brand marks and names in the sidebar and welcome text, the Settings
+  heading and its close caption use inline hosts inside their text
+  containers. Sidebar panel-list and session-row trailing actions also
+  render inline.
 - The Session panel owns two Session lists, `conversation.session.panel.environment.row`
   and `conversation.session.panel.section`. Both receive `presentation`
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay
@@ -82,6 +86,20 @@ and enforce the complete client composition contract:
   Session owns that row. Replacing or retiring a contribution releases its
   actions without remounting peers. Removing the focused action returns
   focus to the workspace button while the row remains visible.
+- `conversation.input.model.teamIcon` supplies the decorative glyph on the
+  model button for a Session with teamwork enabled. The owner supplies its
+  square size in CSS pixels and the accessible state. The icon has no action.
+  The button keeps its label, focus and popover when the glyph changes.
+- Installed uses `plugins.item` for named entries. An entry renders a short
+  `summary` and its own `page` unless the plugin supplies a shared
+  `plugins.section.detail` renderer keyed by plugin ID. Its `entryId` identifies
+  the selected item. `selectEntry` targets a sibling of the same plugin and
+  `clearSelection` returns to the list. Both expire with the rendering.
+  The root factory `plugins.detail.shell` renders a title, optional status,
+  description, notice, action, local artwork, preview and labelled facts.
+  Artwork uses same-origin resources or object URLs owned by the caller.
+  Actions belong to the mounted view. Installation stays in
+  [Discover](presentation.md).
 - **Five slot kinds**:
   - `single` tries contributions in priority order (`order`, `pluginId`, `id`,
     `pluginGenerationId`). A renderer receives its host inside the outlet.

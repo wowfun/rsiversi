@@ -1,3 +1,5 @@
+import type { SlotAuthorityHandle } from "../../kernel/slots.ts";
+import { icon } from "../../primitives/icon.ts";
 import { showConfirmation } from "./confirmation.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ProjectedTeam, SessionObservations } from "../../models/session-observations.ts";
@@ -6,16 +8,25 @@ import type { CommandRevisionWire } from "../../models/session-store.ts";
 export function createTeamMode(
   doc: Document,
   selector: HTMLButtonElement,
+  teamIcon: SlotAuthorityHandle | undefined,
   hasRequests: () => boolean,
   save: (enabled: boolean, revision: CommandRevisionWire) => Promise<boolean>,
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-team-mode";
   element.hidden = true;
+  const indicator = doc.createElement("span");
+  indicator.className = "rsi-team-indicator";
+  indicator.setAttribute("aria-hidden", "true");
+  indicator.hidden = true;
+  const outlet = teamIcon?.mountOutlet(indicator, {
+    visible: false, props: {size: 16}, fallback: () => icon(doc, "team"),
+  });
   const summary = doc.createElement("summary");
+  summary.id = "rsi-team-summary";
   const name = doc.createElement("span");
   const state = doc.createElement("span");
-  summary.append(name, state);
+  summary.append(name, " ", state);
   const row = doc.createElement("label");
   const label = doc.createElement("span");
   const toggle = doc.createElement("input");
@@ -35,6 +46,10 @@ export function createTeamMode(
 
   function render() {
     const team = session?.team.getSnapshot();
+    const enabled = team?.value.enabled === true;
+    outlet?.show(enabled);
+    if (enabled) selector.setAttribute("aria-describedby", summary.id);
+    else selector.removeAttribute("aria-describedby");
     element.hidden = !team;
     if (!team) {
       element.open = false;
@@ -91,6 +106,7 @@ export function createTeamMode(
 
   return {
     element,
+    indicator,
     bind(next: SessionObservations | undefined) {
       if (session !== next) {
         session = next;
@@ -104,6 +120,7 @@ export function createTeamMode(
     },
     render,
     dispose() {
+      outlet?.dispose();
       session = undefined;
       saving = undefined;
       dialog?.remove();

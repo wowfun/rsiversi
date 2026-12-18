@@ -5,7 +5,9 @@ import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
+import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
+import { slotList } from "./slot-list.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-store.ts";
@@ -98,7 +100,8 @@ const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
 };
 
 export function mountPluginWorkspace(container: HTMLElement, controller: WorkbenchController,
-    navigation: HTMLButtonElement | null, close: () => void, control?: SlotAuthorityHandle) {
+    navigation: HTMLButtonElement | null, close: () => void, slots: SlotRegistry,
+    handles: InstalledWorkbenchComposition["handles"]) {
   const doc = container.ownerDocument;
   const lifetime = new AbortController();
   const {signal} = lifetime;
@@ -128,7 +131,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   let stopProfile: (() => void) | undefined;
   let stopMarket: (() => void) | undefined;
   let connectors: ReturnType<typeof mountPluginSettings> | undefined;
-  let settings: {entry: HTMLButtonElement; view: ReturnType<typeof mountPluginSettings>} | undefined;
+  let settings: {entry: HTMLButtonElement; dispose(): void; dismiss?(): void} | undefined;
   const {element, button} = pluginControls(doc);
   const directory = element("div", "", "rsi-plugin-directory");
   directory.id = "rsi-plugin-directory";
@@ -146,7 +149,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const shortcuts = element("div", "", "rsi-plugin-shortcuts");
   const empty = element("p", "", "rsi-muted-note");
   empty.setAttribute("role", "status");
-  directory.append(field, heading, shortcuts, empty);
+  const extensions = element("h2");
+  const contributed = element("div", "", "rsi-plugin-shortcuts");
+  directory.append(field, heading, shortcuts, extensions, contributed, empty);
   const overview = element("div", "", "rsi-plugin-overview");
   const intro = element("p", "", "rsi-muted-note");
   const status = element("details", "", "rsi-plugin-status");
@@ -169,9 +174,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   overview.append(icon(doc, "plugins"), status, intro);
 
   function closeDetail() {
-    settings?.entry.removeAttribute("aria-current");
-    settings?.view.dispose();
+    const previous = settings;
+    previous?.entry.removeAttribute("aria-current");
     settings = undefined;
+    previous?.dispose();
+    delete detail.dataset.pluginSettings;
   }
 
   function showOverview() {
@@ -181,14 +188,20 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     overview.hidden = false;
   }
 
-  function openSettings(page: PluginPage, entry: HTMLButtonElement) {
+  function focusDetail() {
+    const target = detail.querySelector("h2") ?? detail;
+    target.tabIndex = -1;
+    target.focus();
+  }
+
+  function openSettings(page: PluginPage | RegisteredSlotContribution, entry: HTMLButtonElement) {
     if (page === "mcp") {
       select("connectors");
       panels.get("connectors")!.querySelector("h2")!.focus();
       return;
     }
     if (settings?.entry === entry) {
-      detail.querySelector("h2")!.focus();
+      focusDetail();
       return;
     }
     closeDetail();
@@ -196,11 +209,39 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     overview.hidden = true;
     detail.hidden = false;
     detail.scrollTop = 0;
-    const view = mountPluginSettings(detail, page, controller.mux, () => {
+    function backToList() {
       showOverview();
       (entry.hidden ? filter : entry).focus();
-    }, control);
-    settings = {entry, view};
+    }
+    if (typeof page === "string") {
+      settings = {entry, ...mountPluginSettings(detail, page, controller.mux, backToList, handles["plugins.item.control"])};
+      return;
+    }
+
+    const body = element("div");
+    detail.replaceChildren(button(t("pluginSettings.back"), backToList, "rsi-btn-ghost"), body);
+    const {pluginId, id} = page;
+    const props = (active: () => boolean) => ({
+      view: "page", entryId: id,
+      clearSelection() { if (active()) backToList(); },
+      selectEntry(next: string) {
+        if (!active()) return;
+        for (const target of contributed.querySelectorAll<HTMLButtonElement>("button[data-plugin-entry]")) {
+          if (target.dataset.pluginSection === pluginId && target.dataset.pluginEntry === next) {
+            target.click();
+            return;
+          }
+        }
+      },
+    });
+    const section = handles["plugins.section.detail"];
+    if (section && slots.contributionsFor(section.name).some(item => item.key === pluginId)) {
+      const outlet = section.mountOutlet(body, {entryKey: pluginId, props, focusOnRemoval: backToList});
+      settings = {entry, dispose: () => outlet.dispose()};
+    } else {
+      settings = {entry, dispose: slots.mountContribution(page, body, "page:" + pluginId + ":" + id, props, "root")};
+    }
+    focusDetail();
   }
 
   const entries = pluginPages.map(page => {
@@ -213,18 +254,46 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     hint.id = "rsi-plugin-" + page + "-hint";
     button.setAttribute("aria-labelledby", label.id);
     button.setAttribute("aria-describedby", hint.id);
-    button.append(icon(doc, settingsIcons[page]), label, hint);
+    button.append(icon(doc, settingsIcons[page]), label, " ", hint);
     button.addEventListener("click", () => openSettings(page, button), {signal});
     shortcuts.append(button);
     return {page, button, label, hint};
   });
 
+  function applyFilter(query: string, row: HTMLButtonElement) {
+    row.hidden = !!query && !((row.dataset.settingsPage ?? row.dataset.pluginEntry) + " " + row.textContent)
+      .toLowerCase().includes(query);
+  }
+  const showItems = slotList<true>(contributed, slots, "plugins.item", (item, host) => {
+    const row = element("button");
+    row.type = "button";
+    const title = item.title || item.id;
+    row.setAttribute("aria-label", title);
+    row.dataset.pluginSection = item.pluginId;
+    row.dataset.pluginEntry = item.id;
+    row.onclick = () => openSettings(item, row);
+    const hint = element("small");
+    row.append(icon(doc, "plugins"), element("span", title), " ", hint);
+    host.append(row);
+    const release = slots.mountContribution(item, hint, "summary:" + item.pluginId + ":" + item.id,
+      {view: "summary"}, "root");
+    applyFilter(filter.value.trim().toLowerCase(), row);
+    return () => {
+      const selected = settings?.entry === row;
+      const focused = row === doc.activeElement || (selected && detail.contains(doc.activeElement));
+      row.onclick = null;
+      if (selected) showOverview();
+      release();
+      if (focused && !signal.aborted) filter.focus();
+    };
+  });
+  showItems(true);
+
   function filterSettings() {
     const query = filter.value.trim().toLowerCase();
-    for (const {page, button, label, hint} of entries) {
-      button.hidden = !!query && !`${page} ${label.textContent} ${hint.textContent}`.toLowerCase().includes(query);
+    for (const row of directory.querySelectorAll<HTMLButtonElement>("[data-settings-page], [data-plugin-entry]")) {
+      applyFilter(query, row);
     }
-    empty.hidden = entries.some(entry => !entry.button.hidden);
   }
 
   filter.addEventListener("input", filterSettings, {signal});
@@ -232,7 +301,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      entries.find(entry => !entry.button.hidden)?.button.click();
+      directory.querySelector<HTMLButtonElement>(".rsi-plugin-shortcuts button:not([hidden])")?.click();
     } else if (event.key === "Escape" && filter.value) {
       event.preventDefault();
       event.stopPropagation();
@@ -313,7 +382,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         panel.hidden = true;
         if (name === "installed") {
           drag.cancel();
-          settings?.view.dismiss?.();
+          settings?.dismiss?.();
         }
         if (name === "connectors") connectors?.dismiss?.();
       }
@@ -389,6 +458,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
     heading.textContent = t("pluginSettings.title");
+    extensions.textContent = t("pluginSettings.extensions");
     listSize.divider.setAttribute("aria-label", t("pluginSettings.resize"));
     filter.placeholder = t("pluginSettings.filter");
     filter.setAttribute("aria-label", filter.placeholder);
@@ -441,6 +511,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       stopMarket?.();
       connectors?.dispose();
       closeDetail();
+      showItems(undefined);
       stopLocale();
       container.replaceChildren();
     },

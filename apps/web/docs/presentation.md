@@ -1541,6 +1541,12 @@ Typing changes the displayed status immediately. Leaving the field checks
 an unknown name once. Only an editable saved key offers removal. An
 environment fallback identifies the variable and cannot be cleared here.
 A removal receipt distinguishes an already absent key from a deletion.
+
+While teamwork is enabled the model button identifies the mode through
+its accessible description and a team glyph. The glyph remains visible
+when the caption no longer fits. Switching the Session or disabling
+teamwork removes the previous Session's indicator.
+
 The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
@@ -1712,6 +1718,14 @@ Installed opens individual settings for Shell, Agent loop, Subagent,
 Web search and fetch, MCP and local diagnostics. An Installed detail page offers
 `plugins.item.control` beside its title, keyed by the page ID. It releases
 the root control on return to the list or when the detail page closes.
+
+Installed groups built-in settings and extension entries separately.
+Only groups with matching entries show their heading. Both share the
+filter, keyboard selection and Back action. The [detail renderer](renderers.md#reactive-kernel-slot-semantics-and-reusable-component-factories)
+can select another entry from the same plugin. Removing the selected
+entry returns to the list and restores focus to the filter if focus was in
+the removed content. Closing the workspace retires its navigation callbacks.
+
 Numeric controls use their owners' ranges. Settings saves apply only edited fields under their original
 registration and revision. A stale draft stays available until reloaded.
 Web Search keeps Exa key management separate from the two retrieval

@@ -246,12 +246,12 @@ test("Signal, Computed, selectStore, and MountScope enforce glitch-free memoizat
   ]);
 });
 
-test("CLIENT_SLOT_CATALOG (142) and CLIENT_FACTORY_CATALOG (22) match exact authoritative kind and scope distributions", () => {
+test("client slots and factories preserve their rendering contracts", () => {
   const clientSlots = Object.entries(CLIENT_SLOT_CATALOG);
-  assert.equal(clientSlots.length, 142);
+  assert.equal(clientSlots.length, 144);
   assert.equal(Object.keys(NATIVE_SURFACE_SLOT_CATALOG).length, 4);
-  assert.equal(Object.keys(ALL_SLOT_CATALOG).length, 146);
-  assert.equal(Object.keys(CLIENT_FACTORY_CATALOG).length, 22);
+  assert.equal(Object.keys(ALL_SLOT_CATALOG).length, 148);
+  assert.equal(Object.keys(CLIENT_FACTORY_CATALOG).length, 23);
 
   const byKind = { single: 0, list: 0, keyed: 0, chain: 0, hoc: 0 };
   const byScope = { root: 0, session: 0, "session-maybe": 0 };
@@ -260,12 +260,18 @@ test("CLIENT_SLOT_CATALOG (142) and CLIENT_FACTORY_CATALOG (22) match exact auth
     byKind[spec.kind] += 1;
     byScope[spec.scope] += 1;
   }
-  assert.deepEqual(byKind, { single: 50, list: 55, keyed: 28, chain: 5, hoc: 4 });
-  assert.deepEqual(byScope, { root: 69, session: 68, "session-maybe": 5 });
+  assert.deepEqual(byKind, { single: 51, list: 55, keyed: 29, chain: 5, hoc: 4 });
+  assert.deepEqual(byScope, { root: 70, session: 69, "session-maybe": 5 });
 
   assert.deepEqual(CLIENT_SLOT_CATALOG["sidebar.workspaces.header.action"], {kind: "list", scope: "root"});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.workspace.mark"], {kind: "list", scope: "session", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.headline"], {kind: "hoc", scope: "root", inline: true});
+  assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.input.model.teamIcon"], {kind: "single", scope: "session", inline: true});
+  for (const name of ["sidebar.panellist.trailing", "sidebar.session.row.trailing"]) {
+    assert.deepEqual(CLIENT_SLOT_CATALOG[name], {kind: "list", scope: "root", inline: true});
+  }
+  assert.deepEqual(CLIENT_SLOT_CATALOG["plugins.section.detail"], {kind: "keyed", scope: "root"});
+  assert.deepEqual(CLIENT_FACTORY_CATALOG["plugins.detail.shell"], {scope: "root"});
   assert.deepEqual(CLIENT_SLOT_CATALOG["plugins.item.control"], {kind: "keyed", scope: "root"});
   for (const kind of ["status", "actions", "details", "content"]) {
     const spec = CLIENT_SLOT_CATALOG[`conversation.session.panel.activity.item.${kind}`];
@@ -899,7 +905,7 @@ test("SlotRegistry enforces children ownership (SlotOwnershipError / StaleAuthor
   owner2.dispose();
 });
 
-test("installWorkbenchComposition declares all 142 slots + 22 factories with operable mount and deterministic disposal", () => {
+test("installWorkbenchComposition declares the catalog with operable mount and deterministic disposal", () => {
   setLocale("en");
   const doc = createMiniDocument();
   const slots = new SlotRegistry();
@@ -944,9 +950,8 @@ test("installWorkbenchComposition declares all 142 slots + 22 factories with ope
     remove();
     mountedSlots += 1;
   }
-  assert.equal(mountedSlots, 142);
+  assert.equal(mountedSlots, Object.keys(CLIENT_SLOT_CATALOG).length);
 
-  // Verify all 22 factories mount, respond to user interactions, and dispose cleanly!
   const factoryEvents = [];
   const samplePropsByFactory = {
     "connector.account": { label: "GitHub", connected: false, onToggle: v => factoryEvents.push(`conn:${v}`) },
@@ -963,6 +968,11 @@ test("installWorkbenchComposition declares all 142 slots + 22 factories with ope
     "directory.browser.dialog": { initialPath: "/tmp/d", onSelect: p => factoryEvents.push(`dir:dialog:${p}`) },
     "directory.browser.native": { initialPath: "/tmp/n", onSelect: p => factoryEvents.push(`dir:native:${p}`) },
     "directory.browser.web": { initialPath: "/tmp/w", onSelect: p => factoryEvents.push(`dir:web:${p}`) },
+    "plugins.detail.shell": {
+      title: "Build tools", statusTag: "Local", description: "Run a build",
+      primaryAction: {label:"Configure", onClick: () => factoryEvents.push("plugin:open")},
+      facts: {title:"Package", items:[{label:"Name", value:"compiler", mono:true, packageName:true}]},
+    },
     "settings.section.view": { title: "General", description: "Prefs" },
     "sidebar.files.navigator": { entries: [{ path: "a.ts", name: "a.ts" }], onOpen: p => factoryEvents.push(`nav:${p}`) },
     "sidebar.files.navigator.toggle": { expanded: false, onToggle: v => factoryEvents.push(`navtoggle:${v}`) },
@@ -980,6 +990,11 @@ test("installWorkbenchComposition declares all 142 slots + 22 factories with ope
     const unmount = slots.mountFactory(name, host, samplePropsByFactory[name]);
     assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
 
+    if (name === "plugins.detail.shell") {
+      assert.equal(host.find(el => el.tagName === "H2").textContent, "Build tools");
+      assert.equal(host.find(el => el.tagName === "DT").textContent, "Name");
+      assert.equal(host.find(el => el.tagName === "CODE").textContent, "compiler");
+    }
     // Exercise interactive controls where present
     const btn = host.find(el => el.tagName === "BUTTON");
     const form = host.find(el => el.tagName === "FORM");
@@ -998,11 +1013,12 @@ test("installWorkbenchComposition declares all 142 slots + 22 factories with ope
     assert.equal(factoryEvents.length, beforeCount, `factory ${name} fired callback after unmount`);
     mountedFactories += 1;
   }
-  assert.equal(mountedFactories, 22);
+  assert.equal(mountedFactories, Object.keys(CLIENT_FACTORY_CATALOG).length);
   assert.ok(factoryEvents.includes("conn:true"));
   assert.ok(factoryEvents.includes("ctx:rename"));
   assert.ok(factoryEvents.includes("appr:approve"));
   assert.ok(factoryEvents.includes("dir:auto:/tmp/ws"));
+  assert.ok(factoryEvents.includes("plugin:open"));
   assert.ok(factoryEvents.includes("nav:a.ts"));
   assert.ok(factoryEvents.includes("navtoggle:true"));
   assert.ok(factoryEvents.includes("tree:src/main.ts"));

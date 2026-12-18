@@ -20,6 +20,7 @@ export type WorkbenchIcon =
   | "thumb-up"
   | "thumb-down"
   | "fork"
+  | "team"
   | "plugins"
   | "back"
   | "folder"
@@ -300,6 +301,13 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
   "thumb-down": {
     viewBox: "0 0 24 24",
     nodes: [["path", "M7 10H3v10h4zm0 0 5-7c1.4 0 2.4 1.3 2.1 2.6L13.5 9H19a2 2 0 0 1 2 2.4l-1.4 7a2 2 0 0 1-2 1.6h-7L7 18.5", { transform: "rotate(180 12 12)" }]],
+  },
+  team: {
+    viewBox: "0 0 24 24",
+    nodes: [
+      ["circle", 9, 7, 3.25],
+      ["path", "M2.5 20v-1.5a6.5 6.5 0 0 1 13 0V20M15 4a3.25 3.25 0 0 1 0 6.5m2 2a6.5 6.5 0 0 1 4.5 6.2V20"],
+    ],
   },
   fork: {
     viewBox: "0 0 24 24",

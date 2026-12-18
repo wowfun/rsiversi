@@ -1687,6 +1687,7 @@ window.__E2E__ = {
       await touchPage.evaluate(() => { window.__E2E__.childPaneProbe = false; });
       await checkTouchDeliveries(touchPage, locale);
       await checkAnswerActions(touchPage, locale, true);
+      await checkTeamIndicator(touchPage, locale, true);
       await checkPlugins(touchPage, locale, true);
       await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
       const workspace = touchPage.getByRole('button', {name:locale === 'en' ? /^Choose workspace · / : /^选择工作区 · /});
@@ -4141,6 +4142,7 @@ window.__E2E__ = {
       'the Settings binding must dismiss Settings from an editable control');
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'open-settings');
 
+    await checkTeamIndicator(page, locale, false);
     await checkPlugins(page, locale, false);
 
     // 5. R11: Composer scope `session` vs `default`
@@ -9187,6 +9189,45 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   await page.locator('textarea[name="prompt"]').focus();
 }
 
+async function checkTeamIndicator(page, locale, compact) {
+  const button = page.locator('.rsi-model-trigger');
+  const indicator = button.locator('[data-slot="conversation.input.model.teamIcon"]');
+  const team = async enabled => page.evaluate(enabled => {
+    const entry = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
+    const cursor = {kind:'durable',control_seq:enabled ? 7 : 8,fact_seq:21};
+    const value = {enabled, total:0, completed:0, tasks:[]};
+    entry.handlers.onItem({target:entry.req.target,source:'projections',body:{
+      cursor, entries:[{producer:'rsi.team.view',content:{kind:'value',value}}],
+    }});
+  }, enabled);
+  await team(true);
+  await indicator.locator('[data-icon="team"]').waitFor();
+  assert.equal(await button.getAttribute('aria-describedby'), 'rsi-team-summary');
+  assert.equal(await indicator.getAttribute('aria-hidden'), 'true');
+  assert(await button.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({
+    path:join(process.env.RSI_WEB_REPORT, `team-indicator-${locale}-${compact ? "touch" : "desktop"}.png`),
+  });
+  await button.focus();
+  await page.evaluate(() => {
+    const {slots} = window.__E2E__.app;
+    slots.forGeneration("team@1", "team").register({
+      id:"mode",slot:"conversation.input.model.teamIcon",order:0,
+      render(host, ctx) {
+        host.textContent = String(ctx.props.size);
+        window.__teamIcon = ctx;
+      },
+    });
+  });
+  assert.equal(await indicator.textContent(), "16");
+  assert(await button.evaluate(el => el === document.activeElement));
+  await team(false);
+  assert(await indicator.isHidden());
+  assert.equal(await button.getAttribute('aria-describedby'), null);
+  assert.equal(await page.evaluate(() => window.__teamIcon.isActionValid()), false);
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("team@1"));
+}
+
 async function checkPlugins(page, locale, compact) {
     const prompt = page.locator('textarea[name="prompt"]');
     const previousDraft = await prompt.inputValue();
@@ -9281,6 +9322,63 @@ async function checkPlugins(page, locale, compact) {
     await filter.press('Escape');
     assert.equal(await filter.inputValue(), '');
     assert.equal(await settings.filter({visible:true}).count(), 6);
+    await page.evaluate(() => {
+      const {slots} = window.__E2E__.app;
+      const plugin = slots.forGeneration("build@1", "build");
+      for (const id of ["compiler", "targets"]) plugin.register({
+        slot:"plugins.item", id, title:"Build " + id, order:0,
+        render(host, ctx) { host.textContent = ctx.props.view === "summary" ? "Build options" : "Build page"; },
+      });
+      plugin.register({
+        slot:"plugins.section.detail", id:"detail", key:"build", order:0,
+        render(host, ctx) {
+          const {entryId, selectEntry, clearSelection} = ctx.props;
+          window.__buildDetail = ctx;
+          return slots.mountFactory("plugins.detail.shell", host, {
+            title:"Build " + entryId, description:"Use <local> targets",
+            iconSrc:"https://example.invalid/remote.png",
+            preview:entryId === "compiler" ? {src:"/logo.svg",alt:"Build graph"} : undefined,
+            facts:{title:"Package",items:[{label:"Name",value:"build-" + entryId,mono:true}]},
+            primaryAction:entryId === "compiler"
+              ? {label:"Choose targets",onClick:() => selectEntry("targets")}
+              : {label:"Done",onClick:clearSelection},
+          });
+        },
+      });
+    });
+    const extensions = main.getByRole("heading", {name: locale === "en" ? "Extensions" : "扩展", exact:true});
+    await extensions.waitFor();
+    await filter.fill('Build compiler');
+    assert(await main.getByRole("heading", {name:locale === "en" ? "Built-in" : "内置", exact:true}).isHidden());
+    await filter.press('Enter');
+    const summary = main.locator('[data-factory="plugins.detail.shell"]');
+    assert.equal(await summary.locator('code').textContent(), 'build-compiler');
+    await summary.getByRole("img", {name:"Build graph"}).evaluate(img => img.decode());
+    assert.equal(await summary.locator('img').count(), 1, 'Only the local illustration loads');
+    assert.equal(await summary.locator('p').textContent(), 'Use <local> targets');
+    assert.equal(await filter.isVisible(), !compact);
+    await page.evaluate(() => { window.__firstBuild = window.__buildDetail; });
+    await summary.getByRole('button', {name:'Choose targets'}).click();
+    await page.evaluate(() => window.__firstBuild.props.clearSelection());
+    assert.equal(await summary.locator('code').textContent(), 'build-targets');
+    assert(await summary.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({
+      path:join(process.env.RSI_WEB_REPORT, `section-${locale}-${compact ? "touch" : "desktop"}.png`),
+    });
+    await summary.getByRole('button', {name:'Done'}).click();
+    assert(await filter.evaluate(el => el === document.activeElement));
+    await filter.press('Enter');
+    await summary.getByRole('button', {name:'Choose targets'}).focus();
+    assert.equal(await page.evaluate(() => {
+      const {slots} = window.__E2E__.app;
+      slots.discardGeneration("build@1");
+      window.__buildDetail.props.selectEntry("targets");
+      return window.__buildDetail.isActionValid();
+    }), false);
+    assert.equal(await summary.count(), 0);
+    assert(await extensions.isHidden());
+    assert(await filter.evaluate(el => el === document.activeElement));
+    await filter.press('Escape');
     await filter.fill('diagnostics');
     await filter.dispatchEvent('keydown', {key:'Enter', isComposing:true});
     await filter.dispatchEvent('keydown', {key:'Enter', keyCode:229});

@@ -1,8 +1,4 @@
-/**
- * Core zero-React DOM implementations of all 22 reusable client component
- * factories and declarative registration of the client slots
- * (+ 4 native surface slots) bound to a deterministic MountScope.
- */
+import { icon } from "../primitives/icon.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import {
   ALL_SLOT_CATALOG,
@@ -103,7 +99,17 @@ function createDirectoryBrowserRenderer(mode: "auto" | "native" | "web" | "dialo
   };
 }
 
-/** Built-in operable DOM renderers for all 22 authoritative component factories. */
+type PluginDetail = {
+  title: string;
+  iconSrc?: string;
+  statusTag?: string;
+  description?: string;
+  notice?: {message: string; actionLabel?: string; onAction?: () => void};
+  primaryAction?: {label: string; ariaLabel?: string; onClick: () => void};
+  preview?: {src: string; alt?: string};
+  facts?: {title: string; items: readonly {label: string; value: string; mono?: boolean; packageName?: boolean}[]};
+};
+
 export const CORE_FACTORY_RENDERERS: Readonly<Record<FactoryName, FactoryRenderer>> = Object.freeze({
   "connector.account": (container, ctx) => {
     const doc = container.ownerDocument ?? document;
@@ -332,6 +338,86 @@ export const CORE_FACTORY_RENDERERS: Readonly<Record<FactoryName, FactoryRendere
   "directory.browser.native": createDirectoryBrowserRenderer("native"),
   "directory.browser.web": createDirectoryBrowserRenderer("web"),
 
+  "plugins.detail.shell": (container, ctx) => {
+    const doc = container.ownerDocument;
+    const props = ctx.props as PluginDetail;
+    const section = doc.createElement("section");
+    section.className = "rsi-plugin-summary";
+    section.dataset.factory = "plugins.detail.shell";
+    const cleanups: (() => void)[] = [];
+    function action(parent: HTMLElement, label: string, run: () => void, ariaLabel?: string) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-btn";
+      button.textContent = label;
+      if (ariaLabel) button.setAttribute("aria-label", ariaLabel);
+      const click = () => { if (ctx.isActionValid()) run(); };
+      button.addEventListener("click", click);
+      cleanups.push(() => button.removeEventListener("click", click));
+      parent.append(button);
+    }
+    function artwork(src: string | undefined, alt = "") {
+      const url = src && URL.parse(src, doc.baseURI);
+      if (!url || url.origin !== doc.location.origin) return;
+      const img = doc.createElement("img");
+      img.alt = alt;
+      img.src = url.href;
+      return img;
+    }
+    if (props.notice) {
+      const {message, actionLabel, onAction} = props.notice;
+      const notice = doc.createElement("p");
+      notice.setAttribute("role", "status");
+      notice.textContent = message;
+      if (actionLabel && onAction) action(notice, actionLabel, onAction);
+      section.append(notice);
+    }
+    const heading = doc.createElement("div");
+    heading.className = "rsi-plugin-heading";
+    const logo = artwork(props.iconSrc);
+    if (logo) logo.onerror = () => logo.replaceWith(icon(doc, "plugins"));
+    const title = doc.createElement("h2");
+    title.textContent = props.title;
+    heading.append(logo ?? icon(doc, "plugins"), title);
+    if (props.statusTag) {
+      const tag = doc.createElement("span");
+      tag.className = "rsi-pill";
+      tag.textContent = props.statusTag;
+      heading.append(tag);
+    }
+    section.append(heading);
+    if (props.description) {
+      const description = doc.createElement("p");
+      description.textContent = props.description;
+      section.append(description);
+    }
+    const primary = props.primaryAction;
+    if (primary) action(section, primary.label, primary.onClick, primary.ariaLabel);
+    const preview = props.preview && artwork(props.preview.src, props.preview.alt);
+    if (preview) {
+      preview.onerror = () => preview.remove();
+      section.append(preview);
+    }
+    if (props.facts?.items.length) {
+      const name = doc.createElement("h3");
+      name.textContent = props.facts.title;
+      const facts = doc.createElement("dl");
+      for (const fact of props.facts.items) {
+        const label = doc.createElement("dt");
+        const value = doc.createElement("dd");
+        label.textContent = fact.label;
+        const text = doc.createElement(fact.mono ? "code" : "span");
+        text.textContent = fact.value;
+        if (fact.packageName) text.dataset.pluginName = fact.value;
+        value.append(text);
+        facts.append(label, value);
+      }
+      section.append(name, facts);
+    }
+    container.replaceChildren(section);
+    return withCleanup(cleanups);
+  },
+
   "settings.section.view": (container, ctx) => {
     const doc = container.ownerDocument ?? document;
     const disposers: (() => void)[] = [];
@@ -493,11 +579,6 @@ export interface InstalledWorkbenchComposition {
   dispose(): void;
 }
 
-/**
- * Declares the client slots (+ 4 native surface slots) and
- * registers all 22 reusable component factories into `slots`, bound to a single
- * MountScope for deterministic unmount cleanup.
- */
 export function installWorkbenchComposition(
   slots: SlotRegistry,
   parentScope?: MountScope,

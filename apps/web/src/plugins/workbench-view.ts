@@ -359,7 +359,12 @@ export function mountWorkbenchApp(
   modelEffort.className = "rsi-model-effort";
   const modelLabel = doc.createElement("span");
   modelLabel.append(modelCaption, modelEffort);
-  modelButton.append(icon(doc, "models"), modelLabel, icon(doc, "chevron-down"));
+  const teamMode = createTeamMode(doc, modelButton, composition.handles["conversation.input.model.teamIcon"], () => {
+    const state = controller.store.getSnapshot();
+    return state.activeSessionRunning || (activeTelemetry?.sessionId === state.activeSessionId
+      ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));
+  }, (enabled, revision) => controller.executeSessionCommand("rsi.team.mode", enabled, revision));
+  modelButton.append(icon(doc, "models"), teamMode.indicator, modelLabel, icon(doc, "chevron-down"));
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
   const modelFields = [effortSelect, scopeSelect].map(select => {
@@ -373,7 +378,7 @@ export function mountWorkbenchApp(
   const configureModelBtn = doc.createElement("button");
   configureModelBtn.type = "button";
   configureModelBtn.className = "rsi-btn-ghost";
-  modelMenu.append(configureModelBtn);
+  modelMenu.append(configureModelBtn, teamMode.element);
 
   const applyComposerModelChange = (model: ModelRefWire, effort: string | null) => {
     const activeSessionId = controller.store.getSnapshot().activeSessionId;
@@ -1134,7 +1139,7 @@ export function mountWorkbenchApp(
     renderRightDock();
     const close = () => showConversation(true);
     const toggle = desktopMenu ? null : navigationToggle(false);
-    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close, composition.handles["plugins.item.control"])
+    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close, slots, composition.handles)
       : mountScheduleWorkspace(panelArea, controller, toggle, close, startDraftWith, id => {
         showConversation();
         void controller.selectSession(id);
@@ -1554,12 +1559,6 @@ export function mountWorkbenchApp(
     dock.selectRightTab({kind:"builtin", tab:"tasks"});
     rightAside.querySelector<HTMLElement>('[data-section="background-jobs"]')?.focus();
   };
-  const teamMode = createTeamMode(doc, modelButton, () => {
-    const state = controller.store.getSnapshot();
-    return state.activeSessionRunning || (activeTelemetry?.sessionId === state.activeSessionId
-      ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));
-  }, (enabled, revision) => controller.executeSessionCommand("rsi.team.mode", enabled, revision));
-  modelMenu.append(teamMode.element);
   let observations: SessionObservations | undefined;
   const headerActions = doc.createElement("div");
   const showHeaderActions = slotList<string>(headerActions, slots, "conversation.session.header.actions",
@@ -3502,6 +3501,7 @@ export function mountWorkbenchApp(
       // The slot switch synchronously rebinds visible controls to the new Session.
       if (frameHero) showChoices(false);
       showHeaderActions(undefined);
+      teamMode.bind(undefined);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }
