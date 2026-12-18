@@ -1,44 +1,94 @@
+import type { FactoryRenderer, SlotRegistry } from "../kernel/slots.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { t } from "../kernel/i18n.ts";
 import { conversationTitle, type ArchiveActivity } from "../models/navigation.ts";
 import type { ConversationLabel, WorkbenchController } from "../models/session-store.ts";
 
-export function createArchiveAction(root: HTMLElement, controller: WorkbenchController) {
-  const doc = root.ownerDocument;
-  let pending = false;
-  let notice: HTMLElement | undefined;
-  const button = (label: string) => {
-    const el = doc.createElement("button");
-    el.type = "button";
-    el.className = "rsi-btn";
-    el.textContent = label;
-    return el;
+function button(doc: Document, label: string) {
+  const el = doc.createElement("button");
+  el.type = "button";
+  el.className = "rsi-btn";
+  el.textContent = label;
+  return el;
+}
+
+export const workspaceToast: FactoryRenderer = (host, ctx) => {
+  const doc = host.ownerDocument;
+  const {message, undo, dismissToast} = ctx.props as {
+    message: string; undo?: () => Promise<void>; dismissToast?: () => void;
   };
-  function archived(target: ConversationLabel) {
-    notice?.remove();
-    const bar = doc.createElement("div");
-    bar.className = "rsi-archive-notice";
-    const text = doc.createElement("span");
-    text.setAttribute("role", "status");
-    text.textContent = t("archive.done", {title: conversationTitle(target.title, target.draftKind)});
-    const undo = button(t("archive.undo"));
-    undo.dataset.action = "undo-archive";
-    undo.onclick = async () => {
-      undo.disabled = true;
+  const text = doc.createElement("span");
+  text.setAttribute("role", "status");
+  text.textContent = message;
+  host.replaceChildren(text);
+  if (undo) {
+    const restore = button(doc, t("archive.undo"));
+    restore.dataset.action = "undo-archive";
+    restore.onclick = async () => {
+      restore.disabled = true;
       try {
-        await controller.archiveSession(target.sessionId, "restore");
-        bar.remove();
-        if (doc.activeElement === doc.body) root.querySelector<HTMLElement>('textarea[name="prompt"]')?.focus();
+        await undo();
       } catch (error) {
+        if (!ctx.isActionValid()) return;
         text.textContent = error instanceof Error ? error.message : String(error);
-        undo.disabled = false;
+        restore.disabled = false;
+        restore.focus();
       }
     };
-    const close = button(t("settings.close"));
-    close.onclick = () => bar.remove();
-    bar.append(text, undo, close);
-    root.append(bar);
-    notice = bar;
+    host.append(restore);
+  }
+  if (dismissToast) {
+    const close = button(doc, t("settings.close"));
+    close.onclick = dismissToast;
+    host.append(close);
+  }
+};
+
+export function createArchiveAction(root: HTMLElement, controller: WorkbenchController, slots: SlotRegistry,
+    {handles, scope}: InstalledWorkbenchComposition) {
+  const doc = root.ownerDocument;
+  let pending = false;
+  let notice: (() => void) | undefined;
+  function dismissNotice() { notice?.(); }
+  scope.onDispose(dismissNotice);
+  function recoverFocus() {
     if (doc.activeElement === doc.body) root.querySelector<HTMLElement>('textarea[name="prompt"]')?.focus();
+  }
+
+  function archived(target: ConversationLabel, kind: "archived" | "stoppedAndArchived") {
+    dismissNotice();
+    if (scope.disposed) return;
+    const bar = doc.createElement("div");
+    bar.className = "rsi-archive-notice";
+    const message = t("archive.done", {title: conversationTitle(target.title, target.draftKind)});
+    let release: (() => void) | undefined;
+    let restoring = false;
+    function dismiss() {
+      if (notice !== dismiss) return;
+      notice = undefined;
+      release?.();
+      bar.remove();
+      if (!scope.disposed) recoverFocus();
+    }
+    const props = (valid: () => boolean) => ({
+      kind, sessionId:target.sessionId, message,
+      dismissToast() { if (valid()) dismiss(); },
+      async undo() {
+        if (notice !== dismiss || restoring || !valid()) return;
+        restoring = true;
+        try {
+          await controller.archiveSession(target.sessionId, "restore");
+          dismiss();
+        } finally { restoring = false; }
+      },
+    });
+    const mountFallback = () => slots.mountFactory("workspace.toast.content", bar, props);
+    notice = dismiss;
+    root.append(bar);
+    release = handles["workspace.toast"]?.mountOutlet(bar, {entryKey:kind, props, mountFallback}).dispose ?? mountFallback();
+    // A renderer can dismiss the notice before mount returns.
+    if (notice !== dismiss) release();
+    else recoverFocus();
   }
   function confirm(target: ConversationLabel, activity: ArchiveActivity[]) {
     const dialog = doc.createElement("dialog");
@@ -59,16 +109,16 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     const error = doc.createElement("p");
     error.setAttribute("role", "alert");
     const actions = doc.createElement("div");
-    const cancel = button(t("settings.cancel"));
+    const cancel = button(doc, t("settings.cancel"));
     cancel.autofocus = true;
     cancel.onclick = () => dialog.close();
-    const apply = button(t("archive.stop"));
+    const apply = button(doc, t("archive.stop"));
     apply.onclick = async () => {
       apply.disabled = cancel.disabled = true;
       try {
         await controller.archiveSession(target.sessionId, "stop_and_archive");
         dialog.close();
-        archived(target);
+        archived(target, "stoppedAndArchived");
       } catch (cause) {
         error.textContent = cause instanceof Error ? cause.message : String(cause);
         cancel.disabled = false;
@@ -82,16 +132,18 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     root.append(dialog);
     dialog.showModal();
   }
-  return async (target: ConversationLabel) => {
+  async function run(target: ConversationLabel) {
     if (pending) return;
     pending = true;
     try {
       const activity = await controller.archiveSession(target.sessionId, target.archived ? "restore" : "archive");
+      if (scope.disposed) return;
       if (activity) { confirm(target, activity); return; }
-      if (!target.archived) archived(target);
+      if (!target.archived) archived(target, "archived");
     } catch (cause) {
       controller.store.setState(s => ({...s, lastError: cause instanceof Error ? cause.message : String(cause)}));
     }
     pending = false;
-  };
+  }
+  return {run, dismissNotice};
 }

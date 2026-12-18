@@ -1082,7 +1082,7 @@ export function mountWorkbenchApp(
   const previewLabel = doc.createElement("small");
   heroTitle.append(headline, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
-  const archive = createArchiveAction(shell, controller);
+  const {run:archive, dismissNotice} = createArchiveAction(shell, controller, slots, composition);
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
     () => Boolean(panelArea.hidden), slots, composition.handles, id => openRenameSession(shell, controller, id, isCompositionKey));
   function chooseDraftDirectory() {
@@ -1380,7 +1380,7 @@ export function mountWorkbenchApp(
       historySearch.focus();
       return;
     }
-    shell.querySelector(".rsi-archive-notice")?.remove();
+    dismissNotice();
     const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
     const expand = !dock.store.getSnapshot().leftOpen;
     historySearch = createHistorySearch(doc, controller, selected => {

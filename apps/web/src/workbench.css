@@ -693,9 +693,18 @@ pre,
 }
 .rsi-archive-result { display: flex; gap: 6px; }
 .rsi-archive-result button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.rsi-archive-notice { position: fixed; z-index: 35; inset-inline: 16px; bottom: 16px; margin-inline: auto; width: fit-content; max-width: calc(100% - 32px); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 10px; background: var(--rsi-surface); color: var(--rsi-text); box-shadow: 0 4px 18px #0002; }
-.rsi-archive-notice span { overflow-wrap: anywhere; }
+.rsi-archive-notice { position: fixed; z-index: 35; inset-inline: 16px; bottom: 16px; margin-inline: auto; width: max-content; max-width: min(640px, 100% - 32px); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 10px; background: var(--rsi-surface); color: var(--rsi-text); box-shadow: 0 4px 18px #0002; }
+.rsi-archive-notice > div { display: contents; }
+.rsi-archive-notice [role="status"] {
+  min-width: 0;
+  max-height: min(40vh, 6lh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .rsi-archive-notice button { flex: none; white-space: nowrap; }
+@media (pointer: coarse) {
+  .rsi-archive-notice button { min-width: 44px; min-height: 44px; }
+}
 
 .rsi-session-item.is-active {
   background: var(--rsi-hover-bg);

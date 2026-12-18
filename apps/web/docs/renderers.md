@@ -132,6 +132,17 @@ and enforce the complete client composition contract:
   A contributed menu adds a `contextMenu.button` beside the title. This
   root factory receives `target`, an accessible `label`, `size:"row"` and
   `toggle(button)`. The button announces a menu and its expanded state.
+- The root slot `workspace.toast` uses `archived` and
+  `stoppedAndArchived` for the two successful Session archive paths.
+  Both pass `kind`, `sessionId`, a localized `message`, `undo()` and
+  `dismissToast()`. The default entry hands the presentation to the
+  `workspace.toast.content` root factory. Its buttons let the user undo
+  or dismiss the notice. Undo returns a promise and reports a failure
+  for display in the notice. It targets the original Session once per
+  attempt. Search, dismissal, replacement or shutdown releases the
+  occurrence. A retired renderer cannot act and a late restore cannot
+  dismiss a later notice. Closing the notice does not cancel a submitted
+  restore.
 - `sidebar.session.row.hover` receives only `sessionId` for the published
   row being previewed. When this root list has providers, one tooltip
   combines the displayed title, available directory and their noninteractive

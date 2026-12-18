@@ -277,6 +277,9 @@ have at least 44 × 44 CSS pixels. Sign Out confirms the loss of
 focus to Sign Out without a request. With nothing to lose it acts directly.
 On coarse pointers both choices in a risk confirmation have separate
 44 × 44 CSS pixel targets or larger.
+Archive notices fit a 640 pixel column or the available width. Long
+messages scroll within the notice, leaving Undo and Close in view. Both
+actions have 44 pixel touch targets.
 Session marks flank the title. On hover-capable devices, trailing marks
 make room for row actions while the pointer or focus is in the row.
 Blank Sessions show neither contributed marks nor actions. A launcher

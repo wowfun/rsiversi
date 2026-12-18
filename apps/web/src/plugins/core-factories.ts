@@ -1,3 +1,4 @@
+import { workspaceToast } from "./archive-session.ts";
 import { icon } from "../primitives/icon.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import {
@@ -538,15 +539,7 @@ const sharedFactories = {
     return withCleanup(disposers);
   },
 
-  "workspace.toast.content": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const div = doc.createElement("div");
-    div.className = "rsi-workspace-toast";
-    div.setAttribute("role", "status");
-    div.dataset.factory = "workspace.toast.content";
-    div.textContent = asString(ctx.props?.message);
-    container.replaceChildren(div);
-  },
+  "workspace.toast.content": workspaceToast,
 } satisfies Partial<Record<FactoryName, FactoryRenderer>>;
 
 export interface InstalledWorkbenchComposition {

@@ -1439,6 +1439,7 @@ window.__E2E__ = {
     await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkDirectoryOwner(browser, serverOrigin, locale, webWinUa);
     await checkDrawerLeading(browser, serverOrigin, locale);
+    await checkArchiveNotice(context, serverOrigin, locale);
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
@@ -6553,6 +6554,145 @@ async function checkDrawerLeading(browser, origin, locale) {
     assert(await toggle.evaluate(el => el === document.activeElement));
     await toggle.tap();
     await page.keyboard.press("Escape");
+  } finally { await page.close(); }
+}
+
+async function checkArchiveNotice(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + '/workbench');
+    const row = page.locator('.rsi-session-item[data-session-id="sess_a"]');
+    await row.waitFor();
+    const archive = page.locator('[data-archive-session="sess_a"]');
+    const undo = page.locator('[data-action="undo-archive"]');
+    const notice = page.locator('.rsi-archive-notice');
+    await page.evaluate(() => {
+      const calls = window.__archiveCalls = [];
+      window.__E2E__.controller.archiveSession = async (session,action) => {
+        calls.push([session,action]);
+        if (action === 'restore') {
+          if (window.__deferUndo) return new Promise(resolve => window.__finishUndo = resolve);
+          if (window.__failUndo) throw Error(window.__failUndo);
+        }
+        if (action === 'archive' && window.__running) return [{kind:'turn'}];
+        return null;
+      };
+    });
+    await row.hover();
+    await archive.click();
+    await undo.waitFor();
+    const retired = await undo.elementHandle();
+    await page.locator('[data-action="search-history"]').click();
+    assert.equal(await notice.count(),0);
+    await retired.evaluate(button => button.click());
+    await retired.dispose();
+    const calls = () => page.evaluate(() => window.__archiveCalls);
+    assert.deepEqual(await calls(),[["sess_a","archive"]],"retired Undo must never restore");
+    await page.keyboard.press("Escape");
+    await row.hover();
+    await archive.click();
+    const message = 'Restore failed ' + 'x'.repeat(256);
+    await page.evaluate(error => window.__failUndo = error,message);
+    await undo.click();
+    assert.equal(await notice.getByRole('status').innerText(),message);
+    assert(await undo.evaluate(el => !el.disabled && el === document.activeElement));
+    await page.setViewportSize({width:320,height:240});
+    const size = await notice.evaluate(bar => {
+      const status = bar.querySelector('[role="status"]');
+      const rect = bar.getBoundingClientRect();
+      return {fits:rect.top >= 0 && rect.width <= 320,
+        scrollable:status.scrollHeight > status.clientHeight && getComputedStyle(status).overflowY === "auto"};
+    });
+    assert.deepEqual(size,{fits:true,scrollable:true});
+    await page.setViewportSize({width:1440,height:900});
+    await page.evaluate(() => {
+      window.__failUndo = false;
+      window.__deferUndo = true;
+      window.__E2E__.app.slots.forGeneration('toast@1','toast').registerFactory('workspace.toast.content',{
+        render(host, ctx) {
+          window.__toastFactory = ctx;
+          host.textContent = ctx.props.message;
+        },
+      });
+    });
+    assert.match(await notice.innerText(),/Session A/);
+    await page.evaluate(() => {
+      const {undo} = window.__toastFactory.props;
+      void undo();
+      void undo();
+    });
+    assert.equal((await calls()).length,4,'only one restore can be pending for a notice');
+    const workspace = await page.evaluate(() => window.__E2E__.wsB);
+    const disclosure = page.locator('[data-action="toggle-workspace"][data-workspace-id="' + workspace + '"]');
+    if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
+    const second = page.locator('[data-archive-session="sess_b"]');
+    await page.locator('.rsi-session-item[data-session-id="sess_b"]').hover();
+    await second.click();
+    assert.match(await notice.innerText(),/Session B/);
+    await page.evaluate(() => {
+      window.__finishUndo(null);
+      window.__deferUndo = false;
+      window.__running = true;
+    });
+    assert.match(await notice.innerText(),/Session B/,'an older completion must keep the latest notice');
+    assert.equal(await page.evaluate(async () => {
+      const ctx = window.__toastFactory;
+      window.__E2E__.app.slots.discardGeneration('toast@1');
+      ctx.props.dismissToast();
+      await ctx.props.undo();
+      return ctx.isActionValid();
+    }),false);
+    await undo.click();
+    await notice.waitFor({state:"detached"});
+    assert.deepEqual((await calls()).slice(4),[["sess_b","archive"],["sess_b","restore"]]);
+    await page.evaluate(() => {
+      const plugin = window.__E2E__.app.slots.forGeneration("stop@1","stop");
+      for (const key of ["archived","stoppedAndArchived"]) plugin.register({
+        slot:"workspace.toast",key,id:key,order:0,
+        render(host, ctx) {
+          window.__stop = ctx;
+          const control = document.createElement("button");
+          control.className = 'rsi-btn';
+          control.textContent = 'Undo ' + ctx.props.sessionId;
+          control.onclick = ctx.props.undo;
+          host.append(ctx.props.message,control);
+          return () => window.__toastReleased = true;
+        },
+      });
+    });
+    await row.hover();
+    await archive.click();
+    await page.locator('dialog.rsi-archive-confirm').getByRole('button').last().click();
+    const custom = notice.getByRole('button',{name:'Undo sess_a'});
+    await custom.waitFor();
+    assert.deepEqual(await page.evaluate(() => {
+      const ctx = window.__stop;
+      return [ctx.props.kind,ctx.props.sessionId,ctx.sessionId];
+    }),["stoppedAndArchived","sess_a",null]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'archive-contribution-'+locale+'.png')});
+    await custom.click();
+    await notice.waitFor({state:'detached'});
+    assert.deepEqual((await calls()).slice(-3),[["sess_a","archive"],["sess_a","stop_and_archive"],["sess_a","restore"]]);
+    assert(await page.evaluate(() => window.__toastReleased && !window.__stop.isActionValid()));
+    await page.evaluate(() => {
+      window.__running = false;
+      const {slots} = window.__E2E__.app;
+      slots.discardGeneration("stop@1");
+      slots.forGeneration("silent@1","silent").register({
+        slot:"workspace.toast", key:"archived", id:"hidden", order:0,
+        render(_host, {props}) {
+          props.dismissToast();
+          void props.undo();
+          return () => window.__releasedDuringRender = true;
+        },
+      });
+    });
+    await row.hover();
+    await archive.click();
+    assert(await page.evaluate(() => window.__releasedDuringRender));
+    assert.equal((await calls()).at(-1)[1],"archive","a synchronous dismissal ends undo access");
+    assert.equal(await notice.count(),0);
   } finally { await page.close(); }
 }
 

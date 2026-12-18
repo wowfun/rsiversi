@@ -165,6 +165,13 @@ try {
         text.selectNodeContents(el);
         return text.getClientRects().length === 1;
       }), 'the undo label fits on one line');
+      if (width === 390) {
+        const targets = await page.locator('.rsi-archive-notice button').evaluateAll(buttons =>
+          buttons.map(button => [button.offsetWidth,button.offsetHeight]));
+        console.info("Archive touch targets",JSON.stringify(targets));
+        assert(targets.length === 2 && targets.every(([w,h]) => w >= 44 && h >= 44),
+          'Archive touch targets ' + JSON.stringify(targets));
+      }
       await page.screenshot({path:join(directory, 'undo.png')});
       await undo.click();
       await undo.waitFor({state:'detached'});
