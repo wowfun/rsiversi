@@ -1,4 +1,7 @@
 use super::*;
+use rsi_agent_session_protocol::{EffectId, ModelAttemptBuilder, ModelEventPurpose, SessionFact};
+use rsi_agent_turn_protocol::{ModelLiveSnapshot, ModelLiveStatus, ObservationRetention};
+use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason};
 
 #[test]
 fn maintenance_text_result_is_json_on_stdout() {
@@ -52,17 +55,13 @@ async fn resume_workspace_accepts_same_directory_and_rejects_different_directory
     );
 }
 
-#[test]
-#[allow(clippy::too_many_lines)] // One replay lifecycle checks ordering, suffix catch-up and credit release.
-fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
-    use rsi_agent_session_protocol::{
-        EffectId, ModelAttemptBuilder, ModelEventPurpose, SessionFact,
-    };
-    use rsi_agent_turn_protocol::{ModelLiveSnapshot, ModelLiveStatus, ObservationRetention};
-    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason};
-    let session_id = SessionId::new("session").unwrap();
-    let turn_id = TurnId::new("turn").unwrap();
-    let effect_id = EffectId::new("effect").unwrap();
+fn streaming_text(
+    text: &str,
+    session_id: &SessionId,
+    turn_id: &TurnId,
+    effect_id: &EffectId,
+    pool: &ObservationRetention,
+) -> (ModelAttemptBuilder, CliEvent) {
     let mut builder = ModelAttemptBuilder::new();
     builder
         .push(
@@ -78,11 +77,10 @@ fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
             1,
             LanguageEvent::ContentDelta {
                 index: 0,
-                delta: ContentDelta::Text("head 界🦀".into()),
+                delta: ContentDelta::Text(text.into()),
             },
         )
         .unwrap();
-    let pool = ObservationRetention::default();
     let model = CliEvent::Model {
         snapshot: pool
             .retain_model(Arc::new(ModelLiveSnapshot {
@@ -97,12 +95,21 @@ fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
             }))
             .unwrap(),
     };
+    (builder, model)
+}
+
+#[test]
+fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
+    let session_id = SessionId::new("session").unwrap();
+    let turn_id = TurnId::new("turn").unwrap();
+    let effect_id = EffectId::new("effect").unwrap();
+    let pool = ObservationRetention::default();
+    let (mut builder, model) =
+        streaming_text("head 界🦀", &session_id, &turn_id, &effect_id, &pool);
     let fact = |seq, body| CliEvent::Fact {
         session_id: session_id.clone(),
         fact: pool
-            .retain_facts(vec![Arc::new(SessionFact::new(seq, seq, body).unwrap())])
-            .unwrap()
-            .pop()
+            .retain_fact(Arc::new(SessionFact::new(seq, seq, body).unwrap()))
             .unwrap(),
         durable_seq: seq,
     };
@@ -172,59 +179,20 @@ fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
 
 #[test]
 fn pending_model_credit_is_released_by_settlement_or_terminal() {
-    use rsi_agent_session_protocol::{
-        EffectId, ModelAttemptBuilder, ModelEventPurpose, SessionFact,
-    };
-    use rsi_agent_turn_protocol::{ModelLiveSnapshot, ModelLiveStatus, ObservationRetention};
-    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason};
     for settle in [false, true] {
         let session_id = SessionId::new("session").unwrap();
         let turn_id = TurnId::new("turn").unwrap();
         let effect_id = EffectId::new("effect").unwrap();
-        let mut builder = ModelAttemptBuilder::new();
-        builder
-            .push(
-                0,
-                LanguageEvent::ContentStarted {
-                    index: 0,
-                    content: ContentStart::Text,
-                },
-            )
-            .unwrap();
-        builder
-            .push(
-                1,
-                LanguageEvent::ContentDelta {
-                    index: 0,
-                    delta: ContentDelta::Text("pending".into()),
-                },
-            )
-            .unwrap();
         let pool = ObservationRetention::default();
         let mut renderer = CliRenderState::default();
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+        let (mut builder, model) =
+            streaming_text("pending", &session_id, &turn_id, &effect_id, &pool);
         renderer
-            .write(
-                &mut stdout,
-                &mut stderr,
-                OutputMode::Text,
-                &CliEvent::Model {
-                    snapshot: pool
-                        .retain_model(Arc::new(ModelLiveSnapshot {
-                            after_seq: 0,
-                            session_id: session_id.clone(),
-                            turn_id: turn_id.clone(),
-                            effect_id: effect_id.clone(),
-                            purpose: ModelEventPurpose::Conversation,
-                            revision: 1,
-                            prefix: builder.prefix(),
-                            status: ModelLiveStatus::Streaming,
-                        }))
-                        .unwrap(),
-                },
-            )
+            .write(&mut stdout, &mut stderr, OutputMode::Text, &model)
             .unwrap();
+        drop(model);
         assert!(stdout.is_empty());
         assert!(pool.retained_bytes() > 0);
         let body = if settle {
@@ -277,6 +245,7 @@ fn pending_model_credit_is_released_by_settlement_or_terminal() {
 
 #[test]
 fn cli_export_accepts_inline_values_for_every_short_option() {
+    use rsi_session_protocol::export::ExportInclude::{Header, Messages};
     for arguments in [
         vec!["--export", "latest", "-f=json", "-i=h,m", "-o=out.json"],
         vec![
@@ -294,7 +263,6 @@ fn cli_export_accepts_inline_values_for_every_short_option() {
             rsi_session_protocol::export::ExportFormat::Json
         );
         assert_eq!(command.export_command.path.as_deref(), Some("out.json"));
-        use rsi_session_protocol::export::ExportInclude::{Header, Messages};
         assert_eq!(
             command.export_command.options.include,
             rsi_session_protocol::export::ExportSections::try_from(
