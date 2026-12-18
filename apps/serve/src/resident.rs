@@ -190,7 +190,6 @@ struct Listener {
     assets: Option<Arc<ListenerAssets>>,
     fiber: FiberHandle,
     http: Arc<dyn HttpListener>,
-    source: Option<Assets>,
     requested_port: Option<u16>,
     tickets: Option<Arc<crate::tickets::Tickets>>,
     gateway_lifetime: Option<CancellationToken>,
@@ -317,10 +316,9 @@ impl Manager {
         if let Some(active) = browser.as_ref() {
             if port.is_some_and(|p| {
                 Some(p) != active.requested_port && p != active.http.address().port()
-            }) || assets
-                .as_ref()
-                .is_some_and(|source| Some(source) != active.source.as_ref())
-            {
+            }) || assets.as_ref().is_some_and(|source| {
+                Some(source) != active.assets.as_ref().map(|assets| &assets.source)
+            }) {
                 return Err(failure(
                     "Web is already running with another port or source; use rsi web stop first",
                 ));
@@ -469,6 +467,9 @@ impl Manager {
         config: Option<rsi_api_http::HttpConfig>,
         frontend_origin: Option<rsi_api_http::LoopbackBrowserOrigin>,
     ) -> rsi_meta::Result<Listener> {
+        if let Some(config) = &config {
+            config.validate().map_err(failure)?;
+        }
         let (directory, package) = match &source {
             Some(Assets::Directory { path })
                 if path.is_absolute() && path.as_os_str().len() <= 16 * 1024 =>
@@ -499,22 +500,20 @@ impl Manager {
             }
             None => (None, None),
         };
-        let context = self
+        let mut context = self
             .context
             .clone()
             .isolate_local_fresh::<HttpListenerContract>()?
-            .0
-            .isolate_local_fresh::<HttpAssetsContract>()?
-            .0
-            .isolate_local_fresh::<WebAssetControlContract>()?
-            .0
-            .isolate_local_fresh::<SharedAssetPoolContract>()?
             .0;
-        let tickets = source.as_ref().filter(|_| config.is_none()).map(|_| {
-            Arc::new(crate::tickets::Tickets::new(
-                context.runtime().execution().clone(),
-            ))
-        });
+        if directory.is_some() {
+            context = context
+                .isolate_local_fresh::<HttpAssetsContract>()?
+                .0
+                .isolate_local_fresh::<WebAssetControlContract>()?
+                .0
+                .isolate_local_fresh::<SharedAssetPoolContract>()?
+                .0;
+        }
         let mut gateway_lifetime = None;
         let mut workbench_handler = None;
         let mut upstream = self
@@ -580,32 +579,40 @@ impl Manager {
             gateway_lifetime = Some(lifetime);
         }
         let module_graph = workbench_handler.as_ref().map(|h| h.graph_owner());
-        let session_bootstrap: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>> =
-            workbench_handler
-                .as_ref()
-                .map(|h| Arc::clone(h) as Arc<dyn rsi_api_http::BrowserSessionBootstrap>);
+        let session_bootstrap = workbench_handler
+            .as_ref()
+            .map(|handler| handler.clone() as Arc<dyn rsi_api_http::BrowserSessionBootstrap>);
+        let tickets = source.as_ref().filter(|_| config.is_none()).map(|_| {
+            Arc::new(crate::tickets::Tickets::new(
+                context.runtime().execution().clone(),
+            ))
+        });
+        let http: Arc<dyn PluginFactory> = if let Some(tickets) = &tickets {
+            let mut factory = crate::local_http(tickets.clone(), upstream, session_bootstrap);
+            if let Some(origin) = frontend_origin {
+                factory = factory.with_frontend_origin(origin);
+            }
+            Arc::new(factory)
+        } else {
+            crate::configured_http(directory.is_some(), upstream, session_bootstrap)
+        };
         let fiber = context
             .apply(
                 linked(
                     "rsi.web.listener",
                     Arc::new(ListenerFactory {
-                        upstream,
-                        directory,
+                        http,
+                        assets: directory.map(|path| (path, self.shared_assets.clone())),
                         module_graph,
-                        shared_assets: Some(self.shared_assets.clone()),
-                        session_bootstrap,
-                        _package: package.clone(),
-                        tickets: tickets.clone(),
                         port,
                         config,
-                        frontend_origin,
                     }),
                 ),
                 ConfigValue::Null,
             )
             .await?;
-        if fiber.snapshot().state != FiberState::Active {
-            let state = fiber.snapshot().state;
+        let state = fiber.snapshot().state;
+        if state != FiberState::Active {
             fiber.dispose().await;
             return Err(failure(format!(
                 "HTTP listener activation failed: {state:?}; check Web assets and requested port"
@@ -616,10 +623,9 @@ impl Manager {
             return Err(failure("listener did not publish readiness"));
         };
         let assets = source
-            .as_ref()
             .map(|source| -> rsi_meta::Result<_> {
                 let assets = Arc::new(ListenerAssets {
-                    source: source.clone(),
+                    source,
                     control: context
                         .lookup_local::<WebAssetControlContract>()
                         .ok_or_else(|| failure("missing asset publication owner"))?,
@@ -636,7 +642,6 @@ impl Manager {
             assets,
             fiber,
             http,
-            source,
             requested_port: port,
             tickets,
             gateway_lifetime,
@@ -776,31 +781,23 @@ pub(super) fn linked(id: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFacto
 }
 #[derive(Debug)]
 struct ListenerFactory {
-    upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
-    directory: Option<PathBuf>,
+    http: Arc<dyn PluginFactory>,
+    assets: Option<(PathBuf, SharedAssetPool)>,
     module_graph: Option<Arc<rsi_web_assets::WebModuleGraph>>,
-    shared_assets: Option<SharedAssetPool>,
-    session_bootstrap: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>>,
-    _package: Option<Arc<rsi_packages::PackageLease>>,
-    tickets: Option<Arc<crate::tickets::Tickets>>,
     port: Option<u16>,
     config: Option<rsi_api_http::HttpConfig>,
-    frontend_origin: Option<rsi_api_http::LoopbackBrowserOrigin>,
 }
 #[async_trait]
 impl PluginFactory for ListenerFactory {
     fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        if let Some(config) = &self.config {
-            config.validate().map_err(failure)?;
-        }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ApiDispatchContract>()
             .requiring_local::<ConnectionDescriptionContract>()
             .requiring_local::<DeviceAuthenticationContract>())
     }
-    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let mut context = plan.context().clone();
-        if let Some(pool) = &self.shared_assets {
+        if let Some((directory, pool)) = &self.assets {
             let supply =
                 context.provide_local::<SharedAssetPoolContract>(Arc::new(pool.clone()))?;
             plan.defer(
@@ -812,8 +809,6 @@ impl PluginFactory for ListenerFactory {
                     })
                 }),
             )?;
-        }
-        if let Some(directory) = &self.directory {
             apply(
                 &context,
                 "rsi.web.assets",
@@ -824,56 +819,20 @@ impl PluginFactory for ListenerFactory {
             let assets = context
                 .lookup_local::<WebAssetControlContract>()
                 .ok_or_else(|| failure("missing assets owner"))?;
-            let factory = crate::web::WebApiFactory {
-                service: plan.local::<ApiDispatchContract>()?,
-                description: plan.local::<ConnectionDescriptionContract>()?,
-                assets,
-                modules: self.module_graph.clone(),
-            };
-            context = context.isolate_local_fresh::<ApiDispatchContract>()?.0;
-            apply(
-                &context,
+            context = crate::web::prepare(
+                &mut plan,
+                context,
                 "rsi.web.api",
-                Arc::new(factory),
-                ConfigValue::Null,
+                assets,
+                self.module_graph.clone(),
             )
             .await?;
         }
-        let (factory, config): (Arc<dyn PluginFactory>, _) = match &self.tickets {
-            Some(tickets) => {
-                let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(tickets.clone());
-                if let Some(upstream) = &self.upstream {
-                    factory = factory.with_application_upstream(upstream.clone());
-                }
-                if let Some(provider) = &self.session_bootstrap {
-                    factory = factory.with_browser_session_bootstrap(provider.clone());
-                }
-                if let Some(origin) = &self.frontend_origin {
-                    factory = factory.with_frontend_origin(origin.clone());
-                }
-                (Arc::new(factory), serde_json::json!(self.port.unwrap_or(0)))
-            }
-            None => (
-                if self.directory.is_some() {
-                    let mut factory = rsi_api_http::StaticHttpFactory::default();
-                    if let Some(upstream) = &self.upstream {
-                        factory = factory.with_application_upstream(upstream.clone());
-                    }
-                    if let Some(provider) = &self.session_bootstrap {
-                        factory = factory.with_browser_session_bootstrap(provider.clone());
-                    }
-                    Arc::new(factory)
-                } else {
-                    let mut factory = rsi_api_http::HttpFactory::new();
-                    if let Some(upstream) = &self.upstream {
-                        factory = factory.with_application_upstream(upstream.clone());
-                    }
-                    Arc::new(factory)
-                },
-                serde_json::to_value(&self.config).map_err(failure)?,
-            ),
+        let config = match &self.config {
+            Some(config) => serde_json::to_value(config).map_err(failure)?,
+            None => serde_json::json!(self.port.unwrap_or(0)),
         };
-        apply(&context, "rsi.web.http", factory, config).await
+        apply(&context, "rsi.web.http", self.http.clone(), config).await
     }
 }
 pub(super) fn bundle_requires_application_document(directory: &std::path::Path) -> bool {
@@ -900,12 +859,10 @@ pub(super) async fn apply(
     config: ConfigValue,
 ) -> rsi_meta::Result<()> {
     let child = context.apply(linked(id, factory), config).await?;
-    if child.snapshot().state == FiberState::Active {
+    let state = child.snapshot().state;
+    if state == FiberState::Active {
         Ok(())
     } else {
-        Err(failure(format!(
-            "{id} activation failed: {:?}",
-            child.snapshot().state
-        )))
+        Err(failure(format!("{id} activation failed: {state:?}")))
     }
 }

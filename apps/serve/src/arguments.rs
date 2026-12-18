@@ -3,10 +3,30 @@ use rsi_application::{
     RsiError,
     arguments::{path_value, set_flag, set_option, string_value, utf8},
 };
+use serde::Deserialize;
 use std::{ffi::OsString, net::SocketAddr, path::PathBuf};
 
 fn invalid(message: impl std::fmt::Display) -> RsiError {
     RsiError::Boot(message.to_string())
+}
+
+pub(super) fn from_profile(desired: &rsi_meta::ConfigValue) -> Result<HttpConfig, RsiError> {
+    let config = HttpConfig::deserialize(desired).map_err(invalid)?;
+    let paths = config.tls.as_ref().map_or(0, |files| {
+        files.certificate.as_os_str().len() + files.key.as_os_str().len()
+    });
+    if paths + config.public_origin.len() > 64 * 1024 {
+        return Err(invalid("Serve HTTP configuration exceeds 64 KiB"));
+    }
+    config.validate().map_err(invalid)?;
+    Ok(config)
+}
+
+pub(super) fn http_bytes(config: &HttpConfig) -> usize {
+    config.public_origin.capacity()
+        + config.tls.as_ref().map_or(0, |files| {
+            files.certificate.capacity() + files.key.capacity()
+        })
 }
 
 pub(crate) fn parse(arguments: &[OsString]) -> Result<HttpConfig, RsiError> {
@@ -73,7 +93,12 @@ fn parse_inner(
         }
     }
     let tls = match (certificate, key) {
-        (Some(certificate), Some(key)) => Some(TlsFiles { certificate, key }),
+        (Some(certificate), Some(key)) => {
+            if certificate.to_str().is_none() || key.to_str().is_none() {
+                return Err(invalid("Serve TLS paths must be valid UTF-8"));
+            }
+            Some(TlsFiles { certificate, key })
+        }
         (None, None) => None,
         _ => {
             return Err(invalid(
@@ -94,6 +119,23 @@ fn parse_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn tls_paths_must_fit_the_http_child_configuration() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut args = vec![
+            "--bind".into(),
+            "127.0.0.1:0".into(),
+            "--origin".into(),
+            "https://localhost".into(),
+            "--tls-certificate".into(),
+            "cert".into(),
+            "--tls-key".into(),
+        ];
+        args.push(OsString::from_vec(vec![0xff]));
+        assert!(parse(&args).unwrap_err().to_string().contains("TLS paths"));
+    }
+
     #[test]
     fn product_serve_assets_are_explicit_absolute_and_unique() {
         let base = [

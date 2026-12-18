@@ -405,6 +405,9 @@ async fn ordinary_product_runtime_smoke() {
 async fn installed_renderer_refresh_preserves_listeners_and_bootstrap_changes_require_restart() {
     let fixture = CliFixture::new("http://127.0.0.1:9");
     install_web(&fixture);
+    let store = rsi_packages::PackageStore::open(&fixture.paths.data().join("packages")).unwrap();
+    let reader = store.acquire("web").unwrap();
+    let original = reader.digest().to_owned();
     let (origin, _) = web(&fixture, true).await;
     let owner: rsi_service_host::HostOwnerMetadata = serde_json::from_slice(
         &std::fs::read(
@@ -467,6 +470,11 @@ async fn installed_renderer_refresh_preserves_listeners_and_bootstrap_changes_re
             restart_required: false
         }
     ));
+    let serving = store.acquire("web").unwrap().digest().to_owned();
+    assert_ne!(serving, original);
+    assert!(!store.collect().unwrap().contains(&original));
+    drop(reader);
+    assert!(store.collect().unwrap().contains(&original));
     assert!(tokio::net::TcpStream::connect(address).await.is_ok());
     assert_eq!(web(&fixture, false).await.0, origin);
     std::fs::write(assets.join("index.html"), "new document bootstrap").unwrap();
@@ -483,6 +491,9 @@ async fn installed_renderer_refresh_preserves_listeners_and_bootstrap_changes_re
             restart_required: true
         }
     ));
+    assert_ne!(store.acquire("web").unwrap().digest(), serving);
+    assert!(!store.collect().unwrap().contains(&serving));
+    store.acquire_exact("web", &serving).unwrap();
     assert!(
         tokio::net::TcpStream::connect(address).await.is_ok(),
         "old good Desktop listener remains"

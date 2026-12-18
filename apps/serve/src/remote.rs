@@ -5,6 +5,7 @@ use rsi::application_services::RemoteServiceContract;
 use rsi_application::{ApplicationError, ApplicationRun, ApplicationRunContract, RsiError};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_web_control::{Assets, Command, Reply, Request, decode_frame, encode_frame};
+use serde::Deserialize;
 use std::{
     ffi::OsString,
     sync::{Arc, Mutex},
@@ -13,12 +14,41 @@ use std::{
 use tokio::io::AsyncReadExt as _;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+#[derive(Debug)]
+enum Invocation {
+    Web {
+        port: Option<u16>,
+        assets: Option<Assets>,
+        open: bool,
+    },
+    Serve {
+        config: rsi_api_http::HttpConfig,
+        assets: Option<Assets>,
+    },
+}
+
+impl Invocation {
+    fn retained_bytes(&self) -> usize {
+        let (assets, http) = match self {
+            Self::Web { assets, .. } => (assets, 0),
+            Self::Serve { config, assets } => (assets, crate::arguments::http_bytes(config)),
+        };
+        size_of::<Self>()
+            + http
+            + match assets {
+                Some(Assets::Package { package, export }) => package.capacity() + export.capacity(),
+                Some(Assets::Directory { path }) => path.capacity(),
+                None => 0,
+            }
+    }
+}
+
 /// Product application adapter; HTTP work remains in the selected Host.
 #[derive(Debug)]
 pub struct RemoteFactory {
     web: Option<Arc<crate::WebLaunch>>,
     arguments: Vec<OsString>,
-    diagnostic: Mutex<Option<RsiError>>,
+    diagnostic: crate::BootDiagnostic,
 }
 impl RemoteFactory {
     /// Foreground authenticated Serve attachment.
@@ -26,7 +56,7 @@ impl RemoteFactory {
         Self {
             web: None,
             arguments,
-            diagnostic: Mutex::new(None),
+            diagnostic: crate::BootDiagnostic::default(),
         }
     }
     /// Short browser launch attachment.
@@ -34,22 +64,22 @@ impl RemoteFactory {
         Self {
             web: Some(web),
             arguments: Vec::new(),
-            diagnostic: Mutex::new(None),
+            diagnostic: crate::BootDiagnostic::default(),
         }
     }
-    fn command(&self, config: &ConfigValue) -> rsi::Result<Command> {
+    fn invocation(&self, config: &ConfigValue) -> rsi::Result<Invocation> {
         if let Some(web) = &self.web {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct WebConfig {
                 assets: Assets,
             }
-            let (port, assets, _) = web.requested()?;
+            let (port, assets, open) = web.requested()?;
             let configured = if config.is_null() {
                 None
             } else {
                 Some(
-                    serde_json::from_value::<WebConfig>(config.clone())
+                    WebConfig::deserialize(config)
                         .map_err(|error| RsiError::Boot(error.to_string()))?
                         .assets,
                 )
@@ -59,33 +89,24 @@ impl RemoteFactory {
                     "Web assets are selected by either Profile or --assets".into(),
                 ));
             }
-            Ok(Command::Launch {
+            Ok(Invocation::Web {
                 port,
+                open,
                 assets: configured.or_else(|| assets.map(|path| Assets::Directory { path })),
             })
         } else {
             let (config, assets) = if config.is_null() {
-                let arguments = self
-                    .arguments
-                    .strip_prefix(&[OsString::from("--")])
-                    .unwrap_or(&self.arguments);
-                crate::arguments::parse_product(arguments)?
+                let skip = usize::from(self.arguments.first().is_some_and(|arg| arg == "--"));
+                crate::arguments::parse_product(&self.arguments[skip..])?
             } else {
                 if !self.arguments.is_empty() {
                     return Err(RsiError::Boot(
                         "Serve accepts either configuration or arguments".into(),
                     ));
                 }
-                (
-                    serde_json::from_value::<rsi_api_http::HttpConfig>(config.clone())
-                        .map_err(|e| RsiError::Boot(e.to_string()))?,
-                    None,
-                )
+                (crate::arguments::from_profile(config)?, None)
             };
-            config
-                .validate()
-                .map_err(|e| RsiError::Boot(e.to_string()))?;
-            Ok(Command::Serve { config, assets })
+            Ok(Invocation::Serve { config, assets })
         }
     }
 }
@@ -94,56 +115,45 @@ impl rsi_application::ApplicationDiagnostic for RemoteFactory {
         self.web
             .as_ref()
             .and_then(|web| web.take_diagnostic())
-            .or_else(|| {
-                self.diagnostic
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
-            })
+            .or_else(|| self.diagnostic.take())
     }
 }
 #[async_trait]
 impl PluginFactory for RemoteFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        Ok(PreparedActivation::with_state(
-            ConfigValue::Null,
-            self.command(config).map_err(|error| {
-                let mut message = error.to_string();
-                let mut end = message.len().min(4096);
-                while !message.is_char_boundary(end) {
-                    end -= 1;
-                }
-                message.truncate(end);
-                *self
-                    .diagnostic
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(RsiError::Boot(message.clone()));
-                MetaError::InvalidInput(message)
-            })?,
-            32 * 1024,
+        let invocation = self
+            .invocation(config)
+            .map_err(|error| MetaError::InvalidInput(self.diagnostic.record(error)))?;
+        let bytes = invocation.retained_bytes();
+        Ok(
+            PreparedActivation::with_state(ConfigValue::Null, invocation, bytes)
+                .requiring_local::<RemoteServiceContract>(),
         )
-        .requiring_local::<RemoteServiceContract>())
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let frontend = match self
-            .web
-            .as_ref()
-            .and_then(|web| web.environment.frontend.clone())
+        let invocation = plan.take_state::<Invocation>()?;
+        let frontend = if let Some(web) = &self.web
+            && let Some(recipe) = &web.environment.frontend
         {
-            Some(recipe) => Some(
-                crate::FrontendRuntime::prepare(plan.context(), recipe)
+            Some(
+                crate::FrontendRuntime::prepare(plan.context(), recipe.clone())
                     .await
-                    .map_err(|error| self.web.as_ref().expect("frontend Web").failure(error))?,
-            ),
-            None => None,
+                    .map_err(|error| web.failure(error))?,
+            )
+        } else {
+            None
         };
+        let open = matches!(&invocation, Invocation::Web { open: true, .. });
         let runner = Arc::new(Runner {
+            returns_after_launch: self.web.is_some() && frontend.is_none(),
             frontend,
             owner: plan.local::<RemoteServiceContract>()?,
-            command: plan.take_state::<Command>()?,
-            web: self.web.clone(),
-            started: Mutex::new(false),
+            invocation: Mutex::new(Some(invocation)),
+            opener: self
+                .web
+                .as_ref()
+                .filter(|_| open)
+                .and_then(|web| web.environment.opener.clone()),
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
             execution: plan.context().runtime().execution().clone(),
@@ -156,7 +166,7 @@ impl PluginFactory for RemoteFactory {
             Box::new(move || {
                 Box::pin(async move {
                     {
-                        let _started = runner.started.lock().expect("application entry");
+                        let _entry = runner.invocation.lock().expect("application entry");
                         runner.stop.cancel();
                         runner.tasks.close();
                     }
@@ -172,9 +182,9 @@ impl PluginFactory for RemoteFactory {
 struct Runner {
     frontend: Option<crate::FrontendRuntime>,
     owner: Arc<rsi_service_host::HostOwnerMetadata>,
-    command: Command,
-    web: Option<Arc<crate::WebLaunch>>,
-    started: Mutex<bool>,
+    invocation: Mutex<Option<Invocation>>,
+    returns_after_launch: bool,
+    opener: Option<Arc<dyn crate::BrowserOpener>>,
     stop: CancellationToken,
     tasks: TaskTracker,
     execution: rsi_meta::Execution,
@@ -182,21 +192,20 @@ struct Runner {
 
 impl ApplicationRun for Runner {
     fn returns_after_launch(&self) -> bool {
-        self.frontend.is_none() && matches!(&self.command, Command::Launch { .. })
+        self.returns_after_launch
     }
     fn run(self: Arc<Self>) -> BoxFuture<'static, rsi_application::Result<u8>> {
-        let mut started = self.started.lock().expect("application entry");
+        let mut entry = self.invocation.lock().expect("application entry");
         if self.stop.is_cancelled() {
             return Box::pin(async { Err(ApplicationError::ShuttingDown) });
         }
-        if *started {
+        let Some(invocation) = entry.take() else {
             return Box::pin(async { Err(ApplicationError::AlreadyStarted) });
-        }
-        *started = true;
+        };
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let runner = self.clone();
         let task = self.tasks.track_future(async move {
-            let result = runner.execute().await;
+            let result = runner.execute(invocation).await;
             let code = match result {
                 Ok(()) => 0,
                 Err(error) => {
@@ -206,21 +215,19 @@ impl ApplicationRun for Runner {
             };
             let _ = sender.send(code);
         });
-        drop(started);
+        drop(entry);
         self.execution.spawn_detached(task);
         Box::pin(async move { receiver.await.map_err(|_| ApplicationError::TaskStopped) })
     }
 }
-fn readiness_deadline(_command: &Command) -> Duration {
-    Duration::from_secs(30)
-}
+const READINESS_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Connects to an exact native Host identity and negotiates only Web control.
 pub async fn request(
     owner: &rsi_service_host::HostOwnerMetadata,
     command: Command,
 ) -> Result<(Box<dyn rsi_service_host::LocalStream>, Reply), String> {
-    tokio::time::timeout(readiness_deadline(&command), async {
+    tokio::time::timeout(READINESS_DEADLINE, async {
         let mut stream = rsi_service_host::connect_local_service(owner, "web")
             .await
             .map_err(|e| e.to_string())?;
@@ -244,39 +251,38 @@ pub async fn request(
     .map_err(|_| "Web control readiness deadline elapsed".to_owned())?
 }
 impl Runner {
-    async fn execute(&self) -> Result<(), RsiError> {
-        let mut frontend = if let Some(runtime) = &self.frontend {
-            let Command::Launch { assets, .. } = &self.command else {
-                return Err(RsiError::Boot("frontend requires a Web launch".into()));
-            };
-            let assets = assets.clone().unwrap_or_default();
-            Some(tokio::select! {
-                () = self.stop.cancelled() => return Ok(()),
-                result = runtime.start(&assets) => result.map_err(RsiError::Boot)?,
-            })
-        } else {
-            None
-        };
-        let result = self.execute_with_frontend(frontend.as_mut()).await;
-        if let Some(frontend) = frontend {
-            frontend.close().await;
+    async fn execute(&self, invocation: Invocation) -> Result<(), RsiError> {
+        match invocation {
+            Invocation::Serve { config, assets } => {
+                self.attach(Command::Serve { config, assets }, None).await
+            }
+            Invocation::Web { port, assets, .. } => {
+                let Some(runtime) = &self.frontend else {
+                    return self.attach(Command::Launch { port, assets }, None).await;
+                };
+                let assets = assets.unwrap_or_default();
+                let mut frontend = tokio::select! {
+                    () = self.stop.cancelled() => return Ok(()),
+                    result = runtime.start(&assets) => result.map_err(RsiError::Boot)?,
+                };
+                let watch = Command::Watch {
+                    assets,
+                    frontend_origin: frontend.origin().into(),
+                };
+                let result = self.attach(watch, Some(&mut frontend)).await;
+                frontend.close().await;
+                result
+            }
         }
-        result
     }
-    async fn execute_with_frontend(
+    async fn attach(
         &self,
+        command: Command,
         mut frontend: Option<&mut crate::FrontendSession>,
     ) -> Result<(), RsiError> {
-        let command = if let Some(frontend) = &frontend {
-            let Command::Launch { assets, .. } = &self.command else {
-                return Err(RsiError::Boot("frontend requires a Web launch".into()));
-            };
-            Command::Watch {
-                assets: assets.clone().unwrap_or_default(),
-                frontend_origin: frontend.origin().into(),
-            }
-        } else {
-            self.command.clone()
+        let origin = match &command {
+            Command::Serve { config, .. } => Some(config.public_origin.clone()),
+            _ => None,
         };
         let (mut stream, reply) = tokio::select! {
             () = self.stop.cancelled() => return Ok(()),
@@ -288,7 +294,7 @@ impl Runner {
         else {
             return Err(RsiError::Boot("listener did not report readiness".into()));
         };
-        if let Some(web) = &self.web {
+        if origin.is_none() {
             let ticket = ticket.ok_or_else(|| RsiError::Boot("missing launch ticket".into()))?;
             let origin = if let Some(frontend) = frontend.as_mut() {
                 tokio::select! {
@@ -301,8 +307,7 @@ impl Runner {
             };
             let url = format!("{origin}#rsi-launch={ticket}");
             println!("rsi web: {url}");
-            if web.requested().map_err(|e| RsiError::Run(e.to_string()))?.2
-                && let Some(opener) = &web.environment.opener
+            if let Some(opener) = &self.opener
                 && opener.open(&url).await.is_err()
             {
                 eprintln!("Could not open the browser; use the launch link printed above.");
@@ -317,10 +322,6 @@ impl Runner {
             }
             return Ok(());
         }
-        let origin = match &self.command {
-            Command::Serve { config, .. } => config.public_origin.as_str(),
-            _ => "",
-        };
         println!(
             "{}",
             serde_json::json!({"event":"serving", "origin":origin, "bind":address.to_string()})
@@ -340,34 +341,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn package_and_directory_creation_share_thirty_second_readiness_deadline() {
-        assert_eq!(
-            readiness_deadline(&Command::Launch {
-                port: None,
-                assets: None
-            }),
-            Duration::from_secs(30)
+    fn invocation_keeps_browser_policy_and_charges_only_selected_inputs() {
+        for (ssh, open) in [(false, true), (true, false)] {
+            let factory = RemoteFactory::web(crate::WebLaunch::new(
+                Vec::new(),
+                crate::WebLaunchEnvironment {
+                    ssh,
+                    ..Default::default()
+                },
+            ));
+            let launch = factory.invocation(&ConfigValue::Null).unwrap();
+            assert_eq!(launch.retained_bytes(), size_of::<Invocation>());
+            assert!(matches!(launch, Invocation::Web { open: value, .. } if value == open));
+        }
+        let factory = RemoteFactory::serve(Vec::new());
+        let mut config = serde_json::json!({
+            "bind":"127.0.0.1:0",
+            "public_origin":"https://localhost",
+            "tls":{"certificate":"cert", "key":"key"}
+        });
+        let serve = factory.invocation(&config).unwrap();
+        assert!(
+            serve.retained_bytes() >= size_of::<Invocation>() + "https://localhostcertkey".len()
         );
-        assert_eq!(
-            readiness_deadline(&Command::Launch {
-                port: None,
-                assets: Some(Assets::default())
-            }),
-            Duration::from_secs(30)
-        );
-        assert_eq!(
-            readiness_deadline(&Command::Launch {
-                port: None,
-                assets: Some(Assets::Directory {
-                    path: std::env::temp_dir()
-                })
-            }),
-            Duration::from_secs(30)
-        );
-        assert_eq!(
-            readiness_deadline(&Command::Status {}),
-            Duration::from_secs(30)
-        );
+        config["public_origin"] = "http://localhost".into();
+        assert!(factory.prepare(&config).is_err());
     }
 
     #[test]
@@ -377,9 +375,10 @@ mod tests {
             crate::WebLaunchEnvironment::default(),
         ));
         let config = serde_json::json!({"assets":{"kind":"package","package":"example-ui","export":"document"}});
-        let Command::Launch { port, assets } = factory.command(&config).unwrap() else {
+        let Invocation::Web { port, assets, open } = factory.invocation(&config).unwrap() else {
             panic!("launch")
         };
+        assert!(!open);
         assert_eq!(port, Some(4321));
         assert_eq!(
             assets,
@@ -395,14 +394,14 @@ mod tests {
         ));
         assert!(
             factory
-                .command(&config)
+                .invocation(&config)
                 .unwrap_err()
                 .to_string()
                 .contains("either Profile")
         );
         assert!(
             factory
-                .command(&serde_json::json!({"unknown":true}))
+                .invocation(&serde_json::json!({"unknown":true}))
                 .is_err()
         );
     }

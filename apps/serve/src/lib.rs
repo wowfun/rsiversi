@@ -33,7 +33,7 @@ use rsi_api_protocol::{
 use rsi_application::{ApplicationError, ApplicationRun, ApplicationRunContract, RsiError};
 use rsi_meta::{
     ActivationPlan, ConfigValue, Execution, FiberState, MetaError, PluginFactory,
-    PreparedActivation, ResolvedFactory, UpdateMode,
+    PreparedActivation,
 };
 use std::{
     ffi::OsString,
@@ -49,13 +49,74 @@ pub const HELP: &str = "Serve: rsi serve --bind ADDRESS --origin ORIGIN\n\
   --assets ABSOLUTE_DIRECTORY            Optional authenticated Web bundle\n\
   --dev-http                            Explicit loopback HTTP development\n";
 
+fn local_http(
+    tickets: Arc<tickets::Tickets>,
+    upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
+    session: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>>,
+) -> rsi_api_http::LocalBrowserHttpFactory {
+    let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(tickets);
+    if let Some(routes) = upstream {
+        factory = factory.with_application_upstream(routes);
+    }
+    if let Some(provider) = session {
+        factory = factory.with_browser_session_bootstrap(provider);
+    }
+    factory
+}
+
+fn configured_http(
+    web_assets: bool,
+    upstream: Option<Arc<rsi_api_http::ApplicationRoutes>>,
+    session: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>>,
+) -> Arc<dyn PluginFactory> {
+    if web_assets {
+        let mut factory = rsi_api_http::StaticHttpFactory::default();
+        if let Some(routes) = upstream {
+            factory = factory.with_application_upstream(routes);
+        }
+        if let Some(provider) = session {
+            factory = factory.with_browser_session_bootstrap(provider);
+        }
+        Arc::new(factory)
+    } else {
+        let mut factory = rsi_api_http::HttpFactory::new();
+        if let Some(routes) = upstream {
+            factory = factory.with_application_upstream(routes);
+        }
+        Arc::new(factory)
+    }
+}
+
+#[derive(Debug, Default)]
+struct BootDiagnostic(Mutex<Option<RsiError>>);
+
+impl BootDiagnostic {
+    fn record(&self, error: impl std::fmt::Display) -> String {
+        let mut message = error.to_string();
+        message.truncate(message.floor_char_boundary(4096));
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(RsiError::Boot(message.clone()));
+        message
+    }
+
+    fn take(&self) -> Option<RsiError> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
 /// Ordinary owner of HTTP application configuration, signals and its single entry.
 #[derive(Debug)]
 pub struct ServeFactory {
     web_assets: bool,
     local_web: Option<Arc<WebLaunch>>,
     arguments: Vec<OsString>,
-    diagnostic: Mutex<Option<RsiError>>,
+    diagnostic: BootDiagnostic,
 }
 impl ServeFactory {
     /// Freezes arguments without opening files, sockets or services.
@@ -64,7 +125,7 @@ impl ServeFactory {
             web_assets: false,
             local_web: None,
             arguments,
-            diagnostic: Mutex::new(None),
+            diagnostic: BootDiagnostic::default(),
         }
     }
     /// Selects an independently composed immutable Web asset capability.
@@ -84,31 +145,12 @@ impl ServeFactory {
     }
     /// Takes this owner's bounded diagnostic; generic Profile failures stay redacted.
     pub fn take_diagnostic(&self) -> Option<RsiError> {
-        self.diagnostic
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-    }
-    fn record_failure(&self, error: impl std::fmt::Display) -> String {
-        let mut message = error.to_string();
-        if message.len() > 4096 {
-            let mut end = 4096;
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.truncate(end);
-        }
-        *self
-            .diagnostic
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(RsiError::Boot(message.clone()));
-        message
+        self.diagnostic.take()
     }
     fn failure(&self, error: impl std::fmt::Display) -> MetaError {
-        MetaError::Activation(self.record_failure(error))
+        MetaError::Activation(self.diagnostic.record(error))
     }
-    fn configuration(&self, desired: &ConfigValue) -> Result<HttpConfig, RsiError> {
+    fn configuration(&self, desired: &ConfigValue) -> Result<(HttpConfig, bool), RsiError> {
         if let Some(web) = &self.local_web {
             if !desired.is_null() {
                 return Err(RsiError::Boot(
@@ -116,53 +158,49 @@ impl ServeFactory {
                 ));
             }
             let options = web.options()?;
-            return Ok(HttpConfig {
-                bind: ([127, 0, 0, 1], options.port).into(),
-                public_origin: "http://127.0.0.1".into(),
-                tls: None,
-                allow_loopback_http: true,
-            });
+            return Ok((
+                HttpConfig {
+                    bind: ([127, 0, 0, 1], options.port).into(),
+                    public_origin: "http://127.0.0.1".into(),
+                    tls: None,
+                    allow_loopback_http: true,
+                },
+                options.open,
+            ));
         }
         if desired.is_null() {
-            return arguments::parse(&self.arguments);
+            return arguments::parse(&self.arguments).map(|config| (config, false));
         }
         if !self.arguments.is_empty() {
             return Err(RsiError::Boot(
                 "Serve accepts either Profile HTTP configuration or arguments, not both".into(),
             ));
         }
-        let config: HttpConfig = serde_json::from_value(desired.clone())
-            .map_err(|error| RsiError::Boot(error.to_string()))?;
-        config
-            .validate()
-            .map_err(|error| RsiError::Boot(error.to_string()))?;
-        Ok(config)
+        Ok((arguments::from_profile(desired)?, false))
     }
 }
 #[async_trait]
 impl PluginFactory for ServeFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config = self
+        let (config, open) = self
             .configuration(desired)
-            .map_err(|error| MetaError::InvalidInput(self.record_failure(error)))?;
-        let encoded = serde_json::to_vec(&config)
-            .map_err(|error| MetaError::InvalidInput(self.record_failure(error)))?;
-        if encoded.len() > 64 * 1024 {
-            return Err(MetaError::InvalidInput(
-                self.record_failure("Serve HTTP configuration exceeds 64 KiB"),
+            .map_err(|error| MetaError::InvalidInput(self.diagnostic.record(error)))?;
+        let bytes = arguments::http_bytes(&config);
+        if !cfg!(any(unix, windows)) {
+            return Err(MetaError::Activation(
+                self.diagnostic
+                    .record("native Serve signals are unsupported on this platform"),
             ));
         }
-        if !cfg!(any(unix, windows)) {
-            return Err(MetaError::Activation(self.record_failure(
-                "native Serve signals are unsupported on this platform",
-            )));
-        }
-        let mut prepared =
-            PreparedActivation::with_state(ConfigValue::Null, config, encoded.len() + 4096)
-                .requiring_local::<ApiDispatchContract>()
-                .requiring_local::<DeviceAuthenticationContract>()
-                .requiring_local::<ConnectionDescriptionContract>()
-                .requiring_local::<ServingServiceContract>();
+        let mut prepared = PreparedActivation::with_state(
+            ConfigValue::Null,
+            (config, open),
+            size_of::<(HttpConfig, bool)>() + bytes,
+        )
+        .requiring_local::<ApiDispatchContract>()
+        .requiring_local::<DeviceAuthenticationContract>()
+        .requiring_local::<ConnectionDescriptionContract>()
+        .requiring_local::<ServingServiceContract>();
         if self.local_web.is_some() {
             prepared = prepared.requiring_local::<LocalBrowserAdministrationContract>();
         }
@@ -176,8 +214,7 @@ impl PluginFactory for ServeFactory {
     }
     #[allow(clippy::too_many_lines)] // Listener admission, launch ticket and teardown form one activation transaction.
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let config = plan.take_state::<HttpConfig>()?;
-        let mut origin = config.public_origin.clone();
+        let (config, open) = plan.take_state::<(HttpConfig, bool)>()?;
         let context = plan
             .context()
             .clone()
@@ -188,11 +225,14 @@ impl PluginFactory for ServeFactory {
         let mut local_listener = None;
         let mut module_graph = None;
         let mut session_bootstrap: Option<Arc<dyn rsi_api_http::BrowserSessionBootstrap>> = None;
-        let upstream = if self.web_assets {
+        let assets = self
+            .web_assets
+            .then(|| plan.local::<rsi_web_assets::WebAssetControlContract>())
+            .transpose()?;
+        let upstream = if let Some(assets_control) = &assets {
             if let Some(application) = context.lookup_local::<application::ApplicationContract>() {
                 Some(application.upstream.clone())
             } else {
-                let assets_control = plan.local::<rsi_web_assets::WebAssetControlContract>()?;
                 let assets_dir = assets_control
                     .directory()
                     .map_err(|error| self.failure(error))?;
@@ -213,9 +253,7 @@ impl PluginFactory for ServeFactory {
                 {
                     Ok(Some(handler)) => {
                         module_graph = Some(handler.graph_owner());
-                        session_bootstrap = Some(
-                            Arc::clone(&handler) as Arc<dyn rsi_api_http::BrowserSessionBootstrap>,
-                        );
+                        session_bootstrap = Some(handler.clone());
                         let in_proc = rsi_api_http::ApplicationUpstream::in_process(
                             handler,
                             workbench::WorkbenchDocumentHandler::route_prefixes(),
@@ -267,13 +305,19 @@ impl PluginFactory for ServeFactory {
             )?;
             Some(routes)
         };
-        let context = if self.web_assets {
-            web::prepare(&mut plan, context, module_graph).await?
+        let context = if let Some(assets) = assets {
+            web::prepare(
+                &mut plan,
+                context,
+                "rsi.serve.web-api",
+                assets,
+                module_graph,
+            )
+            .await?
         } else {
             context
         };
         let factory: Arc<dyn PluginFactory> = if let Some(web) = &self.local_web {
-            let options = web.options().map_err(|error| self.failure(error))?;
             let device = plan
                 .local::<LocalBrowserAdministrationContract>()?
                 .launch()
@@ -294,43 +338,18 @@ impl PluginFactory for ServeFactory {
                 }),
             )?;
             launch_link = Some(secret);
-            if options.open {
+            if open {
                 opener = web.environment.opener.clone();
             }
-            let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(tickets);
-            if let Some(upstream) = &upstream {
-                factory = factory.with_application_upstream(upstream.clone());
-            }
-            if let Some(provider) = &session_bootstrap {
-                factory = factory.with_browser_session_bootstrap(provider.clone());
-            }
-            let factory = Arc::new(factory);
+            let factory = Arc::new(local_http(tickets, upstream, session_bootstrap));
             local_listener = Some(factory.clone());
             factory
-        } else if self.web_assets {
-            let mut factory = rsi_api_http::StaticHttpFactory::default();
-            if let Some(upstream) = &upstream {
-                factory = factory.with_application_upstream(upstream.clone());
-            }
-            if let Some(provider) = &session_bootstrap {
-                factory = factory.with_browser_session_bootstrap(provider.clone());
-            }
-            Arc::new(factory)
         } else {
-            let mut factory = rsi_api_http::HttpFactory::new();
-            if let Some(upstream) = &upstream {
-                factory = factory.with_application_upstream(upstream.clone());
-            }
-            Arc::new(factory)
+            configured_http(self.web_assets, upstream, session_bootstrap)
         };
         let listener = context
             .apply(
-                ResolvedFactory::linked(
-                    "rsi.serve.http",
-                    env!("CARGO_PKG_VERSION"),
-                    UpdateMode::RestartRequired,
-                    factory,
-                ),
+                resident::linked("rsi.serve.http", factory),
                 if self.local_web.is_some() {
                     serde_json::json!(config.bind.port())
                 } else {
@@ -338,8 +357,8 @@ impl PluginFactory for ServeFactory {
                 },
             )
             .await?;
-        if listener.snapshot().state != FiberState::Active {
-            let state = listener.snapshot().state;
+        let state = listener.snapshot().state;
+        if state != FiberState::Active {
             let report = listener.dispose().await;
             let detail = local_listener
                 .and_then(|factory| factory.take_diagnostic())
@@ -360,13 +379,11 @@ impl PluginFactory for ServeFactory {
         let listener = context
             .lookup_local::<HttpListenerContract>()
             .ok_or_else(|| self.failure("HTTP listener did not publish its capability"))?;
-        if self.local_web.is_some() {
-            origin = if listener.address().port() == 80 {
-                "http://127.0.0.1".into()
-            } else {
-                format!("http://{}", listener.address())
-            };
-        }
+        let origin = if self.local_web.is_some() && listener.address().port() != 80 {
+            format!("http://{}", listener.address())
+        } else {
+            config.public_origin
+        };
         let runner = Arc::new(Runner {
             listener,
             origin,
@@ -540,6 +557,26 @@ mod unsupported_platform_tests {
             matches!(factory.take_diagnostic(), Some(RsiError::Boot(diagnostic)) if diagnostic == message)
         );
         assert!(factory.take_diagnostic().is_none());
+    }
+
+    #[test]
+    fn profile_admission_bounds_decoded_fields_independently_of_json_escaping() {
+        let factory = ServeFactory::new(Vec::new());
+        let origin = "https://localhost";
+        let key = "key";
+        let certificate = "\\".repeat(64 * 1024 - origin.len() - key.len());
+        let mut config = serde_json::json!({
+            "bind": "127.0.0.1:0",
+            "public_origin": origin,
+            "tls": { "certificate": certificate, "key": key },
+        });
+        assert!(serde_json::to_vec(&config).unwrap().len() > 64 * 1024);
+        if cfg!(any(unix, windows)) {
+            factory.prepare(&config).unwrap();
+        }
+        config["tls"]["key"] = "keys".into();
+        assert!(matches!(factory.prepare(&config),
+            Err(MetaError::InvalidInput(message)) if message.contains("64 KiB")));
     }
 
     #[test]

@@ -80,9 +80,10 @@ Host epoch plus the `rsi.web.control` v5 descriptor (including the pre-ready
 [`rsi.desktop.bridge`](../../crates/rsi/desktop-bridge/README.md) v11 equality
 fence for `Command::Desktop`). Applications do not create an additional Store or
 rotate credentials when attaching. Invalid Web/Serve arguments are rejected
-before activation and retain a bounded application diagnostic, so the CLI can
-report the specific rejected option. Failures before listener/frontend readiness
-use bootstrap exit code 2. After readiness, failures including an unexpected Host
+before activation. Serve and Web keep one application diagnostic per owner,
+limited to 4 KiB at a UTF-8 boundary and consumed when reported. Failures before
+listener or frontend readiness use bootstrap exit code 2. After readiness,
+failures including an unexpected Host
 listener or watched frontend exit use runtime exit code 1. The foreground
 application's own shutdown request or signal succeeds; an independently requested
 Host stop is listener loss for that application and exits 1. This follows the
@@ -119,6 +120,8 @@ launch reclaims only the known regular `desktop-port.pending` staging entry. A
 busy retained port fails explicitly without silently changing Origin. Connection
 loss retires the listener, and `web stop` does not affect it.
 
+Resident and embedded listeners use the same HTTP factory selection and isolated
+Web API registration. Only asset listeners publish a shared asset pool.
 Asset presence never selects browser authentication: Serve retains device
 authentication and its requested binding; only local Web/Desktop listeners issue
 browser launch tickets. There are at most 32 control connections, of which at
@@ -155,8 +158,11 @@ on a blocking worker under a handler-local mutex; if two retiring
 or leased retiring generations hold reclaimable `ByteBudget` bytes,
 `WorkbenchDocumentHandler` marks the refresh pending and retries when a retiring
 lease drops, whereas unrecoverable `ByteBudget` or validation failures surface
-immediately while leaving the active generation serving. A changed bootstrap
-reports restart-required and leaves the old generation serving.
+immediately while leaving the active generation serving. The listener retains
+the package used by its published assets. After a renderer refresh, readers and
+retiring module generations keep their own leases until released. The listener
+factory does not pin the startup package. A changed bootstrap reports
+restart-required and keeps the serving package leased.
 
 ## Embedded SDK listeners
 
@@ -173,7 +179,15 @@ requests within the invoking Profile. Native signal ownership supports Unix and
 Windows. Configuration may be an `HttpConfig` object with no arguments, or null
 with `--bind ADDRESS --origin ORIGIN` and either `--tls-certificate FILE --tls-key FILE`
 or explicit `--dev-http`. Production requires TLS and HTTP/2; development HTTP
-requires loopback binding and origin.
+requires loopback binding and origin. Serve accepts at most 32 native arguments
+and 64 KiB of argument data. Embedded HTTP configuration admits at most 64 KiB
+of decoded origin and TLS paths. The prepared state accounts for the typed
+configuration and its owned data. The HTTP child independently admits its input.
+Each Web leaf reads its immutable invocation during preparation. Launch uses
+the prepared port, asset selection and browser preference. The foreground
+application transfers its command once to the running task. The prepared charge
+includes the selected assets and HTTP configuration, and the encoded control
+frame remains bounded by the [Web control protocol](../../crates/rsi/web-control/README.md).
 
 `ServeFactory::with_web_assets` selects `StaticHttpFactory` and explicitly
 requires the separately composed `HttpAssets` capability. Serve Web additionally

@@ -1,13 +1,7 @@
 //! Local Web invocation, asset selection and browser handoff.
 use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
 
 /// Pure local Web help, available without application initialization.
 pub const HELP: &str = "Usage: rsi [GLOBAL OPTIONS] web [--port PORT] [--no-open] [--assets ABSOLUTE_DIRECTORY]\n\
@@ -85,7 +79,7 @@ pub(crate) struct Options {
 #[derive(Debug)]
 pub struct WebLaunch {
     arguments: Vec<OsString>,
-    diagnostic: Mutex<Option<crate::RsiError>>,
+    diagnostic: crate::BootDiagnostic,
     pub(crate) environment: WebLaunchEnvironment,
 }
 impl WebLaunch {
@@ -94,24 +88,15 @@ impl WebLaunch {
         Arc::new(Self {
             arguments,
             environment,
-            diagnostic: Mutex::new(None),
+            diagnostic: crate::BootDiagnostic::default(),
         })
     }
     /// Takes the application-owned asset/argument diagnostic after bootstrap failure.
-    ///
-    /// # Panics
-    /// Panics if another thread poisoned the diagnostic mutex.
     pub fn take_diagnostic(&self) -> Option<crate::RsiError> {
-        self.diagnostic
-            .lock()
-            .expect("Web diagnostic poisoned")
-            .take()
+        self.diagnostic.take()
     }
     pub(crate) fn failure(&self, error: impl std::fmt::Display) -> MetaError {
-        let message = error.to_string();
-        *self.diagnostic.lock().expect("Web diagnostic poisoned") =
-            Some(crate::RsiError::Boot(message.clone()));
-        MetaError::InvalidInput(message)
+        MetaError::InvalidInput(self.diagnostic.record(error))
     }
     pub(crate) fn options(&self) -> Result<Options, crate::RsiError> {
         let (port, assets, open) = self.requested()?;
@@ -213,7 +198,6 @@ impl PluginFactory for LocalWebAssetsFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_credentials_protocol::SecretValue;
     use std::path::Path;
 
     fn assets(name: &str) -> PathBuf {
@@ -230,6 +214,17 @@ mod tests {
                 opener: None,
             },
         )
+    }
+    #[test]
+    fn web_failure_keeps_one_bounded_diagnostic() {
+        let web = launch(&[], false);
+        let long = format!("{}界", "x".repeat(4095));
+        let MetaError::InvalidInput(message) = web.failure(long) else {
+            panic!("expected a Web argument diagnostic");
+        };
+        assert_eq!(message.len(), 4095);
+        assert_eq!(web.take_diagnostic(), Some(crate::RsiError::Boot(message)));
+        assert_eq!(web.take_diagnostic(), None);
     }
     #[test]
     fn local_options_have_one_small_grammar_and_explicit_overrides() {
@@ -309,6 +304,9 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn opener_failure_keeps_serving_and_shutdown_fences_browser_handoff() {
+        use rsi_credentials_protocol::SecretValue;
+        use std::sync::Mutex;
+
         let opener = Arc::new(FailedOpener::default());
         let runner = Arc::new(crate::Runner {
             listener: Arc::new(HealthyService),

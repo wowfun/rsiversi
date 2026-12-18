@@ -7,9 +7,7 @@ use rsi_api_protocol::{
 };
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
-    ResolvedFactory, UpdateMode,
 };
-use rsi_web_assets::WebAssetControlContract;
 use rsi_web_assets_api::WebAssetsApi;
 use std::sync::Arc;
 
@@ -157,43 +155,29 @@ mod tests {
 pub(super) async fn prepare(
     plan: &mut ActivationPlan,
     context: Context,
+    id: &str,
+    assets: Arc<rsi_web_assets::WebAssetControl>,
     modules: Option<Arc<rsi_web_assets::WebModuleGraph>>,
 ) -> rsi_meta::Result<Context> {
     let factory = WebApiFactory {
         service: plan.local::<ApiDispatchContract>()?,
         description: plan.local::<ConnectionDescriptionContract>()?,
-        assets: plan.local::<WebAssetControlContract>()?,
+        assets,
         modules,
     };
     let context = context.isolate_local_fresh::<ApiDispatchContract>()?.0;
-    let child = context
-        .apply(
-            ResolvedFactory::linked(
-                "rsi.serve.web-api",
-                env!("CARGO_PKG_VERSION"),
-                UpdateMode::RestartRequired,
-                Arc::new(factory),
-            ),
-            ConfigValue::Null,
-        )
-        .await?;
-    if child.snapshot().state != rsi_meta::FiberState::Active {
-        return Err(failure(format!(
-            "Web API activation failed: {:?}",
-            child.snapshot().state
-        )));
-    }
+    crate::resident::apply(&context, id, Arc::new(factory), ConfigValue::Null).await?;
     Ok(context)
 }
 
 // Inputs come from the requiring Serve generation; its children retire before
 // those parent dependency leases. This factory publishes into an isolated slot.
 #[derive(Debug)]
-pub(super) struct WebApiFactory {
-    pub service: Arc<dyn ApiDispatch>,
-    pub description: Arc<rsi_api_protocol::ConnectionDescription>,
-    pub assets: Arc<rsi_web_assets::WebAssetControl>,
-    pub modules: Option<Arc<rsi_web_assets::WebModuleGraph>>,
+struct WebApiFactory {
+    service: Arc<dyn ApiDispatch>,
+    description: Arc<rsi_api_protocol::ConnectionDescription>,
+    assets: Arc<rsi_web_assets::WebAssetControl>,
+    modules: Option<Arc<rsi_web_assets::WebModuleGraph>>,
 }
 #[async_trait]
 impl PluginFactory for WebApiFactory {
