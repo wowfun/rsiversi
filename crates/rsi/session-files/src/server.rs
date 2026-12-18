@@ -11,8 +11,7 @@ use crate::{
     SessionFilesError,
     resources::{FileOwners, FilesView, execution_error},
     workspace_query::{
-        ReferenceCacheKey, ReferenceIndexCache, execute_complete_reference, execute_search,
-        execute_tree,
+        ReferenceIndexCache, execute_complete_reference, execute_search, execute_tree,
     },
 };
 use async_trait::async_trait;
@@ -237,11 +236,12 @@ impl FiniteRead for wire::CompleteReference {
     async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
         let files = read.workspace()?;
         execute_complete_reference(
-            &read.services.reference_cache,
-            || ReferenceCacheKey {
-                location: read.execution.binding().location().clone(),
-                provider_generation: read.execution.binding().provider_generation(),
-                canonical_root: read.lease.header().canonical_cwd().to_owned(),
+            || {
+                read.services.reference_cache.for_root(
+                    read.execution.binding().location(),
+                    read.execution.binding().provider_generation(),
+                    read.lease.header().canonical_cwd(),
+                )
             },
             &files,
             read.binding,

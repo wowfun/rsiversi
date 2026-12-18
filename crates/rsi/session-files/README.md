@@ -139,10 +139,12 @@ reference lookup needs an index key.
   components and ranks only immediate children against the last fragment.
   Missing, non-directory or excluded components yield no candidates. These
   listings neither consult nor populate the global index. A bare keyword uses
-  the bounded directory index cache, retaining at most `16` roots for `2s`,
-  keyed strictly by
-  `(ExecutionLocation, provider_generation, canonical_cwd)`, and checks live
-  Session and SSH `Use` permissions before consulting any cached entry.
+  an index keyed by `(ExecutionLocation, provider_generation, canonical_cwd)`.
+  Every caller first checks live Session and SSH `Use` permissions. Concurrent
+  lookups of the same root share one traversal and rank their own queries.
+  Failed or cancelled scans publish no results. A waiting caller can retry
+  with its own lease. The cache holds at most `16` roots and reuses a snapshot
+  for `2s` after completion.
   Rank case-insensitive basename equality, prefix, substring, full-path
   substring and ordered character subsequence matches in that order. Shorter
   gaps improve subsequence scores. Prefer directories on ties, then shorter

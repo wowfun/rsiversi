@@ -11,10 +11,11 @@ use rsi_files_protocol::{
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, BinaryHeap, HashMap, VecDeque},
+    collections::{BTreeSet, BinaryHeap, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 /// Maximum entries returned in one `files/tree` page.
@@ -281,15 +282,7 @@ impl ReferenceCompletionPage {
     }
 }
 
-/// Exact authority-checked cache key for workspace reference indexing.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct ReferenceCacheKey {
-    pub location: ExecutionLocation,
-    pub provider_generation: u64,
-    pub canonical_root: String,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct IndexedCandidate {
     path: RelativePath,
     display_path: String,
@@ -314,62 +307,71 @@ impl IndexedCandidate {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct CachedSnapshot {
     built_at: Instant,
-    entries: Arc<Vec<IndexedCandidate>>,
+    entries: Vec<IndexedCandidate>,
     incomplete: bool,
 }
 
-/// Bounded 16-root, 2-second TTL cache consulted ONLY after live Session and `ExecutionLease` checks.
+#[derive(Debug)]
+pub(crate) struct ReferenceIndex {
+    location: ExecutionLocation,
+    provider_generation: u64,
+    canonical_root: Box<str>,
+    snapshot: OnceCell<CachedSnapshot>,
+}
+
+impl ReferenceIndex {
+    fn expired(&self, now: Instant) -> bool {
+        self.snapshot
+            .get()
+            .is_some_and(|s| now.duration_since(s.built_at) >= REFERENCE_CACHE_TTL)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ReferenceIndexCache {
-    entries: Mutex<HashMap<ReferenceCacheKey, CachedSnapshot>>,
+    entries: Mutex<Vec<Arc<ReferenceIndex>>>,
 }
 
 impl ReferenceIndexCache {
-    fn get_fresh(&self, key: &ReferenceCacheKey) -> Option<(Arc<Vec<IndexedCandidate>>, bool)> {
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = guard.get(key) {
-            if entry.built_at.elapsed() < REFERENCE_CACHE_TTL {
-                return Some((entry.entries.clone(), entry.incomplete));
-            }
-            guard.remove(key);
-        }
-        None
-    }
-
-    fn insert(
+    pub(crate) fn for_root(
         &self,
-        key: ReferenceCacheKey,
-        entries: Arc<Vec<IndexedCandidate>>,
-        incomplete: bool,
-    ) {
-        let mut guard = self
+        location: &ExecutionLocation,
+        provider_generation: u64,
+        canonical_root: &str,
+    ) -> Arc<ReferenceIndex> {
+        // Drop potentially large directory listings after unlocking.
+        let mut retired = Vec::new();
+        let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|_, v| v.built_at.elapsed() < REFERENCE_CACHE_TTL);
-        if !guard.contains_key(&key)
-            && guard.len() >= MAXIMUM_CACHED_REFERENCE_ROOTS
-            && let Some(oldest_key) = guard
-                .iter()
-                .min_by_key(|(_, v)| v.built_at)
-                .map(|(k, _)| k.clone())
+        let now = Instant::now();
+        if let Some(index) = entries.iter().rev().find(|index| {
+            index.provider_generation == provider_generation
+                && &index.location == location
+                && index.canonical_root.as_ref() == canonical_root
+        }) && !index.expired(now)
         {
-            guard.remove(&oldest_key);
+            return index.clone();
         }
-        guard.insert(
-            key,
-            CachedSnapshot {
-                built_at: Instant::now(),
-                entries,
-                incomplete,
-            },
-        );
+        retired.extend(entries.extract_if(.., |index| index.expired(now)));
+        if entries.len() == MAXIMUM_CACHED_REFERENCE_ROOTS {
+            let oldest_idle = entries
+                .iter()
+                .position(|entry| Arc::strong_count(entry) == 1);
+            retired.push(entries.remove(oldest_idle.unwrap_or(0)));
+        }
+        let index = Arc::new(ReferenceIndex {
+            location: location.clone(),
+            provider_generation,
+            canonical_root: canonical_root.into(),
+            snapshot: OnceCell::new(),
+        });
+        entries.push(index.clone());
+        index
     }
 
     pub fn clear(&self) {
@@ -931,8 +933,7 @@ fn build_preview(line: &str, match_byte_idx: usize) -> String {
 }
 
 pub(crate) async fn execute_complete_reference(
-    cache: &ReferenceIndexCache,
-    cache_key: impl FnOnce() -> ReferenceCacheKey,
+    index: impl FnOnce() -> Arc<ReferenceIndex>,
     files: &dyn Files,
     binding: FilesBinding,
     raw_query: &str,
@@ -941,20 +942,14 @@ pub(crate) async fn execute_complete_reference(
     if raw_query.is_empty() || raw_query.contains(['/', '\\']) {
         return reference_directory(files, &binding, raw_query, &cancellation).await;
     }
-    let cache_key = cache_key();
-    let (entries, incomplete) = if let Some(hit) = cache.get_fresh(&cache_key) {
-        hit
-    } else {
-        let (scanned, inc) = scan_workspace_candidates(files, &binding, &cancellation).await?;
-        let shared = Arc::new(scanned);
-        cache.insert(cache_key, shared.clone(), inc);
-        (shared, inc)
-    };
-
-    let ranked = rank_candidates(&entries, raw_query, MAXIMUM_REFERENCE_COMPLETIONS);
+    let index = index();
+    let snapshot = index
+        .snapshot
+        .get_or_try_init(|| scan_workspace_candidates(files, &binding, &cancellation))
+        .await?;
     Ok(ReferenceCompletionPage {
-        items: ranked,
-        incomplete,
+        items: rank_candidates(&snapshot.entries, raw_query, MAXIMUM_REFERENCE_COMPLETIONS),
+        incomplete: snapshot.incomplete,
     })
 }
 
@@ -1023,7 +1018,7 @@ async fn scan_workspace_candidates(
     files: &dyn Files,
     binding: &FilesBinding,
     cancellation: &CancellationToken,
-) -> Result<(Vec<IndexedCandidate>, bool)> {
+) -> Result<CachedSnapshot> {
     let mut entries = Vec::new();
     let incomplete = walk_workspace(
         files,
@@ -1034,7 +1029,11 @@ async fn scan_workspace_candidates(
         cancellation,
     )
     .await?;
-    Ok((entries, incomplete))
+    Ok(CachedSnapshot {
+        built_at: Instant::now(),
+        entries,
+        incomplete,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1466,7 +1465,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["299.txt", "open.tmp"]
         );
-        let (entries, partial) = scan_workspace_candidates(&files, &binding, &cancel)
+        let CachedSnapshot {
+            entries,
+            incomplete: partial,
+            ..
+        } = scan_workspace_candidates(&files, &binding, &cancel)
             .await
             .unwrap();
         assert!(!partial);
@@ -1478,6 +1481,44 @@ mod tests {
         assert_eq!(visible.last().unwrap().display_path, "src/open.tmp");
         assert!(!entries.iter().any(|e| e.display_path == "src/001.txt"));
         files.close().await;
+    }
+
+    #[test]
+    fn reference_indexes_isolate_authorities_and_expire_from_completion() {
+        let cache = ReferenceIndexCache::default();
+        let local = ExecutionLocation::Local;
+        let ssh = ExecutionLocation::Ssh {
+            target: rsi_agent_session_protocol::ExecutionTargetId::parse(
+                "11111111111111111111111111111111",
+            )
+            .unwrap(),
+        };
+        let root = || cache.for_root(&local, 1, "repo");
+        let current = root();
+        for other in [
+            cache.for_root(&local, 2, "repo"),
+            cache.for_root(&local, 1, "other"),
+            cache.for_root(&ssh, 1, "repo"),
+        ] {
+            assert!(!Arc::ptr_eq(&current, &other));
+        }
+        for generation in 3..=MAXIMUM_CACHED_REFERENCE_ROOTS as u64 + 3 {
+            cache.for_root(&local, generation, "other");
+        }
+        assert_eq!(
+            cache.entries.lock().unwrap().len(),
+            MAXIMUM_CACHED_REFERENCE_ROOTS
+        );
+        assert!(Arc::ptr_eq(&current, &root()));
+        current
+            .snapshot
+            .set(CachedSnapshot {
+                built_at: Instant::now().checked_sub(REFERENCE_CACHE_TTL).unwrap(),
+                entries: Vec::new(),
+                incomplete: false,
+            })
+            .unwrap();
+        assert!(!Arc::ptr_eq(&current, &root()));
     }
 
     #[tokio::test]
@@ -1495,16 +1536,11 @@ mod tests {
         let files = LocalFiles::new().unwrap();
         let cache = ReferenceIndexCache::default();
         let canonical = canonical_native_path(root.canonicalize().unwrap());
-        let key = ReferenceCacheKey {
-            location: ExecutionLocation::Local,
-            provider_generation: 1,
-            canonical_root: canonical.to_string_lossy().into_owned(),
-        };
+        let path = canonical.to_string_lossy().into_owned();
         let binding = FilesBinding::new(FilesCaller::default(), "local", "", canonical).unwrap();
         let list = async |query: &str| {
             let result = execute_complete_reference(
-                &cache,
-                || key.clone(),
+                || cache.for_root(&ExecutionLocation::Local, 1, &path),
                 &files,
                 binding.clone(),
                 query,
@@ -1539,7 +1575,31 @@ mod tests {
             assert!(list(query).await.is_empty(), "{query}");
         }
         assert!(cache.entries.lock().unwrap().is_empty());
-        assert_eq!(list("deep.md").await.len(), 2);
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let error = execute_complete_reference(
+            || cache.for_root(&ExecutionLocation::Local, 1, &path),
+            &files,
+            binding.clone(),
+            "deep.md",
+            cancelled,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, FilesError::Cancelled);
+        let queries = (0..2 * rsi_files_protocol::MAXIMUM_FILE_JOBS)
+            .map(|i| list(if i % 2 == 0 { "deep.md" } else { "main.md" }));
+        for (i, hits) in futures_util::future::join_all(queries)
+            .await
+            .into_iter()
+            .enumerate()
+        {
+            if i % 2 == 0 {
+                assert_eq!(hits, ["other/deep.md", "my docs/deeper/deep.md"]);
+            } else {
+                assert_eq!(hits, ["my docs/main.md"]);
+            }
+        }
         assert_eq!(cache.entries.lock().unwrap().len(), 1);
         std::fs::write(root.join("my docs/new.md"), "").unwrap();
         assert_eq!(list("my docs/new").await, ["my docs/new.md"]);
@@ -1596,7 +1656,11 @@ mod tests {
             .collect();
         assert_eq!(paths, ["src/keep.log", "src/b/early.txt", &expected_last]);
         assert!(!search.incomplete);
-        let (candidates, incomplete) = scan_workspace_candidates(&files, &binding, &cancel)
+        let CachedSnapshot {
+            entries: candidates,
+            incomplete,
+            ..
+        } = scan_workspace_candidates(&files, &binding, &cancel)
             .await
             .unwrap();
         assert!(!incomplete);
@@ -1657,11 +1721,12 @@ mod tests {
 
         let cache = ReferenceIndexCache::default();
         let root_complete_err = execute_complete_reference(
-            &cache,
-            || ReferenceCacheKey {
-                location: ExecutionLocation::Local,
-                provider_generation: 1,
-                canonical_root: root_canonical.to_string_lossy().into_owned(),
+            || {
+                cache.for_root(
+                    &ExecutionLocation::Local,
+                    1,
+                    &root_canonical.to_string_lossy(),
+                )
             },
             &files,
             over_binding,
@@ -1738,11 +1803,12 @@ mod tests {
         );
 
         let complete_res = execute_complete_reference(
-            &cache,
-            || ReferenceCacheKey {
-                location: ExecutionLocation::Local,
-                provider_generation: 1,
-                canonical_root: ws_canonical.to_string_lossy().into_owned(),
+            || {
+                cache.for_root(
+                    &ExecutionLocation::Local,
+                    1,
+                    &ws_canonical.to_string_lossy(),
+                )
             },
             &files,
             ws_binding,
