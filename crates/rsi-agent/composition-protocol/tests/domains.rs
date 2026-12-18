@@ -3,6 +3,57 @@ use rsi_agent_composition_protocol::{
 };
 
 #[test]
+fn captured_views_bind_the_exact_codec_and_reads_validate_the_selected_payload() {
+    use rsi_agent_composition_protocol::DomainValidation;
+    use rsi_agent_session_protocol::{DomainSnapshot, DomainStateValue, DomainStateView};
+    let definition = DomainDefinition::new(
+        DomainIdentity::new("selected", 1).unwrap(),
+        &String::new(),
+        DomainValidation::NoReferences(|s| {
+            if s.len() <= 4 {
+                Ok(())
+            } else {
+                Err("too long".into())
+            }
+        }),
+    )
+    .unwrap();
+    let catalog = DomainCatalog::new([definition.registration()]).unwrap();
+    let handle = catalog.bind(&definition).unwrap();
+    let make = |name: &str, version, text: &str| DomainStateView {
+        revision: DomainRevision::new(7),
+        snapshot: DomainSnapshot::new(
+            DomainIdentity::new(name, version).unwrap(),
+            DomainStateValue::encode(text).unwrap(),
+        ),
+    };
+    let mut views = [make("other", 1, "other"), make("selected", 1, "text")];
+    assert!(matches!(
+        handle.view(&views[..1]),
+        Err(DomainError::MissingState(_))
+    ));
+    assert_eq!(handle.view(&views).unwrap(), &views[1]);
+    assert_eq!(
+        handle.current(&views).unwrap(),
+        (views[1].revision, "text".into())
+    );
+    views[1] = make("selected", 2, "text");
+    assert!(matches!(
+        handle.view(&views),
+        Err(DomainError::Unsupported(_))
+    ));
+    assert!(matches!(
+        handle.current(&views),
+        Err(DomainError::Unsupported(_))
+    ));
+    views[1] = make("selected", 1, "oversized");
+    assert!(matches!(
+        handle.current(&views),
+        Err(DomainError::InvalidState { .. })
+    ));
+}
+
+#[test]
 fn frozen_baselines_retain_complete_resource_owners_until_replacement_is_admitted() {
     use rsi_agent_composition_protocol::{DomainBaseline, DomainValidation};
     use std::sync::Arc;

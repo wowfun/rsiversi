@@ -267,6 +267,13 @@ async fn context_input_is_non_waking_and_enters_once_before_the_human_question()
     command(
         &handle,
         "context-seed",
+        "discarded-draft-seed",
+        "DISCARDED_DRAFT",
+    )
+    .await;
+    command(
+        &handle,
+        "context-seed",
         "draft-seed",
         &format!("{} Initial open-turn reference", "初始参考".repeat(2000)),
     )
@@ -289,6 +296,13 @@ async fn context_input_is_non_waking_and_enters_once_before_the_human_question()
         "held-boundary",
         "Held context after publication",
         &file,
+    )
+    .await;
+    command(
+        &handle,
+        "context-seed",
+        "discarded-durable-seed",
+        "DISCARDED_DURABLE",
     )
     .await;
     command(

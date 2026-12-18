@@ -8,7 +8,7 @@ use rsi_agent_composition_protocol::{
     ToolSettlementContributor, ToolSettlementScope,
 };
 use rsi_agent_session_protocol::{
-    ContributionId, DomainIdentity, DomainStateView, ProjectionValue, SessionFactBody,
+    ContributionId, DomainIdentity, ProjectionValue, SessionFactBody,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
@@ -38,18 +38,6 @@ fn invalid(error: impl std::fmt::Display) -> ContributionError {
 }
 fn activation(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())
-}
-impl Todo {
-    fn current<'a>(
-        &self,
-        domains: &'a [DomainStateView],
-    ) -> ContributionResult<(&'a DomainStateView, TodoList)> {
-        let view = domains
-            .iter()
-            .find(|view| view.snapshot.identity().id() == DOMAIN)
-            .ok_or_else(|| invalid("Todo domain is absent"))?;
-        Ok((view, self.state.decode(&view.snapshot).map_err(invalid)?))
-    }
 }
 #[async_trait]
 impl ToolExecutor for WriteTool {
@@ -81,15 +69,11 @@ impl ToolSettlementContributor for Todo {
         if actual.todos != args.todos {
             return Err(invalid("Todo result disagrees with its exact ToolIntent"));
         }
-        let (view, _) = self.current(context.domains)?;
+        let (revision, _) = self.state.current(context.domains).map_err(invalid)?;
         Ok(ToolSettlement {
             publications: vec![],
             require_uncancelled_turn: false,
-            domains: vec![
-                self.state
-                    .propose(view.revision, &args.todos)
-                    .map_err(invalid)?,
-            ],
+            domains: vec![self.state.propose(revision, &args.todos).map_err(invalid)?],
             conclusion: None,
         })
     }
@@ -104,7 +88,7 @@ impl SessionProjection for Todo {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, list) = self.current(context.domains())?;
+        let (_, list) = self.state.current(context.domains()).map_err(invalid)?;
         ProjectionValue::new(serde_json::to_value(list).map_err(invalid)?).map_err(invalid)
     }
 }
@@ -118,7 +102,7 @@ impl ContextContributor for Todo {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, list) = self.current(&context.domains)?;
+        let (_, list) = self.state.current(&context.domains).map_err(invalid)?;
         if list.items().is_empty() {
             return Ok(ContributionOutput::default());
         }

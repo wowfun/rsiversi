@@ -12,8 +12,8 @@ use rsi_agent_composition_protocol::{
     ToolPolicy, ToolPolicyDecision, ToolPolicyRequest, ToolSettlementScope,
 };
 use rsi_agent_session_protocol::{
-    AgentMessageContent, CommandArguments, ContributionId, DomainIdentity, DomainStateView,
-    MessageDelivery, ProjectionValue, SessionCommandDescriptor,
+    AgentMessageContent, CommandArguments, ContributionId, DomainIdentity, MessageDelivery,
+    ProjectionValue, SessionCommandDescriptor,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize};
@@ -104,18 +104,6 @@ struct View<'a> {
     allow_tools: &'a [String],
     review: ReviewState,
 }
-impl PlanPolicy {
-    fn current<'a>(
-        &self,
-        domains: &'a [DomainStateView],
-    ) -> ContributionResult<(&'a DomainStateView, bool)> {
-        let view = domains
-            .iter()
-            .find(|view| view.snapshot.identity().id() == PLAN_POLICY_DOMAIN)
-            .ok_or_else(|| ContributionError::Invalid("plan state is missing".into()))?;
-        Ok((view, self.state.decode(&view.snapshot).map_err(invalid)?))
-    }
-}
 fn invalid(error: impl std::fmt::Display) -> ContributionError {
     ContributionError::Invalid(error.to_string())
 }
@@ -131,7 +119,7 @@ impl SessionCommand for PlanPolicy {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (view, enabled) = self.current(&context.domains)?;
+        let (revision, enabled) = self.state.current(&context.domains).map_err(invalid)?;
         let value = arguments.value();
         let (task, attachments) = if let Some(text) = value.as_str() {
             (text.trim(), Vec::new())
@@ -167,7 +155,7 @@ impl SessionCommand for PlanPolicy {
         if enabled != enter || output.inputs.is_empty() {
             output
                 .domains
-                .push(self.state.propose(view.revision, &enter).map_err(invalid)?);
+                .push(self.state.propose(revision, &enter).map_err(invalid)?);
         }
         Ok(output)
     }
@@ -182,7 +170,10 @@ impl BeforeStepContributor for PlanPolicy {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, enabled) = self.current(&context.captured.domains)?;
+        let (_, enabled) = self
+            .state
+            .current(&context.captured.domains)
+            .map_err(invalid)?;
         let text = if enabled {
             format!(
                 "Plan mode is enabled. {} Only these Tools are allowed: {}. Existing sandbox and approval requirements still apply. The user can disable plan mode with /plan off.",
@@ -213,7 +204,7 @@ impl ToolPolicy for PlanPolicy {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, enabled) = self.current(&context.domains)?;
+        let (_, enabled) = self.state.current(&context.domains).map_err(invalid)?;
         Ok(
             if !enabled
                 || (!matches!(request.name, "run_code" | "run_workflow")
@@ -241,11 +232,11 @@ impl SessionProjection for PlanPolicy {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, enabled) = self.current(context.domains())?;
+        let (_, enabled) = self.state.current(context.domains()).map_err(invalid)?;
         ProjectionValue::encode(&View {
             enabled,
             allow_tools: &self.allowed,
-            review: self.review_current(context.domains())?.1,
+            review: self.review.current(context.domains()).map_err(invalid)?.1,
         })
         .map_err(invalid)
     }

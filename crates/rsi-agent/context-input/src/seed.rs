@@ -7,7 +7,7 @@ use rsi_agent_composition_protocol::{
     SessionCommandContext, SessionCommandOutput, SessionCommandRegistration,
 };
 use rsi_agent_session_protocol::{
-    CommandArguments, ContributionId, DomainIdentity, DomainStateView, SessionCommandDescriptor,
+    CommandArguments, ContributionId, DomainIdentity, SessionCommandDescriptor,
 };
 use rsi_meta::{ActivationPlan, MetaError};
 use std::sync::Arc;
@@ -28,19 +28,6 @@ fn invalid(error: impl std::fmt::Display) -> ContributionError {
     ContributionError::Invalid(error.to_string())
 }
 
-impl Seed {
-    fn current<'a>(
-        &self,
-        domains: &'a [DomainStateView],
-    ) -> ContributionResult<(&'a DomainStateView, String)> {
-        let view = domains
-            .iter()
-            .find(|view| view.snapshot.identity().id() == DOMAIN)
-            .ok_or_else(|| invalid("context seed state is missing"))?;
-        Ok((view, self.0.decode(&view.snapshot).map_err(invalid)?))
-    }
-}
-
 #[async_trait]
 impl SessionCommand for Seed {
     async fn execute(
@@ -54,7 +41,7 @@ impl SessionCommand for Seed {
         }
         let arguments: Arguments =
             serde::Deserialize::deserialize(arguments.value()).map_err(invalid)?;
-        let (view, _) = self.current(&context.domains)?;
+        let view = self.0.view(&context.domains).map_err(invalid)?;
         Ok(vec![
             self.0
                 .propose(view.revision, &arguments.text)
@@ -74,17 +61,13 @@ impl ContextContributor for Seed {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (view, text) = self.current(&context.domains)?;
+        let (revision, text) = self.0.current(&context.domains).map_err(invalid)?;
         if text.is_empty() {
             return Ok(ContributionOutput::default());
         }
         Ok(ContributionOutput {
             inputs: vec![ContributionInput::context(text)],
-            domains: vec![
-                self.0
-                    .propose(view.revision, &String::new())
-                    .map_err(invalid)?,
-            ],
+            domains: vec![self.0.propose(revision, &String::new()).map_err(invalid)?],
         })
     }
 }

@@ -35,22 +35,6 @@ struct SchedulePlugin {
     state: DomainHandle<ScheduleState>,
     host: Arc<dyn ScheduleController>,
 }
-impl SchedulePlugin {
-    fn view(domains: &[DomainStateView]) -> ContributionResult<&DomainStateView> {
-        domains
-            .iter()
-            .find(|v| v.snapshot.identity().id() == SCHEDULE_DOMAIN)
-            .ok_or_else(|| invalid("Schedule domain is absent"))
-    }
-
-    fn current<'a>(
-        &self,
-        domains: &'a [DomainStateView],
-    ) -> ContributionResult<(&'a DomainStateView, ScheduleState)> {
-        let view = Self::view(domains)?;
-        Ok((view, self.state.decode(&view.snapshot).map_err(invalid)?))
-    }
-}
 /// Authenticated controller-selected UTC observation for one reserve proposal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,7 +121,11 @@ impl SessionCommand for Command {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (view, mut state) = self.plugin.current(&context.domains)?;
+        let (revision, mut state) = self
+            .plugin
+            .state
+            .current(&context.domains)
+            .map_err(invalid)?;
         let mut inputs = Vec::new();
         let mut publication = None;
         match self.kind {
@@ -236,7 +224,7 @@ impl SessionCommand for Command {
             domains: vec![
                 self.plugin
                     .state
-                    .propose(view.revision, &state)
+                    .propose(revision, &state)
                     .map_err(invalid)?,
             ],
             inputs,
@@ -255,7 +243,8 @@ impl SessionProjection for SchedulePlugin {
         context: &SessionProjectionContext,
         _: CancellationToken,
     ) -> ContributionResult<ProjectionValue> {
-        ProjectionValue::encode(&self.current(context.domains())?.1).map_err(invalid)
+        ProjectionValue::encode(&self.state.current(context.domains()).map_err(invalid)?.1)
+            .map_err(invalid)
     }
 }
 #[derive(Debug)]
@@ -391,7 +380,8 @@ impl ToolExecutor for ScheduleTool {
             .tool_settlement_domains(caller.claim(), effect)
             .await
             .map_err(tool_error)?;
-        let (initial, mut state) = self.plugin.current(&domains).map_err(tool_error)?;
+        let (prepared_revision, mut state) =
+            self.plugin.state.current(&domains).map_err(tool_error)?;
         let Some(kind) = self.edit else {
             return result(
                 json!({"state": state, "armed": self.plugin.host.armed(caller.session_id()), "failure": self.plugin.host.failure(caller.session_id())}),
@@ -425,7 +415,6 @@ impl ToolExecutor for ScheduleTool {
             }
         };
         edit.apply(&mut state, &id)?;
-        let prepared_revision = initial.revision;
         drop(domains);
         if !self
             .plugin
@@ -444,7 +433,7 @@ impl ToolExecutor for ScheduleTool {
             .await
             .map_err(tool_error)?;
         let policy = mutation_policy_guard(&domains)?;
-        let view = SchedulePlugin::view(&domains).map_err(tool_error)?;
+        let view = self.plugin.state.view(&domains).map_err(tool_error)?;
         if view.revision != prepared_revision {
             state = self
                 .plugin

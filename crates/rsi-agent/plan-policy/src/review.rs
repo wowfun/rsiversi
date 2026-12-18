@@ -4,7 +4,7 @@ use rsi_agent_composition_protocol::{
     ContributionResult, ToolSettlement, ToolSettlementContext, ToolSettlementContributor,
 };
 use rsi_agent_session_protocol::{
-    DomainRevision, DomainStateView, EffectId, SessionFactBody, SessionId, ToolConclusion,
+    DomainRevision, EffectId, SessionFactBody, SessionId, ToolConclusion,
 };
 use rsi_agent_turn_protocol::{AgentCallerAuthority, TurnExecution};
 use rsi_tools_protocol::{
@@ -125,18 +125,6 @@ struct RequestArguments {
     plan_ref: PlanRef,
 }
 
-impl PlanPolicy {
-    pub(super) fn review_current<'a>(
-        &self,
-        domains: &'a [DomainStateView],
-    ) -> ContributionResult<(&'a DomainStateView, ReviewState)> {
-        let view = domains
-            .iter()
-            .find(|v| v.snapshot.identity().id() == REVIEW_DOMAIN)
-            .ok_or_else(|| invalid("plan review state is missing"))?;
-        Ok((view, self.review.decode(&view.snapshot).map_err(invalid)?))
-    }
-}
 impl ToolSettlementContributor for PlanPolicy {
     fn settle(&self, context: &ToolSettlementContext<'_>) -> ContributionResult<ToolSettlement> {
         let SessionFactBody::ToolIntent {
@@ -151,7 +139,7 @@ impl ToolSettlementContributor for PlanPolicy {
         if context.header.fork_origin().is_some() {
             return Err(invalid("plan Tools are root-only"));
         }
-        let (review_view, mut state) = self.review_current(context.domains)?;
+        let (review_revision, mut state) = self.review.current(context.domains).map_err(invalid)?;
         if name == WRITE {
             let document: Document = serde_json::from_value(arguments.clone()).map_err(invalid)?;
             document.validate().map_err(invalid)?;
@@ -174,7 +162,7 @@ impl ToolSettlementContributor for PlanPolicy {
                 require_uncancelled_turn: false,
                 domains: vec![
                     self.review
-                        .propose(review_view.revision, &state)
+                        .propose(review_revision, &state)
                         .map_err(invalid)?,
                 ],
                 conclusion: None,
@@ -183,11 +171,11 @@ impl ToolSettlementContributor for PlanPolicy {
         let args: RequestArguments = serde_json::from_value(arguments.clone()).map_err(invalid)?;
         let receipt: ReviewReceipt =
             serde_json::from_value(context.result.value.clone()).map_err(invalid)?;
-        let (mode_view, enabled) = self.current(context.domains)?;
+        let (mode_revision, enabled) = self.state.current(context.domains).map_err(invalid)?;
         if !enabled
             || context.header.initial_output().is_some()
-            || receipt.mode_revision != mode_view.revision
-            || receipt.review_revision != review_view.revision
+            || receipt.mode_revision != mode_revision
+            || receipt.review_revision != review_revision
             || receipt.plan_ref != args.plan_ref
             || state.plan.as_ref().map(|p| &p.plan_ref) != Some(&receipt.plan_ref)
         {
@@ -198,15 +186,11 @@ impl ToolSettlementContributor for PlanPolicy {
         state.last_review = Some(receipt.clone());
         let mut domains = vec![
             self.review
-                .propose(review_view.revision, &state)
+                .propose(review_revision, &state)
                 .map_err(invalid)?,
         ];
         if receipt.decision == Decision::ApproveExecute {
-            domains.push(
-                self.state
-                    .propose(mode_view.revision, &false)
-                    .map_err(invalid)?,
-            );
+            domains.push(self.state.propose(mode_revision, &false).map_err(invalid)?);
         }
         Ok(ToolSettlement {
             publications: vec![],
@@ -278,8 +262,8 @@ impl ToolExecutor for PlanTool {
             .tool_settlement_domains(caller.claim(), effect)
             .await
             .map_err(tool_error)?;
-        let (mode, enabled) = self.policy.current(&domains).map_err(tool_error)?;
-        let (review, state) = self.policy.review_current(&domains).map_err(tool_error)?;
+        let (mode_revision, enabled) = self.policy.state.current(&domains).map_err(tool_error)?;
+        let (review_revision, state) = self.policy.review.current(&domains).map_err(tool_error)?;
         let saved = state
             .plan
             .ok_or_else(|| tool_error("save a plan before requesting execution"))?;
@@ -289,7 +273,7 @@ impl ToolExecutor for PlanTool {
         let binding = format!(
             "{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(effect, &args.plan_ref, mode.revision, review.revision))
+                serde_json::to_vec(&(effect, &args.plan_ref, mode_revision, review_revision))
                     .map_err(tool_error)?
             )
         );
@@ -327,8 +311,8 @@ impl ToolExecutor for PlanTool {
         };
         result(ReviewReceipt {
             plan_ref: saved.plan_ref,
-            mode_revision: mode.revision,
-            review_revision: review.revision,
+            mode_revision,
+            review_revision,
             decision,
             feedback: answer.feedback,
         })

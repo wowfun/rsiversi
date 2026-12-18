@@ -26,7 +26,8 @@ explains why context injection needs no additional domain state.
 
 The separate draft-safe `context-seed` command (`rsi.context-seed.command`)
 replaces supplemental initial context in the `rsi.context-seed` v1 domain. Its
-`text` argument is bounded to 64 KiB of UTF-8; an empty string clears it. This is
+`text` argument is bounded to 64 KiB of UTF-8. An empty string clears it.
+Replacement reads only the captured revision for the exact codec. This is
 Session context, independent of pending human or injected messages, so clearing
 the inbox does not remove it. It never wakes the Session. The next context
 contribution atomically enters the text with ordinary plugin provenance and

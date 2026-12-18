@@ -314,6 +314,10 @@ definition after withdrawal or in another catalog never revives an old
 handle. Complete input can arrive in any order. Each required name must be
 present exactly once and any selected codec must match its version. Baseline,
 projection and seed limits use the [Session snapshot width](../session-protocol/README.md).
+A `DomainHandle` selects one captured view by its registered name and version.
+A replacement may use that view's revision alone. A typed read returns the
+revision and the value decoded by the owning codec. Selecting a view grants
+no semantic validation of its contents.
 A proposal carries expected revision and complete replacement state, but
 no Store writer, Session authority, request identity, or charging category.
 Those belong to Kernel mutation admission.

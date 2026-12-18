@@ -21,7 +21,10 @@ Typed definitions and pure validators enter the same unpublished generation as
 Tools and the context builder. Frozen handles retain exact registration
 identity; matching public names do not authorize a replacement generation.
 The [composition contract](../../../../crates/rsi-agent/composition-protocol/README.md)
-owns definition, baseline and proposal semantics.
+owns definition, baseline and proposal semantics. A handle selects its exact
+codec from captured states before a callback uses a predecessor. This keeps
+revision-only replacement independent of the size of the previous payload,
+while a callback interpreting the value still uses the owner's decoder.
 
 One canonical domain control contains every replacement in a bounded request.
 Its digest binds the Kernel-assigned source, replacements and accompanying

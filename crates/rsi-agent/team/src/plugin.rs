@@ -76,10 +76,9 @@ impl SessionCommand for Mode {
             .value()
             .as_bool()
             .ok_or_else(|| invalid("Expected a Team mode boolean"))?;
-        let view = current(&context.domains)?;
-        let mut board = self.0.decode(&view.snapshot).map_err(invalid)?;
+        let (revision, mut board) = self.0.current(&context.domains).map_err(invalid)?;
         board.enabled = enabled;
-        Ok(vec![self.0.propose(view.revision, &board).map_err(invalid)?].into())
+        Ok(vec![self.0.propose(revision, &board).map_err(invalid)?].into())
     }
 }
 
@@ -100,8 +99,7 @@ impl SessionCommand for Team {
         let MemberCommand { actor, input } =
             MemberCommand::deserialize(arguments.value()).map_err(invalid)?;
         let root = context.header.session_id();
-        let view = current(&context.domains)?;
-        let board = self.state.decode(&view.snapshot).map_err(invalid)?;
+        let (revision, board) = self.state.current(&context.domains).map_err(invalid)?;
         if let Mutation::Update {
             change: Change::Reassign { owner: Some(owner) },
             ..
@@ -120,7 +118,7 @@ impl SessionCommand for Team {
             ));
         }
         let next = board.apply(&actor, root, input).map_err(invalid)?;
-        Ok(vec![self.state.propose(view.revision, &next).map_err(invalid)?].into())
+        Ok(vec![self.state.propose(revision, &next).map_err(invalid)?].into())
     }
 }
 

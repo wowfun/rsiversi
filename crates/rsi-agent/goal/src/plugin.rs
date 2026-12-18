@@ -10,8 +10,8 @@ use rsi_agent_composition_protocol::{
     SessionCommandContext, SessionCommandRegistration, SessionProjection, SessionProjectionContext,
 };
 use rsi_agent_session_protocol::{
-    CommandArguments, CommandRevision, ContributionId, DomainIdentity, DomainRequestId,
-    DomainStateView, MessageId, ProjectionValue, SessionCommandDescriptor,
+    CommandArguments, CommandRevision, ContributionId, DomainIdentity, DomainRequestId, MessageId,
+    ProjectionValue, SessionCommandDescriptor,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{ToolRegistrarContract, ToolRegistration};
@@ -65,19 +65,6 @@ pub(crate) struct GoalPlugin {
     default_max_rounds: u64,
 }
 
-impl GoalPlugin {
-    pub(crate) fn current<'a>(
-        &self,
-        domains: &'a [DomainStateView],
-    ) -> ContributionResult<(&'a DomainStateView, GoalState)> {
-        let view = domains
-            .iter()
-            .find(|view| view.snapshot.identity().id() == GOAL_DOMAIN)
-            .ok_or_else(|| invalid("Goal domain is absent"))?;
-        Ok((view, self.state.decode(&view.snapshot).map_err(invalid)?))
-    }
-}
-
 pub(crate) fn invalid(error: impl std::fmt::Display) -> ContributionError {
     ContributionError::Invalid(error.to_string())
 }
@@ -106,7 +93,11 @@ impl SessionCommand for Command {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (view, mut state) = self.plugin.current(&context.domains)?;
+        let (revision, mut state) = self
+            .plugin
+            .state
+            .current(&context.domains)
+            .map_err(invalid)?;
         match self.operation {
             Operation::Application => state
                 .apply(
@@ -159,7 +150,7 @@ impl SessionCommand for Command {
         Ok(vec![
             self.plugin
                 .state
-                .propose(view.revision, &state)
+                .propose(revision, &state)
                 .map_err(invalid)?,
         ]
         .into())
@@ -176,7 +167,7 @@ impl ContextContributor for GoalPlugin {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, state) = self.current(&context.domains)?;
+        let (_, state) = self.state.current(&context.domains).map_err(invalid)?;
         let Some(goal) = state.goal else {
             return Ok(ContributionOutput::default());
         };
@@ -207,7 +198,7 @@ impl SessionProjection for GoalPlugin {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, state) = self.current(context.domains())?;
+        let (_, state) = self.state.current(context.domains()).map_err(invalid)?;
         ProjectionValue::encode(&state).map_err(invalid)
     }
 }

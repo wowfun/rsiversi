@@ -83,7 +83,7 @@ impl ToolPolicy for GoalPlugin {
         if request.name != "report_goal" {
             return Ok(ToolPolicyDecision::Abstain);
         }
-        let (_, state) = self.current(&context.domains)?;
+        let (_, state) = self.state.current(&context.domains).map_err(invalid)?;
         if let (Some(goal), Ok(args)) = (&state.goal, ReportArguments::parse(request.arguments))
             && goal.id == args.goal_id
             && owns_round(context, goal).await?
@@ -127,7 +127,7 @@ impl PostToolContributor for GoalPlugin {
         if reports.is_empty() {
             return Ok(ContributionOutput::default());
         }
-        let (view, mut state) = self.current(&context.domains)?;
+        let (revision, mut state) = self.state.current(&context.domains).map_err(invalid)?;
         let Some(goal) = &mut state.goal else {
             return Ok(ContributionOutput::default());
         };
@@ -185,7 +185,7 @@ impl PostToolContributor for GoalPlugin {
         .map_err(invalid)?;
         Ok(ContributionOutput {
             inputs: Vec::new(),
-            domains: vec![self.state.propose(view.revision, &state).map_err(invalid)?],
+            domains: vec![self.state.propose(revision, &state).map_err(invalid)?],
         })
     }
 }

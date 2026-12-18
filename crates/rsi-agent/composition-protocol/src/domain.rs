@@ -879,6 +879,32 @@ impl<T> Clone for DomainHandle<T> {
 }
 
 impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainHandle<T> {
+    /// Borrows the exact codec's entry in a captured domain set without decoding the payload.
+    ///
+    /// # Errors
+    /// Rejects a missing domain or a different codec version.
+    pub fn view<'a>(&self, states: &'a [DomainStateView]) -> Result<&'a DomainStateView> {
+        let identity = self.definition.identity();
+        let view = states
+            .iter()
+            .find(|view| view.snapshot.identity().id() == identity.id())
+            .ok_or_else(|| DomainError::MissingState(identity.clone()))?;
+        if view.snapshot.identity().version() != identity.version() {
+            return Err(DomainError::Unsupported(view.snapshot.identity().clone()));
+        }
+        Ok(view)
+    }
+
+    /// Decodes the current value and returns the revision captured with it.
+    ///
+    /// # Errors
+    /// Rejects a missing or unsupported domain or invalid typed value.
+    pub fn current(&self, states: &[DomainStateView]) -> Result<(DomainRevision, T)> {
+        let view = self.view(states)?;
+        let value = self.definition.codec.decode(view.snapshot.state(), None)?;
+        Ok((view.revision, value))
+    }
+
     /// Validates a complete replacement and expected revision without choosing mutation provenance.
     ///
     /// # Errors
