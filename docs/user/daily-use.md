@@ -12,10 +12,15 @@ have happened before cancellation, so inspect the workspace before repeating a t
 
 Browsers signed in to the same Host share its workbench. You can start a draft
 in one window and approve a tool call in another. Browser reloads and additional
-tabs use the current browser cookie. If you clear
-cookies, revoke the browser device, or lose an unused launch link, run `rsi web`
-to get a new link. The launch ticket expires after ten minutes and can be used once;
-the [Web launch contract](../../apps/serve/README.md) owns this behavior.
+tabs use the current browser cookie. If you clear cookies or lose a link,
+run `rsi web` to get a fresh one. Each link works once and expires after
+ten minutes.
+
+If you revoked the local browser device and want to restore access, first
+finish work in all clients using this Host. Run `rsi host stop` to disconnect them,
+then `rsi web` to start the Host and authorize a new credential. Stopping
+the Web listener alone leaves the device revoked. See the
+[Web launch contract](../../apps/serve/README.md).
 
 ## Stop and switch interfaces
 
@@ -33,12 +38,11 @@ Device administration connects to the same Host. For example, in PowerShell:
 
 <!-- rsi-example id=devices-windows platform=windows -->
 ```powershell
-rsi run devices -- list
+rsi devices list
 ```
 
-Then pass the listed device ID to `rsi run devices -- revoke DEVICE_ID`.
-Never paste a device registration receipt into a public issue; it can contain
-a token.
+Then pass the listed device ID to `rsi devices revoke DEVICE_ID`.
+Keep registration receipts private because they contain a token.
 
 ## Find your data
 

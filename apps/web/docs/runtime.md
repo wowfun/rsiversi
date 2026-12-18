@@ -24,7 +24,10 @@ The workbench bundles Montserrat Light (`300`), Regular (`400`), and Medium
 Both notices are available as plain text beside the document assets. The
 launcher document (`index.html`, `app.js`) localizes its status, recovery, and
 device-receipt login copy across `en` and `zh-CN` from browser language
-preferences.
+preferences. The login panel shows the [device registration command](../../../crates/rsi/docs/subsystems/applications-and-sessions.md)
+once, alongside the localized instruction to run it on the Host. An invalid link
+can also mean the device was revoked. The [recovery steps](../../../docs/user/daily-use.md)
+explain when a Host restart is needed.
 
 The Web package declares the [UI API](../../../crates/rsi/ui-api/README.md)
 for Service extensions. The session-scoped catalog and one selected standard
@@ -45,11 +48,14 @@ the ticket on `POST /api/v2/browser-bootstrap` (`x-rsi-csrf: 1`,
 and `{ endpoint_id, device_id, host_epoch, profile_preferences, boot_manifest }`,
 seeding `MuxClient` and mounting the workbench in place inside `#root` without
 a second page navigation or pre-mux `connection/describe` and `connection/caller`
-POSTs. If a local launch ticket is expired or already redeemed (`401`), the
-launcher never silently falls back to an existing cookie; it probes cookie
-recovery and presents actionable guidance to obtain a fresh link with `rsi web`
-or explicitly continue with the existing session. When no `#rsi-launch=` ticket
-is present and `GET /` delivered an authenticated inline
+POSTs. A rejected launch ticket never opens an existing session automatically.
+On a 401, the launcher explains how to get a fresh link. An authenticated root
+already carries the session, so the launcher focuses one explicit Continue
+action, visually separated from the invitation form.
+With a public root, Reconnect checks for a cookie only when requested, including
+one acquired in another tab. A rejected cookie ends that attempt. The mux
+authenticates the current cookie independently on connection.
+When no `#rsi-launch=` ticket is present and `GET /` delivered an authenticated inline
 `<script id="rsi-authenticated-bootstrap" type="application/json">` payload,
 `app.js` adopts it directly and opens `/api/v2/mux` with zero pre-mux POSTs.
 The workbench reads this preference snapshot directly in memory. Standalone

@@ -59,8 +59,11 @@ body[data-rsi-launcher] #root:empty {
   margin-bottom: 16px;
 }
 
-#launcher-shell form,
-#launcher-shell .actions {
+#launcher-shell #session-recovery {
+  margin-bottom: 20px;
+}
+
+#launcher-shell form {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -71,16 +74,20 @@ body[data-rsi-launcher] #root:empty {
   font-weight: 600;
 }
 
-#launcher-shell code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.85em;
-}
-
 #launcher-shell #login-heading {
   margin-top: 24px;
   border-top: 1px solid var(--rsi-border, ButtonBorder);
   padding-top: 20px;
   color: var(--rsi-text-muted, CanvasText);
+}
+
+#launcher-shell #login-heading code {
+  display: block;
+  margin-top: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--rsi-text, CanvasText);
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 #launcher-shell input,

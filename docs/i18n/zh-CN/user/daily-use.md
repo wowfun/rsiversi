@@ -12,9 +12,13 @@
 
 登录同一 Host 的浏览器共享工作台。可以在一个窗口开始草稿，在另一个窗口批准工具调用。
 刷新页面和新开标签页会使用当前浏览器的 Cookie。
-如果清除了 Cookie、撤销了浏览器设备，或丢失了未使用的启动链接，
-请执行 `rsi web` 获取新链接。启动链接中的票据有效期为十分钟，只能使用一次；
-具体行为由 [Web 启动契约](../../../../apps/serve/README.md)定义。
+如果清除了 Cookie 或丢失了链接，运行 `rsi web` 获取新链接。
+每个链接只能使用一次，十分钟后过期。
+
+如果已撤销本地浏览器设备且希望恢复访问，请先结束所有连接到该 Host 的客户端中的工作。
+运行 `rsi host stop` 会断开这些客户端。随后运行 `rsi web`，重新启动 Host 并授权新凭据。
+仅停止 Web 监听器会保留设备的撤销状态。
+详见 [Web 启动契约](../../../../apps/serve/README.md)。
 
 ## 停止与切换界面
 
@@ -32,10 +36,10 @@ TUI、Web 和 Desktop 可以同时运行。关闭界面只断开该客户端，
 
 <!-- rsi-example id=devices-windows platform=windows -->
 ```powershell
-rsi run devices -- list
+rsi devices list
 ```
 
-随后把列出的设备 ID 传给 `rsi run devices -- revoke DEVICE_ID`。
+随后把列出的设备 ID 传给 `rsi devices revoke DEVICE_ID`。
 不要把设备注册回执贴到公开问题中，它可能包含令牌。
 
 ## 查找数据

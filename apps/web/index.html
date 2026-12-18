@@ -21,10 +21,8 @@
     </header>
     <p id="status" role="status">Opening RSIversi…</p>
     <p id="error" role="alert" hidden></p>
-    <div id="session-recovery" class="actions" hidden>
-      <div class="button-row">
-        <button id="continue-session" type="button" class="primary">Continue with existing session</button>
-      </div>
+    <div id="session-recovery" class="button-row" hidden>
+      <button id="continue-session" type="button" class="primary">Continue with existing session</button>
     </div>
     <section id="login-panel" aria-labelledby="status" hidden>
       <form id="pair-form">
@@ -46,8 +44,8 @@
         </div>
       </div>
       <p id="login-heading">
-        Sign in with a browser device registration receipt from
-        <code>rsi run devices -- register browser</code>.
+        <span>Or run this command on the host and paste the receipt below.</span>
+        <code>rsi devices register browser</code>
       </p>
       <form id="login-form">
         <label for="receipt">Device registration receipt or token</label>

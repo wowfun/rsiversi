@@ -28,7 +28,7 @@ runtime ownership, redacted Profile nodes, frozen factory provenance, and native
 selection/retention. [Inspector](../../inspector/README.md) owns its wire and paging
 contract; authoring remains under the explicit Profile management commands.
 
-`rsi run devices register LABEL` returns one JSON receipt with EndpointId,
+`rsi devices register LABEL` returns one JSON receipt with EndpointId,
 device id, label and its one-time token. `list` returns non-secret records;
 `revoke DEVICE_ID` revokes that exact device. These commands use the live owner's
 same-user local API and never edit its credential database independently. Keep

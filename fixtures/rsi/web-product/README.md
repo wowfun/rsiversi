@@ -161,7 +161,11 @@ itself negotiates the service connection.
   fragment stripping before in-place workbench mount at `/`, `HttpOnly` cookie session reuse
   (including direct authenticated `GET /` with zero pre-mux discovery POSTs),
   actionable `#session-recovery` / `#login-panel` guidance on `401` / `409` / `429`, and device-receipt
-  fallback login (`POST /api/v2/login`). Login probes continue when the workbench
+  fallback login (`POST /api/v2/login`). The probe verifies the registration command shown
+  on the page and signs in with its receipt. A rejected launch must wait for an
+  explicit keyboard action. Reusing the authenticated root costs no recovery
+  request. A public tab can reconnect after another tab signs in.
+  Login probes continue when the workbench
   document has committed and its root has mounted, including while images load.
 The isolated deterministic provider can bind a single tool to a specified
 user prompt. Other prompts keep their normal responses. The tool result

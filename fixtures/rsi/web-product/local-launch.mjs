@@ -83,9 +83,15 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       await stale.locator('#session-recovery').waitFor({ state: 'visible' });
       assert.match(await stale.locator('#error').textContent(), /rsi web/);
       assert.equal(rejectedExchanges, 1);
-      assert.equal(rejectedRecoveries, 1);
-      await stale.locator('#continue-session').click();
+      assert.equal(rejectedRecoveries, 0);
+      assert.equal(await stale.locator('#reconnect-button').isVisible(), false);
+      assert.equal(await stale.evaluate(() => document.activeElement.id), 'continue-session');
+      const button = await stale.locator('#continue-session').boundingBox();
+      const label = await stale.locator('label[for="pair-code"]').boundingBox();
+      assert.ok(button.y + button.height < label.y, 'session action needs space for its focus ring');
+      await stale.keyboard.press('Enter');
       await waitForWorkbench(stale);
+      assert.equal(rejectedRecoveries, 0);
       await stale.close();
       await context.unroute('**/api/v2/browser-bootstrap');
 
@@ -109,14 +115,31 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
 
       // A consumed ticket cannot create a second authenticated browser; manual device receipt sign-in works.
       const stranger = await browser.newContext();
+      const waiting = await stranger.newPage();
+      await waiting.goto(new URL(link).origin);
+      await waiting.locator('#login-panel').waitFor({ state: 'visible' });
       const denied = await stranger.newPage();
+      const recoveries = [];
+      denied.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (path === '/api/v2/browser-bootstrap' || request.method() === 'HEAD') recoveries.push(path);
+      });
       await denied.goto(link);
       await denied.locator('#login-panel').waitFor({ state: 'visible' });
       assert.match(await denied.locator('#error').textContent(), /rsi web/);
-      const receipt = JSON.parse(run(['run', 'devices', 'register', 'manual-browser']).stdout);
+      assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap']);
+      await denied.locator('#reconnect-button').click();
+      await denied.locator('#error').filter({ hasText: /No active browser session/ }).waitFor();
+      assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap', '/api/v2/browser-bootstrap']);
+      const command = await denied.locator('#login-heading code').innerText();
+      assert.equal(command, 'rsi devices register browser');
+      const receipt = JSON.parse(run(command.split(' ').slice(1)).stdout);
       await denied.locator('#receipt').fill(JSON.stringify(receipt));
       await denied.locator('#connect-button').click();
       await waitForWorkbench(denied);
+      await waiting.locator('#reconnect-button').click();
+      await waitForWorkbench(waiting);
+      assert.deepEqual(await identity(waiting), await identity(denied));
       await stranger.close();
 
       await tab.close();

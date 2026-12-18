@@ -21,26 +21,23 @@ const LAUNCHER_COPY = {
       exhausted: "Too many incorrect attempts. Ask for a new code.",
       revoked: "Access for this browser was revoked.",
     },
-    loginPromptPrefix: "Or use a device receipt from ",
-    loginPromptSuffix: ".",
+    loginPrompt: "Or run this command on the host and paste the receipt below.",
     receiptLabel: "Device registration receipt or token",
     connect: "Connect browser",
     reconnect: "Reconnect saved session",
-    pasteReceipt: "Paste the JSON receipt from `rsi run devices -- register browser`.",
     malformedJson: "Device receipt JSON is malformed.",
     invalidToken: "Device receipt does not contain a valid 64-character token.",
     expectedReceipt: "Expected a JSON device receipt or 64-character browser token.",
     checkingSession: "Checking saved browser session…",
     signIn: "Sign in to continue.",
-    noCookie: "No active browser session cookie was found for this origin.",
+    noCookie: "No active browser session was found. Sign in to reconnect.",
     authenticating: "Authenticating browser device…",
     tokenRejected: "Device token was rejected or a conflicting session cookie is present.",
     loginFailed: status => `Device login failed (${status}).`,
     httpsReceipt: "Use a device receipt to connect to this HTTPS listener.",
     connectPrompt: "Connect this browser to RSIversi.",
-    launchUnavailable: "Local launch link unavailable.",
-    launchExpired: "This one-use launch link has expired or was already used. Run `rsi web` to open a fresh launch link.",
-    launchFailed: status => `Local launch bootstrap failed (${status}). Run \`rsi web\` for a fresh launch link or sign in with a device receipt.`,
+    launchExpired: "This link is invalid. Run rsi web for a new link. If access was revoked, contact the host owner.",
+    launchFailed: status => `Could not open the launch link (${status}). Run rsi web for a fresh launch link or sign in with a device receipt.`,
     unableReach: "Unable to reach RSIversi.",
   },
   "zh-CN": {
@@ -63,26 +60,23 @@ const LAUNCHER_COPY = {
       exhausted: "错误次数过多，请获取新的邀请码。",
       revoked: "此浏览器的访问权限已撤销。",
     },
-    loginPromptPrefix: "也可以使用来自 ",
-    loginPromptSuffix: " 的浏览器设备注册凭据登录。",
+    loginPrompt: "也可在主机上运行此命令，然后粘贴设备凭据。",
     receiptLabel: "设备注册凭据或令牌",
     connect: "连接浏览器",
     reconnect: "重新连接已保存的会话",
-    pasteReceipt: "请粘贴来自 `rsi run devices -- register browser` 的 JSON 凭据。",
     malformedJson: "设备凭据 JSON 格式无效。",
     invalidToken: "设备凭据不包含有效的 64 位令牌。",
     expectedReceipt: "请输入 JSON 设备凭据或 64 位浏览器令牌。",
     checkingSession: "正在检查已保存的浏览器会话…",
     signIn: "请登录以继续。",
-    noCookie: "此来源未找到有效的浏览器会话 Cookie。",
+    noCookie: "没有可用的浏览器会话，请重新登录。",
     authenticating: "正在验证浏览器设备…",
     tokenRejected: "设备令牌被拒绝，或存在冲突的会话 Cookie。",
     loginFailed: status => `设备登录失败（${status}）。`,
     httpsReceipt: "请使用设备凭据连接此 HTTPS 监听器。",
     connectPrompt: "将此浏览器连接到 RSIversi。",
-    launchUnavailable: "本地启动链接不可用。",
-    launchExpired: "此一次性启动链接已过期或已使用。请运行 `rsi web` 获取新的启动链接。",
-    launchFailed: status => `本地启动引导失败（${status}）。请运行 \`rsi web\` 获取新的启动链接，或使用设备凭据登录。`,
+    launchExpired: "链接已失效。请运行 rsi web 获取新链接。若权限已撤销，请联系主机所有者。",
+    launchFailed: status => `无法打开启动链接（${status}）。请运行 rsi web 获取新的启动链接，或使用设备凭据登录。`,
     unableReach: "无法连接到 RSIversi。",
   },
 };
@@ -151,20 +145,10 @@ const reconnectBtn = document.getElementById("reconnect-button");
 
 if (statusEl) statusEl.textContent = copy.opening;
 if (continueBtn) continueBtn.textContent = copy.continueSession;
-if (loginHeading) {
-  const code = document.createElement("code");
-  code.textContent = "rsi run devices -- register browser";
-  loginHeading.replaceChildren(
-    document.createTextNode(copy.loginPromptPrefix),
-    code,
-    document.createTextNode(copy.loginPromptSuffix),
-  );
-}
+if (loginHeading) loginHeading.querySelector("span").textContent = copy.loginPrompt;
 if (receiptLabel) receiptLabel.textContent = copy.receiptLabel;
 if (connectBtn) connectBtn.textContent = copy.connect;
 if (reconnectBtn) reconnectBtn.textContent = copy.reconnect;
-
-let recoveredBootstrap = null;
 
 function showStatus(text) {
   if (!statusEl) return;
@@ -174,12 +158,7 @@ function showStatus(text) {
 
 function showError(text) {
   if (!errorEl) return;
-  if (!text) {
-    errorEl.hidden = true;
-    errorEl.textContent = "";
-    return;
-  }
-  errorEl.hidden = false;
+  errorEl.hidden = !text;
   errorEl.textContent = text;
 }
 
@@ -210,9 +189,6 @@ async function probeDocumentCookie() {
 
 function parseReceipt(raw) {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new Error(copy.pasteReceipt);
-  }
   if (trimmed.startsWith("{")) {
     let parsed;
     try {
@@ -236,14 +212,15 @@ function parseReceipt(raw) {
   throw new Error(copy.expectedReceipt);
 }
 
-function revealLogin(promptText, alertText = "") {
+function revealLogin(promptText, alertText = "", focus) {
   showStatus(promptText);
   showError(alertText);
   if (loginPanel.hidden) {
     loginPanel.hidden = false;
     bindPairing();
   }
-  (ticket || alertText ? receiptInput : document.getElementById("pair-code")).focus({ preventScroll: true });
+  const target = focus ?? (ticket || alertText ? receiptInput : document.getElementById("pair-code"));
+  target.focus({ preventScroll: true });
 }
 
 function bindPairing() {
@@ -354,7 +331,7 @@ function bindPairing() {
 }
 
 continueBtn?.addEventListener("click", () => {
-  void enterWorkbench(recoveredBootstrap ?? inlineBootstrap);
+  void enterWorkbench(inlineBootstrap);
 });
 
 reconnectBtn?.addEventListener("click", async () => {
@@ -366,10 +343,13 @@ reconnectBtn?.addEventListener("click", async () => {
         method: "POST",
         credentials: "same-origin",
         headers: { "x-rsi-csrf": "1" },
-      }).catch(() => null);
-      if (res?.ok) {
-        const payload = await res.json().catch(() => null);
-        await enterWorkbench(payload);
+      });
+      if (res.ok) {
+        await enterWorkbench(await res.json());
+        return;
+      }
+      if (res.status !== 404) {
+        revealLogin(copy.signIn, res.status === 401 ? copy.noCookie : copy.loginFailed(res.status));
         return;
       }
     }
@@ -449,16 +429,11 @@ try {
       const payload = await res.json().catch(() => null);
       await enterWorkbench(payload);
     } else if (res.status === 401) {
-      const existing = await fetch("/api/v2/browser-bootstrap", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "x-rsi-csrf": "1" },
-      }).catch(() => null);
-      if (existing?.ok && recoveryEl) {
-        recoveredBootstrap = await existing.json().catch(() => null);
+      if (inlineBootstrap) {
         recoveryEl.hidden = false;
+        reconnectBtn.hidden = true;
       }
-      revealLogin(copy.launchUnavailable, copy.launchExpired);
+      revealLogin(copy.connectPrompt, copy.launchExpired, inlineBootstrap ? continueBtn : receiptInput);
     } else {
       revealLogin(copy.signIn, copy.launchFailed(res.status));
     }
