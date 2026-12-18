@@ -7,7 +7,8 @@ use rsi_api_protocol::{
 };
 use rsi_files_protocol::{FileKind, OpenedFile, RelativePath};
 use rsi_session_files::{
-    FilesOperation, Result, SessionFiles as _, SessionFilesClient, SessionFilesError,
+    DeleteEntryRequest, FilesMutationError, FilesOperation, Result, SessionFiles as _,
+    SessionFilesClient, SessionFilesError, SessionFilesMutationError,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -40,6 +41,7 @@ impl Remote {
                 FilesOperation::Tree,
                 FilesOperation::Search,
                 FilesOperation::CompleteReference,
+                FilesOperation::Delete,
             ]
             .map(FilesOperation::spec)
             .into(),
@@ -99,6 +101,27 @@ fn file(kind: FileKind) -> OpenedFile {
 }
 fn is_malformed<T>(result: &Result<T>) -> bool {
     matches!(result, Err(SessionFilesError::Api(ApiError::Invalid(_))))
+}
+
+pub async fn delete_outside_workspace_is_rejected_before_dispatch() {
+    let remote = Remote::new();
+    let client = SessionFilesClient::new(remote.clone());
+    let result = client
+        .delete_entry(
+            target(),
+            DeleteEntryRequest {
+                path: "sub/../outside".into(),
+                recursive: true,
+            },
+        )
+        .await;
+    assert_eq!(
+        result,
+        Err(SessionFilesMutationError::Mutation(
+            FilesMutationError::OutsideWorkspace
+        ))
+    );
+    assert_eq!(remote.calls.load(Ordering::SeqCst), 0);
 }
 
 pub async fn malformed_open_binding_and_file_pages_never_escape_or_replay() {

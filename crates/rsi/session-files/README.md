@@ -99,8 +99,10 @@ ordering, descendant names and limits before publishing decoded values. The same
 malformed-peer scenarios run through public client interfaces natively and in
 real Dedicated Workers.
 
-The client runs in native and Worker applications and owns no filesystem or
-Session state machine. Dropping its future cancels the API read. It never retries
+Native and Worker applications share the client, request checks and wire types.
+Only native builds include the API factory, local dispatch, execution providers
+and filesystem operations. The Worker client owns no filesystem or Session
+state machine. Dropping its future cancels the API read. It never retries
 a read/open/release automatically; unavailable/changed objects require explicit
 refresh. HTTP authentication probes use an isolated loopback server and test-only
 credentials; actual draft lifetime is tested at the Session owner and through

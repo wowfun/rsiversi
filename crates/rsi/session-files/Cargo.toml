@@ -7,19 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rsi-execution = { path = "../../rsi-execution/core" }
-rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
-rsi-process = { path = "../../rsi-process/core" }
-rsi-workspace-path = { path = "../../rsi-workspace/path" }
 async-stream.workspace = true
 async-trait.workspace = true
-base64.workspace = true
-hex.workspace = true
-image = { workspace = true, features = ["ico"] }
-quick-xml = "0.42"
 futures-util.workspace = true
-getrandom.workspace = true
-rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-files-protocol = { path = "../../rsi-files/protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
@@ -27,6 +17,17 @@ rsi-session-protocol = { path = "../session-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rsi-execution = { path = "../../rsi-execution/core" }
+rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
+rsi-process = { path = "../../rsi-process/core" }
+base64.workspace = true
+hex.workspace = true
+image = { workspace = true, features = ["ico"] }
+quick-xml = "0.42"
+getrandom.workspace = true
+rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 tokio.workspace = true
 tokio-util.workspace = true
 
@@ -34,6 +35,7 @@ tokio-util.workspace = true
 tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
+rsi-workspace-path = { path = "../../rsi-workspace/path" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-api = { path = "../../rsi-api/core" }
 rsi-api-http = { path = "../../rsi-api/http" }

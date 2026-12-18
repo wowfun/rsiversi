@@ -1,20 +1,24 @@
-use crate::display_read::{DisplayHandler, DisplayKind};
-use crate::mutations::{
-    FileMutationReceipt, FilesMutationError, SessionFilesMutationError, execute_create,
-    execute_delete, execute_rename, execute_write,
-};
-use crate::wire::{self, FilesOperation, Input, Reply, Request};
-use crate::workspace_watch::{
-    LocalChange, WatchFilesFrame, WatchFilesRequest, WatchHub, validate_watch_request,
-};
+mod display_read;
+mod ignore_rules;
+mod local;
+mod mutations;
+mod plugin;
+mod resources;
+mod workspace_query;
+mod workspace_watch;
+
+pub use plugin::SessionFilesApiFactory;
+
 use crate::{
-    SessionFilesError,
-    resources::{FileOwners, FilesView, execution_error},
-    workspace_query::{
-        ReferenceIndexCache, execute_complete_reference, execute_search, execute_tree,
-    },
+    FileMutationReceipt, FilesMutationError, SessionFilesError, SessionFilesMutationError,
+    WatchFilesFrame, WatchFilesRequest,
+    wire::{self, FilesOperation, Input, Reply, Request},
+    workspace_watch::validate_watch_request,
 };
 use async_trait::async_trait;
+use display_read::{DisplayHandler, DisplayKind};
+use mutations::{execute_create, execute_delete, execute_rename, execute_write};
+use resources::{FileOwners, FilesView, execution_error};
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiRegistration,
     ApiResponseCapacity, ApiStream, CallOrigin, RetainedBytes, json_handler,
@@ -25,6 +29,10 @@ use rsi_session_protocol::{SessionError, SessionReads};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
+use workspace_query::{
+    ReferenceIndexCache, execute_complete_reference, execute_search, execute_tree,
+};
+use workspace_watch::{LocalChange, WatchHub};
 
 const MAXIMUM_MUTATION_JOBS: usize = 4;
 const WATCH_SCAN_INTERVAL: Duration = Duration::from_millis(150);
@@ -32,7 +40,7 @@ const WATCH_SCAN_INTERVAL: Duration = Duration::from_millis(150);
 const SCRATCH_BYTES: usize =
     4 * rsi_agent_session_protocol::MAXIMUM_SESSION_HEADER_BYTES + 4 * wire::MAXIMUM_RESPONSE_BYTES;
 #[derive(Debug)]
-pub(super) struct Services {
+struct Services {
     reads: Arc<dyn SessionReads>,
     resolver: Arc<dyn ExecutionResolver>,
     owners: Arc<FileOwners>,
@@ -40,7 +48,7 @@ pub(super) struct Services {
     watch_hub: Arc<WatchHub>,
     mutation_jobs: Arc<tokio::sync::Semaphore>,
     caller: FilesCaller,
-    pub(super) scratch: Arc<tokio::sync::Semaphore>,
+    scratch: Arc<tokio::sync::Semaphore>,
 }
 impl Services {
     async fn admit(
@@ -64,7 +72,7 @@ impl Services {
             .lease(origin.clone(), lease.header().coordinates().location())?;
         Ok((lease, execution))
     }
-    pub(super) async fn access(
+    async fn access(
         &self,
         origin: &CallOrigin,
         target: &rsi_session_protocol::SessionId,

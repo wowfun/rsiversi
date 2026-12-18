@@ -128,6 +128,12 @@ pub async fn run_probe() -> Result<String, JsValue> {
     )
     .await;
     scenario(
+        "scenarios::goal_receipt",
+        scenarios::goal_receipt(execution.clone()),
+        &mut cases,
+    )
+    .await;
+    scenario(
         "scenarios::owned_source_window_reads",
         scenarios::owned_source_window_reads(execution.clone()),
         &mut cases,
@@ -236,6 +242,12 @@ pub async fn run_probe() -> Result<String, JsValue> {
     scenario(
         "ui::presentation_close_signals_reads_and_preserves_admitted_mutations",
         ui::presentation_close_signals_reads_and_preserves_admitted_mutations(execution.clone()),
+        &mut cases,
+    )
+    .await;
+    scenario(
+        "files::delete_outside_workspace_is_rejected_before_dispatch",
+        files::delete_outside_workspace_is_rejected_before_dispatch(),
         &mut cases,
     )
     .await;

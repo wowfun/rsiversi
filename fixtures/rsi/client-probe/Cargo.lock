@@ -1056,6 +1056,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mio"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b18443e9c262bfe8fa82f51666e2642c53393f7e5c27b3e1aeab922cff5b9d8"
+dependencies = [
+ "libc",
+ "wasi",
+ "windows-sys",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1422,7 +1433,6 @@ dependencies = [
  "rsi-agent-context",
  "rsi-agent-session-protocol",
  "rsi-ai-protocol",
- "rsi-api-protocol",
  "rsi-execution",
  "rsi-media-protocol",
  "rsi-meta",
@@ -1671,6 +1681,7 @@ dependencies = [
  "rsi-client",
  "rsi-conversation",
  "rsi-files-protocol",
+ "rsi-goal",
  "rsi-host",
  "rsi-meta",
  "rsi-meta-execution",
@@ -1955,7 +1966,6 @@ dependencies = [
  "rsi-meta",
  "rsi-process",
  "rsi-session-protocol",
- "rsi-workspace-path",
  "serde",
  "serde_json",
  "thiserror",
@@ -2356,6 +2366,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "socket2"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "spin"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2521,8 +2541,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
 dependencies = [
  "bytes",
+ "libc",
+ "mio",
  "pin-project-lite",
+ "socket2",
  "tokio-macros",
+ "windows-sys",
 ]
 
 [[package]]

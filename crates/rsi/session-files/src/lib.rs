@@ -12,24 +12,23 @@ use rsi_session_protocol::SessionId;
 use std::fmt;
 
 mod client;
-mod display_read;
-mod ignore_rules;
-mod local;
 mod mutations;
 mod plugin;
-mod resources;
+#[cfg(not(target_arch = "wasm32"))]
 mod server;
 mod wire;
 mod workspace_query;
 mod workspace_watch;
+
 pub use client::SessionFilesClient;
 pub use mutations::{
     CreateEntryKind, CreateFileRequest, DeleteEntryReceipt, DeleteEntryRequest,
     FileMutationReceipt, FilesMutationError, MAXIMUM_WRITE_FILE_BYTES, RenameEntryReceipt,
     RenameEntryRequest, SessionFilesMutationError, WriteFileRequest,
 };
-pub use plugin::{SessionFilesApiFactory, SessionFilesClientFactory};
-pub use server::SessionFilesApi;
+pub use plugin::SessionFilesClientFactory;
+#[cfg(not(target_arch = "wasm32"))]
+pub use server::{SessionFilesApi, SessionFilesApiFactory};
 pub use wire::FilesOperation;
 pub use workspace_query::{
     MAXIMUM_CACHED_REFERENCE_ROOTS, MAXIMUM_REFERENCE_COMPLETIONS, MAXIMUM_REFERENCE_QUERY_BYTES,

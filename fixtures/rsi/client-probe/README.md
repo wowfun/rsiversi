@@ -7,6 +7,10 @@ isolated controller/renderer contracts, submission ownership after waiter drop,
 bounded admission, retirement drain and acknowledged replay cursors. Both engines
 also check explicit reconciliation cancellation preserves the unknown Message
 identity and drains its controller without dispatching a replacement request.
+They also check that a Goal receipt closes its submission without a live driver
+or a second dispatch.
+The shared Session Files client must reject malformed file replies and invalid
+workspace edits in both engines without linking a native filesystem backend.
 Both engines must finish with zero browser timers and alarms.
 
 Each Worker reports the scenario it starts and completes. A bounded panic

@@ -7,7 +7,7 @@ use rsi_files_protocol::FilesCaller;
 use tokio::sync::oneshot;
 
 #[allow(dead_code)]
-#[path = "../../../../fixtures/rsi/execution/metadata.rs"]
+#[path = "../../../../../fixtures/rsi/execution/metadata.rs"]
 mod metadata;
 
 type BackendEntries = (u64, BTreeMap<FileToken, (FilesBinding, OpenedFile)>);
