@@ -12,7 +12,7 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
     );
     let count = Arc::new(AtomicUsize::new(0));
     let requests = count.clone();
-    let app=Router::new().route("/v1/chat/completions",post(move || {
+    let app=Router::new().route("/v1/chat/completions",post(move |_: Bytes| {
         let index=requests.fetch_add(1,Ordering::SeqCst);let command=command.clone();
         async move {
             let delta=if index==0 {serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"bash-preview","type":"function","function":{"name":"bash","arguments":serde_json::to_string(&serde_json::json!({"command":command,"timeout_ms":15000})).unwrap()}}]},"finish_reason":null}]})}

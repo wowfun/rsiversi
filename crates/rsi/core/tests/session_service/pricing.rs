@@ -1,6 +1,6 @@
 use super::*;
 
-async fn priced_chat() -> Response {
+async fn priced_chat(_: Bytes) -> Response {
     Response::builder().status(200).header("content-type", "text/event-stream")
         .body(Body::from("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")).unwrap()
 }

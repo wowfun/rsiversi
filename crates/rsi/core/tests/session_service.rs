@@ -1,9 +1,17 @@
+//! Loopback chat providers consume a complete request before counting a call,
+//! opening a test gate, or returning a response. Handlers that ignore the JSON
+//! use Axum's bounded byte extractor so a partial upload cannot advance the script.
 #![cfg(target_os = "linux")]
 #[path = "support/product.rs"]
 mod product;
 
 use axum::{
-    Json, Router, body::Body, extract::State, http::StatusCode, response::Response, routing::post,
+    Json, Router,
+    body::{Body, Bytes},
+    extract::State,
+    http::StatusCode,
+    response::Response,
+    routing::post,
 };
 use futures_util::StreamExt as _;
 use rsi::{
@@ -379,7 +387,7 @@ async fn provider() -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().route("/v1/chat/completions", post(chat)),
+            Router::new().route("/v1/chat/completions", post(|_: Bytes| chat())),
         )
         .await
         .unwrap();

@@ -446,7 +446,7 @@ struct Gate {
     requests: std::sync::atomic::AtomicUsize,
 }
 
-async fn gated_chat(State(gate): State<Arc<Gate>>) -> Response {
+async fn gated_chat(State(gate): State<Arc<Gate>>, _: Bytes) -> Response {
     gate.requests
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     gate.entered.notify_one();

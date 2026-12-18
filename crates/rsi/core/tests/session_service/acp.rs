@@ -431,7 +431,7 @@ async fn native_acp_prompt_settles_and_load_replays_atomic_fragmented_output() {
     provider.abort();
 }
 
-async fn pending_chat(State(started): State<Arc<tokio::sync::Notify>>) -> Response {
+async fn pending_chat(State(started): State<Arc<tokio::sync::Notify>>, _: Bytes) -> Response {
     started.notify_one();
     Response::builder()
         .header("content-type", "text/event-stream")

@@ -31,7 +31,7 @@ async fn malformed_provider_terminal_preserves_failed_attempt_after_cold_restart
         );
         let app = Router::new().route(
             "/v1/chat/completions",
-            post(move || {
+            post(move |_: Bytes| {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let wire = wire.clone();
                 async move {
@@ -365,7 +365,7 @@ async fn request_evidence_above_former_turn_budget_is_retained_and_dispatches_on
     let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || {
+        post(move |_: Bytes| {
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             async { chat().await }
         }),

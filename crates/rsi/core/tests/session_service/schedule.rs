@@ -658,7 +658,7 @@ async fn verify_restarted_recurrence(rule: serde_json::Value) {
     let app = Router::new().route("/v1/chat/completions", post({
         let calls = calls.clone();
         let recurring = recurring.clone();
-        move || {
+        move |_: Bytes| {
             let idx = calls.fetch_add(1, Ordering::SeqCst);
             let selected = recurring.lock().unwrap().clone();
             let rule = rule.clone();
@@ -886,7 +886,7 @@ impl rsi_meta::PluginFactory for GatedFactory {
 async fn cancellation_after_durable_create_before_arm_retains_disarmed_intent() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let app = Router::new().route("/v1/chat/completions", post(move || {
+    let app = Router::new().route("/v1/chat/completions", post(move |_: Bytes| {
         let index = counter.fetch_add(1, Ordering::SeqCst);
         async move { if index == 0 { response(Some(("create", "schedule_create", serde_json::json!({"prompt":"Must remain disarmed", "rule":{"kind":"after","delay_ms":1}})))) } else { response(None) } }
     }));
@@ -1020,7 +1020,7 @@ async fn deleting_a_cold_reminder_or_one_with_a_full_inbox_does_not_enqueue_cont
     use rsi_agent_session_protocol::{MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery};
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let app = Router::new().route("/v1/chat/completions", post(move || {
+    let app = Router::new().route("/v1/chat/completions", post(move |_: Bytes| {
         let index = counter.fetch_add(1, Ordering::SeqCst);
         async move {
             match index {
@@ -1089,7 +1089,7 @@ async fn shutdown_settles_a_claimed_one_shot_without_rearming_it_on_restart() {
     let counter = calls.clone();
     let entered = Arc::new(tokio::sync::Notify::new());
     let observed = entered.clone();
-    let app = Router::new().route("/v1/chat/completions", post(move || {
+    let app = Router::new().route("/v1/chat/completions", post(move |_: Bytes| {
         let index = counter.fetch_add(1, Ordering::SeqCst);
         let entered = observed.clone();
         async move {
@@ -1135,7 +1135,7 @@ async fn shutdown_settles_a_claimed_one_shot_without_rearming_it_on_restart() {
 async fn plan_enablement_while_schedule_disarm_is_blocked_rejects_the_mutation() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let app = Router::new().route("/v1/chat/completions", post(move || {
+    let app = Router::new().route("/v1/chat/completions", post(move |_: Bytes| {
         let index = counter.fetch_add(1, Ordering::SeqCst);
         async move { if index == 0 { response(Some(("create", "schedule_create", serde_json::json!({"prompt":"Must remain disarmed", "rule":{"kind":"after","delay_ms":1}})))) } else { response(None) } }
     }));
