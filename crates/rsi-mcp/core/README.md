@@ -78,7 +78,11 @@ data retain their frame limits. Incremental consumption yields after 16 KiB or
 are not dispatched. Ordinary HTTP RPCs finish on the first complete correlated
 response; preceding notifications are processed in order, and trailing events
 are outside that exchange. Subscriptions retain their separate stream lifetime.
-HTTP request bodies are bounded and encoded once before dispatch.
+Tool calls move the argument tree into the parameters. HTTP and stdio encode
+the bounded JSON-RPC envelope directly from those parameters before waiting
+for the connection. Only modern HTTP retains the projected header values.
+Each exchange marks dispatch on its own request future immediately before
+the HTTP send or first stdio write.
 Business requests retain their exact connection epoch through preparation and
 waiting. At most nine requests may be outstanding per connection, including
 preparation and the single active exchange; further requests fail with Busy.

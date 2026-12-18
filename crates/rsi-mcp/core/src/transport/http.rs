@@ -8,42 +8,26 @@ use reqwest::{
 use rsi_credentials_protocol::{CredentialRef, CredentialsResolve};
 use rsi_mcp_protocol::MAXIMUM_FRAME_BYTES;
 use serde_json::{Value, json};
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::task::JoinHandle;
 /// The single bounded encoding plus only the metadata needed after dispatch.
-pub(super) struct RequestBody {
-    bytes: Vec<u8>,
-    method: Option<String>,
-    name: Option<String>,
+pub(super) struct RequestBody<'a> {
+    pub bytes: Vec<u8>,
+    pub method: Option<&'a str>,
+    pub name: Option<String>,
 }
-impl RequestBody {
-    pub(super) fn new(value: &Value, bytes: Vec<u8>) -> Self {
-        let method = value.get("method").and_then(Value::as_str);
-        let key = if method == Some("resources/read") {
-            "uri"
-        } else {
-            "name"
-        };
-        Self {
-            bytes,
-            method: method.map(str::to_owned),
-            name: value
-                .get("params")
-                .and_then(|params| params.get(key))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        }
-    }
-    pub(super) fn into_bytes(self) -> Vec<u8> {
-        self.bytes
-    }
-    fn encode(value: &Value) -> Result<Self> {
-        Ok(Self::new(value, wire::encode(value)?))
+pub(super) fn take_name(method: &str, params: &mut Value) -> Result<Option<String>> {
+    let key = match method {
+        "tools/call" | "prompts/get" => "name",
+        "resources/read" => "uri",
+        _ => return Ok(None),
+    };
+    match params.get_mut(key).map(Value::take) {
+        Some(Value::String(name)) => Ok(Some(name)),
+        _ => Err(McpError::Protocol),
     }
 }
+
 struct Inner {
     client: Client,
     url: String,
@@ -61,9 +45,9 @@ impl Inner {
     async fn send(
         &self,
         method: Method,
-        body: Option<RequestBody>,
+        body: Option<RequestBody<'_>>,
         extra: &[(String, String)],
-        dispatched: Option<&AtomicBool>,
+        dispatched: Option<&mut bool>,
     ) -> Result<Response> {
         let mut request = self
             .client
@@ -90,17 +74,16 @@ impl Inner {
         }
         if let Some(body) = body {
             if self.state.modern() {
-                let method = body.method.as_deref().ok_or(McpError::Protocol)?;
+                let method = body.method.ok_or(McpError::Protocol)?;
                 request = request
                     .header(
                         "mcp-protocol-version",
                         rsi_mcp_protocol::LATEST_PROTOCOL_VERSION,
                     )
                     .header("mcp-method", method);
-                if matches!(method, "tools/call" | "prompts/get" | "resources/read") {
-                    let name = body.name.as_deref().ok_or(McpError::Protocol)?;
+                if let Some(name) = body.name {
                     request =
-                        request.header("mcp-name", rsi_mcp_protocol::encode_header_value(name));
+                        request.header("mcp-name", rsi_mcp_protocol::encode_header_value(&name));
                 }
                 for (name, value) in extra {
                     request = request.header(name, value);
@@ -112,7 +95,7 @@ impl Inner {
         }
         let request = request.build().map_err(|_| McpError::Protocol)?;
         if let Some(dispatched) = dispatched {
-            dispatched.store(true, Ordering::Release);
+            *dispatched = true;
         }
         let response = self
             .client
@@ -184,7 +167,16 @@ impl Inner {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Client capability is not available"}})
             };
             let response = self
-                .send(Method::POST, Some(RequestBody::encode(&reply)?), &[], None)
+                .send(
+                    Method::POST,
+                    Some(RequestBody {
+                        bytes: wire::encode(&reply)?,
+                        method: None,
+                        name: None,
+                    }),
+                    &[],
+                    None,
+                )
                 .await?;
             if !matches!(
                 response.status(),
@@ -298,20 +290,14 @@ impl Http {
         }
         error.and_then(|_| Err(McpError::Protocol))
     }
-    pub async fn subscribe(&self, request: &Value) -> Result<()> {
+    pub async fn subscribe(&self, id: &str, request: RequestBody<'_>) -> Result<()> {
+        let method = request.method;
         let response = self
             .inner
-            .send(Method::POST, Some(RequestBody::encode(request)?), &[], None)
+            .send(Method::POST, Some(request), &[], None)
             .await?;
         if response.status() != StatusCode::OK {
-            return self
-                .error_response(
-                    response,
-                    request.get("method").and_then(Value::as_str),
-                    request["id"].as_str().ok_or(McpError::Protocol)?,
-                )
-                .await
-                .map(|_| ());
+            return self.error_response(response, method, id).await.map(|_| ());
         }
         if content_type(&response)? != "text/event-stream" {
             return Err(McpError::Protocol);
@@ -344,12 +330,12 @@ impl Http {
     }
     pub async fn exchange(
         &self,
-        request: RequestBody,
+        request: RequestBody<'_>,
         headers: &[(String, String)],
         id: Option<&str>,
-        dispatched: Option<&AtomicBool>,
+        dispatched: Option<&mut bool>,
     ) -> Result<Option<Value>> {
-        let method = request.method.clone();
+        let method = request.method;
         let response = self
             .inner
             .send(Method::POST, Some(request), headers, dispatched)
@@ -365,7 +351,7 @@ impl Http {
             };
         };
         if response.status() != StatusCode::OK {
-            return self.error_response(response, method.as_deref(), id).await;
+            return self.error_response(response, method, id).await;
         }
         if response
             .content_length()

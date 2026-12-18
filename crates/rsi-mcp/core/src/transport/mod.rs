@@ -209,7 +209,7 @@ impl Connection {
         method: &str,
         mut params: Value,
         deadline: tokio::time::Instant,
-        dispatched: Option<&AtomicBool>,
+        dispatched: Option<&mut bool>,
         execution: Option<&rsi_execution::ExecutionLease>,
     ) -> Result<Value> {
         if let Some(error) = self.failure() {
@@ -219,10 +219,13 @@ impl Connection {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         self.state.request_meta(&mut params)?;
         let headers = self.parameter_headers(method, &params)?;
-        let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        let bytes = wire::encode(&request)?;
-        let body = http::RequestBody::new(&request, bytes);
-        drop(request);
+        let bytes = wire::request(&id, method, &params)?;
+        let name = if matches!(self.transport, Transport::Http(_)) && self.state.modern() {
+            http::take_name(method, &mut params)?
+        } else {
+            None
+        };
+        drop(params);
         let _permit = tokio::select! { biased;
             () = self.state.stop.cancelled() => return Err(self.failure().unwrap_or(McpError::Disconnected)),
             () = tokio::time::sleep_until(deadline) => return Err(McpError::Timeout),
@@ -244,10 +247,22 @@ impl Connection {
         };
         let future = async {
             match &self.transport {
-                Transport::Http(peer) => peer.exchange(body, &headers, Some(&id), dispatched).await,
+                Transport::Http(peer) => {
+                    peer.exchange(
+                        http::RequestBody {
+                            bytes,
+                            method: Some(method),
+                            name,
+                        },
+                        &headers,
+                        Some(&id),
+                        dispatched,
+                    )
+                    .await
+                }
                 Transport::Stdio(peer) => {
                     peer.exchange(
-                        body.into_bytes(),
+                        bytes,
                         Some(&id),
                         dispatched,
                         exchange.as_ref().expect("stdio exchange"),
@@ -290,7 +305,8 @@ impl Connection {
     }
     pub async fn initialized(&self, version: &str) -> Result<()> {
         let _permit = self.admission.try_acquire().map_err(|_| McpError::Busy)?;
-        let request = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        let method = "notifications/initialized";
+        let request = json!({"jsonrpc":"2.0","method":method});
         let bytes = wire::encode(&request)?;
         let mut guard = ExchangeGuard {
             connection: self,
@@ -300,8 +316,17 @@ impl Connection {
             match &self.transport {
                 Transport::Http(peer) => {
                     peer.set_version(version);
-                    peer.exchange(http::RequestBody::new(&request, bytes), &[], None, None)
-                        .await?;
+                    peer.exchange(
+                        http::RequestBody {
+                            bytes,
+                            method: Some(method),
+                            name: None,
+                        },
+                        &[],
+                        None,
+                        None,
+                    )
+                    .await?;
                     peer.watch().await?;
                 }
                 Transport::Stdio(peer) => {

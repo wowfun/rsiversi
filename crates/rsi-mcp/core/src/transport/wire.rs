@@ -79,6 +79,22 @@ pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_writer(&mut bytes, value).map_err(|_| McpError::Capacity)?;
     Ok(bytes.0)
 }
+pub(super) fn request(id: &str, method: &str, params: &Value) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        jsonrpc: &'static str,
+        id: &'a str,
+        method: &'a str,
+        params: &'a Value,
+    }
+    encode(&Request {
+        jsonrpc: "2.0",
+        id,
+        method,
+        params,
+    })
+}
+
 pub(super) fn parse(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > MAXIMUM_FRAME_BYTES {
         return Err(McpError::Capacity);
@@ -256,6 +272,27 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn request_envelope_preserves_exact_parameter_bytes_and_bounds() {
+        let params = serde_json::json!({"name":"echo","arguments":{"msg":"界\\\n\"","exact":u64::MAX,"list":[null,true]}});
+        let expected =
+            serde_json::json!({"jsonrpc":"2.0","id":"42","method":"tools/call","params":params});
+        assert_eq!(
+            request("42", "tools/call", &params).unwrap(),
+            encode(&expected).unwrap()
+        );
+        let mut params = serde_json::json!({"s":""});
+        let head = request("1", "tools/call", &params).unwrap().len();
+        params["s"] = Value::String("x".repeat(MAXIMUM_FRAME_BYTES - head));
+        assert_eq!(
+            request("1", "tools/call", &params).unwrap().len(),
+            MAXIMUM_FRAME_BYTES
+        );
+        assert_eq!(
+            request("10", "tools/call", &params),
+            Err(McpError::Capacity)
+        );
+    }
     #[test]
     fn oversized_sse_lines_and_accumulated_data_reject_at_every_chunk_size() {
         let line = vec![b'x'; MAXIMUM_FRAME_BYTES + 1];

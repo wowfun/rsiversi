@@ -125,17 +125,24 @@ impl Connection {
         let mut params =
             json!({"notifications":{"toolsListChanged":tools,"resourcesListChanged":resources}});
         self.state.request_meta(&mut params)?;
-        let request =
-            json!({"jsonrpc":"2.0","id":id,"method":"subscriptions/listen","params":params});
+        let method = "subscriptions/listen";
+        let bytes = wire::request(&id, method, &params)?;
         let exchange = match &self.transport {
             Transport::Http(peer) => {
-                peer.subscribe(&request).await?;
+                peer.subscribe(
+                    &id,
+                    super::http::RequestBody {
+                        bytes,
+                        method: Some(method),
+                        name: None,
+                    },
+                )
+                .await?;
                 None
             }
             Transport::Stdio(peer) => {
                 let exchange = peer.admit(None)?;
-                peer.exchange(wire::encode(&request)?, None, None, &exchange)
-                    .await?;
+                peer.exchange(bytes, None, None, &exchange).await?;
                 Some(exchange)
             }
         };

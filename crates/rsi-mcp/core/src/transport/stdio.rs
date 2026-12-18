@@ -13,10 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 use tokio::{
     sync::{Mutex as AsyncMutex, mpsc},
@@ -48,7 +45,7 @@ async fn write(
     state: &State,
     writer: &AsyncMutex<()>,
     mut bytes: Vec<u8>,
-    dispatched: Option<&AtomicBool>,
+    dispatched: Option<&mut bool>,
     exchange: Option<&rsi_execution::ExecutionDuplexExchange>,
 ) -> Result<()> {
     let _lock = writer.lock().await;
@@ -62,7 +59,7 @@ async fn write(
     };
     bytes.push(b'\n');
     if let Some(dispatched) = dispatched {
-        dispatched.store(true, Ordering::Release);
+        *dispatched = true;
     }
     for chunk in bytes.chunks(MAXIMUM_DUPLEX_CHUNK_BYTES) {
         let mut offset = 0;
@@ -309,7 +306,7 @@ impl Stdio {
         &self,
         bytes: Vec<u8>,
         id: Option<&str>,
-        dispatched: Option<&AtomicBool>,
+        dispatched: Option<&mut bool>,
         exchange: &Exchange<'_>,
     ) -> Result<Option<Value>> {
         write(

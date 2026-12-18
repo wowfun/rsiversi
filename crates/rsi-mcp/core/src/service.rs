@@ -423,7 +423,10 @@ impl McpService {
         self.request(
             frozen,
             "tools/call",
-            json!({"name":raw_name,"arguments":arguments}),
+            Value::Object(serde_json::Map::from_iter([
+                ("name".into(), Value::from(raw_name)),
+                ("arguments".into(), arguments),
+            ])),
             execution,
             cancellation,
             deadline,
@@ -485,7 +488,7 @@ impl McpService {
     async fn request(
         &self,
         frozen: &FrozenServer,
-        method: &str,
+        method: &'static str,
         params: Value,
         execution: Option<rsi_execution::ExecutionLease>,
         cancellation: CancellationToken,
@@ -514,7 +517,6 @@ impl McpService {
             .map_err(|_| McpError::Busy)?;
         let cancelled = cancellation.child_token();
         let _cancel_on_drop = cancelled.clone().drop_guard();
-        let method = method.to_owned();
         let (send, receive) = oneshot::channel();
         let owned = entry.clone();
         entry.tasks.spawn(async move {
@@ -667,16 +669,16 @@ mod tests;
 async fn request_owned(
     entry: Arc<Entry>,
     connection: Arc<Connection>,
-    method: String,
+    method: &'static str,
     params: Value,
     execution: Option<rsi_execution::ExecutionLease>,
     cancellation: CancellationToken,
     deadline: tokio::time::Instant,
 ) -> Result<Value> {
-    let dispatched = AtomicBool::new(false);
-    let result = tokio::select! { biased; () = cancellation.cancelled() => Err(McpError::Cancelled), value = connection.request_authorized(&method, params, deadline, Some(&dispatched), execution.as_ref()) => value };
+    let mut dispatched = false;
+    let result = tokio::select! { biased; () = cancellation.cancelled() => Err(McpError::Cancelled), value = connection.request_authorized(method, params, deadline, Some(&mut dispatched), execution.as_ref()) => value };
     let result = result.map_err(|error| {
-        if dispatched.load(Ordering::Acquire)
+        if dispatched
             && !matches!(
                 error,
                 McpError::RemoteError
