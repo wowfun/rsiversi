@@ -39,8 +39,10 @@ The composer and open navigation menu resolve them again with their own
 stroke color. Arbitrary descendants inherit the resolved elevations.
 Dark mode uses separate colors for danger labels and
 filled destructive actions. Disabled action buttons appear muted. Placeholder
-text uses the muted text color at full opacity across the workbench. Standard
-workbench chrome renders inline dual-weight
+text uses the muted text color at full opacity across the workbench.
+The workspace section heading uses the muted text color with at least 4.5 to 1
+contrast against the sidebar in both built-in themes. Standard workbench
+chrome renders inline dual-weight
 (`regular` / `medium`) SVG icons without an external sprite round trip; file
 rows and cards render the 48 embedded `CodeFileType` glyphs plus 11 traditional
 `FileTypeIcon` categories, and external Markdown links identify 34 well-known

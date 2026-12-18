@@ -580,13 +580,6 @@ pre,
   background: var(--rsi-success);
 }
 
-.rsi-section-label {
-  margin: 0;
-  font-size: inherit;
-  font-weight: 500;
-  color: var(--rsi-text-muted);
-}
-
 .rsi-session-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -1560,9 +1553,8 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   height: 36px;
   margin: 2px -4px 0 0;
   padding: 0 1px 0 12px;
-  color: light-dark(rgb(129, 133, 140), rgb(173, 178, 184));
 }
-.rsi-workspace-actions h2 {
+.rsi-section-label {
   margin: 0 auto 0 0;
   min-width: 0;
   overflow: hidden;
@@ -1571,7 +1563,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   font-size: 14px;
   line-height: 20px;
   font-weight: 400;
-  color: light-dark(rgb(129, 133, 140), rgb(173, 178, 184));
+  color: var(--rsi-text-muted);
 }
 .rsi-workspace-actions:has([data-slot="sidebar.workspaces.header.action"] button) {
   flex-wrap: wrap;

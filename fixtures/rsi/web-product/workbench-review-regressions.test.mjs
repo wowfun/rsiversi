@@ -5080,6 +5080,13 @@ async function checkWorkspaceActions(context, origin, locale) {
     await page.waitForFunction(() => Boolean(window.__E2E__));
     const title = locale === 'en' ? 'Add shared folder' : '添加共享目录';
     const header = page.locator('.rsi-workspace-actions');
+    for (const scheme of ['dark', 'light']) {
+      await emulateTheme(page, scheme);
+      const colors = await header.getByRole('heading').evaluate(el => [
+        getComputedStyle(el).color, getComputedStyle(el.closest('#rsi-navigation')).backgroundColor,
+      ]);
+      assert(colorContrast(...colors) >= 4.5, colors.join(' on '));
+    }
     const add = header.locator('[data-action="add-workspace"]');
     if (await page.evaluate(() => navigator.platform.startsWith('Linux'))) {
       for (const button of [add, header.locator('[data-action="search-history"]')]) {
