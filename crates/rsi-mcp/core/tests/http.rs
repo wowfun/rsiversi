@@ -26,14 +26,23 @@ async fn complete_discovery_preserves_metadata_and_credentials_are_resolved_for_
                 Some(rsi_credentials_protocol::CredentialRef::new("rsi.mcp", "fixture").unwrap());
         }
         service.configure(config).await.unwrap();
-        assert_eq!(service.manifest().unwrap_err(), McpError::Disconnected);
+        assert_eq!(
+            service.manifest_snapshot().unwrap_err(),
+            McpError::Disconnected
+        );
         let frozen = service
             .refresh("fixture", None, CancellationToken::new())
             .await
             .unwrap();
-        let manifest = service.manifest().unwrap();
-        manifest.snapshot().unwrap();
-        assert_eq!(&manifest.servers[0], frozen.manifest());
+        let snapshot = service.manifest_snapshot().unwrap();
+        assert_eq!(
+            snapshot,
+            rsi_mcp::McpManifest {
+                servers: vec![frozen.manifest().clone()]
+            }
+            .snapshot()
+            .unwrap()
+        );
         assert_eq!(
             frozen.tools[0].definition.extensions["_meta"]["exact"].to_string(),
             "18446744073709551615"
@@ -121,7 +130,7 @@ async fn reconnect_never_substitutes_old_schema_and_retains_last_verified_manife
         Some(new.sha256().to_owned())
     );
     assert!(!service.status()[0].ready);
-    assert!(service.manifest().is_err());
+    assert!(service.manifest_snapshot().is_err());
     service.shutdown().await.unwrap();
     fixture.shutdown().await;
 }
@@ -257,7 +266,7 @@ async fn discovery_matches_exact_names_in_server_order_and_requires_all_selectio
             .unwrap_err(),
         McpError::NotFound
     );
-    assert!(service.manifest().is_err());
+    assert!(service.manifest_snapshot().is_err());
     assert_eq!(
         service.status()[0].last_verified_sha256.as_deref(),
         Some(frozen.sha256())
@@ -296,7 +305,7 @@ async fn malformed_discovery_never_publishes_a_partial_manifest() {
                 .unwrap_err(),
             McpError::Protocol
         );
-        assert!(service.manifest().is_err());
+        assert!(service.manifest_snapshot().is_err());
         assert!(service.status()[0].last_verified_sha256.is_none());
         service.shutdown().await.unwrap();
         fixture.shutdown().await;
@@ -349,7 +358,7 @@ async fn encoded_responses_fail_before_decoding_or_manifest_publication() {
             .unwrap_err(),
         McpError::Protocol
     );
-    assert!(service.manifest().is_err());
+    assert!(service.manifest_snapshot().is_err());
     assert_eq!(fixture.calls.load(Ordering::Acquire), 0);
     service.shutdown().await.unwrap();
     fixture.shutdown().await;

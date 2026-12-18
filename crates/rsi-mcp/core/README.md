@@ -42,8 +42,9 @@ complete set. The Local profile is decoded from borrowed configuration
 during preparation and activation.
 
 The ordinary MCP owner retains connection work through cancellation and retirement.
-Fresh composition obtains a verified manifest snapshot; offline restoration receives
-its saved Domain seed. HTTP and managed stdio implement the same finite RPC owner,
+Fresh composition obtains a verified manifest snapshot. Private owners use
+`McpService::manifest_snapshot` to encode directly from the current frozen servers.
+Offline restoration receives its saved Domain seed. HTTP and managed stdio implement the same finite RPC owner,
 which validates frames and response identities before publishing results. Its
 registry exposes no permission shortcut around normal ToolPolicy admission.
 Each frozen server carries the [protocol's immutable catalog measurements](../protocol/README.md).

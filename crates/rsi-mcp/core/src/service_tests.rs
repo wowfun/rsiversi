@@ -1,5 +1,5 @@
 use super::*;
-use rsi_mcp_protocol::ServerManifest;
+use rsi_mcp_protocol::{McpManifest, ServerManifest};
 
 fn catalog_server(id: &str, tools: usize, resources: usize) -> ServerManifest {
     ServerManifest {

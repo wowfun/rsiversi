@@ -300,11 +300,7 @@ impl PrivateInputs {
                     .await
                     .map_err(|_| Failure::Backend)?;
             }
-            let manifest = mcp
-                .manifest()
-                .map_err(|_| Failure::Backend)?
-                .snapshot()
-                .map_err(|_| Failure::Backend)?;
+            let manifest = mcp.manifest_snapshot().map_err(|_| Failure::Backend)?;
             if let Some(seed) = seed
                 && seed.find(manifest.identity()) != Some(&manifest)
             {

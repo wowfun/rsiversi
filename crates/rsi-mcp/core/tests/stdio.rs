@@ -128,7 +128,7 @@ async fn selecting_all_discovered_tools_still_requires_configured_names() {
             .unwrap_err(),
         McpError::NotFound
     );
-    assert!(service.manifest().is_err());
+    assert!(service.manifest_snapshot().is_err());
     service.shutdown().await.unwrap();
     drop(service);
     assert!(fiber.dispose().await.is_clean());
@@ -485,7 +485,7 @@ async fn oversized_unterminated_stdio_frame_closes_and_reaps_the_child_without_p
             .unwrap_err(),
         McpError::Capacity
     );
-    assert!(service.manifest().is_err());
+    assert!(service.manifest_snapshot().is_err());
     assert!(service.status()[0].last_verified_sha256.is_none());
     service.shutdown().await.unwrap();
     drop(service);

@@ -5,8 +5,8 @@ use crate::{
 };
 use rsi_credentials_protocol::CredentialsResolve;
 use rsi_mcp_protocol::{
-    FrozenCatalog, FrozenServer, McpConfig, McpManifest, McpToolChoice, McpTransportKind,
-    ServerConfig, ServerStatus, TransportConfig,
+    FrozenCatalog, FrozenServer, McpConfig, McpToolChoice, McpTransportKind, ServerConfig,
+    ServerStatus, TransportConfig,
 };
 use rsi_process::DuplexProcess;
 use rsi_sandbox::Sandbox;
@@ -74,7 +74,7 @@ impl Entry {
             verified.connection.close();
         }
     }
-    fn current(&self) -> Result<(Arc<FrozenServer>, Arc<Connection>)> {
+    fn with_current<T>(&self, read: impl FnOnce(&Verified) -> Result<T>) -> Result<T> {
         if !self.config.enabled || self.retired.load(Ordering::Acquire) {
             return Err(McpError::Disabled);
         }
@@ -88,7 +88,7 @@ impl Entry {
         if let Some(error) = verified.connection.failure() {
             return Err(error);
         }
-        Ok((verified.manifest.clone(), verified.connection.clone()))
+        read(verified)
     }
     async fn close_connection(&self, connection: &Connection) -> Result<()> {
         connection.shutdown().await.inspect_err(|_| {
@@ -263,19 +263,12 @@ impl McpService {
             Ok(())
         }
     }
-    /// Captures all current complete manifests synchronously, without discovery or network work.
+    /// Encodes the live frozen catalog directly as the private owner's Domain state.
     ///
     /// # Panics
     /// Panics if an earlier panic poisoned the owner state lock.
-    pub fn manifest(&self) -> Result<McpManifest> {
-        let servers = self.current_servers()?;
-        FrozenCatalog::new(&servers)?;
-        Ok(McpManifest {
-            servers: servers
-                .iter()
-                .map(|server| server.manifest().clone())
-                .collect(),
-        })
+    pub fn manifest_snapshot(&self) -> Result<rsi_agent_session_protocol::DomainSnapshot> {
+        FrozenCatalog::new(&self.current_servers()?)?.snapshot()
     }
     pub(crate) fn generation_seed(
         &self,
@@ -312,7 +305,7 @@ impl McpService {
         entries
             .values()
             .filter(|entry| entry.config.enabled)
-            .map(|entry| entry.current().map(|current| current.0))
+            .map(|entry| entry.with_current(|current| Ok(current.manifest.clone())))
             .collect()
     }
     /// Observes actual bounded endpoint state; no network request is made.
@@ -325,7 +318,7 @@ impl McpService {
             .expect("MCP entries poisoned")
             .values()
             .map(|entry| {
-                let current = entry.current();
+                let current = entry.with_current(|_| Ok(()));
                 let last = entry
                     .last
                     .lock()
@@ -508,10 +501,12 @@ impl McpService {
         if entry.target_sha256 != frozen.target_sha256 {
             return Err(McpError::CatalogChanged);
         }
-        let (current, connection) = entry.current()?;
-        if current.sha256() != frozen.sha256() {
-            return Err(McpError::CatalogChanged);
-        }
+        let connection = entry.with_current(|current| {
+            if current.manifest.sha256() != frozen.sha256() {
+                return Err(McpError::CatalogChanged);
+            }
+            Ok(current.connection.clone())
+        })?;
         let permit = entry
             .requests
             .clone()

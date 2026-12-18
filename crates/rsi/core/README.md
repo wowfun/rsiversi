@@ -491,8 +491,8 @@ an isolated catalog for `acp-internal`, with no user roots or default override.
 On Linux, ACP private input preparation is supplied by the Service's ordinary composition
 source owner. It binds each root Session ID and canonical cwd to a private MCP
 service and generation before draft creation. Environment values resolve through
-ephemeral credential references; only the frozen MCP manifest enters Agent
-durability. Cold restore requires the caller's configuration and secrets again,
+ephemeral credential references. Only the manifest snapshot encoded from the
+private service's frozen servers enters Agent durability. Cold restore requires the caller's configuration and secrets again,
 compares the discovered manifest, and rejects missing or changed declarations.
 Output declarations belong to current-plugin admission and do not participate
 in the private MCP manifest equality check.
