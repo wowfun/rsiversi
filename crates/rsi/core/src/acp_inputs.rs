@@ -14,10 +14,13 @@ use rsi_credentials_protocol::{
 use rsi_meta::{Context, FiberHandle, LocalContract, ResolvedFactory, UpdateMode};
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use tokio::sync::{oneshot, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+const MAX_ROOTS: usize = 256;
 
 pub(crate) const PRESET: &str = "acp-internal";
 pub(crate) struct InputsContract;
@@ -32,7 +35,6 @@ pub(crate) struct PrivateInputs {
     process: Arc<dyn rsi_process::DuplexProcess>,
     sandbox: Arc<dyn rsi_sandbox::Sandbox>,
     state: Mutex<State>,
-    changed: tokio::sync::Notify,
     builds: Arc<tokio::sync::Semaphore>,
     tasks: TaskTracker,
     stop: CancellationToken,
@@ -51,16 +53,50 @@ struct Binding {
 }
 #[derive(Default)]
 struct State {
-    entries: BTreeMap<SessionId, Binding>,
-    pending: BTreeMap<SessionId, CancellationToken>,
+    roots: BTreeMap<SessionId, Root>,
     claims: Claims,
+}
+
+#[derive(Default)]
+struct Root {
+    closing: Option<watch::Sender<Result<(), Failure>>>,
+    preparing: Option<CancellationToken>,
+    // A staged binding stays private until acceptance. Taking it reserves the slot for retirement.
+    binding: Option<Binding>,
+}
+impl Root {
+    fn begin_close(&mut self) -> (Option<Binding>, watch::Receiver<Result<(), Failure>>) {
+        if let Some(done) = &self.closing {
+            return (None, done.subscribe());
+        }
+        let (done, wait) = watch::channel(Ok(()));
+        self.closing = Some(done);
+        if let Some(cancel) = &self.preparing {
+            cancel.cancel();
+            (None, wait)
+        } else {
+            (self.binding.take(), wait)
+        }
+    }
+    fn finish(self, result: Result<(), Failure>) {
+        if let Some(done) = self.closing {
+            let _ = done.send(result);
+        }
+    }
+
+    fn ready(&self) -> Option<&Binding> {
+        if self.preparing.is_some() {
+            None
+        } else {
+            self.binding.as_ref()
+        }
+    }
 }
 
 #[derive(Default)]
 struct Claims(BTreeMap<SessionId, std::sync::Weak<()>>);
 impl Claims {
     fn claim(&mut self, id: &SessionId, owner: &Arc<()>) -> Result<(), Failure> {
-        self.0.retain(|_, owner| owner.strong_count() != 0);
         if let Some(existing) = self.0.get(id).and_then(std::sync::Weak::upgrade) {
             return if Arc::ptr_eq(&existing, owner) {
                 Ok(())
@@ -68,8 +104,11 @@ impl Claims {
                 Err(Failure::Busy)
             };
         }
-        if self.0.len() >= 256 {
-            return Err(Failure::Busy);
+        if self.0.len() >= MAX_ROOTS {
+            self.0.retain(|_, owner| owner.strong_count() != 0);
+            if self.0.len() >= MAX_ROOTS {
+                return Err(Failure::Busy);
+            }
         }
         self.0.insert(id.clone(), Arc::downgrade(owner));
         Ok(())
@@ -115,7 +154,6 @@ impl PrivateInputs {
             process,
             sandbox,
             state: Mutex::new(State::default()),
-            changed: tokio::sync::Notify::new(),
             builds: Arc::new(tokio::sync::Semaphore::new(8)),
             tasks: TaskTracker::new(),
             stop: CancellationToken::new(),
@@ -138,7 +176,11 @@ impl PrivateInputs {
             .fork_origin()
             .map_or(header.session_id(), |origin| &origin.root_session_id);
         let state = self.state.lock().expect("private ACP inputs");
-        let binding = state.entries.get(root).ok_or_else(unavailable)?;
+        let binding = state
+            .roots
+            .get(root)
+            .and_then(Root::ready)
+            .ok_or_else(unavailable)?;
         if header.canonical_cwd() != binding.cwd || header.agent_preset_id().as_str() != PRESET {
             return Err(unavailable());
         }
@@ -150,7 +192,7 @@ impl PrivateInputs {
 
     pub(crate) async fn prepare(
         self: &Arc<Self>,
-        id: SessionId,
+        id: &SessionId,
         cwd: String,
         servers: Vec<schema::McpServer>,
         seed: Option<AgentGenerationSeed>,
@@ -158,19 +200,13 @@ impl PrivateInputs {
         let request_sha256: [u8; 32] =
             Sha256::digest(serde_json::to_vec(&(&cwd, &servers)).map_err(|_| Failure::Parameters)?)
                 .into();
-        let cancellation = self.stop.child_token();
-        let cancel_on_drop = cancellation.clone().drop_guard();
-        let (response, receive) = tokio::sync::oneshot::channel();
-        let (accepted, acknowledgment) = tokio::sync::oneshot::channel();
-        {
+        let (receive, accepted, cancel_on_drop) = {
             let mut state = self.state.lock().expect("private ACP inputs");
             if self.stop.is_cancelled() {
                 return Err(Failure::Backend);
             }
-            if state.pending.contains_key(&id) {
-                return Err(Failure::Busy);
-            }
-            if let Some(binding) = state.entries.get(&id) {
+            if let Some(root) = state.roots.get(id) {
+                let binding = root.ready().ok_or(Failure::Busy)?;
                 return if binding.cwd == cwd
                     && binding.request_sha256 == request_sha256
                     && matches_seed(binding.pin.domains().baseline(), seed.as_ref())
@@ -180,14 +216,7 @@ impl PrivateInputs {
                     Err(Failure::Parameters)
                 };
             }
-            if state
-                .entries
-                .keys()
-                .chain(state.pending.keys())
-                .collect::<BTreeSet<_>>()
-                .len()
-                >= 256
-            {
+            if state.roots.len() >= MAX_ROOTS {
                 return Err(Failure::Busy);
             }
             let permit = self
@@ -195,10 +224,21 @@ impl PrivateInputs {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| Failure::Busy)?;
-            state.pending.insert(id.clone(), cancellation.clone());
+            let cancellation = self.stop.child_token();
+            let cancel_on_drop = cancellation.clone().drop_guard();
+            let (response, receive) = oneshot::channel();
+            let (accepted, acknowledgment) = oneshot::channel();
+            state.roots.insert(
+                id.clone(),
+                Root {
+                    preparing: Some(cancellation.clone()),
+                    ..Root::default()
+                },
+            );
             let id = id.clone();
             let owner = self.clone();
             self.tasks.spawn(async move {
+                let _permit = permit;
                 let result = owner
                     .build(
                         &id,
@@ -212,17 +252,16 @@ impl PrivateInputs {
                 owner
                     .publish(&id, result, cancellation, response, acknowledgment)
                     .await;
-                drop(permit);
             });
-        }
+            (receive, accepted, cancel_on_drop)
+        };
         receive.await.map_err(|_| Failure::Backend)??;
-        {
-            let mut state = self.state.lock().expect("private ACP inputs");
-            accepted.send(()).map_err(|()| Failure::Backend)?;
-            state.pending.remove(&id);
-            self.changed.notify_waiters();
+        let mut state = self.state.lock().expect("private ACP inputs");
+        if cancel_on_drop.disarm().is_cancelled() {
+            return Err(Failure::Backend);
         }
-        cancel_on_drop.disarm();
+        accepted.send(()).map_err(|()| Failure::Backend)?;
+        state.roots.get_mut(id).expect("reserved root").preparing = None;
         Ok(())
     }
 
@@ -231,46 +270,53 @@ impl PrivateInputs {
         id: &SessionId,
         result: Result<Binding, Failure>,
         cancellation: CancellationToken,
-        response: tokio::sync::oneshot::Sender<Result<(), Failure>>,
-        acknowledgment: tokio::sync::oneshot::Receiver<()>,
+        response: oneshot::Sender<Result<(), Failure>>,
+        acknowledgment: oneshot::Receiver<()>,
     ) {
-        let result = match result {
-            Ok(binding) if !cancellation.is_cancelled() => {
+        let binding = match result {
+            Err(error) => {
+                self.release_root(id, Ok(()));
+                let _ = response.send(Err(error));
+                return;
+            }
+            Ok(binding) if cancellation.is_cancelled() => {
+                let _ = response.send(Err(Failure::Backend));
+                binding
+            }
+            Ok(binding) => {
                 self.state
                     .lock()
                     .expect("private ACP inputs")
-                    .entries
-                    .insert(id.clone(), binding);
-                Ok(())
+                    .roots
+                    .get_mut(id)
+                    .expect("reserved root")
+                    .binding = Some(binding);
+                if response.send(Ok(())).is_ok() && accepted(acknowledgment, &cancellation).await {
+                    return;
+                }
+                self.state
+                    .lock()
+                    .expect("private ACP inputs")
+                    .roots
+                    .get_mut(id)
+                    .expect("reserved root")
+                    .binding
+                    .take()
+                    .expect("unaccepted binding")
             }
-            Ok(binding) => {
-                let _cleanup = retire(binding).await;
-                Err(Failure::Backend)
-            }
-            Err(error) => Err(error),
         };
-        let published = result.is_ok();
-        let delivered = response.send(result).is_ok();
-        let acknowledged = delivered && published && acknowledgment.await.is_ok();
-        if published && !acknowledged {
-            let binding = self
-                .state
-                .lock()
-                .expect("private ACP inputs")
-                .entries
-                .remove(id);
-            if let Some(binding) = binding {
-                let _cleanup = retire(binding).await;
-            }
-        }
-        if !acknowledged {
-            self.state
-                .lock()
-                .expect("private ACP inputs")
-                .pending
-                .remove(id);
-            self.changed.notify_waiters();
-        }
+        self.release_root(id, retire(binding).await);
+    }
+
+    fn release_root(&self, id: &SessionId, result: Result<(), Failure>) {
+        let root = self
+            .state
+            .lock()
+            .expect("private ACP inputs")
+            .roots
+            .remove(id)
+            .expect("reserved root");
+        root.finish(result);
     }
 
     async fn build(
@@ -390,53 +436,26 @@ impl PrivateInputs {
         }
     }
     pub(crate) async fn close(self: &Arc<Self>, id: &SessionId) -> Result<(), Failure> {
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let pending = {
-                let state = self.state.lock().expect("private ACP inputs");
-                if let Some(pending) = state.pending.get(id) {
-                    pending.cancel();
-                    true
-                } else {
-                    false
-                }
-            };
-            if !pending {
-                break;
-            }
-            changed.await;
-        }
-        let receive = {
+        let mut wait = {
             let mut state = self.state.lock().expect("private ACP inputs");
             if self.stop.is_cancelled() {
                 return Err(Failure::Backend);
             }
-            if state.pending.contains_key(id) {
-                return Err(Failure::Busy);
-            }
-            let Some(binding) = state.entries.remove(id) else {
+            let Some(root) = state.roots.get_mut(id) else {
                 return Ok(());
             };
-            state.pending.insert(id.clone(), CancellationToken::new());
-            let owner = self.clone();
-            let id = id.clone();
-            let (send, receive) = tokio::sync::oneshot::channel();
-            self.tasks.spawn(async move {
-                let result = retire(binding).await;
-                owner
-                    .state
-                    .lock()
-                    .expect("private ACP inputs")
-                    .pending
-                    .remove(&id);
-                owner.changed.notify_waiters();
-                let _ = send.send(result);
-            });
-            receive
+            let (binding, wait) = root.begin_close();
+            if let Some(binding) = binding {
+                let owner = self.clone();
+                let id = id.clone();
+                self.tasks.spawn(async move {
+                    owner.release_root(&id, retire(binding).await);
+                });
+            }
+            wait
         };
-        receive.await.map_err(|_| Failure::Backend)?
+        wait.changed().await.map_err(|_| Failure::Backend)?;
+        *wait.borrow()
     }
     pub(crate) async fn shutdown(&self) -> Result<(), Failure> {
         {
@@ -445,14 +464,29 @@ impl PrivateInputs {
             self.tasks.close();
         }
         self.tasks.wait().await;
-        let entries = std::mem::take(&mut self.state.lock().expect("private ACP inputs").entries);
+        let roots = std::mem::take(&mut self.state.lock().expect("private ACP inputs").roots);
         let mut clean = true;
-        for binding in entries.into_values() {
+        for root in roots.into_values() {
+            let binding = root.binding.expect("all pending root tasks joined");
             clean &= retire(binding).await.is_ok();
         }
         if clean { Ok(()) } else { Err(Failure::Backend) }
     }
 }
+async fn accepted(
+    mut acknowledgment: oneshot::Receiver<()>,
+    cancellation: &CancellationToken,
+) -> bool {
+    tokio::select! {
+        result=&mut acknowledgment => result.is_ok(),
+        ()=cancellation.cancelled()=>{
+            // Close rejects late sends but preserves acceptance that won the race.
+            acknowledgment.close();
+            acknowledgment.await.is_ok()
+        }
+    }
+}
+
 fn matches_seed(
     baseline: &[rsi_agent_session_protocol::DomainSnapshot],
     seed: Option<&AgentGenerationSeed>,
@@ -571,6 +605,44 @@ fn configuration(
 #[cfg(test)]
 mod claim_tests {
     use super::*;
+    #[tokio::test]
+    async fn closing_waiters_see_the_same_retirement_failure() {
+        let cancel = CancellationToken::new();
+        let mut root = Root {
+            preparing: Some(cancel.clone()),
+            ..Root::default()
+        };
+        let (_, mut first) = root.begin_close();
+        let (_, mut second) = root.begin_close();
+        assert!(cancel.is_cancelled());
+        root.finish(Err(Failure::Backend));
+        for wait in [&mut first, &mut second] {
+            wait.changed().await.unwrap();
+            assert_eq!(*wait.borrow(), Err(Failure::Backend));
+        }
+    }
+
+    #[test]
+    fn closing_an_unaccepted_root_does_not_wait_for_a_paused_caller() {
+        use futures_util::FutureExt;
+        let cancel = CancellationToken::new();
+        let (caller, worker) = oneshot::channel();
+        cancel.cancel();
+        assert_eq!(accepted(worker, &cancel).now_or_never(), Some(false));
+        assert!(caller.send(()).is_err());
+
+        let (caller, worker) = oneshot::channel();
+        caller.send(()).unwrap();
+        assert_eq!(accepted(worker, &cancel).now_or_never(), Some(true));
+
+        let (caller, worker) = oneshot::channel();
+        drop(caller);
+        assert_eq!(
+            accepted(worker, &CancellationToken::new()).now_or_never(),
+            Some(false)
+        );
+    }
+
     #[test]
     fn private_manifest_equality_does_not_freeze_historical_output_declarations() {
         use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot, DomainStateValue};
@@ -609,6 +681,18 @@ mod claim_tests {
         claims
             .claim(&SessionId::new("session-0").unwrap(), &successor)
             .unwrap();
+    }
+    #[test]
+    fn an_expired_claim_can_be_replaced_without_waiting_for_capacity() {
+        let mut claims = Claims::default();
+        let id = SessionId::new("abandoned").unwrap();
+        claims.claim(&id, &Arc::new(())).unwrap();
+        let owner = Arc::new(());
+        claims.claim(&id, &owner).unwrap();
+        assert!(matches!(
+            claims.claim(&id, &Arc::new(())),
+            Err(Failure::Busy)
+        ));
     }
     #[test]
     fn one_editor_cannot_take_or_release_another_editors_session_resources() {

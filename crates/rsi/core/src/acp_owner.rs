@@ -76,7 +76,7 @@ impl rsi_acp_agent::SessionOwner for Owner {
             .insert(id.clone());
         let result = async {
             self.inputs
-                .prepare(id.clone(), cwd_text, request.mcp_servers, None)
+                .prepare(&id, cwd_text, request.mcp_servers, None)
                 .await?;
             let workspace = self
                 .workspaces
@@ -172,7 +172,7 @@ impl rsi_acp_agent::SessionOwner for Owner {
         let result = self
             .inputs
             .prepare(
-                id.clone(),
+                &id,
                 header.canonical_cwd().to_owned(),
                 request.mcp_servers,
                 seed,

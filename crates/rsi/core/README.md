@@ -502,15 +502,19 @@ non-initial generation updates cannot be mistaken for that seed.
 Plain canonical history reads do not establish an execution proof.
 The source resolves descendants through their validated root lineage, retaining
 the same private provider. Private input failure cannot fall back to Host MCP.
-Preparation reserves the root ID before starting effects. The 256-root budget
-includes preparing and retiring roots, with at most eight concurrent builds.
-Admission and task registration share the shutdown lock; abandoned preparation
-retains ownership until its MCP processes and composition are retired.
-Closing a preparing root cancels that exact build and awaits its cleanup. The
+Preparation reserves one slot per root ID before starting effects. The 256-root
+limit includes preparing and retiring roots, with at most eight concurrent
+builds. Admission and task registration share the shutdown lock. A composition
+becomes visible only when the waiting caller accepts it. Closing a preparing
+root or shutting down cancels the handoff even if the caller has stopped
+polling. The build keeps its slot until acceptance or complete cleanup.
+Concurrent close callers share the cleanup result of that exact root, including
+failures. An older close cannot cancel a later reservation of the same ID. The
 ACP Session owner registers roots before preparation so connection shutdown can
 retire unpublished inputs as well as attached Sessions. Shutdown attempts every
 owned Session even if an earlier close fails. Session claims weakly reference
-their connection owner; expired owners are pruned before admitting a new claim.
+their connection owner. An expired claim can be replaced immediately. A full
+claim table discards expired owners before applying the limit.
 
 Standalone default selection opens the same preset Settings field as the
 Service. Reading, selecting or clearing an ID needs no Agent compiler, preset
