@@ -6033,7 +6033,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   cursor: pointer;
 }
 @media (pointer: coarse) {
-  .rsi-model-search, .rsi-model-candidate { min-height: 44px; }
+  .rsi-model-menu :is(.rsi-model-search, button) { min-width: 44px; min-height: 44px; }
 }
 .rsi-model-candidate:is(:hover, [data-highlighted="true"]) {
   background: var(--rsi-surface-muted);

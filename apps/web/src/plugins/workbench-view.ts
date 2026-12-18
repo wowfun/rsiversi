@@ -32,7 +32,7 @@ import {
   createQuotePreviewController,
   splitLeadingBlockquotes,
 } from "../features/composer/quote-preview.ts";
-import { createSearchableModelPicker } from "../features/composer/model-selection.ts";
+import { createModelMenu, createSearchableModelPicker, mountModelLabel } from "../features/composer/model-selection.ts";
 import { showConfirmation } from "../features/composer/confirmation.ts";
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
 import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
@@ -348,15 +348,18 @@ export function mountWorkbenchApp(
   const modelStatus = doc.createElement("p");
   modelStatus.className = "rsi-muted-note";
   modelStatus.setAttribute("role", "status");
-  modelMenu.append(modelStatus);
+  const modelRoot = doc.createElement("div");
+  modelRoot.append(modelStatus);
+  const labelSlot = composition.handles["conversation.input.model.label"];
   const searchableModelPicker = createSearchableModelPicker({
     doc,
+    labels: labelSlot && {slots, handle:labelSlot},
     describeCached: ref => controller.setup.cachedDescription(modelRouteKey(ref)),
     onSelect: ref => {
       applyComposerModelChange(ref, null);
     },
   });
-  modelMenu.append(searchableModelPicker.container);
+  modelRoot.append(searchableModelPicker.container);
   const modelButton = doc.createElement("button");
   modelButton.type = "button";
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
@@ -377,14 +380,31 @@ export function mountWorkbenchApp(
     const label = doc.createElement("label");
     const name = doc.createElement("span");
     label.append(name, select);
-    modelMenu.append(label);
+    modelRoot.append(label);
     return name;
   });
 
   const configureModelBtn = doc.createElement("button");
   configureModelBtn.type = "button";
   configureModelBtn.className = "rsi-btn-ghost";
-  modelMenu.append(configureModelBtn, teamMode.element);
+  modelRoot.append(configureModelBtn, teamMode.element);
+  const showModelActions = createModelMenu(modelMenu, modelButton, modelRoot,
+    composition.handles["conversation.input.model.options"], composition.handles["conversation.input.model.pane"],
+    message => controller.store.setState(s => ({...s, lastError:message})));
+  let captionSlot: SlotOutletController | undefined;
+  let captionRoute: ModelRefWire | undefined;
+
+  function showModelLabel(text: string, selected?: ModelRefWire | null) {
+    if (captionSlot && captionRoute === selected) return;
+    captionSlot?.dispose();
+    captionRoute = selected ?? undefined;
+    captionSlot = selected && labelSlot && slots.activeSessionId
+      ? mountModelLabel(labelSlot, modelCaption, selected, "trigger", true) : undefined;
+    if (!captionSlot) {
+      modelCaption.hidden = false;
+      modelCaption.textContent = text;
+    }
+  }
 
   const applyComposerModelChange = (model: ModelRefWire, effort: string | null) => {
     const activeSessionId = controller.store.getSnapshot().activeSessionId;
@@ -1933,7 +1953,7 @@ export function mountWorkbenchApp(
       if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
       modelButton.popoverTargetElement = null;
       modelButton.dataset.action = "configure-models";
-      modelCaption.textContent = modelButton.title = t("composer.model.configure");
+      showModelLabel(modelButton.title = t("composer.model.configure"));
       modelEffort.textContent = "";
       modelButton.removeAttribute("aria-label");
     } else {
@@ -1944,7 +1964,7 @@ export function mountWorkbenchApp(
       const effort = selected && (effectiveSelection?.reasoning_effort ?? desc?.profile?.reasoning_efforts?.default);
       const caption = selected?.model ?? t("composer.model.choose");
       const detail = effort ? " · " + effort : "";
-      modelCaption.textContent = caption;
+      showModelLabel(caption, selected);
       modelEffort.textContent = detail;
       modelButton.setAttribute("aria-label", t("composer.model.label") + " · " + caption + detail);
       modelButton.title = (activeRouteKey || caption) + detail;
@@ -2009,8 +2029,10 @@ export function mountWorkbenchApp(
   modelMenu.addEventListener("beforetoggle", event => {
     if (event.newState === "open") {
       renderModelOptions(true);
+      showModelActions(true);
     } else {
       if (modelMenu.contains(doc.activeElement)) modelButton.focus();
+      showModelActions(false);
       teamMode.element.open = false;
       effortModel = undefined;
       searchableModelPicker.close();
@@ -3520,6 +3542,7 @@ export function mountWorkbenchApp(
       if (frameHero) showChoices(false);
       showHeaderActions(undefined);
       teamMode.bind(undefined);
+      showModelLabel("");
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }

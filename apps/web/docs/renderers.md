@@ -115,6 +115,22 @@ and enforce the complete client composition contract:
   Session owns that row. Replacing or retiring a contribution releases its
   actions without remounting peers. Removing the focused action returns
   focus to the workspace button while the row remains visible.
+- The model menu appends `conversation.input.model.options` to the shared
+  catalog, scope and teamwork controls for a Session. An option can call
+  `openPane({key, title})` to present `conversation.input.model.pane` for
+  that key. Set `data-model-menu-pane` on its button for focus return.
+  Both receive `dismiss` and `reportFailure(message)`. `locked` follows
+  the availability of the owner's model controls. Closing the menu or
+  changing composers retires these actions. Leaving a pane retires its
+  actions and removes its controls while preserving the search, options
+  and focus in the parent.
+- `conversation.input.model.label` replaces only the inline name on the
+  selected Session trigger or a visible catalog option. `placement` is
+  `trigger` or `option`. The renderer receives `selected`, `provider` and
+  `model`. Their IDs and display names use the route's deployment and model.
+  Keep the label noninteractive. Selection, effort, accessible name and
+  the exact deployment and model pair stay with the owner. Removing the
+  renderer restores visible route names. Option buttons have 44 pixel touch targets.
 - `conversation.input.model.teamIcon` supplies the decorative glyph on the
   model button for a Session with teamwork enabled. The owner supplies its
   square size in CSS pixels and the accessible state. The icon has no action.

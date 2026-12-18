@@ -1505,7 +1505,9 @@ its selection unavailable, the trigger invites the user to choose a model.
 Opening it explains the Host's reason and offers the current catalog choices.
 The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
-the model menu is open. Switching composers closes the menu. Retired choices
+the model menu is open. In a contributed detail pane, Back or Escape returns
+to the invoking option and preserves the search. A second Escape closes
+the menu. Switching composers closes the menu. Retired choices
 cannot change a model. In search, the current matching deployment and model
 start highlighted. Otherwise the first match does. Arrow navigation stays
 with that exact pair across catalog updates. If it leaves the results the

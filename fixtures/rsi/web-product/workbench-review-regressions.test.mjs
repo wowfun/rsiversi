@@ -1409,6 +1409,7 @@ window.__E2E__ = {
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkModelExtensions(touch, serverOrigin, locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
       await checkActionCards(touch,serverOrigin,locale,true);
@@ -10044,6 +10045,122 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkModelExtensions(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(origin + '/workbench');
+    await page.locator('textarea[name=prompt]').fill('Draft');
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      const configuredModels = ['lab','lab/vendor'].map(deployment => ({deployment, model:'chat:v1'}));
+      controller.setup.cachedDescription = () => ({profile:{}});
+      controller.setup.store.setState(s => ({...s, allowed:true, configuredModels, defaultModel:configuredModels[1]}));
+      controller.store.setState(s => ({...s, turnModelOverride:{model:configuredModels[1], reasoning_effort:null}}));
+    });
+    const trigger = page.locator('[data-action="model-options"]');
+    assert.equal(await trigger.textContent(), 'chat:v1');
+    const base = await trigger.getAttribute('aria-label');
+    await trigger.click();
+    const menu = page.locator('.rsi-model-menu:popover-open');
+    const search = menu.locator('[data-action="search-models"]');
+    await search.focus();
+    const option = menu.getByRole('button',{name:'Format'});
+    await page.evaluate(() => {
+      const plugin = window.__E2E__.app.slots.forGeneration('format@1', 'format');
+      window.__modelLabels = [];
+      window.__removeLabel = plugin.register({
+        id:'badge', slot:'conversation.input.model.label', order:1,
+        render(host, ctx) {
+          const {model, provider, selected, placement} = ctx.props;
+          host.textContent = (selected ? '★ ' : '') + model.name;
+          host.title = provider.id;
+          window.__modelLabels.push({ctx, provider:provider.id, placement});
+        },
+      });
+      window.__removeOption = plugin.register({
+        id:'option', slot:'conversation.input.model.options', order:1,
+        render(host, ctx) {
+          const button = document.createElement('button');
+          button.className = 'rsi-btn-ghost';
+          button.textContent = 'Format';
+          button.dataset.modelMenuPane = 'format';
+          button.disabled = ctx.props.locked;
+          button.onclick = () => ctx.props.openPane({key:'format', title:'Format settings'});
+          window.__modelOption = ctx;
+          host.append(button);
+        },
+      });
+      window.__removePane = plugin.register({
+        id:'pane', key:'format', slot:'conversation.input.model.pane', order:1,
+        render(host, ctx) {
+          const done = document.createElement('button');
+          done.textContent = 'Done';
+          done.onclick = ctx.props.dismiss;
+          done.className = 'rsi-btn';
+          host.append(done);
+          window.__modelPane = ctx;
+        },
+      });
+    });
+    assert.equal(await trigger.textContent(), '★ chat:v1');
+    assert.equal(await trigger.getAttribute('aria-label'), base);
+    const names = menu.locator('.rsi-model-candidate-title > span:first-child');
+    assert.deepEqual(await names.allTextContents(), ['chat:v1','★ chat:v1']);
+    await search.fill('lab/vendor');
+    assert.deepEqual(await names.allTextContents(), ['★ chat:v1']);
+    assert.deepEqual(await page.evaluate(() => window.__modelLabels.filter(({ctx}) => ctx.isActionValid())
+      .map(({provider,placement}) => [provider, placement]).sort()), [['lab/vendor','option'],['lab/vendor','trigger']]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-labels-${locale}.png`)});
+    await option.press('Enter');
+    const pane = menu.getByRole('group',{name:'Format settings'});
+    assert(await pane.isVisible());
+    assert(!(await search.isVisible()));
+    assert(await pane.evaluate(el => el.contains(document.activeElement)));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-pane-${locale}.png`)});
+    const retiredBack = await pane.getByRole('button').first().elementHandle();
+    await page.keyboard.press('Escape');
+    assert(await option.evaluate(el => el === document.activeElement));
+    assert.equal(await menu.locator('[data-slot="conversation.input.model.pane"]').count(), 0);
+    assert.equal(await search.inputValue(), 'lab/vendor');
+    await page.evaluate(() => window.__modelPane.props.dismiss());
+    assert(await menu.isVisible());
+    await option.click();
+    await retiredBack.evaluate(button => button.click());
+    assert(!(await search.isVisible()), 'a detached Back button cannot leave the current pane');
+    await pane.getByRole('button',{name:'Done'}).click();
+    assert(await trigger.evaluate(el => el === document.activeElement));
+    assert(await page.evaluate(() => !window.__modelOption.isActionValid()));
+    const retired = await page.evaluateHandle(() => window.__modelOption.props);
+    await trigger.click();
+    await retired.evaluate(actions => actions.openPane({key:'format', title:'Format settings'}));
+    assert(!(await pane.isVisible()));
+    await option.click();
+    await page.evaluate(() => window.__removePane());
+    assert(await option.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => window.__removeLabel());
+    assert.equal(await trigger.textContent(), 'chat:v1');
+    assert.deepEqual(await names.allTextContents(), ['chat:v1','chat:v1']);
+    assert(await names.evaluateAll(rows => rows.every(name => name.checkVisibility())),
+      'removing the renderer leaves every model name visible');
+    assert(await option.evaluate(el => !matchMedia('(pointer:coarse)').matches || el.offsetHeight >= 44),
+      'the option has a touch target');
+    assert(await page.evaluate(() => window.__modelLabels.every(({ctx}) => !ctx.isActionValid())));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`model-options-${locale}.png`)});
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, turnModelOverride:null, sessionModelUnavailableReason:'offline',
+    })));
+    assert(await trigger.locator('span > span').first().isVisible(), 'the unavailable caption remains visible');
+    await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
+    assert(!(await menu.isVisible()));
+    assert(await page.evaluate(() => !window.__modelOption.isActionValid()));
+    await page.evaluate(() => window.__removeOption());
+    await retired.dispose();
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkModelCatalogRefresh(page) {
