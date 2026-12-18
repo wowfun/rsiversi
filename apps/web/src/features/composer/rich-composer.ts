@@ -80,28 +80,34 @@ export function detectComposerTrigger(
   if (caret < 0 || caret > text.length) return null;
   const before = text.slice(0, caret);
 
-  // Quoted `@"path with spaces`
-  const quotedAt = /(?:^|[\s([{])@"([^"\r\n]*)$/.exec(before);
-  if (quotedAt) {
-    const query = quotedAt[1] ?? "";
-    const start = caret - query.length - 2;
-    return {
-      trigger: "@",
-      query,
-      quoted: true,
-      start,
-      end: text[caret] === '"' ? caret + 1 : caret,
-      leading: text.search(/\S/) === start,
-    };
+  const at = before.includes("@");
+  if (!at && !before.includes("/") && !before.includes("$")) return null;
+  if (at && before.includes('"')) {
+    const quote = before.lastIndexOf('"');
+    const start = quote - 1;
+    if (before[start] === "@" && (start === 0 || /[\s([{]/.test(before[start - 1]!))) {
+      const query = before.slice(quote + 1);
+      if (!/[\r\n]/.test(query)) return {
+        trigger: "@", query, quoted: true, start,
+        end: text[caret] === '"' ? caret + 1 : caret,
+        leading: text.search(/\S/) === start,
+      };
+    }
   }
 
-  // Unquoted `/`, `@`, or `$` at start or after whitespace / opening punctuation.
-  const match = /(?:^|[\s([{])([/@$])([^\s]*)$/.exec(before);
-  if (!match) return null;
+  // Skip ordinary word and line prefixes. Consume each candidate once,
+  // including when tabs or other whitespace separate the remaining words.
+  const token = /(?<=^|[\s([{])([/@$])(\S*)/g;
+  if (before.includes(" ")) token.lastIndex = before.lastIndexOf(" ");
+  if (before.includes("\n", token.lastIndex)) token.lastIndex = before.lastIndexOf("\n");
+  let match;
+  do {
+    match = token.exec(before);
+    if (!match) return null;
+  } while (token.lastIndex < caret);
   const trigger = match[1] as TriggerKind;
-  const query = match[2] ?? "";
+  const query = match[2]!;
   const start = caret - query.length - 1;
-
   if (trigger === "@" && query.includes('"')) return null;
   if (trigger === "/" && (options.hasCommandClaim || query.startsWith("/"))) return null;
 
@@ -116,7 +122,7 @@ export function detectComposerTrigger(
   };
 }
 
-const trailingPunctuation = /[.,;:!?，。；：！？]+$/u;
+const pathPunctuation = /[.,;:!?，。；：！？]/u;
 
 function isUnquotedPath(path: string): boolean {
   return path.includes(".") || path.includes("/");
@@ -124,7 +130,7 @@ function isUnquotedPath(path: string): boolean {
 
 export function formatMention(path: string, quoted = false): string | undefined {
   if (/[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return;
-  if (quoted || !isUnquotedPath(path) || /[\s)\]}]/u.test(path) || trailingPunctuation.test(path)) {
+  if (quoted || !isUnquotedPath(path) || /[\s)\]}]/u.test(path) || pathPunctuation.test(path.at(-1)!)) {
     return '@"' + path + '"';
   }
   return "@" + path;
@@ -142,7 +148,9 @@ function* inlineMentions(text: string) {
       if (!quoted) continue;
       label = "@" + quoted;
     } else if (literal.startsWith("@")) {
-      label = literal.replace(trailingPunctuation, "");
+      let end = literal.length;
+      while (pathPunctuation.test(literal[end - 1]!)) end--;
+      label = literal.slice(0, end);
       if (!isUnquotedPath(label)) continue;
     }
     if (seen.has(label)) continue;

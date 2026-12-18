@@ -1010,6 +1010,11 @@ for that message and session confirms acceptance. The selected conversation
 recovers its transcript from the latest history page.
 An unconfirmed message keeps its ID for an explicit retry.
 
+Completion reads the unfinished token at the caret. The first
+`@`, `$` or `/` at the start of the word or immediately after an
+opening parenthesis, bracket or brace owns the token. Whitespace
+ends an unquoted word. A quoted path can span spaces up to a closing
+quote or line break. A command claim suppresses slash completion.
 After `@`, workspace paths appear before the first six matching saved
 conversations in the loaded directory. The active, archived, blank and draft
 conversations are excluded. An opening quote restricts completion to paths.

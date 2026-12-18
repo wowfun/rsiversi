@@ -31,6 +31,7 @@ import {
 import {
   createRichComposer,
   detectComposerTrigger,
+  formatMention,
 } from "../src/features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
@@ -1634,6 +1635,27 @@ test("composer completes quoted directories, preserving the open quote only whil
     assert.equal(input.value, drill ? 'Read @"my docs/read me.md" ' : 'Read @"my docs/" ');
   }
   composer.dispose();
+});
+
+test("completion preserves the earliest eligible boundary, quote and caret span", () => {
+  const at = (text, marker = "|") => detectComposerTrigger(text.replace(marker, ""), text.indexOf(marker));
+  assert.deepEqual(at("a\n[/$x(@file|.txt rest"), {
+    trigger:"/",query:"$x(@file",start:3,end:16,leading:false,quoted:false,
+  });
+  assert.deepEqual(at('\t@"one @two (a|" rest'), {
+    trigger:"@",query:"one @two (a",start:1,end:15,leading:true,quoted:true,
+  });
+  assert.equal(at('@"a b\nmore|'), null);
+  assert.equal(at('a@"file name|'), null);
+  assert.equal(at('see@not-a-token|'), null);
+  assert.equal(at('first\u3000$field| rest').trigger, "$");
+  assert.equal(at("see @my|.js").end, 7);
+  assert.equal(at(' //a|'), null);
+  assert.equal(detectComposerTrigger("/plan",5,{hasCommandClaim:true}),null);
+  assert.equal(at('($x'.repeat(500) + '\u2029end|'), null);
+  const path = 'docs/' + '!'.repeat(500) + 'a.md';
+  assert.equal(formatMention(path), '@' + path);
+  assert.equal(formatMention(path + '！？'), '@"' + path + '！？"');
 });
 
 test("a quoted drill in the middle of the draft preserves later prose, punctuation and references", async () => {
