@@ -111,6 +111,13 @@ pane). In Split mode, the file picker, notices and review toolbar
 above the two columns keep their height. The columns share the remaining
 space and retain at least six lines.
 
+Image Fit limits the picture to the available width without enlarging it.
+Actual size selects 100% and the adjacent percentage always reports
+the rendered scale. Zoom steps start at that scale, with fixed zoom between 25% and 400%. Zoom keeps the center or wheel
+pointer over the same part of the image where scrolling allows. Both edges
+of a large image remain reachable after zoom and pane resize. A rejected
+image shows a localized error.
+
 The active file name, file actions, any available local launcher, navigator
 toggle and close action share a single toolbar. A long name shortens before
 the controls wrap. Icon buttons keep a localized name and tooltip. File

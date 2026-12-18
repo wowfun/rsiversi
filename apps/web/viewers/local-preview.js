@@ -43,6 +43,7 @@ const labels = {
     empty: "This worksheet has no visible cells.",
     formulaWarn: "Formula results may be missing or out of date.",
     fit: "Fit",
+    actualSize: "Actual size",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",
     rotateLeft: "Rotate left",
@@ -68,6 +69,7 @@ const labels = {
     empty: "此工作表没有可见单元格。",
     formulaWarn: "公式结果可能缺失或已过期。",
     fit: "适应宽度",
+    actualSize: "原始尺寸",
     zoomIn: "放大",
     zoomOut: "缩小",
     rotateLeft: "向左旋转",
@@ -87,9 +89,7 @@ const labels = {
 
 const activeBlobUrls = new Set();
 function createManagedBlobUrl(bytes, mime) {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const url = URL.createObjectURL(new Blob([copy], { type: mime || "application/octet-stream" }));
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime || "application/octet-stream" }));
   activeBlobUrls.add(url);
   return url;
 }
@@ -738,70 +738,96 @@ function mountImage(bytes, mime, name, strings) {
   const shell = node("div", "preview-shell");
   const bar = node("div", "preview-bar");
   const stage = node("div", "img-stage");
-  const url = createManagedBlobUrl(bytes, mime);
   const img = node("img", "preview-image");
-  img.alt = name || "";
+  img.alt = name;
   img.draggable = false;
-  img.src = url;
+  img.decoding = "async";
   stage.append(img);
 
-  let zoom = "fit";
-  const pctLabel = node("span", "meta-pill", strings.fit);
-
-  function applyZoom() {
-    if (zoom === "fit") {
-      img.style.width = "";
-      img.style.maxWidth = "100%";
-      pctLabel.textContent = strings.fit;
-    } else {
-      const base = img.naturalWidth || 640;
-      img.style.maxWidth = "none";
-      img.style.width = `${Math.round(base * (zoom / 100))}px`;
-      pctLabel.textContent = `${zoom}%`;
-    }
-    requestAnimationFrame(() => {
-      const pannable = stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2;
-      stage.classList.toggle("is-pannable", pannable);
-    });
+  const fit = makeButton(strings.fit, () => setZoom(null), true);
+  const out = iconButton("−", strings.zoomOut, () => setZoom(scale() - 0.25));
+  const percent = node("output", "meta-pill");
+  const into = iconButton("+", strings.zoomIn, () => setZoom(scale() + 0.25));
+  const actual = makeButton(strings.actualSize, () => setZoom(1), false);
+  bar.append(fit, out, percent, into, actual);
+  for (const control of [fit, out, into, actual]) control.disabled = true;
+  let zoom = null;
+  function scale() {
+    return zoom ?? img.getBoundingClientRect().width / img.naturalWidth;
   }
 
-  const setZoom = next => {
-    zoom = next === "fit" ? "fit" : Math.min(400, Math.max(25, Math.round(next)));
-    applyZoom();
-  };
-  const stepZoom = delta => setZoom((zoom === "fit" ? 100 : zoom) + delta);
+  function refresh() {
+    const current = scale();
+    const label = Math.round(current * 100) + "%";
+    if (percent.textContent !== label) percent.textContent = label;
+    out.disabled = current <= 0.25;
+    into.disabled = current >= 4;
+    const pannable = stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight;
+    stage.classList.toggle("is-pannable", pannable);
+    stage.tabIndex = pannable ? 0 : -1;
+  }
 
-  bar.append(
-    makeButton(strings.fit, () => setZoom("fit")),
-    iconButton("−", strings.zoomOut, () => stepZoom(-25)),
-    pctLabel,
-    iconButton("+", strings.zoomIn, () => stepZoom(25)),
-    makeButton("100%", () => setZoom(100)),
-  );
+  function setZoom(next, event) {
+    if (next !== null) next = Math.max(0.25, Math.min(4, next));
+    if (next === zoom) return;
+    const previous = img.getBoundingClientRect();
+    const x = event?.clientX ?? stage.offsetLeft + stage.clientWidth / 2;
+    const y = event?.clientY ?? stage.offsetTop + stage.clientHeight / 2;
+    zoom = next;
+    fit.setAttribute("aria-pressed", String(zoom === null));
+    actual.setAttribute("aria-pressed", String(zoom === 1));
+    img.style.maxWidth = zoom === null ? "100%" : "none";
+    img.style.width = zoom === null ? "" : img.naturalWidth * zoom + "px";
+    const bounds = img.getBoundingClientRect();
+    const ratio = bounds.width / previous.width;
+    stage.scrollLeft += bounds.left + (x - previous.left) * ratio - x;
+    stage.scrollTop += bounds.top + (y - previous.top) * ratio - y;
+    refresh();
+  }
 
-  img.addEventListener("load", applyZoom, { once: true });
-  stage.addEventListener("wheel", ev => {
-    if (!ev.ctrlKey && !ev.metaKey) return;
-    ev.preventDefault();
-    stepZoom(ev.deltaY < 0 ? 25 : -25);
-  }, { passive: false });
+  const {signal} = docAbort;
+  img.addEventListener("load", () => {
+    fit.disabled = actual.disabled = false;
+    const resize = new ResizeObserver(refresh);
+    resize.observe(stage);
+    activeCleanups.push(() => resize.disconnect());
+    refresh();
+  }, {once: true, signal});
+  img.addEventListener("error", () => {
+    resetPreviewState();
+    mountErrorNotice(null, strings);
+  }, {once: true, signal});
+  img.src = createManagedBlobUrl(bytes, mime);
 
-  stage.addEventListener("pointerdown", ev => {
-    if (ev.button !== 0 || !stage.classList.contains("is-pannable")) return;
+  stage.addEventListener("wheel", event => {
+    if (!(event.ctrlKey || event.metaKey) || !event.deltaY || !img.naturalWidth) return;
+    event.preventDefault();
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stage.clientHeight : 1;
+    const delta = Math.max(-40, Math.min(40, event.deltaY * unit));
+    if (delta > 0 ? out.disabled : into.disabled) return;
+    setZoom(scale() * Math.exp(-delta * 0.01), event);
+  }, {passive: false});
+
+  let drag;
+  stage.addEventListener("pointerdown", event => {
+    if (drag || event.button !== 0 || event.pointerType === "touch" || !stage.classList.contains("is-pannable")) return;
+    stage.setPointerCapture(event.pointerId);
+    drag = {id: event.pointerId, x: stage.scrollLeft + event.clientX, y: stage.scrollTop + event.clientY};
     stage.classList.add("is-panning");
-    const sx = ev.clientX, sy = ev.clientY, sl = stage.scrollLeft, st = stage.scrollTop;
-    const onMove = mv => {
-      stage.scrollLeft = sl - (mv.clientX - sx);
-      stage.scrollTop = st - (mv.clientY - sy);
-    };
-    const onUp = () => {
-      stage.classList.remove("is-panning");
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
   });
+  stage.addEventListener("pointermove", event => {
+    if (drag?.id !== event.pointerId) return;
+    stage.scrollLeft = drag.x - event.clientX;
+    stage.scrollTop = drag.y - event.clientY;
+  });
+  function endPan(event) {
+    if (drag?.id !== event.pointerId) return;
+    drag = undefined;
+    stage.classList.remove("is-panning");
+  }
+  stage.addEventListener("lostpointercapture", endPan);
+  stage.addEventListener("pointercancel", endPan);
 
   shell.append(bar, stage);
   document.body.replaceChildren(shell);

@@ -143,6 +143,83 @@ async function checkFilePrompts(browser, origin, locale) {
   }
 }
 
+async function checkImageViewer(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setContent('<style>body{margin:0}</style><iframe width="390" height="460" sandbox="allow-scripts" src="' + origin + '/preview-local.html"></iframe>');
+    const frame = page.frames().find(frame => frame.url().endsWith('/preview-local.html'));
+    const send = content => page.evaluate(([content,locale]) => {
+      const bytes = new TextEncoder().encode(content);
+      document.querySelector("iframe").contentWindow.postMessage({
+        name:"sample.svg", mime:"image/svg+xml", bytes, locale,
+      }, "*");
+    }, [content, locale]);
+    await send('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>');
+    await frame.waitForFunction(() => document.querySelector("img")?.naturalWidth === 800);
+    const image = frame.locator("img");
+    const stage = frame.locator(".img-stage");
+    const size = () => image.evaluate(el => Math.round(el.getBoundingClientRect().width));
+    const buttons = frame.locator(".preview-bar button");
+    const fit = await size();
+    assert.ok(fit > 300 && fit < 390);
+    const plus = frame.getByRole("button", {name: locale === "en" ? "Zoom in" : "放大"});
+    const initialX = (await plus.boundingBox()).x;
+    await plus.click();
+    assert.equal(await size(), fit + 200, "zoom steps start at the fitted scale");
+    await frame.getByRole("button", {name: locale === "en" ? "Actual size" : "原始尺寸"}).click();
+    await plus.click();
+    assert.equal((await plus.boundingBox()).x, initialX);
+    assert.equal(await size(), 1000);
+    assert.equal(await frame.locator(".meta-pill").textContent(), "125%");
+    const edges = await stage.evaluate(el => {
+      const image = el.querySelector("img");
+      el.scrollLeft = el.scrollWidth;
+      const right = image.getBoundingClientRect().right;
+      el.scrollLeft = 0;
+      return [image.getBoundingClientRect().left,el.clientWidth-right];
+    });
+    assert.ok(edges.every(value => value >= 0), JSON.stringify(edges));
+    await stage.evaluate(el => el.addEventListener("pointerdown", event => {
+      el.dataset.dragPointer = event.pointerId;
+    }, {once:true}));
+    await page.mouse.move(232,210);
+    await page.mouse.down();
+    await page.mouse.move(126,210);
+    assert.ok(await stage.evaluate(el => el.scrollLeft > 0));
+    const pointerId = Number(await stage.getAttribute("data-drag-pointer"));
+    await stage.dispatchEvent("pointercancel", {pointerId:pointerId+1});
+    assert.equal(await stage.evaluate(el => el.classList.contains("is-panning")), true);
+    await stage.dispatchEvent("pointercancel", {pointerId});
+    assert.equal(await stage.evaluate(el => el.classList.contains("is-panning")), false);
+    await page.mouse.up();
+    const anchor = await stage.evaluate(el => {
+      const image = el.querySelector("img");
+      const x = 140;
+      const fraction = () => (x - image.getBoundingClientRect().left) / image.getBoundingClientRect().width;
+      const before = fraction();
+      el.dispatchEvent(new WheelEvent("wheel", {deltaY:-10, ctrlKey:true, clientX:x, clientY:175}));
+      return { drift:Math.abs(fraction()-before)*image.getBoundingClientRect().width, width:image.width };
+    });
+    assert.ok(anchor.width > 1000 && anchor.drift <= 1, JSON.stringify(anchor));
+    await buttons.first().click();
+    assert.equal(await size(),fit);
+    await page.locator("iframe").evaluate(el => { el.width = "275"; });
+    await frame.waitForFunction(() => {
+      const width = document.querySelector("img").getBoundingClientRect().width;
+      return width < 275 && document.querySelector(".meta-pill").textContent === Math.round(width / 8) + "%";
+    });
+    await send('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="500"/>');
+    await frame.waitForFunction(() => document.querySelector("img")?.naturalWidth === 2000);
+    assert.equal(await buttons.nth(1).isDisabled(),true);
+    const smallFit = await size();
+    await stage.dispatchEvent("wheel", {ctrlKey:true, deltaY:40});
+    assert.equal(await size(),smallFit);
+    await send("invalid");
+    await frame.getByRole("status").filter({hasText: locale === "en" ? "could not be read" : "无法"}).waitFor();
+    assert.equal(await image.count(),0);
+  } finally { await page.close(); }
+}
+
 async function checkPreviewDeadline(browser, origin, locale, stall) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:1440,height:900}});
   await page.clock.install();
@@ -1253,6 +1330,7 @@ window.__E2E__ = {
   try {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
+    await checkImageViewer(context, serverOrigin, locale);
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkSidebarBrowser(browser,serverOrigin,locale);

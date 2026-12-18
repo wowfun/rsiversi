@@ -95,11 +95,12 @@
   /* Image / SVG Zoom & Pan */
   .img-stage {
     flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas-bg);
-    display: flex; align-items: flex-start; justify-content: center; padding: 16px;
+    display: flex; align-items: flex-start; padding: 16px;
   }
+  .preview-bar output.meta-pill { min-width: 5ch; text-align: center; }
   .img-stage.is-pannable { cursor: grab; }
   .img-stage.is-panning { cursor: grabbing; user-select: none; }
-  .preview-image { display: block; max-width: none; height: auto; border-radius: 6px; box-shadow: 0 2px 12px #0002; }
+  .preview-image { display: block; flex: none; margin-inline: auto; max-width: 100%; height: auto; border-radius: 6px; box-shadow: 0 2px 12px #0002; }
 
   /* PDF & OOXML Paginated Documents */
   .doc-stage {

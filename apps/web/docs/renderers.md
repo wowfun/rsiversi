@@ -243,6 +243,11 @@ and enforce the complete client composition contract:
     lookup-table single-pass syntax-highlighted code (`160` eager lines with
     `docAbort`-guarded tail continuation) and Unified/Split diffs (revoking all
     `Blob` URLs on reset/teardown/`pagehide`).
+    The viewer passes the exact image byte view directly to the Blob constructor.
+    Image zoom uses intrinsic width and a scrollable, non-shrinking surface.
+    A fixed-width percentage keeps the zoom buttons in place across steps.
+    The stage captures a single drag pointer until release or cancellation.
+    Reset retires the image and its resize observer. Touch uses native scrolling.
   - HTML opens in Static Safe mode. DOMPurify produces the display tree
     directly inside the opaque preview document. Styles and data images may
     render. Active content, nested documents, navigation targets and metadata
