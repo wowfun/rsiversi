@@ -179,19 +179,26 @@ pub struct RuntimeLimits {
     pub deadlines: DeadlineLimits,
 }
 
-pub(super) struct ValidatedRuntimeLimits(RuntimeLimits);
+pub(super) struct ValidatedRuntimeLimits {
+    policy: RuntimeLimits,
+    pub(super) maximum_attempt_bytes: usize,
+}
 
 impl ValidatedRuntimeLimits {
-    pub(super) fn new(limits: RuntimeLimits) -> Result<Self> {
-        validate_nonzero(&limits)?;
-        validate_relationships(&limits)?;
-        validate_tokio_bounds(&limits)?;
-        validate_deadlines(&limits)?;
-        Ok(Self(limits))
+    pub(super) fn new(policy: RuntimeLimits) -> Result<Self> {
+        let maximum_attempt_bytes = Self::validate(&policy)?;
+        Ok(Self {
+            policy,
+            maximum_attempt_bytes,
+        })
     }
 
-    pub(super) fn configured(&self) -> &RuntimeLimits {
-        &self.0
+    pub(super) fn validate(limits: &RuntimeLimits) -> Result<usize> {
+        validate_nonzero(limits)?;
+        let maximum_attempt_bytes = validate_relationships(limits)?;
+        validate_tokio_bounds(limits)?;
+        validate_deadlines(limits)?;
+        Ok(maximum_attempt_bytes)
     }
 }
 
@@ -199,7 +206,7 @@ impl Deref for ValidatedRuntimeLimits {
     type Target = RuntimeLimits;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.policy
     }
 }
 
@@ -254,7 +261,7 @@ fn validate_nonzero(limits: &RuntimeLimits) -> Result<()> {
     Ok(())
 }
 
-fn validate_relationships(limits: &RuntimeLimits) -> Result<()> {
+fn validate_relationships(limits: &RuntimeLimits) -> Result<usize> {
     let payloads = &limits.payloads;
     if limits.topology.maximum_waterfall_listeners_per_slot > MAXIMUM_WATERFALL_LISTENERS_PER_SLOT {
         return Err(MetaError::InvalidInput(format!(
@@ -266,14 +273,12 @@ fn validate_relationships(limits: &RuntimeLimits) -> Result<()> {
             "JSON depth limit exceeds the implementation maximum of {MAXIMUM_JSON_DEPTH}"
         )));
     }
-    let maximum_identity_bytes = payloads
+    let two_identifiers = payloads
         .maximum_identifier_bytes
         .checked_mul(2)
         .ok_or_else(|| MetaError::InvalidInput("plugin identity limits overflow".to_owned()))?;
-    let maximum_requirement_bytes = payloads
-        .maximum_identifier_bytes
-        .checked_mul(2)
-        .and_then(|bytes| bytes.checked_add(std::mem::size_of::<crate::ContractVersion>()))
+    let maximum_requirement_bytes = two_identifiers
+        .checked_add(std::mem::size_of::<crate::ContractVersion>())
         .and_then(|bytes| bytes.checked_mul(limits.topology.maximum_requirements_per_fiber))
         .ok_or_else(|| MetaError::InvalidInput("requirement payload limits overflow".to_owned()))?;
     let maximum_attempt_bytes = payloads
@@ -281,7 +286,7 @@ fn validate_relationships(limits: &RuntimeLimits) -> Result<()> {
         .checked_add(payloads.maximum_prepared_state_bytes)
         .and_then(|bytes| bytes.checked_add(maximum_requirement_bytes))
         .ok_or_else(|| MetaError::InvalidInput("plugin payload limits overflow".to_owned()))?;
-    let retained_per_plugin = maximum_identity_bytes
+    let retained_per_plugin = two_identifiers
         .checked_add(payloads.maximum_config_bytes)
         .and_then(|retained| retained.checked_add(payloads.maximum_config_bytes))
         .and_then(|retained| retained.checked_add(maximum_attempt_bytes))
@@ -297,7 +302,7 @@ fn validate_relationships(limits: &RuntimeLimits) -> Result<()> {
             "a maximum plugin or Message payload exceeds its aggregate Runtime budget".to_owned(),
         ));
     }
-    Ok(())
+    Ok(maximum_attempt_bytes)
 }
 
 fn validate_tokio_bounds(limits: &RuntimeLimits) -> Result<()> {

@@ -463,7 +463,7 @@ pub struct FiberHandle {
 impl Runtime {
     /// Validates execution-independent policy without constructing a Runtime.
     pub fn validate_limits(limits: &RuntimeLimits) -> Result<()> {
-        ValidatedRuntimeLimits::new(limits.clone()).map(|_| ())
+        ValidatedRuntimeLimits::validate(limits).map(|_| ())
     }
 
     /// Creates an empty Runtime after validating capacities, arithmetic, and deadlines.
@@ -471,17 +471,26 @@ impl Runtime {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(limits: RuntimeLimits) -> Result<Self> {
         // Validate before looking up execution so invalid policies remain ordinary errors.
-        Self::validate_limits(&limits)?;
+        let limits = ValidatedRuntimeLimits::new(limits)?;
         let handle = tokio::runtime::Handle::try_current().map_err(|error| {
             MetaError::InvalidInput(format!("Runtime needs explicit execution: {error}"))
         })?;
-        Self::with_execution(limits, crate::Execution::native(handle))
+        Ok(Self::from_validated(
+            limits,
+            crate::Execution::native(handle),
+        ))
     }
 
     /// Creates an empty Runtime with explicit platform execution authority.
     pub fn with_execution(limits: RuntimeLimits, execution: crate::Execution) -> Result<Self> {
-        let limits = ValidatedRuntimeLimits::new(limits)?;
-        let resources = RuntimeResources::new(limits.configured());
+        Ok(Self::from_validated(
+            ValidatedRuntimeLimits::new(limits)?,
+            execution,
+        ))
+    }
+
+    fn from_validated(limits: ValidatedRuntimeLimits, execution: crate::Execution) -> Self {
+        let resources = RuntimeResources::new(&limits);
         let preparation_admission = Arc::new(Semaphore::new(
             limits.execution.maximum_concurrent_preparations,
         ));
@@ -497,7 +506,7 @@ impl Runtime {
             Arc::clone(&resources.pending_message_sends),
         ));
         let (revision, _) = watch::channel(0);
-        Ok(Self {
+        Self {
             inner: Arc::new(RuntimeInner {
                 revision: revision.clone(),
                 empty_local_event_bindings: std::sync::OnceLock::new(),
@@ -544,7 +553,7 @@ impl Runtime {
                 next_local_supply: AtomicU64::new(0),
                 next_attempt: AtomicU64::new(0),
             }),
-        })
+        }
     }
 
     /// Creates an unowned root Context retaining this Runtime.
@@ -570,7 +579,7 @@ impl Runtime {
 
     /// Returns the immutable limits selected at construction.
     pub fn limits(&self) -> &RuntimeLimits {
-        self.inner.limits.configured()
+        &self.inner.limits
     }
 
     /// Captures current and peak logical Runtime resource usage.

@@ -22,6 +22,62 @@ impl LocalContract for CounterContract {
 }
 
 #[derive(Debug)]
+struct MixedConsumer;
+
+#[async_trait]
+impl PluginFactory for MixedConsumer {
+    fn prepare(&self, _: &Value) -> Result<PreparedActivation> {
+        Ok(PreparedActivation::unchanged()
+            .requiring_local::<CounterContract>()
+            .requiring(rsi_meta::Requirement::new(
+                "p",
+                "c",
+                rsi_meta::ContractVersion(1),
+            )))
+    }
+
+    async fn activate(&self, _: ActivationPlan) -> Result<()> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn local_and_portable_requirements_share_one_capacity_limit() {
+    for capacity in [1, 2] {
+        let mut limits = rsi_meta::RuntimeLimits::default();
+        limits.topology.maximum_requirements_per_fiber = capacity;
+        limits.topology.maximum_dependency_edges = capacity;
+        let runtime = Runtime::new(limits).unwrap();
+        let result = runtime.prepare(resolved(Arc::new(MixedConsumer)), Value::Null);
+        if capacity == 1 {
+            assert_eq!(
+                result.unwrap_err(),
+                rsi_meta::MetaError::InvalidInput(
+                    "prepared activation has too many requirements".into()
+                )
+            );
+        } else {
+            let proof = result.unwrap();
+            let held = runtime.resource_snapshot();
+            assert_eq!(held.dependency_edges.current, 2);
+            let bytes = "test".len()
+                + "1".len()
+                + "null".len()
+                + CounterContract::KEY.len()
+                + "p".len()
+                + "c".len()
+                + size_of::<rsi_meta::ContractVersion>();
+            assert_eq!(held.retained_plugin_bytes.current, bytes);
+            drop(proof);
+        }
+        let released = runtime.resource_snapshot();
+        assert_eq!(released.dependency_edges.current, 0);
+        assert_eq!(released.retained_plugin_bytes.current, 0);
+        assert!(runtime.shutdown().await.is_complete());
+    }
+}
+
+#[derive(Debug)]
 struct Consumer {
     observed: Arc<Mutex<Option<Arc<Counter>>>>,
 }

@@ -19,8 +19,11 @@ before constructing a downstream primitive. Zero widths, arithmetic overflow,
 Tokio primitive maxima, inconsistent aggregate/per-item limits, and deadlines
 above the 24-hour hard ceiling are rejected. Synchronous Waterfall continuations
 also have a hard 256-listener per-slot ceiling so configuration cannot turn their
-nested call contract into unbounded stack use. Accepted policy values are
-trusted typed Rust state.
+nested call contract into unbounded stack use. The validated policy carries the
+maximum attempt size computed at construction. Preparation reserves that size
+and checks the combined Local and Portable requirement count before walking
+their identifiers. Once the configuration, state, count and identifier lengths
+meet their individual limits, their total fits the reserved capacity.
 
 Resolved factory identity, configuration, requirements, Portable keys, stable
 Local configuration keys, effect labels, native adapter metadata, and diagnostics are bounded at their owning

@@ -288,21 +288,10 @@ impl Runtime {
     }
 
     fn reserve_attempt_resources(&self) -> Result<AttemptReservations> {
-        let payloads = &self.inner.limits.payloads;
-        let topology = &self.inner.limits.topology;
-        let maximum_requirement_bytes = maximum_requirement_bytes(
-            topology.maximum_requirements_per_fiber,
-            payloads.maximum_identifier_bytes,
-        )?;
-        let pessimistic_retained = payloads
-            .maximum_config_bytes
-            .checked_add(payloads.maximum_prepared_state_bytes)
-            .and_then(|bytes| bytes.checked_add(maximum_requirement_bytes))
-            .ok_or_else(|| MetaError::InvalidInput("plugin payload limits overflow".to_owned()))?;
         AttemptReservations::reserve(
             &self.inner.resources,
-            pessimistic_retained,
-            topology.maximum_requirements_per_fiber,
+            self.inner.limits.maximum_attempt_bytes,
+            self.inner.limits.topology.maximum_requirements_per_fiber,
         )
     }
 
@@ -345,9 +334,9 @@ impl Runtime {
         } = preparation;
         let (runtime_admission, _preparation) = admission.into_parts();
         let desired = self.retain_desired_config(config, 1)?;
-        validate_factory_identity(&identity, payloads.maximum_identifier_bytes)?;
-        fiber_reservation
-            .reserve_identity(&self.inner.resources, factory_identity_bytes(&identity)?)?;
+        let identity_bytes =
+            validate_factory_identity(&identity, payloads.maximum_identifier_bytes)?;
+        fiber_reservation.reserve_identity(&self.inner.resources, identity_bytes)?;
         let attempt = self.prepare_attempt(
             &factory,
             &desired.value,
@@ -416,22 +405,7 @@ impl Runtime {
             Some(config) => Self::validate_config(config.as_value(), payloads)?,
             None => 0,
         };
-        let requirement_bytes = validate_requirements(
-            &requirements,
-            topology.maximum_requirements_per_fiber,
-            payloads.maximum_identifier_bytes,
-        )?;
-        let local_requirement_bytes = validate_local_requirements(
-            &local_requirements,
-            topology.maximum_requirements_per_fiber,
-            payloads.maximum_identifier_bytes,
-        )?;
-        let requirement_count = requirements
-            .len()
-            .checked_add(local_requirements.len())
-            .ok_or(MetaError::InvalidInput(
-                "prepared activation has too many requirements".to_owned(),
-            ))?;
+        let requirement_count = requirements.len() + local_requirements.len();
         if requirement_count > topology.maximum_requirements_per_fiber {
             return Err(MetaError::InvalidInput(
                 "prepared activation has too many requirements".to_owned(),
@@ -443,22 +417,14 @@ impl Runtime {
                 maximum: payloads.maximum_prepared_state_bytes,
             });
         }
-        let non_config_bytes = requirement_bytes
-            .checked_add(local_requirement_bytes)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "retained plugin bytes",
-            })?
-            .checked_add(state_bytes)
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "retained plugin bytes",
-            })?;
-        let retained_bytes =
-            non_config_bytes
-                .checked_add(config_bytes)
-                .ok_or(MetaError::CapacityExhausted {
-                    resource: "retained plugin bytes",
-                })?;
-        reservations.shrink_to(retained_bytes, requirement_count);
+        // The validated policy bounds the sum once each part meets its limit.
+        let non_config_bytes = state_bytes
+            + validate_requirements(
+                &requirements,
+                &local_requirements,
+                payloads.maximum_identifier_bytes,
+            )?;
+        reservations.shrink_to(non_config_bytes + config_bytes, requirement_count);
         let config = match replacement {
             Some(config) => Arc::new(RetainedConfig::new_validated(
                 config.into_inner(),
@@ -479,132 +445,69 @@ impl Runtime {
     }
 }
 
-fn validate_factory_identity(identity: &FactoryIdentity, maximum: usize) -> Result<()> {
-    let valid = match identity {
-        FactoryIdentity::Linked { plugin, revision } => {
-            !plugin.as_str().is_empty()
-                && plugin.as_str().len() <= maximum
-                && !revision.is_empty()
-                && revision.len() <= maximum
-        }
-        FactoryIdentity::Native { plugin, sha256 } => {
-            !plugin.as_str().is_empty()
-                && plugin.as_str().len() <= maximum
-                && sha256.len() == 64
+fn validate_factory_identity(identity: &FactoryIdentity, maximum: usize) -> Result<usize> {
+    let (plugin, revision, valid) = match identity {
+        FactoryIdentity::Linked { plugin, revision } => (
+            plugin,
+            revision,
+            !revision.is_empty() && revision.len() <= maximum,
+        ),
+        FactoryIdentity::Native { plugin, sha256 } => (
+            plugin,
+            sha256,
+            sha256.len() == 64
                 && sha256
                     .bytes()
-                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-        }
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
+        ),
     };
-    if !valid {
+    let plugin = plugin.as_str();
+    if plugin.is_empty() || plugin.len() > maximum || !valid {
         return Err(MetaError::InvalidInput(
             "plugin factory provenance is empty, malformed, or exceeds its byte limit".to_owned(),
         ));
     }
-    Ok(())
-}
-
-fn factory_identity_bytes(identity: &FactoryIdentity) -> Result<usize> {
-    let (first, second) = match identity {
-        FactoryIdentity::Linked { plugin, revision } => (plugin.as_str().len(), revision.len()),
-        FactoryIdentity::Native { plugin, sha256 } => (plugin.as_str().len(), sha256.len()),
-    };
-    first
-        .checked_add(second)
-        .ok_or(MetaError::CapacityExhausted {
-            resource: "retained plugin bytes",
-        })
-}
-
-fn maximum_requirement_bytes(count: usize, maximum_identifier_bytes: usize) -> Result<usize> {
-    let per_requirement = maximum_identifier_bytes
-        .checked_mul(2)
-        .and_then(|bytes| bytes.checked_add(std::mem::size_of::<ContractVersion>()))
-        .ok_or_else(|| MetaError::InvalidInput("requirement payload limits overflow".to_owned()))?;
-    count
-        .checked_mul(per_requirement)
-        .ok_or_else(|| MetaError::InvalidInput("requirement payload limits overflow".to_owned()))
+    Ok(plugin.len() + revision.len())
 }
 
 fn validate_requirements(
     requirements: &[Requirement],
-    maximum_count: usize,
-    maximum_identifier_bytes: usize,
+    local: &[LocalRequirement],
+    maximum: usize,
 ) -> Result<usize> {
-    if requirements.len() > maximum_count {
-        return Err(MetaError::InvalidInput(
-            "prepared activation has too many requirements".to_owned(),
-        ));
-    }
+    let mut retained_bytes = 0;
     let mut keys = BTreeSet::new();
-    let mut retained_bytes = 0_usize;
     for requirement in requirements {
-        validate_service_identity(
-            &requirement.key,
-            &requirement.contract,
-            maximum_identifier_bytes,
-        )?;
-        if !keys.insert(&requirement.key) {
+        let key = requirement.key.as_str();
+        let contract = requirement.contract.as_str();
+        if key.len() > maximum || contract.len() > maximum {
+            return Err(MetaError::InvalidInput(
+                "prepared service identifier exceeds the configured byte limit".to_owned(),
+            ));
+        }
+        if requirements.len() > 1 && !keys.insert(key) {
             return Err(MetaError::InvalidInput(format!(
-                "prepared activation requires service {} more than once",
-                requirement.key
+                "prepared activation requires service {key} more than once",
             )));
         }
-        retained_bytes = retained_bytes
-            .checked_add(requirement.key.as_str().len())
-            .and_then(|bytes| bytes.checked_add(requirement.contract.as_str().len()))
-            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<ContractVersion>()))
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "retained plugin bytes",
-            })?;
-    }
-    Ok(retained_bytes)
-}
-
-fn validate_local_requirements(
-    requirements: &[LocalRequirement],
-    maximum_count: usize,
-    maximum_identifier_bytes: usize,
-) -> Result<usize> {
-    if requirements.len() > maximum_count {
-        return Err(MetaError::InvalidInput(
-            "prepared activation has too many requirements".to_owned(),
-        ));
+        retained_bytes += key.len() + contract.len() + size_of::<ContractVersion>();
     }
     let mut contracts = BTreeSet::new();
-    let mut retained_bytes = 0_usize;
-    for requirement in requirements {
-        if requirement.key.as_str().len() > maximum_identifier_bytes {
+    for requirement in local {
+        let key = requirement.key.as_str();
+        if key.len() > maximum {
             return Err(MetaError::InvalidInput(
                 "prepared Local contract identifier exceeds the configured byte limit".to_owned(),
             ));
         }
-        if !contracts.insert(requirement.contract) {
+        if local.len() > 1 && !contracts.insert(requirement.contract) {
             return Err(MetaError::InvalidInput(format!(
-                "prepared activation requires Local contract {} more than once",
-                requirement.key
+                "prepared activation requires Local contract {key} more than once",
             )));
         }
-        retained_bytes = retained_bytes
-            .checked_add(requirement.key.as_str().len())
-            .ok_or(MetaError::CapacityExhausted {
-                resource: "retained plugin bytes",
-            })?;
+        retained_bytes += key.len();
     }
     Ok(retained_bytes)
-}
-
-fn validate_service_identity(
-    key: &ServiceKey,
-    contract: &ContractId,
-    maximum: usize,
-) -> Result<()> {
-    if key.as_str().len() > maximum || contract.as_str().len() > maximum {
-        return Err(MetaError::InvalidInput(
-            "prepared service identifier exceeds the configured byte limit".to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
