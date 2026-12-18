@@ -1514,7 +1514,7 @@ window.__E2E__ = {
       const options = schedules.locator('[data-action=reminder-options]');
       await options.waitFor();
       await touchTargets(schedules.locator('header > button, .rsi-schedule-new > button'), 4);
-      await touchTargets(schedules.locator('.rsi-schedule-filters button, .rsi-schedule-search'), 5);
+      await touchTargets(schedules.locator('.rsi-schedule-filters button, .rsi-list-search'), 5);
       const menuBox = await options.boundingBox();
       await touchPage.touchscreen.tap(menuBox.x + 2, menuBox.y + menuBox.height / 2);
       const manual = schedules.locator('[data-action=manual-reminder]');
@@ -9229,8 +9229,22 @@ async function checkPlugins(page, locale, compact) {
         },
       });
     });
+    const filter = main.getByRole('searchbox', {name: locale === 'en' ? 'Filter plugin settings' : '筛选插件设置'});
+    assert.equal(await filter.count(), 1);
+    await filter.fill(locale === 'en' ? 'COMMAND TIME' : '命令时长');
+    assert.deepEqual(await settings.evaluateAll(rows => rows.filter(row => !row.hidden).map(row => row.dataset.settingsPage)), ['shell']);
+    await filter.fill('nothing matches');
+    await main.getByRole('status').filter({hasText: locale === 'en' ? 'No matching settings' : '没有匹配的设置'}).waitFor();
+    await filter.press('Escape');
+    assert.equal(await filter.inputValue(), '');
+    assert.equal(await settings.filter({visible:true}).count(), 6);
+    await filter.fill('diagnostics');
+    await filter.dispatchEvent('keydown', {key:'Enter', isComposing:true});
+    await filter.dispatchEvent('keydown', {key:'Enter', keyCode:229});
+    assert.equal(await main.locator('[data-plugin-settings]').count(), 0);
+    assert.equal(await inventoryReads(), unopened);
     const openDiagnostics = main.locator('[data-settings-page="diagnostics"]');
-    await openDiagnostics.press("Enter");
+    await filter.press('Enter');
     const control = main.getByRole("button", {name:"Monitor"});
     await control.waitFor();
     assert.equal(await page.evaluate(() => window.__detailCtx.sessionId),null);
@@ -9238,11 +9252,29 @@ async function checkPlugins(page, locale, compact) {
     await page.keyboard.press("Tab");
     assert(await control.evaluate(el => el === document.activeElement));
     const diagnostics = await main.locator('input[name="diagnostics"]').elementHandle();
+    assert.equal(await openDiagnostics.getAttribute('aria-current'), 'page');
+    assert.equal(await filter.isVisible(), !compact);
+    if (!compact) {
+      await openDiagnostics.press('Enter');
+      assert(await diagnostics.evaluate(input => input.isConnected));
+      assert(await main.locator('.rsi-plugin-detail h2').evaluate(el => document.activeElement === el));
+    }
     if (process.env.RSI_WEB_REPORT) await main.screenshot({path:join(process.env.RSI_WEB_REPORT,
       "plugin-item-"+locale+(compact ? "-touch":"-desktop")+".png")});
     await main.getByRole("button",{name:locale === "en" ? "Back to Installed":"返回已安装"}).click();
     assert.equal(await page.evaluate(() => window.__detailCtx.isActionValid()),false);
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
+    assert.equal(await filter.inputValue(), 'diagnostics');
+    await filter.press('Tab');
+    assert(await openDiagnostics.evaluate(el => el === document.activeElement));
+    assert(await openDiagnostics.locator('small').evaluate(hint => hint.getBoundingClientRect().height > 1));
+    if (!compact) {
+      await openDiagnostics.press('Enter');
+      await filter.fill('shell');
+      await main.getByRole('button', {name:locale === 'en' ? 'Back to Installed' : '返回已安装'}).click();
+      assert(await filter.evaluate(el => document.activeElement === el));
+    }
+    await filter.press('Escape');
     assert(await diagnostics.evaluate(input => {
       const {mux} = window.__E2E__.controller;
       const before = mux.diagnostics;

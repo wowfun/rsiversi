@@ -111,7 +111,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const title = doc.createElement("h1");
   title.tabIndex = -1;
   title.id = "rsi-plugins-title";
-  const intro = doc.createElement("p");
   const bar = tabList(doc, "manual");
   bar.className = "rsi-plugins-tabs";
   bar.setAttribute("aria-labelledby", title.id);
@@ -122,18 +121,26 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const content = doc.createElement("div");
   content.className = "rsi-plugins-content";
   if (navigation) header.append(navigation);
-  header.append(back, title, intro, bar);
+  header.append(title, bar, back);
   container.replaceChildren(header, notice, content);
 
   let stopProfile: (() => void) | undefined;
   let stopMarket: (() => void) | undefined;
   let connectors: ReturnType<typeof mountPluginSettings> | undefined;
-  let settings: ReturnType<typeof mountPluginSettings> | undefined;
-  const overview = doc.createElement("div");
-  const heading = doc.createElement("h2");
-  const shortcuts = doc.createElement("div");
-  shortcuts.className = "rsi-plugin-shortcuts";
+  let settings: {entry: HTMLButtonElement; view: ReturnType<typeof mountPluginSettings>} | undefined;
   const {element, button} = pluginControls(doc);
+  const directory = element("div", "", "rsi-plugin-directory");
+  const field = element("label", "", "rsi-list-search");
+  const filter = element("input");
+  filter.type = "search";
+  field.append(icon(doc, "search"), filter);
+  const heading = element("h2");
+  const shortcuts = element("div", "", "rsi-plugin-shortcuts");
+  const empty = element("p", "", "rsi-muted-note");
+  empty.setAttribute("role", "status");
+  directory.append(field, heading, shortcuts, empty);
+  const overview = element("div", "", "rsi-plugin-overview");
+  const intro = element("p", "", "rsi-muted-note");
   const status = element("details", "", "rsi-plugin-status");
   const summary = element("summary");
   const toolbar = element("div", "", "rsi-inline-row");
@@ -151,31 +158,41 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const detail = doc.createElement("div");
   detail.className = "rsi-plugin-detail";
   detail.hidden = true;
-  overview.append(heading, shortcuts, status);
+  overview.append(icon(doc, "plugins"), status, intro);
+
+  function closeDetail() {
+    settings?.entry.removeAttribute("aria-current");
+    settings?.view.dispose();
+    settings = undefined;
+  }
 
   function showOverview() {
-    settings?.dispose();
-    settings = undefined;
+    closeDetail();
     detail.replaceChildren();
     detail.hidden = true;
     overview.hidden = false;
   }
 
-  function openSettings(page: PluginPage) {
+  function openSettings(page: PluginPage, entry: HTMLButtonElement) {
     if (page === "mcp") {
       select("connectors");
       panels.get("connectors")!.querySelector("h2")!.focus();
       return;
     }
-    select("installed");
-    settings?.dispose();
+    if (settings?.entry === entry) {
+      detail.querySelector("h2")!.focus();
+      return;
+    }
+    closeDetail();
+    entry.setAttribute("aria-current", "page");
     overview.hidden = true;
     detail.hidden = false;
-    panels.get("installed")!.scrollTop = 0;
-    settings = mountPluginSettings(detail, page, controller.mux, () => {
+    detail.scrollTop = 0;
+    const view = mountPluginSettings(detail, page, controller.mux, () => {
       showOverview();
-      shortcuts.querySelector<HTMLButtonElement>('[data-settings-page="' + page + '"]')?.focus();
+      (entry.hidden ? filter : entry).focus();
     }, control);
+    settings = {entry, view};
   }
 
   const entries = pluginPages.map(page => {
@@ -189,10 +206,32 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     button.setAttribute("aria-labelledby", label.id);
     button.setAttribute("aria-describedby", hint.id);
     button.append(icon(doc, settingsIcons[page]), label, hint);
-    button.addEventListener("click", () => openSettings(page), {signal});
+    button.addEventListener("click", () => openSettings(page, button), {signal});
     shortcuts.append(button);
-    return {page, label, hint};
+    return {page, button, label, hint};
   });
+
+  function filterSettings() {
+    const query = filter.value.trim().toLowerCase();
+    for (const {page, button, label, hint} of entries) {
+      button.hidden = !!query && !`${page} ${label.textContent} ${hint.textContent}`.toLowerCase().includes(query);
+    }
+    empty.hidden = entries.some(entry => !entry.button.hidden);
+  }
+
+  filter.addEventListener("input", filterSettings, {signal});
+  filter.addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      entries.find(entry => !entry.button.hidden)?.button.click();
+    } else if (event.key === "Escape" && filter.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      filter.value = "";
+      filterSettings();
+    }
+  }, {signal});
   let workspaceActions: AbortController | undefined;
   let installedPage: HostPluginPage | null = null;
   const panels = new Map<PluginTab, HTMLElement>();
@@ -264,7 +303,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (name === tab) panel.hidden = false;
       else if (!panel.hidden) {
         panel.hidden = true;
-        if (name === "installed") settings?.dismiss?.();
+        if (name === "installed") settings?.view.dismiss?.();
         if (name === "connectors") connectors?.dismiss?.();
       }
     }
@@ -273,7 +312,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (tab === "workspace" && !workspaceActions) updateWorkspace();
       return;
     }
-    if (tab === "installed") panel.append(overview, detail);
+    if (tab === "installed") panel.append(directory, overview, detail);
     if (tab === "discover") stopMarket = mountPackageMarket(panel, controller.mux);
     if (tab === "connectors") {
       const servers = doc.createElement("div");
@@ -339,12 +378,16 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
     heading.textContent = t("pluginSettings.title");
+    filter.placeholder = t("pluginSettings.filter");
+    filter.setAttribute("aria-label", filter.placeholder);
+    empty.textContent = t("pluginSettings.noMatch");
     summary.textContent = t("settings.plugins.hostInventory");
     refresh.textContent = t("tasks.refresh");
-    for (const {page, label, hint} of entries) {
+    for (const {page, button, label, hint} of entries) {
       label.textContent = t("pluginSettings." + page);
-      hint.textContent = t("pluginSettings." + page + ".summary");
+      button.title = hint.textContent = t("pluginSettings." + page + ".summary");
     }
+    filterSettings();
     for (const button of bar.querySelectorAll("button")) button.textContent = t("plugins." + button.dataset.pluginTab);
   }
   labels();
@@ -384,7 +427,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       stopProfile?.();
       stopMarket?.();
       connectors?.dispose();
-      settings?.dispose();
+      closeDetail();
       stopLocale();
       container.replaceChildren();
     },

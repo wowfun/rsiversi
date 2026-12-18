@@ -1645,11 +1645,20 @@ tabs. Plugins also opens a main-panel workspace from the sidebar or rail.
 On a compact screen Plugins can open the navigation drawer in place.
 Closing the drawer returns focus to its toggle. Back still returns to the
 conversation. Neither scrolling a long list nor resizing the window hides
-Back. The heading describes what can be installed and configured. All five
-tabs remain directly reachable, with distinct selected and focused states.
-Touch controls in the header provide 44 CSS pixels in each dimension.
-Installed leads with built-in settings. Each row names its control and
-describes what the user can change. Host plugin status is a disclosure.
+Back. All five tabs remain directly reachable, with distinct selected and
+focused states. Touch controls in the header provide 44 CSS pixels in each
+dimension.
+
+Installed keeps a list of built-in settings beside the selected page where
+space permits. On a narrow panel the page replaces the list. Each row names
+its control. Brief descriptions remain available on keyboard focus, through
+assistive technology and in the setting itself. Filtering matches names,
+short descriptions and the English setting key locally. The filter belongs
+to this view. It never searches drafts or fetches Host data. Escape clears
+a nonempty filter. Enter opens the first match outside text composition.
+Reselecting the current row focuses the page without discarding edits.
+Back restores the filtered list and focuses the originating row, or the
+filter if that row is no longer visible. Host plugin status is a disclosure.
 Opening Plugins or a settings page does not query the Host inventory.
 Closing Plugins cancels the inventory read and releases its tabs, shortcuts,
 disclosure and Back action. A retained control cannot start work or close a
@@ -1683,8 +1692,8 @@ without assuming a newer version. A source selection
 lasts until the service restarts. Removal identifies the exact installed
 generation and asks for confirmation. Changes affect future launches.
 After a lost response the user can refresh the selection without replay.
-Installed opens individual settings for Shell, Agent Loop, Subagent,
-Web Search, MCP and local diagnostics. An Installed detail page offers
+Installed opens individual settings for Shell, Agent loop, Subagent,
+Web search and fetch, MCP and local diagnostics. An Installed detail page offers
 `plugins.item.control` beside its title, keyed by the page ID. It releases
 the root control on return to the list or when the detail page closes.
 Numeric controls use their owners' ranges. Settings saves apply only edited fields under their original

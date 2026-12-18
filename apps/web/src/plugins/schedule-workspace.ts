@@ -81,7 +81,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     return {tab, value};
   });
   const field = doc.createElement("label");
-  field.className = "rsi-schedule-search";
+  field.className = "rsi-list-search";
   const search = doc.createElement("input");
   search.type = "search";
   search.oninput = () => { select(null); renderList(); };
