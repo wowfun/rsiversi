@@ -229,6 +229,17 @@ pub trait PostToolContributor: fmt::Debug + Send + Sync + 'static {
     ) -> ContributionResult<ContributionOutput>;
 }
 
+/// Frozen result selection and domain requirements for one settlement callback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolSettlementScope {
+    /// Observe every result with the current domains.
+    All,
+    /// Observe only successful results for the listed Tools with the current domains.
+    Successful(&'static [&'static str]),
+    /// Reconcile retained operations on any result without capturing current domains.
+    Retained,
+}
+
 /// Read-only inputs for one prepublication Tool result settlement.
 #[derive(Debug)]
 pub struct ToolSettlementContext<'a> {
@@ -238,7 +249,7 @@ pub struct ToolSettlementContext<'a> {
     pub intent: &'a SessionFact,
     /// Its already settled retained result; no callback can rerun the Tool.
     pub result: &'a rsi_tools_protocol::ToolResult,
-    /// Complete bounded current domain set; revisions fence the atomic commit.
+    /// Current bounded domain set, empty for [`ToolSettlementScope::Retained`].
     pub domains: &'a [DomainStateView],
 }
 
@@ -256,7 +267,7 @@ pub struct ToolSettlement {
     pub conclusion: Option<rsi_agent_session_protocol::ToolConclusion>,
 }
 
-/// Pure callback over one retained result and exact current domains.
+/// Pure callback over one result selected by the registration.
 pub trait ToolSettlementContributor: fmt::Debug + Send + Sync + 'static {
     /// Has no external effects and returns only validated domain replacements.
     ///

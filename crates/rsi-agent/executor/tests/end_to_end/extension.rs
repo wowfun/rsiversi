@@ -1,6 +1,8 @@
 //! Self-contained native process extension integration using zero-dependency `minimal-plugin-host.mjs`.
 use super::*;
-use rsi_agent_composition_protocol::{ContributionKind, ContributionRegistration, DomainCatalog};
+use rsi_agent_composition_protocol::{
+    ContributionKind, ContributionRegistration, DomainCatalog, ToolSettlementScope,
+};
 use rsi_agent_session_protocol::{ContributionId, ExtensionJournal};
 use std::path::PathBuf;
 
@@ -38,6 +40,7 @@ impl rsi_agent_composition_protocol::ToolSettlementContributor for SwappableAdap
     ) -> rsi_agent_composition_protocol::ContributionResult<
         rsi_agent_composition_protocol::ToolSettlement,
     > {
+        assert!(context.domains.is_empty());
         let inner = self
             .0
             .lock()
@@ -169,7 +172,7 @@ async fn minimal_plugin_host_commits_paged_and_inline_tools_and_restores_without
         vec![ContributionRegistration::new(
             ContributionId::new("fixture.extension.settlement").unwrap(),
             0,
-            ContributionKind::ToolSettlement(swappable.clone()),
+            ContributionKind::ToolSettlement(ToolSettlementScope::Retained, swappable.clone()),
         )],
     )
     .await;

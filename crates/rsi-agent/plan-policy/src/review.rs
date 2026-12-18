@@ -148,9 +148,6 @@ impl ToolSettlementContributor for PlanPolicy {
         else {
             return Err(invalid("plan settlement requires exact ToolIntent"));
         };
-        if context.result.is_error || (name != WRITE && name != REQUEST) {
-            return Ok(ToolSettlement::default());
-        }
         if context.header.fork_origin().is_some() {
             return Err(invalid("plan Tools are root-only"));
         }

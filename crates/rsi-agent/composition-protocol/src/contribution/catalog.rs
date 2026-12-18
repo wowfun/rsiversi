@@ -46,7 +46,10 @@ pub enum ContributionKind {
     /// Consumer of a durably settled Tool batch.
     PostTool(Arc<dyn PostToolContributor>),
     /// Pure prepublication result/domain settlement.
-    ToolSettlement(Arc<dyn ToolSettlementContributor>),
+    ToolSettlement(
+        super::ToolSettlementScope,
+        Arc<dyn ToolSettlementContributor>,
+    ),
     /// Monotone prepared-Tool policy.
     ToolPolicy(Arc<dyn ToolPolicy>),
     /// Awaited native execution wrapper with a consuming continuation.
@@ -94,7 +97,7 @@ impl ContributionRegistration {
                 ContributionStage::BeforeStep
             }
             ContributionKind::PostTool(_) => ContributionStage::AfterTools,
-            ContributionKind::ToolSettlement(_) => ContributionStage::ToolSettlement,
+            ContributionKind::ToolSettlement(..) => ContributionStage::ToolSettlement,
             ContributionKind::ToolPolicy(_) => ContributionStage::ToolPolicy,
             ContributionKind::ToolAround(_) => ContributionStage::ToolAround,
             ContributionKind::Command(_) => ContributionStage::Command,

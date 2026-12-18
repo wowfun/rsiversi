@@ -57,7 +57,7 @@ pub use contribution::{
     MAXIMUM_CONTRIBUTION_INPUT_BYTES, MAXIMUM_CONTRIBUTION_INPUTS, PostToolContributor,
     Publication, PublicationObserver, PublicationReceipt, StepToolFilter, ToolPolicy,
     ToolPolicyDecision, ToolPolicyRequest, ToolSettlement, ToolSettlementContext,
-    ToolSettlementContributor,
+    ToolSettlementContributor, ToolSettlementScope,
 };
 pub use domain::{
     DomainBaseline, DomainBinding, DomainCatalog, DomainCatalogBuilder, DomainDefinition,

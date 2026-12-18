@@ -5,7 +5,7 @@ use rsi_agent_composition_protocol::{
     ContributionKind, ContributionOutput, ContributionRegistrarContract, ContributionRegistration,
     ContributionResult, DomainDefinition, DomainForkPolicy, DomainHandle, DomainRegistrarContract,
     SessionProjection, SessionProjectionContext, ToolSettlement, ToolSettlementContext,
-    ToolSettlementContributor,
+    ToolSettlementContributor, ToolSettlementScope,
 };
 use rsi_agent_session_protocol::{
     ContributionId, DomainIdentity, DomainStateView, ProjectionValue, SessionFactBody,
@@ -72,15 +72,9 @@ impl ToolExecutor for WriteTool {
 }
 impl ToolSettlementContributor for Todo {
     fn settle(&self, context: &ToolSettlementContext<'_>) -> ContributionResult<ToolSettlement> {
-        let SessionFactBody::ToolIntent {
-            name, arguments, ..
-        } = context.intent.body()
-        else {
+        let SessionFactBody::ToolIntent { arguments, .. } = context.intent.body() else {
             return Err(invalid("Todo settlement requires a ToolIntent"));
         };
-        if name != TOOL || context.result.is_error {
-            return Ok(ToolSettlement::default());
-        }
         let args: Arguments = serde_json::from_value(arguments.clone()).map_err(invalid)?;
         let actual: Arguments =
             serde_json::from_value(context.result.value.clone()).map_err(invalid)?;
@@ -167,7 +161,10 @@ impl PluginFactory for TodoFactory {
         for (id, kind) in [
             (
                 "rsi.todo.settle",
-                ContributionKind::ToolSettlement(plugin.clone()),
+                ContributionKind::ToolSettlement(
+                    ToolSettlementScope::Successful(&[TOOL]),
+                    plugin.clone(),
+                ),
             ),
             (
                 "rsi.todo.context",

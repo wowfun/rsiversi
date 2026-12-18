@@ -1,7 +1,7 @@
 use super::*;
 use rsi_agent_composition_protocol::{
     ContributionKind, ContributionRegistration, DomainCatalog, DomainDefinition, DomainHandle,
-    ToolSettlementContext, ToolSettlementContributor,
+    ToolSettlementContext, ToolSettlementContributor, ToolSettlementScope,
 };
 use rsi_agent_session_protocol::{ContributionId, DomainIdentity, EffectId};
 
@@ -106,11 +106,116 @@ async fn setup_conclusion(stack: &BaseStack, conclude: bool) -> (Arc<Settlement>
         vec![ContributionRegistration::new(
             ContributionId::new("fixture.settlement").unwrap(),
             0,
-            ContributionKind::ToolSettlement(callback.clone()),
+            ContributionKind::ToolSettlement(ToolSettlementScope::All, callback.clone()),
         )],
     )
     .await;
     (callback, fiber)
+}
+
+#[derive(Debug, Default)]
+struct Seen(Mutex<Vec<(bool, usize)>>);
+impl ToolSettlementContributor for Seen {
+    fn settle(
+        &self,
+        context: &ToolSettlementContext<'_>,
+    ) -> rsi_agent_composition_protocol::ContributionResult<
+        rsi_agent_composition_protocol::ToolSettlement,
+    > {
+        self.0
+            .lock()
+            .unwrap()
+            .push((context.result.is_error, context.domains.len()));
+        Ok(rsi_agent_composition_protocol::ToolSettlement::default())
+    }
+}
+#[derive(Debug)]
+struct ResultTool;
+#[async_trait]
+impl ToolExecutor for ResultTool {
+    async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+        let error = arguments["fail"] == true;
+        ToolResult::new(arguments, Vec::new(), error)
+    }
+}
+
+#[tokio::test]
+async fn settlement_uses_the_final_result_and_only_supplies_requested_domains() {
+    let stack = BaseStack::activate().await;
+    let definition = DomainDefinition::new(
+        DomainIdentity::new("fixture.domain", 1).unwrap(),
+        &0_u64,
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
+    )
+    .unwrap();
+    *stack.composition.domains.lock().unwrap() =
+        DomainCatalog::new([definition.registration()]).unwrap();
+    let all = Arc::new(Seen::default());
+    let retained = Arc::new(Seen::default());
+    let matching = Arc::new(Seen::default());
+    let unrelated = Arc::new(Seen::default());
+    let callbacks = contributions::install(
+        &stack,
+        [
+            ("all", ToolSettlementScope::All, &all),
+            ("retained", ToolSettlementScope::Retained, &retained),
+            (
+                "matching",
+                ToolSettlementScope::Successful(&["other", "echo"]),
+                &matching,
+            ),
+            (
+                "unrelated",
+                ToolSettlementScope::Successful(&["other"]),
+                &unrelated,
+            ),
+        ]
+        .into_iter()
+        .map(|(id, scope, callback)| {
+            ContributionRegistration::new(
+                ContributionId::new(id).unwrap(),
+                0,
+                ContributionKind::ToolSettlement(scope, callback.clone()),
+            )
+        })
+        .collect(),
+    )
+    .await;
+    let lease = stack
+        .tool_registrar
+        .register(ToolRegistration {
+            output: None,
+            definition: ToolDefinition::new("echo", "echo", json!({"type":"object"})).unwrap(),
+            executor: Arc::new(ResultTool),
+            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
+                std::time::Duration::from_secs(2),
+            ),
+        })
+        .unwrap();
+    let script = tool_calls_script(&[("ok", "echo", "{}"), ("failed", "echo", r#"{"fail":true}"#)]);
+    let language = Arc::new(LanguageFixture {
+        outcomes: Mutex::new(VecDeque::from([
+            StartOutcome::Stream(script),
+            StartOutcome::Stream(answer_script()),
+        ])),
+        requests: Mutex::new(vec![]),
+        starts: Arc::new(AtomicUsize::new(0)),
+        store: stack.store.clone(),
+        retry_policy: RetryPolicy::default(),
+    });
+    let fiber = stack.activate_language("test.language", language).await;
+    let executor = stack.activate_executor("settlement-selection").await;
+    assert_eq!(
+        stack.submit_and_wait("work").await.1,
+        TurnOutcome::Completed
+    );
+    assert_eq!(*all.0.lock().unwrap(), [(false, 1), (true, 1)]);
+    assert_eq!(*retained.0.lock().unwrap(), [(false, 0), (true, 0)]);
+    assert_eq!(*matching.0.lock().unwrap(), [(false, 1)]);
+    assert!(unrelated.0.lock().unwrap().is_empty());
+    drop(lease);
+    assert!(callbacks.dispose().await.is_clean());
+    stack.dispose(fiber, executor).await;
 }
 
 #[tokio::test]

@@ -193,10 +193,11 @@ requested Tool calls from the settlement. Both compaction paths rely on the [con
 to validate and install the exact summary before confirming it.
 
 Normal, parallel and retained Tool results share one settlement path. A recovered
-accepted conclusion is latched for the remainder of that Turn. Pure
-ToolSettlement contributors receive the exact durable intent and result plus
-bounded current domain states. Their typed proposals and the result enter one
-Kernel DomainMutation; the retained Tool identity is retired only after durable
+accepted conclusion is latched for the remainder of that Turn. The driver
+selects [settlement callbacks](../composition-protocol/README.md) from the
+durable Tool name and final result before requesting current domains. It
+skips the read when no selected callback needs it. Typed proposals and the
+result enter one Kernel DomainMutation. The retained Tool identity is retired only after durable
 publication. Domain capture is a snapshot, not a revision lock: if another
 writer changes a proposed domain before settlement admission, the complete
 mixed mutation fails with a revision conflict. No result-only publication or

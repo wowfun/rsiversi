@@ -491,7 +491,7 @@ impl Driver {
                             | ContributionKind::ToolPolicy(_)
                             | ContributionKind::ToolAround(_)
                             | ContributionKind::ForkTransform(_)
-                            | ContributionKind::ToolSettlement(_)
+                            | ContributionKind::ToolSettlement(..)
                             | ContributionKind::Command(_)
                             | ContributionKind::Projection(_)
                             | ContributionKind::ResourceRead(_) => {

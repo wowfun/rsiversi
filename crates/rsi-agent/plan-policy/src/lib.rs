@@ -9,7 +9,7 @@ use rsi_agent_composition_protocol::{
     ContributionError, ContributionKind, ContributionRegistrarContract, ContributionRegistration,
     ContributionResult, DomainDefinition, DomainHandle, DomainRegistrarContract, SessionCommand,
     SessionCommandContext, SessionCommandRegistration, SessionProjection, SessionProjectionContext,
-    ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
+    ToolPolicy, ToolPolicyDecision, ToolPolicyRequest, ToolSettlementScope,
 };
 use rsi_agent_session_protocol::{
     AgentMessageContent, CommandArguments, ContributionId, DomainIdentity, DomainStateView,
@@ -133,13 +133,12 @@ impl SessionCommand for PlanPolicy {
         }
         let (view, enabled) = self.current(&context.domains)?;
         let value = arguments.value();
-        let (task, attachments) = match value.as_str() {
-            Some(text) => (text.trim(), Vec::new()),
-            None => {
-                let args = rsi_agent_session_protocol::AttachedCommandArguments::deserialize(value)
-                    .map_err(invalid)?;
-                (args.text.trim(), args.attachments)
-            }
+        let (task, attachments) = if let Some(text) = value.as_str() {
+            (text.trim(), Vec::new())
+        } else {
+            let args = rsi_agent_session_protocol::AttachedCommandArguments::deserialize(value)
+                .map_err(invalid)?;
+            (args.text.trim(), args.attachments)
         };
         let enter = task != "off";
         if !enter && !attachments.is_empty() {
@@ -149,17 +148,17 @@ impl SessionCommand for PlanPolicy {
         }
         let mut output = rsi_agent_composition_protocol::SessionCommandOutput::default();
         if enter && (!task.is_empty() || !attachments.is_empty()) {
-            let mut content = Vec::with_capacity(attachments.len() + usize::from(!task.is_empty()));
-            content.extend(attachments.into_iter().map(AgentMessageContent::from));
+            let mut blocks = Vec::with_capacity(attachments.len() + usize::from(!task.is_empty()));
+            blocks.extend(attachments.into_iter().map(AgentMessageContent::from));
             if !task.is_empty() {
-                content.push(AgentMessageContent::Text {
+                blocks.push(AgentMessageContent::Text {
                     text: task.to_owned(),
                 });
             }
             output.start_draft = true;
             let input = CommandInput {
                 delivery: MessageDelivery::Steer,
-                content,
+                content: blocks,
                 attribution: None,
             };
             input.verify_attachments(&self.scope, &cancellation).await?;
@@ -318,7 +317,10 @@ impl PluginFactory for PlanPolicyFactory {
         let registrations = [
             (
                 ContributionId::new("rsi.plan-policy.settle").expect("static contribution"),
-                ContributionKind::ToolSettlement(callback.clone()),
+                ContributionKind::ToolSettlement(
+                    ToolSettlementScope::Successful(&[review::WRITE, review::REQUEST]),
+                    callback.clone(),
+                ),
             ),
             (
                 command_id,

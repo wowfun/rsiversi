@@ -11,8 +11,9 @@ without allocating a serialized copy. The schema describes the UTF-8 byte limit;
 its character-count keyword is only an additional coarse bound.
 
 The Tool only validates and returns its proposed list. A pure ToolSettlement
-contribution verifies the exact intent and result, then proposes the typed
-replacement. Kernel publishes that state and ToolResult atomically. This plugin
+contribution selects successful `todo_write` results, verifies each against the
+exact intent and proposes the typed replacement. Kernel publishes that state
+and ToolResult atomically. This plugin
 has no Kernel, Session or Store mutation capability. Its context contribution
 and read-only projection consume the same typed domain. Empty state contributes
 no model input or terminal task display.

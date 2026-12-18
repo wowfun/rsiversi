@@ -214,11 +214,15 @@ on every call. They have no mutation, subscription or generic service lookup
 authority. Requests and results are bounded before crossing the callback
 boundary, cancellation propagates to the owner, and Projection remains pure.
 
-Tool settlement contributions are synchronous and effect-free. They receive
-the exact ToolIntent, its retained result, the immutable Header and bounded
-current domain snapshots, and return only typed domain proposals. They receive
-no historical reader, mutation or I/O authority. Executor invokes them before
-result publication and commits their proposals and that ToolResult atomically.
+Tool settlement contributions are synchronous and effect-free. The registration
+selects all results, successful results for named Tools, or retained results
+without a domain read. Only selected callbacks run. They receive the exact
+ToolIntent, retained result and immutable Header. The first two scopes share
+one bounded current domain capture. A callback settling a retained proposal
+receives an empty domain slice even when another callback needs a capture.
+These callbacks receive no historical reader, mutation or I/O authority.
+Executor invokes them before result publication and commits their proposals
+and that ToolResult atomically.
 PostTool contributors continue to consume already durable source-ordered results.
 
 A settlement may retain a `Publication` observer and immutable payload leases.

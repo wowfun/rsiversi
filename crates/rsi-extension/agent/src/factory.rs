@@ -2,7 +2,7 @@ use crate::AgentAdapter;
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     ContributionKind, ContributionRegistrarContract, ContributionRegistration,
-    DomainRegistrarContract,
+    DomainRegistrarContract, ToolSettlementScope,
 };
 use rsi_agent_session_protocol::ContributionId;
 use rsi_agent_store_protocol::SessionStoreContract;
@@ -192,7 +192,7 @@ fn session_contributions(
         ),
         (
             "rsi.extension.settlement",
-            ContributionKind::ToolSettlement(adapter.clone()),
+            ContributionKind::ToolSettlement(ToolSettlementScope::Retained, adapter.clone()),
         ),
         (
             "rsi.extension.view",

@@ -1,6 +1,8 @@
 //! One pure prepublication stage shared by fresh and retained Tool results.
 use super::*;
-use rsi_agent_composition_protocol::{ContributionKind, ToolSettlement, ToolSettlementContext};
+use rsi_agent_composition_protocol::{
+    ContributionKind, ToolSettlement, ToolSettlementContext, ToolSettlementScope,
+};
 
 impl Driver {
     /// Keep an admitted body's result through cancellation without waiting
@@ -26,7 +28,25 @@ impl Driver {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // One bounded pure stage aggregates domains, conclusions and retained publication observers.
+    async fn settlement_domains(
+        &self,
+        claim: &TurnClaim,
+        effect_id: &EffectId,
+    ) -> std::result::Result<Vec<rsi_agent_session_protocol::DomainStateView>, DriveFailure> {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.turns.tool_settlement_domains(claim, effect_id),
+        )
+        .await
+        .map_err(|_| {
+            failed(
+                "tool.settlement_timeout",
+                "domain capture exceeded its deadline",
+            )
+        })?
+        .map_err(crate::execution_support::turn_failure)
+    }
+
     pub(super) async fn tool_settlement_proposals(
         &self,
         claim: &TurnClaim,
@@ -34,7 +54,6 @@ impl Driver {
         intent: &SessionFact,
         result: &ToolResult,
     ) -> std::result::Result<ToolSettlement, DriveFailure> {
-        let entries = composition.contributions().entries();
         let SessionFactBody::ToolIntent {
             turn_id,
             effect_id,
@@ -51,35 +70,28 @@ impl Driver {
             conclusion: structured_conclusion(composition, name, result).map_err(fatal)?,
             ..ToolSettlement::default()
         };
-        if !entries
-            .iter()
-            .any(|entry| matches!(entry.kind(), ContributionKind::ToolSettlement(_)))
-        {
-            return Ok(settlement);
-        }
-        let domains = tokio::time::timeout(
-            Duration::from_secs(30),
-            self.turns.tool_settlement_domains(claim, effect_id),
-        )
-        .await
-        .map_err(|_| {
-            failed(
-                "tool.settlement_timeout",
-                "domain capture exceeded its deadline",
-            )
-        })?
-        .map_err(crate::execution_support::turn_failure)?;
-        let context = ToolSettlementContext {
-            header: claim.header(),
-            intent,
-            result,
-            domains: &domains,
-        };
-
-        let mut identities = std::collections::BTreeSet::new();
-        for entry in entries {
-            let ContributionKind::ToolSettlement(callback) = entry.kind() else {
+        let mut captured = None;
+        for entry in composition.contributions().entries() {
+            let ContributionKind::ToolSettlement(scope, callback) = entry.kind() else {
                 continue;
+            };
+            let domains = match scope {
+                ToolSettlementScope::Successful(names)
+                    if result.is_error || !names.contains(&name.as_str()) =>
+                {
+                    continue;
+                }
+                ToolSettlementScope::Retained => &[][..],
+                ToolSettlementScope::Successful(_) | ToolSettlementScope::All => match &captured {
+                    Some(domains) => domains,
+                    None => captured.insert(self.settlement_domains(claim, effect_id).await?),
+                },
+            };
+            let context = ToolSettlementContext {
+                header: claim.header(),
+                intent,
+                result,
+                domains,
             };
             let additions =
                 std::panic::catch_unwind(AssertUnwindSafe(|| callback.settle(&context)))
@@ -128,7 +140,9 @@ impl Driver {
                 ));
             }
             for proposal in additions.domains {
-                if !identities.insert(proposal.snapshot().identity().id().to_owned()) {
+                if settlement.domains.iter().any(|prior| {
+                    prior.snapshot().identity().id() == proposal.snapshot().identity().id()
+                }) {
                     return Err(failed(
                         "tool.settlement_conflict",
                         "multiple proposals target one domain",

@@ -57,7 +57,8 @@ through the started-Tool settlement seam. The human sees that plan with closed
 choices `approve_execute`, `request_changes`, and `decline`; feedback is limited
 to 4 KiB. Suggested answers and arbitrary prose cannot approve a plan.
 
-The pure settlement callback verifies the exact intent, plan reference and both
+The settlement callback runs on successful saves and review requests.
+For a review it verifies the exact intent, plan reference and both
 revisions. One atomic Tool settlement saves the decision and, only for approval,
 disables plan mode. Request-changes retains plan mode; decline concludes the
 Turn without a structured output. Cancellation, a replaced plan, stale revision,

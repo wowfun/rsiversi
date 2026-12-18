@@ -48,7 +48,8 @@ still reports a closed connection as unavailable rather than incompatible state.
 Its effect identity, arguments and prepared journal form one settlement candidate.
 Reconciliation uses the [same operation identity](../../rsi-agent/session-protocol/README.md)
 for the external effect and the domain receipt.
-The pure settlement callback freezes the final result after the admitted native
+Settlement reuses the retained proposal and its predecessor without reading
+current domains. The callback freezes the final result after the admitted native
 around chain, including Spill retention. Repeated settlement must match that
 same final result and identity. Executor's publication observer verifies the exact
 Session, effect, result and domain replacement before acknowledging the process.

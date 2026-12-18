@@ -310,8 +310,7 @@ async fn ordinary_factory_owns_disabled_defaults_commands_projection_and_preset_
         let failure = prepared
             .execute(CancellationToken::new())
             .await
-            .err()
-            .expect("invalid attachments");
+            .expect_err("invalid attachments");
         assert!(failure.to_string().contains(reason), "{failure}");
         assert_eq!(draft.revision(), before);
     }

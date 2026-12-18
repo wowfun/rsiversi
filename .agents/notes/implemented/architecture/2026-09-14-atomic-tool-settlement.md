@@ -12,8 +12,10 @@ and complicate retained-result recovery.
 ## Decision
 
 A synchronous, effect-free ToolSettlementContributor receives the exact
-ToolIntent, retained ToolResult and bounded current domain snapshots. It returns
-only typed proposals. Executor submits these proposals and the ToolResult in
+ToolIntent and retained ToolResult. Its frozen registration selects the results
+it handles and whether it needs a current domain snapshot. This keeps an
+unrelated Tool independent of a Store read and lets a prepared journal settle
+against the revision it actually observed. The callback returns typed proposals. Executor submits these proposals and the ToolResult in
 one existing DomainMutation, whose AtomicAgentCommit publishes both streams.
 Normal, parallel and retained-result paths use the same publication function.
 Callbacks run outside Kernel locks and receive neither a historical reader nor
