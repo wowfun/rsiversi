@@ -164,6 +164,16 @@ and enforce the complete client composition contract:
   Use compact actions with 44 pixel touch targets here and on the input card.
   On narrow surfaces these actions may wrap to keep the Session title visible.
   On removal, focused actions return focus to More conversation actions.
+- `conversation.approval.detail` supplies supplemental detail for a
+  prepared tool call. Its `callId` is the Host approval request ID and
+  `ownerSessionId` identifies the Session that owns the request. A child
+  Session can own a request answered from the current conversation.
+- `conversation.plan-review.actions` follows the plan and precedes the
+  feedback field. Props supply the same opaque `requestKey` as the current
+  interaction and a `review` containing the question ID (`id`) and displayed
+  plan text (`plan`). Supplemental controls have no approval, denial or
+  reply callbacks. They release their actions on replacement or removal.
+  A focused supplemental control returns focus to the card when removed.
 - `conversation.composer` selects a temporary Session replacement for the
   input dock and bar. Its props include `sessionId`, a `session` snapshot
   with `sessionId`, `running` and `blank`, and the first pending interaction

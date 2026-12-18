@@ -1,8 +1,9 @@
 import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
+import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController } from "../models/session-store.ts";
 
 async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, send: () => Promise<boolean>) {
-  if (controls.disabled) return;
+  if (controls.disabled || !card.isConnected) return;
   const doc = card.ownerDocument;
   const focused = doc.activeElement;
   controls.disabled = true;
@@ -136,7 +137,6 @@ function reviewCard(doc: Document, controller: WorkbenchController, question: Pe
   const card = doc.createElement("section");
   card.className = "rsi-interaction-card";
   card.dataset.questionId = question.id;
-  card.dataset.reviewBinding = review.binding;
   const heading = doc.createElement("strong");
   const documentText = doc.createElement("div");
   documentText.className = "rsi-review-document";
@@ -167,63 +167,114 @@ function reviewCard(doc: Document, controller: WorkbenchController, question: Pe
   return card;
 }
 
-export function createInteractionCards(zone: HTMLElement, controller: WorkbenchController) {
+interface Card {
+  readonly element: HTMLElement;
+  readonly requestKey: string;
+  readonly revision?: string | undefined;
+  outlet?: SlotOutletController | undefined;
+}
+
+export function createInteractionCards(
+  zone: HTMLElement, controller: WorkbenchController,
+  detail?: SlotAuthorityHandle, actions?: SlotAuthorityHandle,
+) {
   const doc = zone.ownerDocument;
-  let previous = new Map<string, HTMLElement>();
+  let previous = new Map<string, Card>();
+  let serial = 0;
+
+  function supplement(card: Card, owner: SlotAuthorityHandle, props: Record<string, unknown>) {
+    const el = card.element;
+    el.tabIndex = -1;
+    const host = doc.createElement("div");
+    el.insertBefore(host, el.lastElementChild);
+    card.outlet = owner.mountOutlet(host, {
+      visible:false, props, instanceId:owner.name + ":" + card.requestKey,
+      focusOnRemoval: () => el.focus({preventScroll:true}),
+    });
+  }
+
+  function retire(card: Card) {
+    card.element.remove();
+    card.outlet?.dispose();
+  }
+
   return (localeChanged = false) => {
     const { approvals, questions } = controller.store.getSnapshot();
-    zone.hidden = !approvals.length && !questions.length;
-    if (zone.hidden) {
+    if (!approvals.length && !questions.length) {
       if (previous.size) {
-        zone.replaceChildren();
+        for (const card of previous.values()) retire(card);
         previous.clear();
+        zone.hidden = true;
       }
       return;
     }
-    const next = new Map<string, HTMLElement>();
+    if (zone.hidden) zone.hidden = false;
+    const next = new Map<string, Card>();
     for (const approval of approvals) {
-      const key = `a/${approval.subject.session_id}/${approval.id}/${approval.review?.request_sha256 ?? ""}`;
+      const key = `a/${approval.subject.session_id}/${approval.id}`;
+      const revision = approval.review?.request_sha256;
       const existing = previous.get(key);
       const tool = /^run tool ([A-Za-z0-9][\w.-]*)$/.exec(approval.action)?.[1];
-      const el = existing ?? approvalCard(doc, controller, approval, tool);
+      let card = existing;
+      if (!card || card.revision !== revision) {
+        card = {element:approvalCard(doc, controller, approval, tool), requestKey:String(++serial), revision};
+        if (detail && approval.review) supplement(card, detail, {
+          callId:approval.id, ownerSessionId:approval.subject.session_id,
+        });
+      }
+      const el = card.element;
       const title = tool ? t("approval.runTool", {tool}) : approval.action;
       if (el.firstChild!.textContent !== title) {
         el.firstChild!.textContent = title;
-        el.querySelector("fieldset")!.setAttribute("aria-label", title);
+        el.lastElementChild!.setAttribute("aria-label", title);
       }
       const reason = el.children[1]!;
       const explanation = approval.reason === "Required by the execution policy" ? t("approval.executionPolicy") : approval.reason;
       if (reason.textContent !== explanation) reason.textContent = explanation;
-      if (!existing || localeChanged) {
-        for (const label of el.querySelectorAll<HTMLElement>("[data-label]")) label.textContent = t(label.dataset.label!);
+      if (card !== existing || localeChanged) {
+        for (const label of el.querySelectorAll<HTMLElement>(":scope > dl [data-label], :scope > fieldset [data-label]")) {
+          label.textContent = t(label.dataset.label!);
+        }
       }
-      next.set(key, el);
+      next.set(key, card);
     }
     for (const question of questions) {
       const key = `q/${question.turn_id}/${question.id}`;
-      const previousCard = previous.get(key);
-      const existing = previousCard?.dataset.reviewBinding === question.review?.binding ? previousCard : undefined;
-      const el = existing ?? (question.review
-        ? reviewCard(doc, controller, question, question.review) : questionCard(doc, controller, question));
-      if (!existing || localeChanged) {
-        el.firstChild!.textContent = t(question.review ? "question.review" : "question.title");
+      const revision = question.review?.binding;
+      const existing = previous.get(key);
+      let card = existing;
+      if (!card || card.revision !== revision) {
+        const element = question.review
+          ? reviewCard(doc, controller, question, question.review) : questionCard(doc, controller, question);
+        card = {element, revision, requestKey:String(++serial)};
+        if (actions && question.review) supplement(card, actions, {
+          requestKey:card.requestKey, review:{id:question.id, plan:question.questions[0]!.prompt},
+        });
+      }
+      if (card !== existing || localeChanged) {
+        card.element.firstChild!.textContent = t(question.review ? "question.review" : "question.title");
+        const controls = card.element.lastElementChild!;
         if (question.review) {
-          el.querySelector("label span")!.textContent = t("question.feedback");
-          const buttons = el.querySelectorAll("button");
+          controls.querySelector("label span")!.textContent = t("question.feedback");
+          const buttons = controls.querySelectorAll("button");
           question.review.choices.forEach((choice, index) => { buttons[index]!.textContent = reviewChoiceLabel(choice); });
         } else {
-          el.querySelector('button[type="submit"]')!.textContent = t("question.submit");
-          for (const input of el.querySelectorAll("input")) input.placeholder = t("question.placeholder");
+          controls.querySelector('button[type="submit"]')!.textContent = t("question.submit");
+          for (const input of controls.querySelectorAll("input")) input.placeholder = t("question.placeholder");
         }
       }
-      next.set(key, el);
+      next.set(key, card);
     }
-    for (const [key, el] of previous) if (next.get(key) !== el) el.remove();
+    for (const [key, card] of previous) if (next.get(key) !== card) retire(card);
     let cursor = zone.firstElementChild;
-    for (const el of next.values()) {
-      if (el === cursor) cursor = cursor.nextElementSibling;
-      else zone.insertBefore(el, cursor);
+    for (const {element, outlet} of next.values()) {
+      if (element === cursor) cursor = cursor.nextElementSibling;
+      else {
+        zone.insertBefore(element, cursor);
+        outlet?.show(true);
+      }
     }
     previous = next;
+    return next.values().next().value?.requestKey;
   };
 }

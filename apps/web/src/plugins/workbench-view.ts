@@ -3049,9 +3049,9 @@ export function mountWorkbenchApp(
     transcript.scrollTop = 0;
   });
 
-  const renderInteractions = createInteractionCards(interactionZone, controller);
-  let interactionKey = 0;
-  renderInteractions();
+  const renderInteractions = createInteractionCards(interactionZone, controller,
+    composition.handles["conversation.approval.detail"], composition.handles["conversation.plan-review.actions"]);
+  let interactionKey = renderInteractions();
 
   let fileOnMount: WorkspaceFileSelection | undefined;
   function openPresentedFile(file: WorkspaceFileSelection) {
@@ -3662,7 +3662,7 @@ export function mountWorkbenchApp(
       const question = state.questions[0];
       const kind = state.approvals.length ? "approval"
         : question ? question.review ? "plan-review" : "question" : undefined;
-      const pendingInteraction = kind && {key:String(interactionKey), sessionId, kind};
+      const pendingInteraction = kind && {key:interactionKey, sessionId, kind};
       return {
         sessionId, session: {sessionId, running:state.activeSessionRunning, blank:isBlank(state)},
         pendingInteraction,
@@ -3714,9 +3714,7 @@ export function mountWorkbenchApp(
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     const previousInteraction = interactionKey;
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
-      const first = interactionZone.firstElementChild;
-      renderInteractions();
-      if (first !== interactionZone.firstElementChild) interactionKey++;
+      interactionKey = renderInteractions();
     }
     if (sessionChanged) fileTransfers.cancel();
     if ((sessionChanged || next.draft !== prevModel.draft) && modelMenu.matches(":popover-open")) {

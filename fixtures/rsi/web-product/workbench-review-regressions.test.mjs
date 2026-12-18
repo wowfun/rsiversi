@@ -1459,6 +1459,7 @@ window.__E2E__ = {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkDecisionControls(touch, serverOrigin, locale);
       await checkComposerReplacement(touch, serverOrigin, locale);
       await checkInputHint(touch, serverOrigin, locale);
       await checkInputActivity(touch, serverOrigin, locale);
@@ -11233,6 +11234,98 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkDecisionControls(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:760});
+    await page.goto(origin+'/workbench');
+    await page.locator("textarea[name=prompt]").waitFor();
+    const inspect = locale === "en" ? "Inspect call" : "查看调用";
+    const copy = locale === "en" ? "Use plan text" : "使用计划文本";
+    const publish = (kind, revision) => page.evaluate(({kind,revision}) => {
+      const {controller} = window.__E2E__;
+      controller.store.setState(s=>({...s,
+        approvals: kind === "tool" ? [{
+          id:"prepared", subject:{session_id:"child",turn_id:"t",effect_id:"cmd"},
+          action:"run tool read_file", reason:"Inspect release notes",
+          review:{request_sha256:revision.repeat(64),arguments:{path:"notes.md"},cwd:"/work",sandbox:"read-only"},
+        }] : [],
+        questions: kind === "plan" ? [{
+          id:"plan",turn_id:"t1",questions:[{id:"doc",prompt:"Plan "+revision,options:[]}],
+          review:{binding:"private-"+revision,choices:[{id:"request_changes",label:"Revise"}]},
+        }] : [],
+      }));
+    },{kind,revision});
+    const plans = page.locator('[data-question-id=plan]');
+    const review = plans.locator(".rsi-review-document");
+    const feedback = plans.locator("textarea");
+    const approvals = page.locator('[data-approval-id=prepared]');
+    const allow = approvals.locator('[data-action=approve-tool]');
+    const counts = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>/\/answer-(question|approval)\//.test(c.path)).length);
+    await publish("plan","A");
+    const stale = await plans.getByText("Revise",{exact:true}).elementHandle();
+    await publish("plan","B");
+    const before = await counts();
+    await stale.evaluate(el => el.click());
+    assert.equal(await counts(),before,"a retired review cannot send a decision");
+    assert.equal(await page.locator('[data-review-binding]').count(),0);
+    await page.evaluate(({inspect,copy}) => {
+      const env = window.__E2E__;
+      const plugin = env.slots.forGeneration("decisions@1","decisions");
+      env.events = [];
+      const register = (slot,id,label) => plugin.register({slot,id,order:0,render(host,ctx) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "rsi-btn";
+        button.textContent = label;
+        button.onclick = () => {
+          if (ctx.isActionValid()) env.read = ctx.props.review?.plan ?? ctx.props.callId;
+        };
+        host.append(button);
+        env.current = ctx;
+        env.events.push(["mount",id]);
+        return () => { env.events.push(["retire",id]); };
+      }});
+      register("conversation.approval.detail","detail",inspect);
+      register("conversation.plan-review.actions","plan",copy);
+    }, {inspect,copy});
+    const action = plans.getByRole("button",{name:copy});
+    await action.click();
+    assert.equal(await page.evaluate(()=>window.__E2E__.read),"Plan B");
+    const props = () => page.evaluate(()=>window.__E2E__.current.props);
+    const first = await props();
+    assert.deepEqual(first,{requestKey:first.requestKey,review:{id:"plan",plan:"Plan B"}});
+    await feedback.fill("keep feedback");
+    await publish("plan","B");
+    assert.equal(await feedback.inputValue(),"keep feedback");
+    await action.focus();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"plan-tools-"+locale+".png")});
+    await page.evaluate(()=>{ window.__E2E__.previous = window.__E2E__.current; });
+    await publish("plan","C");
+    assert.equal(await review.textContent(),"Plan C");
+    assert.notEqual((await props()).requestKey,first.requestKey);
+    assert.equal(await page.evaluate(()=>window.__E2E__.previous.isActionValid()),false);
+    await publish("tool","a");
+    const details = approvals.getByRole("button",{name:inspect});
+    await details.click();
+    assert.deepEqual(await props(),{callId:"prepared",ownerSessionId:"child"});
+    assert.equal(await page.evaluate(()=>window.__E2E__.read),"prepared");
+    const previous = await allow.elementHandle();
+    await publish("tool","b");
+    await previous.evaluate(el=>el.click());
+    assert.equal(await counts(),before,"a stale approval cannot authorize a replacement");
+    await details.focus();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"approval-tools-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("decisions@1"));
+    assert(await approvals.evaluate(el=>el===document.activeElement));
+    assert(await allow.isEnabled());
+    assert.equal(await counts(),before);
+    const events = await page.evaluate(()=>window.__E2E__.events);
+    console.info("decision controls",JSON.stringify(events));
+    assert.deepEqual(events,["plan","plan","detail","detail"].flatMap(id=>[["mount",id],["retire",id]]));
+  } finally { await page.close(); }
 }
 
 async function checkComposerReplacement(context, origin, locale) {

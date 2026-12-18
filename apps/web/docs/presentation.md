@@ -782,7 +782,9 @@ answers, suggestions and submit button together. A failed send restores the
 editable answers so the operator can retry. A closed
 review displays the complete submitted text, its offered decisions and optional
 feedback. Only an explicit decision sends the displayed binding and choice ID.
-While it is being sent the choices are disabled. A rejected answer leaves the
+The binding stays in the live request and answer handling. It never becomes
+a DOM attribute. Retired controls cannot submit a decision. While it is
+being sent the choices are disabled. A rejected answer leaves the
 feedback editable. A replaced review opens with its own text and controls.
 The conversation opens at its latest fact page. Load earlier messages reads
 the preceding page and preserves the reader's position, selected session
