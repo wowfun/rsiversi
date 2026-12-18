@@ -126,6 +126,9 @@ and enforce the complete client composition contract:
     changes. Replacing owner props retires the old renderings and their
     actions. A Session list also retires them on Session change. Owner
     fallback content is present only while the filtered list is empty.
+    A list with `focusOnRemoval` returns focus when the focused contribution
+    is removed. Adding or removing another item preserves the current focus.
+    This applies both to declared outlets and to lists with custom hosts.
   - `keyed`: dispatches by `entryKey` with priority ordering and crash
     abdication to lower-priority entries for that key or `fallback`.
     Both `single` and `keyed` preserve the current control and its focus on

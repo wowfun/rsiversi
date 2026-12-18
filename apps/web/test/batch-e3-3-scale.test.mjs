@@ -6,6 +6,7 @@ import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
 import { createHistorySearch } from "../src/plugins/history-search.ts";
 import { mountWorkbenchApp } from "../src/plugins/workbench-view.ts";
 import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
+import { slotList } from "../src/plugins/slot-list.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import { setLocale, t } from "../src/kernel/i18n.ts";
 import { createSessionPanel } from "../src/features/conversation/session-panel.ts";
@@ -467,6 +468,56 @@ function flatDirectory(read) {
   store.subscribe(browser.render);
   return { browser, store };
 }
+
+test("list owners restore focus only when the focused entry goes away", () => {
+  for (const client of [true,false]) {
+    const {doc} = createFakeEnv();
+    const slots = new SlotRegistry();
+    const name = "sidebar.footer.action";
+    const list = doc.createElement("div");
+    const fallback = doc.createElement("button");
+    doc.body.append(list, fallback);
+    const focusOnRemoval = () => fallback.focus();
+    const show = client && slotList(list, slots, name,
+      (item, host) => slots.mountContribution(item, host, item.id, {}, "root"), {focusOnRemoval});
+    const outlet = !client && slots.mountSlotOutlet(list, name, {focusOnRemoval});
+    if (show) show(true);
+    const register = (id, order) => slots.register({
+      slot:name, pluginId:"addon", id, order,
+      render(host) {
+        const button = doc.createElement("button");
+        button.textContent = id;
+        host.append(button);
+      },
+    });
+    const remove = register("action",1);
+    const button = list.querySelector("button");
+    button.focus();
+    const removePeer = register("peer",0);
+    assert.equal(doc.activeElement,button);
+    removePeer();
+    assert.equal(doc.activeElement,button);
+    remove();
+    assert.equal(doc.activeElement === fallback, true, client ? "client list" : "slot outlet");
+    if (show) show(undefined);
+    else {
+      const original = doc.createElement("button");
+      outlet.update({only:"action",fallback:original});
+      original.focus();
+      let hidden = list.hidden;
+      let interrupted = false;
+      Object.defineProperty(list, "hidden", {
+        get() { return hidden; },
+        set(value) { hidden = value; if (value && list.contains(doc.activeElement)) interrupted = true; },
+      });
+      const discard = register("unrelated",2);
+      discard();
+      assert.equal(interrupted,false);
+      assert.equal(list.firstChild === original,true);
+      outlet.dispose();
+    }
+  }
+});
 
 test("row contributions keep published session identity through drafts, updates and folding", () => {
   const {doc} = createFakeEnv();

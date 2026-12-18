@@ -236,6 +236,45 @@ function showUnavailable(container: HTMLElement, pluginId: string, inline = fals
   return () => fallback.remove();
 }
 
+/** Reconcile visible entries by registration identity, preserving the DOM and focus of retained peers. */
+export function createSlotListRenderer<Owner>(
+  element: HTMLElement,
+  tag: "span" | "div",
+  mount: (item: RegisteredSlotContribution, host: HTMLElement, owner: Owner) => () => void,
+) {
+  const mounted = new Map<RegisteredSlotContribution, {host: HTMLElement; dispose(): void}>();
+  let displayed: Owner | undefined;
+  return (owner: Owner | undefined, items: readonly RegisteredSlotContribution[] = emptySlot,
+      focusOnRemoval?: (element: HTMLElement) => void) => {
+    const sameOwner = displayed === owner;
+    displayed = owner;
+    // With only one old or one new item a direct lookup is already linear.
+    const retained = sameOwner && mounted.size > 1 && items.length > 1 ? new Set(items) : undefined;
+    for (const [item, previous] of mounted) {
+      if (sameOwner && (retained ? retained.has(item) : items.includes(item))) continue;
+      mounted.delete(item);
+      const recover = sameOwner && focusOnRemoval && previous.host.contains(element.ownerDocument.activeElement);
+      previous.dispose();
+      previous.host.remove();
+      if (recover) focusOnRemoval(element);
+    }
+    if (owner === undefined || !items.length) return;
+    element.hidden = false;
+    if (!mounted.size && element.firstChild) element.replaceChildren();
+    let cursor = element.firstChild;
+    for (const item of items) {
+      const previous = mounted.get(item);
+      if (previous) {
+        cursor = previous.host.nextSibling;
+        continue;
+      }
+      const host = element.ownerDocument.createElement(tag);
+      element.insertBefore(host, cursor);
+      mounted.set(item, {host, dispose: mount(item, host, owner)});
+    }
+  };
+}
+
 export class SlotRegistry {
   readonly #slots = new Map<SlotName, SlotBucket>();
   readonly #declarations = new Map<SlotName, SlotDeclarationRecord>();
@@ -673,11 +712,8 @@ export class SlotRegistry {
     let unsubSlot: (() => void) | undefined;
     let unsubSession: (() => void) | undefined;
 
-    // For `list` kind: preserve mounted peer hosts across sibling updates.
-    const listMounted = spec.kind === "list" ? new Map<
-      RegisteredSlotContribution,
-      { host: HTMLElement; dispose: () => void }
-    >() : undefined;
+    const list = spec.kind === "list" ? createSlotListRenderer<SlotScope>(element, tag, (item, host, scope) =>
+      this.mountContribution(item, host, opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`, opts.props, scope)) : undefined;
     let listEpoch: number | undefined;
     let winner: RegisteredSlotContribution | undefined;
     let rejected: WeakSet<RegisteredSlotContribution> | undefined;
@@ -690,10 +726,7 @@ export class SlotRegistry {
     const effectiveScope = (): SlotScope => opts.scope ?? spec.scope;
 
     const clearAll = () => {
-      if (listMounted) {
-        for (const entry of listMounted.values()) entry.dispose();
-        listMounted.clear();
-      }
+      list?.(undefined);
       winner = undefined;
       singleCleanup?.();
       singleCleanup = undefined;
@@ -751,45 +784,15 @@ export class SlotRegistry {
 
       const entries = this.contributionsFor(name);
 
-      if (listMounted) {
+      if (list) {
         const filtered = opts.only ? entries.filter(e => e.id === opts.only) : entries;
         const epoch = scope === "root" ? 0 : this.#sessionEpoch;
-        if (listMounted.size && (listEpoch !== epoch || !filtered.length)) clearAll();
+        if (listEpoch !== epoch) list(undefined);
         listEpoch = epoch;
+        list(scope, filtered, opts.focusOnRemoval);
         if (!filtered.length) {
           renderFallback(element);
           element.hidden = element.childNodes.length === 0;
-          return;
-        }
-        if (listMounted.size) {
-          const retained = new Set(filtered);
-          for (const [item, prev] of listMounted) {
-            if (retained.has(item)) continue;
-            listMounted.delete(item);
-            prev.dispose();
-            prev.host.remove();
-          }
-        } else if (element.firstChild) {
-          element.replaceChildren();
-        }
-        element.hidden = false;
-        let cursor: ChildNode | null = element.firstChild;
-        for (const item of filtered) {
-          const prev = listMounted.get(item);
-          if (prev) {
-            cursor = prev.host.nextSibling;
-            continue;
-          }
-          const host = doc.createElement(tag);
-          element.insertBefore(host, cursor);
-          const cleanup = this.mountContribution(
-            item,
-            host,
-            opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
-            opts.props,
-            scope,
-          );
-          listMounted.set(item, { host, dispose: cleanup });
         }
         return;
       }
