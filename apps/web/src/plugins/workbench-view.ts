@@ -466,9 +466,9 @@ export function mountWorkbenchApp(
   settingsBtn.onclick = openSettings;
   const settingsLabel = doc.createTextNode("");
   settingsBtn.append(icon(doc, "settings"), settingsLabel);
-  const expandedSettings = {wide: true};
-  const railSettings = {wide: false};
-  const settingsSlot = singleRootSlot(composition.handles, "sidebar.settings", doc.createElement("div"), settingsBtn, expandedSettings);
+  const expandedSidebar = {wide: true};
+  const railSidebar = {wide: false};
+  const settingsSlot = singleRootSlot(composition.handles, "sidebar.settings", doc.createElement("div"), settingsBtn, expandedSidebar);
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
     pluginTabs.clear();
@@ -1340,7 +1340,7 @@ export function mountWorkbenchApp(
   dragTarget.dataset.rsiDragRegion = "deep";
   const unsubTitlebarDrag = bridge.isDesktop ? bridge.bindTitlebarDrag?.(dragTarget) : undefined;
   const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
-    () => startDraftWith(t("nav.pluginPrompt")), panelArea.id, composition.handles["sidebar.panellist.trailing"]);
+    () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
   const connBadge = doc.createElement("span");
   connBadge.className = "rsi-status-dot";
   function showConnection() {
@@ -1357,6 +1357,11 @@ export function mountWorkbenchApp(
   newSessionKeys.setAttribute("aria-hidden", "true");
   newBtn.append(icon(doc, "plus"), newSessionLabel, newSessionKeys);
   newBtn.addEventListener("click", startSession);
+  const newAction = composition.handles["sidebar.session.action"]?.mountOutlet(doc.createElement("div"), {
+    children:newBtn, visible:false,
+  });
+  const badge = singleRootSlot(composition.handles, "sidebar.toggle.badge", doc.createElement("span"));
+  badge.element.id = "rsi-sidebar-badge";
   const logoutBtn = doc.createElement("button");
   logoutBtn.type = "button";
   logoutBtn.className = "rsi-btn-ghost rsi-full";
@@ -1424,6 +1429,8 @@ export function mountWorkbenchApp(
     leftAside.classList.toggle("is-rail", rail);
     panels.setLayout(leftAside.hidden ? undefined : !rail);
     leftAside.replaceChildren();
+    badge.show(rail);
+    newAction?.show(!leftAside.hidden, rail ? railSidebar : expandedSidebar);
     renderDrawerScrim();
     const newSession = t("nav.newSession");
     newSessionLabel.textContent = newSession;
@@ -1448,8 +1455,10 @@ export function mountWorkbenchApp(
     if (rail) {
       const expand = navigationToggle(false);
       expand.prepend(sidebarMark.element);
-      leftAside.append(expand, newBtn, panels.root, searchBtn, footer);
-      settingsSlot.show(true, railSettings);
+      expand.append(badge.element);
+      expand.setAttribute("aria-describedby", badge.element.id);
+      leftAside.append(expand, newAction?.element ?? newBtn, panels.root, searchBtn, footer);
+      settingsSlot.show(true, railSidebar);
       showFooterSlots(false);
       sidebarName.show(false);
       sidebarMark.show(true);
@@ -1523,10 +1532,10 @@ export function mountWorkbenchApp(
     footer.append(logoutBtn, logoutStatus);
     directorySection.replaceChildren(workspaceActions, sessionContainer);
     sidebarScroll.replaceChildren(panels.root, directorySection);
-    leftAside.append(brandBar, newBtn, sidebarScroll, footer);
+    leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
     if (historySearch) workspaceActions.after(historySearch.element);
     workspaceAdd.show(!historySearch);
-    settingsSlot.show(true, expandedSettings);
+    settingsSlot.show(true, expandedSidebar);
     showFooterSlots(true);
     sidebarMark.show(true);
     sidebarName.show(true);

@@ -1409,6 +1409,7 @@ window.__E2E__ = {
     await checkFailedContributions(context, serverOrigin);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
+      await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
@@ -5001,7 +5002,7 @@ async function checkContributedViews(context, origin, locale) {
   }
 }
 
-async function checkSidebarPanels(context, origin, locale) {
+async function checkSidebarPanels(context, origin, locale, touch = false) {
   const page = await context.newPage();
   try {
     await page.setViewportSize({width:1440, height:900});
@@ -5015,9 +5016,43 @@ async function checkSidebarPanels(context, origin, locale) {
     const focused = control => control.evaluate(el => el === document.activeElement);
     const published = page.locator('.rsi-session-item[data-session-id="sess_a"]');
     await published.waitFor();
+    const startButton = action("new-session");
+    const originalIcon = await schedule.locator("svg").elementHandle();
+    const checkTargets = async (...buttons) => {
+      for (const button of buttons) {
+        const {width, height} = await button.boundingBox();
+        assert(width >= 44 && height >= 44, `panel target ${width} by ${height}`);
+      }
+    };
+    await startButton.focus();
     await page.evaluate(() => {
       const {slots} = window.__E2E__.app;
       const plugin = slots.forGeneration("marks@1", "marks");
+      slots.forGeneration("panels@1", "panels").register({
+        slot:"sidebar.panellist", id:"tasks", order:0,
+        render(host, ctx) {
+          window.__panelGlyph = ctx;
+          host.textContent = ctx.props.active ? "●" : "◷";
+          host.style.fontSize = ctx.props.size + "px";
+        },
+      });
+      plugin.register({
+        slot:"sidebar.toggle.badge", id:"status", order:0,
+        render(host, ctx) {
+          host.textContent = "4";
+          window.__railBadge = ctx;
+        },
+      });
+      plugin.register({
+        slot:"sidebar.session.action", id:"decorate", order:0,
+        render(host, ctx) {
+          const inner = document.createElement("div");
+          host.dataset.wrap = String(ctx.props.wide);
+          host.append(inner);
+          ctx.renderChildren(inner);
+          window.__sessionWrap = ctx;
+        },
+      });
       for (const [id, number] of [["tasks","2"],["plugins","3"]]) plugin.register({
         slot:"sidebar.panellist.trailing", id, order:0,
         render(host, {props:{wide,active}}) {
@@ -5041,6 +5076,14 @@ async function checkSidebarPanels(context, origin, locale) {
         },
       });
     });
+    const glyph = schedule.locator('[data-slot="sidebar.panellist"]');
+    const wrap = page.locator('[data-wrap]');
+    assert.equal(await glyph.textContent(),"◷");
+    assert.equal(await schedule.locator("svg").count(),0);
+    assert(await action("open-plugins").locator("svg").isVisible());
+    assert.equal(await wrap.getAttribute("data-wrap"),"true");
+    assert(await focused(startButton), "wrapping keeps the active button");
+    assert.deepEqual(await page.evaluate(() => window.__panelGlyph.props), {size:16,active:false});
     const mark = schedule.locator('[data-slot="sidebar.panellist.trailing"]');
     const pluginMark = action("open-plugins").locator('[data-slot="sidebar.panellist.trailing"]');
     assert.equal(await mark.textContent(), "2");
@@ -5051,17 +5094,33 @@ async function checkSidebarPanels(context, origin, locale) {
     await start.waitFor();
     await end.waitFor();
     await published.focus();
-    assert(await end.isHidden());
     const quick = page.getByRole("button", {name:"Track Session A"});
+    if (touch) {
+      assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+      assert(await end.isVisible());
+      await checkTargets(schedule, pin, more);
+      assert(await quick.evaluate(el => {
+        const {x, y, width, height} = el.getBoundingClientRect();
+        return width >= 44 && height >= 44 && el.contains(document.elementFromPoint(x + 22, y + 22));
+      }));
+    } else assert(await end.isHidden());
     await quick.focus();
     await quick.press("Enter");
     assert.deepEqual(await page.evaluate(() => window.__tracked.props), {sessionId:"sess_a",displayTitle:"Session A"});
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-${locale}.png`)});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-${touch ? 'touch-' : ''}${locale}.png`)});
     await nav.click();
     assert.equal(await page.evaluate(() => window.__tracked.isActionValid()), false);
     assert.equal(await mark.textContent(), "•");
-    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-rail-${locale}.png`)});
+    assert.deepEqual(await page.evaluate(() => window.__panelGlyph.props), {size:18,active:false});
+    assert(await glyph.isVisible());
+    assert.equal(await wrap.getAttribute("data-wrap"),"false");
+    const badge = nav.locator('[data-slot="sidebar.toggle.badge"]');
+    assert.equal(await badge.textContent(),"4");
+    assert.equal(await nav.getAttribute("aria-describedby"), await badge.getAttribute("id"));
+    if (touch) await checkTargets(schedule, more, startButton);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-rail-${touch ? 'touch-' : ''}${locale}.png`)});
     await nav.click();
+    assert.equal(await page.evaluate(() => window.__railBadge.isActionValid()), false);
     await action("open-plugins").click();
     assert.equal(await pluginMark.locator("[data-current]").getAttribute("data-current"),"true");
     await action("close-plugins").click();
@@ -5071,11 +5130,16 @@ async function checkSidebarPanels(context, origin, locale) {
     await quick.press("Enter");
     assert.equal(await page.evaluate(() => window.__tracked.isActionValid()), true);
     assert.equal(await page.evaluate(() => {
+      window.__E2E__.app.slots.discardGeneration("panels@1");
       window.__E2E__.app.slots.discardGeneration("marks@1");
       return window.__tracked.isActionValid();
     }), false);
     assert(await focused(published));
     assert.equal(await start.count() + await end.count() + await quick.count(), 0);
+    assert(await originalIcon.isVisible(), "the launcher restores its original glyph");
+    assert.equal(await wrap.count(),0);
+    assert.equal(await page.evaluate(() => window.__sessionWrap.isActionValid() || window.__panelGlyph.isActionValid()), false);
+    if (touch) return;
     await pin.focus();
     await pin.press('Enter');
     assert(await focused(more));

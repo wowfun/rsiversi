@@ -267,7 +267,7 @@ test("client slots and factories preserve their rendering contracts", () => {
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.workspace.mark"], {kind: "list", scope: "session", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.headline"], {kind: "hoc", scope: "root", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.input.model.teamIcon"], {kind: "single", scope: "session", inline: true});
-  for (const name of ["sidebar.panellist.trailing", "sidebar.session.row.trailing"]) {
+  for (const name of ["sidebar.panellist", "sidebar.panellist.trailing", "sidebar.session.row.trailing"]) {
     assert.deepEqual(CLIENT_SLOT_CATALOG[name], {kind: "list", scope: "root", inline: true});
   }
   assert.deepEqual(CLIENT_SLOT_CATALOG["plugins.section.detail"], {kind: "keyed", scope: "root"});
@@ -1088,12 +1088,16 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     "sidebar.files.navigator": { entries: [{ path: "a.ts", name: "a.ts" }], onOpen: p => factoryEvents.push(`nav:${p}`) },
     "sidebar.files.navigator.toggle": { expanded: false, onToggle: v => factoryEvents.push(`navtoggle:${v}`) },
     "sidebar.files.tree": { nodes: [{ path: "src/main.ts", name: "main.ts" }], onSelect: p => factoryEvents.push(`tree:${p}`) },
-    "sidebar.panel.icon": { icon: "files" },
-    "sidebar.panel.trailing": { badge: "3" },
+    "sidebar.panel.icon": { id:"tasks", size:16, active:false, fallback:doc.createElement("svg") },
+    "sidebar.panel.trailing": { id:"tasks", wide:true, active:false },
     "workspace.picker": { workspaces: [{ id: "ws1", name: "Repo" }], selectedId: "ws1", onSelect: id => factoryEvents.push(`ws:${id}`) },
     "workspace.toast.content": { message: "Workspace added" },
   };
 
+  const removeMark = slots.register({
+    pluginId:"test", slot:"sidebar.panellist.trailing", order:0, id:"tasks",
+    render(host, ctx) { host.textContent = ctx.props.wide ? "3" : "•"; },
+  });
   let mountedFactories = 0;
   for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
     assert.equal(slots.hasFactory(name), true, `factory ${name} must be registered`);
@@ -1124,6 +1128,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     assert.equal(factoryEvents.length, beforeCount, `factory ${name} fired callback after unmount`);
     mountedFactories += 1;
   }
+  removeMark();
   assert.equal(mountedFactories, Object.keys(CLIENT_FACTORY_CATALOG).length);
   assert.ok(factoryEvents.includes("conn:true"));
   assert.ok(factoryEvents.includes("ctx:rename"));

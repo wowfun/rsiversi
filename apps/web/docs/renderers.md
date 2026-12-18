@@ -69,9 +69,18 @@ and enforce the complete client composition contract:
   heading and its close caption use inline hosts inside their text
   containers. Sidebar panel-list and session-row trailing actions also
   render inline.
-- `sidebar.panellist.trailing` displays non-interactive content for the
-  matching launcher ID (`plugins` or `tasks`). Its root props are `wide`
-  and `active`. It describes the launcher, including on the icon rail.
+- The `sidebar.panel.icon` and `sidebar.panel.trailing` factories select
+  non-interactive inline contributions for the matching launcher `id`
+  (`plugins` or `tasks`). `sidebar.panellist` receives `size` (16 in rows,
+  18 on the rail) and `active`. The launcher supplies its reusable icon
+  as the factory’s `fallback` node.
+  `sidebar.panellist.trailing` receives `wide` and `active` and describes
+  the launcher. Unpinned rows mount only while More is open.
+- `sidebar.toggle.badge` describes the expand button on the collapsed
+  rail. Keep it short and non-interactive. `sidebar.session.action`
+  wraps the live New Session button in the sidebar, receives `wide` and
+  releases its layers when the drawer closes. A desktop title bar then
+  reuses the native action without sidebar layers.
 - `sidebar.session.row.leading` and `sidebar.session.row.trailing` render
   inline marks for published Sessions. Both receive only `sessionId`.
   Rows needing attention and archived rows omit the leading mark.

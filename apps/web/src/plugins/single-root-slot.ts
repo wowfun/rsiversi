@@ -1,6 +1,6 @@
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
-type SingleRootSlot = "sidebar.brand.name" | "sidebar.brand.mark" | "sidebar.settings"
+type SingleRootSlot = "sidebar.toggle.badge" | "sidebar.brand.name" | "sidebar.brand.mark" | "sidebar.settings"
   | "conversation.hero.brand.mark" | "shell.bottom" | "settings.header" | "settings.close";
 
 export function singleRootSlot(

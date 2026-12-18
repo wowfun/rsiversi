@@ -213,7 +213,9 @@ drawer with Escape or the backdrop returns focus to its toggle in
 the current header or window menu.
 
 In expanded navigation the panel shortcuts share a vertical scroll area with
-the session directory or history search. The shortcuts can scroll out of view
+the session directory or history search. On coarse pointers panel shortcuts
+and their pin controls have a minimum target of 44 by 44 CSS pixels.
+The shortcuts can scroll out of view
 to make room for rows. Keep the brand, New Session and footer outside this
 area. A vertical wheel gesture first moves the shortcuts away, then scrolls
 the rows with the remaining distance. Reversing the gesture brings back the

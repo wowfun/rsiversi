@@ -110,7 +110,7 @@ type PluginDetail = {
   facts?: {title: string; items: readonly {label: string; value: string; mono?: boolean; packageName?: boolean}[]};
 };
 
-export const CORE_FACTORY_RENDERERS: Readonly<Record<FactoryName, FactoryRenderer>> = Object.freeze({
+const sharedFactories = {
   "connector.account": (container, ctx) => {
     const doc = container.ownerDocument ?? document;
     const disposers: (() => void)[] = [];
@@ -516,25 +516,6 @@ export const CORE_FACTORY_RENDERERS: Readonly<Record<FactoryName, FactoryRendere
     return withCleanup(disposers);
   },
 
-  "sidebar.panel.icon": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const span = doc.createElement("span");
-    span.className = "rsi-sidebar-panel-icon";
-    span.dataset.factory = "sidebar.panel.icon";
-    span.dataset.icon = asString(ctx.props?.icon, "panel");
-    span.setAttribute("aria-hidden", "true");
-    container.replaceChildren(span);
-  },
-
-  "sidebar.panel.trailing": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const span = doc.createElement("span");
-    span.className = "rsi-sidebar-panel-trailing";
-    span.dataset.factory = "sidebar.panel.trailing";
-    span.textContent = asString(ctx.props?.badge);
-    container.replaceChildren(span);
-  },
-
   "workspace.picker": (container, ctx) => {
     const doc = container.ownerDocument ?? document;
     const disposers: (() => void)[] = [];
@@ -571,7 +552,7 @@ export const CORE_FACTORY_RENDERERS: Readonly<Record<FactoryName, FactoryRendere
     div.textContent = asString(ctx.props?.message);
     container.replaceChildren(div);
   },
-});
+} satisfies Partial<Record<FactoryName, FactoryRenderer>>;
 
 export interface InstalledWorkbenchComposition {
   readonly scope: MountScope;
@@ -594,12 +575,25 @@ export function installWorkbenchComposition(
     }
   }
 
+  const factories: Record<FactoryName, FactoryRenderer> = {
+    ...sharedFactories,
+    "sidebar.panel.icon": (host, ctx) => {
+      const {id, size, active, fallback} = ctx.props as {id:string; size:number; active:boolean; fallback?:Node};
+      const owner = handles["sidebar.panellist"];
+      if (owner) return owner.mountOutlet(host, {only:id, fallback, props:{size, active}}).dispose;
+      if (fallback) host.replaceChildren(fallback);
+    },
+    "sidebar.panel.trailing": (host, ctx) => {
+      const {id, wide, active} = ctx.props as {id: string; wide: boolean; active: boolean};
+      return handles["sidebar.panellist.trailing"]?.mountOutlet(host, {only:id, props:{wide, active}}).dispose;
+    },
+  };
   for (const name of Object.keys(CLIENT_FACTORY_CATALOG) as FactoryName[]) {
     if (!slots.hasFactory(name)) {
       const unregister = slots.registerFactory(name, {
         pluginId: "workbench",
         scope: CLIENT_FACTORY_CATALOG[name].scope,
-        render: CORE_FACTORY_RENDERERS[name],
+        render: factories[name],
       });
       scope.onDispose(unregister);
     }

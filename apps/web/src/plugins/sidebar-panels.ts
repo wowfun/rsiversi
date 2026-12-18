@@ -1,10 +1,10 @@
 import { t } from "../kernel/i18n.ts";
-import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
 export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: () => void, openSchedules: () => void,
-  createPluginDraft: () => void, panelId: string, marks: SlotAuthorityHandle | undefined) {
+  createPluginDraft: () => void, panelId: string) {
   const root = doc.createElement("div");
   root.className = "rsi-panel-list";
   const choices = doc.createElement("div");
@@ -12,12 +12,14 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   choices.popover = "auto";
   choices.setAttribute("role", "menu");
 
-  function action(id: string, glyph: WorkbenchIcon, run?: () => void) {
+  function action(id: string, glyph: WorkbenchIcon | HTMLElement, run?: () => void) {
     const button = doc.createElement("button");
     button.type = "button";
     button.className = "rsi-btn-ghost";
     button.dataset.action = id;
-    button.append(icon(doc, glyph), doc.createElement("span"));
+    const label = doc.createElement("span");
+    label.className = "rsi-panel-label";
+    button.append(typeof glyph === "string" ? icon(doc, glyph) : glyph, label);
     if (run) button.onclick = () => {
       choices.hidePopover();
       run();
@@ -29,10 +31,8 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     button.setAttribute("aria-label", name);
     button.children[1]!.textContent = name;
   }
-  const plugins = action("open-plugins", "plugins", openPlugins);
-  const schedule = action("open-schedules", "clock", openSchedules);
-  plugins.setAttribute("aria-controls", panelId);
-  schedule.setAttribute("aria-controls", panelId);
+  const {button:plugins, sync:pluginMark} = panel("open-plugins", "plugins", "plugins", openPlugins);
+  const {button:schedule, sync:taskMark} = panel("open-schedules", "tasks", "clock", openSchedules);
   const more = action("more-panels", "apps-add");
   more.setAttribute("aria-haspopup", "menu");
   more.popoverTargetElement = choices;
@@ -78,24 +78,36 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   choicesScroll.append(browse, create, contributions);
   choices.append(choicesScroll);
   root.append(plugins, reminderRow, more, choices);
-  function trailing(button: HTMLButtonElement, id: string) {
+  function panel(command: string, id: string, iconName: WorkbenchIcon, open: () => void) {
+    const fallback = icon(doc, iconName);
+    const glyph = doc.createElement("span");
+    const button = action(command, glyph, open);
+    button.setAttribute("aria-controls", panelId);
+    glyph.setAttribute("aria-hidden", "true");
     const mark = doc.createElement("span");
     mark.id = "rsi-panel-mark-" + id;
     button.setAttribute("aria-describedby", mark.id);
     button.append(mark);
-    mark.hidden = true;
-    const outlet = marks?.mountOutlet(mark, {only:id, visible:false});
-    let previous: {wide:boolean; active:boolean} | undefined;
-    return (wide?: boolean) => {
-      if (!outlet) return;
-      const active = button.getAttribute("aria-current") === "page";
-      if (wide === previous?.wide && (!previous || active === previous.active)) return;
-      previous = wide === undefined ? undefined : {wide, active};
-      outlet.show(!!previous, previous);
-    };
+    let width: boolean | undefined;
+    let active: boolean;
+    let releaseIcon: (() => void) | undefined;
+    let releaseMark: (() => void) | undefined;
+    function sync(wide?: boolean) {
+      const current = button.getAttribute("aria-current") === "page";
+      if (wide === width && (wide === undefined || current === active)) return;
+      width = wide;
+      active = current;
+      releaseIcon?.();
+      releaseMark?.();
+      if (wide === undefined) {
+        releaseIcon = releaseMark = undefined;
+        return;
+      }
+      releaseIcon = slots.mountFactory("sidebar.panel.icon", glyph, {id, size:wide ? 16 : 18, active, fallback});
+      releaseMark = slots.mountFactory("sidebar.panel.trailing", mark, {id, wide, active});
+    }
+    return {button, sync};
   }
-  const pluginMark = trailing(plugins, "plugins");
-  const taskMark = trailing(schedule, "tasks");
   let wide: boolean | undefined;
   function syncMarks() {
     pluginMark(wide);
