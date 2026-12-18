@@ -4,6 +4,7 @@ use crate::{
     Result,
 };
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
 /// API carrier revision, shared by paths, headers and connection negotiation.
 macro_rules! wire_version {
@@ -71,6 +72,10 @@ pub struct OperationCall {
     pub shape: CallShape,
 }
 impl OperationSpec {
+    /// Encodes this operation without allocating an intermediate call.
+    pub fn to_path(&self) -> String {
+        operation_path(&self.protocol, &self.id, self.shape())
+    }
     /// Returns identity without copying independent execution policy.
     pub fn key(&self) -> OperationKey {
         OperationKey {
@@ -96,22 +101,39 @@ impl OperationSpec {
         }
     }
 }
+fn operation_path(protocol: &ProtocolDescriptor, id: &OperationId, shape: CallShape) -> String {
+    let shape = match shape {
+        CallShape::Read => "read",
+        CallShape::Mutation => "mutation",
+        CallShape::Stream => "stream",
+    };
+    // Six separators and at most ten u32 and five u16 decimal digits.
+    let mut path = String::with_capacity(
+        API_PATH_PREFIX.len()
+            + protocol.name.len()
+            + id.domain().len()
+            + id.name().len()
+            + shape.len()
+            + 6
+            + 10
+            + 5,
+    );
+    write!(
+        path,
+        "{API_PATH_PREFIX}/{}/{}/{}/{}/{}/{shape}",
+        protocol.name,
+        protocol.version,
+        id.domain(),
+        id.name(),
+        id.version()
+    )
+    .expect("writing to a String is infallible");
+    path
+}
 impl OperationCall {
     /// Encodes the canonical path shared by all URL transports.
     pub fn to_path(&self) -> String {
-        let shape = match self.shape {
-            CallShape::Read => "read",
-            CallShape::Mutation => "mutation",
-            CallShape::Stream => "stream",
-        };
-        format!(
-            "{API_PATH_PREFIX}/{}/{}/{}/{}/{}/{shape}",
-            self.key.protocol.name,
-            self.key.protocol.version,
-            self.key.id.domain(),
-            self.key.id.name(),
-            self.key.id.version()
-        )
+        operation_path(&self.key.protocol, &self.key.id, self.shape)
     }
     /// Decodes canonical paths only, including bounded, validated identities.
     pub fn from_path(path: &str) -> Result<Self> {

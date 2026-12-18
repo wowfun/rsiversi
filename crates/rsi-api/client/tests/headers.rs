@@ -8,16 +8,19 @@ fn identity_headers_reject_duplicate_or_changed_generations_before_payload_use()
     let endpoint = EndpointId::from_bytes([1; 16]);
     let epoch = HostEpoch::from_bytes([2; 16]);
     let mut headers = http::HeaderMap::new();
+    let version = rsi_api_protocol::API_WIRE_VERSION_STR;
     headers.insert(
         "x-rsi-wire-version",
-        rsi_api_protocol::API_WIRE_VERSION
-            .to_string()
-            .parse()
-            .unwrap(),
+        http::HeaderValue::from_static(version),
     );
     headers.insert("x-rsi-endpoint-id", endpoint.as_str().parse().unwrap());
     headers.insert("x-rsi-host-epoch", epoch.as_str().parse().unwrap());
     assert_eq!(response_identity(&headers, &endpoint, None).unwrap(), epoch);
+    for invalid in [format!("0{version}"), format!("+{version}")] {
+        let mut malformed = headers.clone();
+        malformed.insert("x-rsi-wire-version", invalid.parse().unwrap());
+        assert!(response_identity(&malformed, &endpoint, None).is_err());
+    }
     assert_eq!(
         response_identity(&headers, &endpoint, Some(&HostEpoch::from_bytes([3; 16]))),
         Err(ApiError::ShuttingDown)

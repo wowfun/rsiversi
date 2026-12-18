@@ -38,15 +38,12 @@ impl ConnectionTransport for NativeTransport {
             ApiResponseCapacity::Finite(capacity) => (Some(capacity), None),
             ApiResponseCapacity::Subscription { budget, .. } => (None, Some(budget)),
         };
-        let url = format!("{}{}", self.origin, operation.call().to_path());
+        let url = format!("{}{}", self.origin, operation.to_path());
         let mut request = self
             .transport
             .post(url)
             .header("authorization", self.authorization.clone())
-            .header(
-                "x-rsi-wire-version",
-                rsi_api_protocol::API_WIRE_VERSION.to_string(),
-            )
+            .header("x-rsi-wire-version", rsi_api_protocol::API_WIRE_VERSION_STR)
             .header(
                 "content-type",
                 match operation.encoding {

@@ -137,13 +137,10 @@ impl LocalTransport {
     ) -> Result<http::Request<Full<Bytes>>> {
         http::Request::builder()
             .method("POST")
-            .uri(operation.call().to_path())
+            .uri(operation.to_path())
             .header("host", "rsi.local")
             .header("connection", "close")
-            .header(
-                "x-rsi-wire-version",
-                rsi_api_protocol::API_WIRE_VERSION.to_string(),
-            )
+            .header("x-rsi-wire-version", rsi_api_protocol::API_WIRE_VERSION_STR)
             .header("x-rsi-local-key", self.config.compatibility.as_str())
             .header(
                 "x-rsi-host-epoch",

@@ -27,8 +27,7 @@ pub fn response_identity(
     endpoint: &EndpointId,
     expected_epoch: Option<&HostEpoch>,
 ) -> Result<HostEpoch> {
-    if one(headers, "x-rsi-wire-version")?
-        != Some(rsi_api_protocol::API_WIRE_VERSION.to_string().as_str())
+    if one(headers, "x-rsi-wire-version")? != Some(rsi_api_protocol::API_WIRE_VERSION_STR)
         || one(headers, "x-rsi-endpoint-id")? != Some(endpoint.as_str())
     {
         return Err(invalid());

@@ -16,10 +16,16 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rsi_api_protocol::{
     ApiDispatch, ApiError, ApiMessage, ApiOutput, DeviceAuthentication, EndpointId, HostEpoch,
-    OperationEffect, RequestEncoding, Result,
+    OperationCall, OperationEffect, RequestEncoding, Result,
 };
 use rsi_meta::Execution;
-use std::{convert::Infallible, io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    io,
+    net::SocketAddr,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
@@ -591,7 +597,9 @@ impl State {
             let asset = assets.get(path)?;
             if is_root_doc
                 && let Some(provider) = &self.browser_session_bootstrap
-                && let Ok(device) = self.access.application_device(request.headers(), true, false)
+                && let Ok(device) = self
+                    .access
+                    .application_device(request.headers(), true, false)
                 && let Some(asset) = asset
             {
                 let extra = provider.bootstrap_data().await;
@@ -619,10 +627,9 @@ impl State {
             }
             let mut response = crate::assets::response(asset, request.headers(), origin)?;
             if is_root_doc {
-                response.headers_mut().insert(
-                    http::header::VARY,
-                    http::HeaderValue::from_static("Cookie"),
-                );
+                response
+                    .headers_mut()
+                    .insert(http::header::VARY, http::HeaderValue::from_static("Cookie"));
             }
             return Ok(response);
         }
@@ -686,9 +693,14 @@ impl State {
         body: Incoming,
         connection: &Delivery,
     ) -> Result<Response<Body>> {
+        static DESCRIBE: LazyLock<OperationCall> =
+            LazyLock::new(|| rsi_api_protocol::describe_operation().call());
+        static CALLER: LazyLock<OperationCall> =
+            LazyLock::new(|| rsi_api_protocol::caller_operation().call());
+
         let caller = self.access.authenticate(&parts.headers)?;
         let operation = operation(parts.uri.path())?;
-        if operation != rsi_api_protocol::describe_operation().call()
+        if operation != *DESCRIBE
             && one(&parts.headers, "x-rsi-host-epoch")? != Some(self.epoch.as_str())
         {
             return Err(ApiError::EpochStale);
@@ -699,9 +711,9 @@ impl State {
             return Err(ApiError::Unavailable);
         }
         let content_type = request_content_type(&parts.headers)?;
-        let browser_owner = if !parts.headers.contains_key(http::header::AUTHORIZATION)
-            && operation != rsi_api_protocol::caller_operation().call()
-            && matches!(caller.origin, rsi_api_protocol::CallOrigin::Device(_))
+        let browser_owner = if matches!(caller.origin, rsi_api_protocol::CallOrigin::Device(_))
+            && !parts.headers.contains_key(http::header::AUTHORIZATION)
+            && operation != *CALLER
         {
             Some(self.browser_principal().await?)
         } else {
@@ -710,7 +722,7 @@ impl State {
         let invocation =
             self.dispatch
                 .admit_with_browser_owner(&operation, caller.origin, browser_owner)?;
-        let spec = invocation.spec().clone();
+        let spec = invocation.spec();
         let mime = match spec.encoding {
             RequestEncoding::Json => "application/json",
             RequestEncoding::Binary => "application/octet-stream",
@@ -735,9 +747,10 @@ impl State {
         if caller.revoked.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
+        let mutation = spec.effect == OperationEffect::Mutation;
         let result = invocation.invoke(input);
         let output = tokio::select! { biased;
-            () = caller.revoked.cancelled() => return Err(ApiError::Unauthorized.after_dispatch(spec.effect == OperationEffect::Mutation)),
+            () = caller.revoked.cancelled() => return Err(ApiError::Unauthorized.after_dispatch(mutation)),
             output = result => output?,
         };
         Ok(match output {
@@ -758,8 +771,8 @@ fn request_content_type(headers: &http::HeaderMap) -> Result<&str> {
     }
 }
 
-pub(crate) fn operation(path: &str) -> Result<rsi_api_protocol::OperationCall> {
-    rsi_api_protocol::OperationCall::from_path(path)
+pub(crate) fn operation(path: &str) -> Result<OperationCall> {
+    OperationCall::from_path(path)
 }
 
 async fn receive(
