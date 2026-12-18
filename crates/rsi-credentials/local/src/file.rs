@@ -95,6 +95,46 @@ mod platform {
     }
 }
 
+#[cfg(any(unix, windows))]
+fn acquire_writer(
+    file: std::fs::File,
+    io: impl FnOnce(std::io::Error) -> CredentialsError,
+) -> Result<std::fs::File> {
+    use std::fs::TryLockError;
+    use std::time::{Duration, Instant};
+
+    let mut deadline = None;
+    let mut delay = Duration::from_millis(4);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(error)) => return Err(io(error)),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let now = Instant::now();
+        let until = deadline.get_or_insert_with(|| now + Duration::from_secs(1));
+        let remaining = until.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return Err(CredentialsError::Store(Failure::LockTimeout));
+        }
+        std::thread::sleep(delay.min(remaining));
+        delay = (delay + Duration::from_millis(2)).min(Duration::from_millis(16));
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+fn set_contended_fixture(store: &FileSecretStore, reference: &CredentialRef) {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match store.set(reference, SecretValue::new("fixture").unwrap()) {
+            Err(CredentialsError::Store(Failure::LockTimeout)) if Instant::now() < deadline => {}
+            result => return result.unwrap(),
+        }
+    }
+}
+
 #[cfg(windows)]
 #[path = "file/windows.rs"]
 mod platform;
@@ -112,7 +152,6 @@ mod platform {
         fs::File,
         os::unix::fs::MetadataExt,
         sync::atomic::{AtomicU64, Ordering},
-        time::{Duration, Instant},
     };
 
     #[cfg(test)]
@@ -234,19 +273,7 @@ mod platform {
         };
         let file = File::from(fd);
         validated_length(&file)?;
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    return Err(failure(Failure::LockTimeout));
-                }
-                Err(std::fs::TryLockError::Error(error)) => return Err(io(&error)),
-            }
-        }
+        super::acquire_writer(file, |error| io(&error))
     }
     pub(super) fn modify(
         path: &Path,
@@ -336,9 +363,6 @@ mod platform {
         fn reference(slot: &str) -> CredentialRef {
             CredentialRef::new("fixture.provider", slot).unwrap()
         }
-        fn key(value: &str) -> SecretValue {
-            SecretValue::new(value).unwrap()
-        }
         #[test]
         fn acquiring_an_existing_writer_lock_preserves_its_identity_and_contents() {
             let root = temp_root();
@@ -408,9 +432,10 @@ mod platform {
             let writer = std::env::var("RSI_CREDENTIAL_TEST_WRITER").unwrap();
             let store = FileSecretStore::new(path);
             for n in 0..8 {
-                store
-                    .set(&reference(&format!("writer-{writer}-{n}")), key("fixture"))
-                    .unwrap();
+                crate::file::set_contended_fixture(
+                    &store,
+                    &reference(&format!("writer-{writer}-{n}")),
+                );
             }
         }
 

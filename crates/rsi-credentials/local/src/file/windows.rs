@@ -7,7 +7,6 @@ use std::{
     fs::File,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
 };
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -98,17 +97,7 @@ fn lock(dir: &native::Directory, path: &Path) -> Result<File> {
         Err(error) => return Err(io(error)),
     };
     validated_length(&file)?;
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => return Err(failure(Failure::LockTimeout)),
-            Err(std::fs::TryLockError::Error(error)) => return Err(io(error)),
-        }
-    }
+    super::acquire_writer(file, io)
 }
 pub(super) fn modify(
     path: &Path,
@@ -168,6 +157,7 @@ fn temporary(dir: &native::Directory) -> Result<(PathBuf, File)> {
 mod tests {
     use super::*;
     use crate::{FileSecretStore, SecretStore};
+    use std::time::{Duration, Instant};
     fn reference(slot: &str) -> CredentialRef {
         CredentialRef::new("fixture.provider", slot).unwrap()
     }
@@ -318,17 +308,7 @@ mod tests {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     let store = FileSecretStore::new(path);
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    loop {
-                        match store.set(&reference(&i.to_string()), key("fixture")) {
-                            Err(CredentialsError::Store(Failure::LockTimeout))
-                                if Instant::now() < deadline => {}
-                            result => {
-                                result.unwrap();
-                                break;
-                            }
-                        }
-                    }
+                    crate::file::set_contended_fixture(&store, &reference(&i.to_string()));
                 })
             })
             .collect();

@@ -51,11 +51,13 @@ temporary file through that namespace handle. Existing DACLs are never repaired.
 The same bounded zeroizing codec is used on Unix and Windows.
 Other targets fail explicitly as unsupported; they never write an unprotected file.
 
-Writers acquire a stable private lock file with a one-second bounded wait, reread
-the current document under the lock and preserve unrelated entries. `LockTimeout`
-refuses admission before credential mutation; an explicit caller may start a new
-attempt. Lock files
-are created exclusively; an existing name is opened separately without creation
+Writers try a stable private lock immediately. Only contention starts the
+one-second wait. Retries back off within the remaining time. An admitted
+writer rereads the document under the lock and preserves unrelated entries.
+`LockTimeout` refuses admission before mutation, so a caller may start a new
+attempt. Concurrent writer tests on both platforms exercise this option only
+for a refused admission. Lock files are created exclusively. An existing name
+is opened separately without creation
 flags and receives the same no-follow and metadata checks. Writers never remove
 or replace that lock file. A unique
 same-directory temporary file is written and synced before atomic replacement;
