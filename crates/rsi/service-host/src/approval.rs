@@ -36,10 +36,8 @@ impl rsi_meta::PluginFactory for ApprovalBrokerFactory {
                 "approval broker configuration must be null".into(),
             ));
         }
-        Ok(
-            rsi_meta::PreparedActivation::new(rsi_meta::ConfigValue::Null)
-                .requiring_local::<rsi_approval_protocol::ApprovalAnswerersContract>(),
-        )
+        Ok(rsi_meta::PreparedActivation::unchanged()
+            .requiring_local::<rsi_approval_protocol::ApprovalAnswerersContract>())
     }
 
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {

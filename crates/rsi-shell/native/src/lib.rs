@@ -9,7 +9,6 @@ use rsi_jobs::JobsContract;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_process::ProcessContract;
 use rsi_tools_protocol::{ToolError, ToolRegistrarContract};
-use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -104,13 +103,13 @@ impl PluginFactory for ShellJobProducerFactory {
                 "shell Job producer configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::with_state(Value::Null, (), 0)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<JobsContract>()
             .requiring_local::<ProcessContract>())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        activate_producer(plan, self.kind)
+        activate_producer(&plan, self.kind)
     }
 }
 
@@ -123,7 +122,7 @@ impl PluginFactory for ShellToolFactory {
             ));
         }
         Ok(
-            PreparedActivation::with_state(Value::Null, (), self.retained_bytes()?)
+            PreparedActivation::unchanged_with_state((), self.retained_bytes()?)
                 .requiring_local::<ToolRegistrarContract>()
                 .requiring_local::<JobsContract>()
                 .requiring_local::<ProcessContract>(),
@@ -136,22 +135,13 @@ impl PluginFactory for ShellToolFactory {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn activate_producer(plan: ActivationPlan, kind: ShellKind) -> rsi_meta::Result<()> {
-    execution::activate_producer(plan, kind)
-}
+use execution::{activate_producer, activate_tool};
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn activate_producer(mut plan: ActivationPlan, kind: ShellKind) -> rsi_meta::Result<()> {
-    let (): () = plan.take_state()?;
-    let _ = kind;
+fn activate_producer(_: &ActivationPlan, _: ShellKind) -> rsi_meta::Result<()> {
     Err(MetaError::Activation(
         "shell Jobs require native Linux or Windows process settlement".into(),
     ))
-}
-
-#[cfg(any(target_os = "linux", windows))]
-fn activate_tool(plan: ActivationPlan, factory: &ShellToolFactory) -> rsi_meta::Result<()> {
-    execution::activate_tool(plan, factory)
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

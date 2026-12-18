@@ -38,7 +38,7 @@ pub struct LocalAttachmentReaderFactory;
 #[async_trait]
 impl PluginFactory for LocalAttachmentReaderFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: AttachmentConfig = serde_json::from_value(desired.clone())
+        let config: AttachmentConfig = AttachmentConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         if !config.root.is_absolute() {
             return Err(MetaError::InvalidInput(
@@ -46,11 +46,7 @@ impl PluginFactory for LocalAttachmentReaderFactory {
             ));
         }
         let retained = config.root.as_os_str().len();
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            retained,
-        ))
+        Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

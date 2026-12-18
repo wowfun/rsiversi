@@ -613,7 +613,7 @@ impl PluginFactory for PtyFactory {
                 "PTY configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<PtyProcessContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<PtyProcessContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let mut generation = [0; 16];

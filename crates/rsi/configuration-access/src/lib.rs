@@ -489,12 +489,12 @@ struct Config {
 #[async_trait]
 impl PluginFactory for ConfigurationAccessFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let input: Config = serde_json::from_value(config.clone())
+        let input: Config = Config::deserialize(config)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         if input.backend.is_empty() || input.backend.len() > 256 {
             return Err(MetaError::InvalidInput("invalid grant backend".into()));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DomainFacilityContract>()
             .requiring_local::<rsi_credentials_protocol::CredentialsStatusContract>()
             .requiring_local::<rsi_credentials_protocol::CredentialsAdminContract>()
@@ -503,7 +503,7 @@ impl PluginFactory for ConfigurationAccessFactory {
             .requiring_local::<rsi_api_protocol::ApiRegistrarContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let input: Config = serde_json::from_value(plan.config().as_ref().clone())
+        let input: Config = serde::Deserialize::deserialize(plan.config().as_ref())
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let domain = plan
             .local::<DomainFacilityContract>()?

@@ -17,7 +17,7 @@ impl PluginFactory for Factory {
         if !config.is_null() {
             return Err(meta("Host Profile Tool requires null configuration"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<Contract>()
             .requiring_local::<ToolRegistrarContract>())
     }

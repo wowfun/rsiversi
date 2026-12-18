@@ -36,7 +36,7 @@ impl PluginFactory for SessionFactory {
                 "Session configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_execution::ExecutionResolverContract>()
             .requiring_local::<rsi_pty_protocol::PtyProviderContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>()

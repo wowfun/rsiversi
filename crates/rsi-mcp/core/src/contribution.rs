@@ -47,7 +47,7 @@ fn prepare_tools(config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "MCP Agent contribution configuration must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(ConfigValue::Null)
+    Ok(PreparedActivation::unchanged()
         .requiring_local::<AgentGenerationInputsContract>()
         .requiring_local::<DomainRegistrarContract>()
         .requiring_local::<ContributionRegistrarContract>()

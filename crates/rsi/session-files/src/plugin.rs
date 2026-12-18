@@ -13,7 +13,7 @@ fn prepare(config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "Session Files configuration must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(ConfigValue::Null))
+    Ok(PreparedActivation::unchanged())
 }
 /// Ordinary authenticated endpoint plugin with exact Session/reader dependencies.
 #[derive(Clone, Debug, Default)]

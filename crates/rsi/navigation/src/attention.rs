@@ -456,7 +456,7 @@ impl PluginFactory for AttentionFactory {
                 "attention accepts no configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<SessionIngressContract>()
             .requiring_local::<ExternalConversationsContract>()
             .requiring_local::<ConnectionDescriptionContract>()

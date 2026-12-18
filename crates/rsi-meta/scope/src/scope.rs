@@ -533,8 +533,8 @@ impl fmt::Debug for ScopeFiberFactory {
 
 #[async_trait]
 impl PluginFactory for ScopeFiberFactory {
-    fn prepare(&self, desired: &ConfigValue) -> MetaResult<PreparedActivation> {
-        Ok(PreparedActivation::new(desired.clone()))
+    fn prepare(&self, _: &ConfigValue) -> MetaResult<PreparedActivation> {
+        Ok(PreparedActivation::unchanged())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> MetaResult<()> {

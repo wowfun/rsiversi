@@ -209,12 +209,12 @@ impl PluginFactory for GoalFactory {
         let config = if desired.is_null() {
             Config::default()
         } else {
-            serde_json::from_value::<Config>(desired.clone())
+            Config::deserialize(desired)
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
         crate::validate_max_rounds(config.default_max_rounds).map_err(MetaError::InvalidInput)?;
         let domain_only = config.domain_only;
-        let plan = PreparedActivation::with_state(desired.clone(), config, size_of::<Config>())
+        let plan = PreparedActivation::unchanged_with_state(config, size_of::<Config>())
             .requiring_local::<DomainRegistrarContract>()
             .requiring_local::<ContributionRegistrarContract>();
         Ok(if domain_only {

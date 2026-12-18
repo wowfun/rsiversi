@@ -27,7 +27,7 @@ impl PluginFactory for McpApiFactory {
         if !config.is_null() {
             return Err(meta("MCP API configuration must be null"));
         }
-        let prepared = PreparedActivation::new(ConfigValue::Null)
+        let prepared = PreparedActivation::unchanged()
             .requiring_local::<McpOwnerContract>()
             .requiring_local::<ConfigurationAccessContract>()
             .requiring_local::<rsi_credentials_protocol::CredentialsStatusContract>()

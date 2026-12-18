@@ -22,7 +22,7 @@ impl PluginFactory for FilesFactory {
                 "Files configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let service = Arc::new(

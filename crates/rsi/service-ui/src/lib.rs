@@ -160,7 +160,7 @@ fn no_config(config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "Service UI config must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(config.clone()))
+    Ok(PreparedActivation::unchanged())
 }
 fn meta(e: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(e.to_string())

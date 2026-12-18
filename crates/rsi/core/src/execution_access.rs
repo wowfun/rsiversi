@@ -43,7 +43,7 @@ impl PluginFactory for Factory {
                 "Execution resolver requires null configuration".into(),
             ));
         }
-        let plan = PreparedActivation::new(config.clone())
+        let plan = PreparedActivation::unchanged()
             .requiring_local::<rsi_api_protocol::ConnectionDescriptionContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>()
             .requiring_local::<rsi_process::ProcessContract>()

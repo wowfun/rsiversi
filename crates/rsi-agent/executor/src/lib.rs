@@ -782,14 +782,14 @@ fn executor_config_retained_bytes(config: &ExecutorConfig) -> rsi_meta::Result<u
 #[allow(clippy::too_many_lines)]
 impl PluginFactory for ExecutorFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: ExecutorConfig = serde_json::from_value(desired.clone())
+        let config: ExecutorConfig = ExecutorConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config
             .validate()
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let retained = executor_config_retained_bytes(&config)?;
         let observe = config.observe_execution;
-        let prepared = PreparedActivation::with_state(desired.clone(), config, retained)
+        let prepared = PreparedActivation::unchanged_with_state(config, retained)
             .requiring_local::<rsi_agent_context::ContextBudgetContract>()
             .requiring_local::<TurnExecutionContract>()
             .requiring_local::<TurnFinalizationContract>()

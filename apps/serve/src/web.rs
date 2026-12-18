@@ -203,7 +203,7 @@ impl PluginFactory for WebApiFactory {
                 "Web API accepts null configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let context = plan.context();

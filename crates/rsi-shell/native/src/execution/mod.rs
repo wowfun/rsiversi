@@ -9,8 +9,7 @@ mod jobs;
 mod output;
 mod tool;
 
-pub(super) fn activate_producer(mut plan: ActivationPlan, kind: ShellKind) -> rsi_meta::Result<()> {
-    let (): () = plan.take_state()?;
+pub(super) fn activate_producer(plan: &ActivationPlan, kind: ShellKind) -> rsi_meta::Result<()> {
     let jobs = plan.local::<JobsContract>()?;
     let process = plan.local::<ProcessContract>()?;
     let lease = jobs

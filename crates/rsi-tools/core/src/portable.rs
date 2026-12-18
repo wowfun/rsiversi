@@ -27,7 +27,7 @@ pub struct PortableToolsFactory;
 #[async_trait]
 impl PluginFactory for PortableToolsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Config = serde_json::from_value(desired.clone())
+        let config: Config = Config::deserialize(desired)
             .map_err(|_| MetaError::InvalidInput("invalid Portable Tools configuration".into()))?;
         if config.service.is_empty() || config.service.len() > MAXIMUM_TOOL_IDENTIFIER_BYTES {
             return Err(MetaError::InvalidInput(
@@ -40,11 +40,9 @@ impl PluginFactory for PortableToolsFactory {
             ContractVersion(portable::VERSION),
         );
         let bytes = std::mem::size_of::<Config>() + config.service.capacity();
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, bytes)
-                .requiring(requirement)
-                .requiring_local::<ToolRegistrarContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, bytes)
+            .requiring(requirement)
+            .requiring_local::<ToolRegistrarContract>())
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

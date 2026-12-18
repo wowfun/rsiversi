@@ -21,11 +21,10 @@ impl PluginFactory for SpillPolicyFactory {
         let config: SpillPolicyConfig = if desired.is_null() {
             SpillPolicyConfig::default()
         } else {
-            serde_json::from_value(desired.clone())
+            serde::Deserialize::deserialize(desired)
                 .map_err(|e| MetaError::InvalidInput(e.to_string()))?
         };
-        let prepared = PreparedActivation::with_state(
-            desired.clone(),
+        let prepared = PreparedActivation::unchanged_with_state(
             config,
             std::mem::size_of::<SpillPolicyConfig>(),
         );

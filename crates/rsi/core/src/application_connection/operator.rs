@@ -14,7 +14,7 @@ impl PluginFactory for OperatorFactory {
                 .0
                 .diagnosed("local operator connection configuration must be null"));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let paths = rsi_service_host::ServiceHostPaths::from_host_paths(self.0.composition.paths())

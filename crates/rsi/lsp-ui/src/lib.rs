@@ -32,7 +32,7 @@ impl PluginFactory for LanguageUiFactory {
                 "Language UI config must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<UiContract>()
             .requiring_local::<LanguageContract>())
     }

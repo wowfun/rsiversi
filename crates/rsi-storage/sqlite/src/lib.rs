@@ -305,17 +305,15 @@ pub struct SqliteStorageFactory;
 #[async_trait]
 impl PluginFactory for SqliteStorageFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: SqliteStorageConfig = serde_json::from_value(desired.clone())
+        let config: SqliteStorageConfig = SqliteStorageConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config.validate().map_err(|error| match error {
             StorageError::Unsupported(_) => MetaError::Activation(error.to_string()),
             _ => MetaError::InvalidInput(error.to_string()),
         })?;
         let retained = config.name.len() + config.path.as_os_str().len() + 32;
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, retained)
-                .requiring_local::<StorageHubContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, retained)
+            .requiring_local::<StorageHubContract>())
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

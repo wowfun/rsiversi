@@ -49,7 +49,7 @@ impl PluginFactory for CatalogFactory {
                 "Agent-preset catalog configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<SettingsContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<SettingsContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let settings = plan.local::<SettingsContract>()?;

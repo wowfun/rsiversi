@@ -123,7 +123,7 @@ impl PluginFactory for Factory {
     fn prepare(&self, value: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         let config = Config::deserialize(value).map_err(|_| meta())?;
         config.validate().map_err(|_| meta())?;
-        Ok(PreparedActivation::new(value.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<CredentialsResolveContract>()
             .requiring_local::<DuplexProcessContract>()
             .requiring_local::<SandboxContract>())

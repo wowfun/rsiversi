@@ -14,7 +14,7 @@ impl PluginFactory for UiFactory {
                 "UI registry configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let ui = Arc::new(Ui::new(plan.context()).map_err(crate::registry::meta)?);
@@ -47,15 +47,11 @@ pub struct UiTargetFactory;
 #[async_trait]
 impl PluginFactory for UiTargetFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let kind: TargetKind = serde_json::from_value(desired.clone())
+        let kind: TargetKind = serde::Deserialize::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         Ok(
-            PreparedActivation::with_state(
-                desired.clone(),
-                kind,
-                std::mem::size_of::<TargetKind>(),
-            )
-            .requiring_local::<UiContract>(),
+            PreparedActivation::unchanged_with_state(kind, std::mem::size_of::<TargetKind>())
+                .requiring_local::<UiContract>(),
         )
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

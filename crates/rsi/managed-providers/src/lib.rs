@@ -331,7 +331,7 @@ struct Config {
 #[async_trait]
 impl PluginFactory for ManagedProvidersFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let input: Config = serde_json::from_value(config.clone()).map_err(|_| {
+        let input: Config = Config::deserialize(config).map_err(|_| {
             MetaError::InvalidInput("invalid managed provider owner configuration".into())
         })?;
         if input.backend.is_empty() || input.backend.len() > 256 {
@@ -339,7 +339,7 @@ impl PluginFactory for ManagedProvidersFactory {
                 "invalid managed provider backend".into(),
             ));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_credentials_protocol::CredentialsResolveContract>()
             .requiring_local::<DomainFacilityContract>()
             .requiring_local::<ConfigurationAccessContract>()
@@ -349,7 +349,7 @@ impl PluginFactory for ManagedProvidersFactory {
             .requiring_local::<rsi_ai_provider::ImageRegistrarContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let input: Config = serde_json::from_value(plan.config().as_ref().clone())
+        let input: Config = serde::Deserialize::deserialize(plan.config().as_ref())
             .map_err(|_| MetaError::Activation("invalid managed provider configuration".into()))?;
         let execution = plan.context().runtime().execution().clone();
         let host = Arc::new(catalog(execution.clone()).map_err(activation)?);

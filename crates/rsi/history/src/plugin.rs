@@ -26,11 +26,11 @@ fn meta(e: impl std::fmt::Display) -> MetaError {
 #[async_trait]
 impl PluginFactory for HistoryFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let c: Config = serde_json::from_value(config.clone()).map_err(meta)?;
+        let c: Config = Config::deserialize(config).map_err(meta)?;
         if !c.directory.is_absolute() {
             return Err(meta("history directory must be absolute"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_agent_store_protocol::SessionStoreContract>()
             .requiring_local::<rsi_session_protocol::SessionContract>()
             .requiring_local::<rsi_session_protocol::SessionIngressContract>()
@@ -41,7 +41,7 @@ impl PluginFactory for HistoryFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config: Config =
-            serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?;
+            serde::Deserialize::deserialize(plan.config().as_ref()).map_err(meta)?;
         let owner = ProductHistorySearch::open(
             config.directory,
             super::HistorySources {
@@ -90,7 +90,7 @@ impl PluginFactory for HistoryApiFactory {
         if !config.is_null() {
             return Err(meta("history API config must be null"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<HistoryContract>()
             .requiring_local::<ApiRegistrarContract>())
     }

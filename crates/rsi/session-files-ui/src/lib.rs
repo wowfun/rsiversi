@@ -43,7 +43,7 @@ fn prepare(config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "Files UI configuration must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(ConfigValue::Null))
+    Ok(PreparedActivation::unchanged())
 }
 fn meta(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())

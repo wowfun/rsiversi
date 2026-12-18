@@ -101,7 +101,7 @@ impl Factory {
                 #[serde(default)]
                 config: ConfigValue,
             }
-            let config: TuiConfig = serde_json::from_value(config.clone()).map_err(|_| {
+            let config: TuiConfig = serde::Deserialize::deserialize(config).map_err(|_| {
                 MetaError::InvalidInput("invalid TUI presentation configuration".into())
             })?;
             if config.presentation.is_empty() || config.presentation.len() > 64 {
@@ -144,7 +144,7 @@ impl Factory {
                 .map(|command| Prepared::Tui(command, presentation)),
         }
         .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let prepared = PreparedActivation::with_state(config.clone(), state, bytes + 64 * 1024);
+        let prepared = PreparedActivation::unchanged_with_state(state, bytes + 64 * 1024);
         let session = |prepared: PreparedActivation| {
             prepared
                 .requiring_local::<SessionContract>()

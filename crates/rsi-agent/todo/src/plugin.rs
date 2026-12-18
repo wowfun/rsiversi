@@ -143,13 +143,12 @@ impl PluginFactory for TodoFactory {
         if !desired.is_null() {
             return Err(activation("Todo configuration must be null"));
         }
-        Ok(PreparedActivation::with_state(ConfigValue::Null, (), 0)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DomainRegistrarContract>()
             .requiring_local::<ContributionRegistrarContract>()
             .requiring_local::<ToolRegistrarContract>())
     }
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let (): () = plan.take_state()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).map_err(activation)?,
             &TodoList::default(),

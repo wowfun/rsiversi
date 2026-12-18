@@ -26,7 +26,7 @@ impl PluginFactory for SessionSurfaceToolsFactory {
                 "SessionSurfaceToolsFactory configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<ToolRegistrarContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<ToolRegistrarContract>())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {

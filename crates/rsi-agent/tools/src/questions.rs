@@ -17,7 +17,7 @@ impl PluginFactory for QuestionToolsFactory {
                 "question Tool configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ToolRegistrarContract>()
             .requiring_local::<TurnExecutionContract>()
             .requiring_local::<UserQuestionsContract>())

@@ -33,8 +33,7 @@ impl PluginFactory for HttpClientFactory {
                 "bound HTTP connection requires null configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
-            .requiring_local::<CredentialsResolveContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<CredentialsResolveContract>())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {

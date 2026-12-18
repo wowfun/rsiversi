@@ -78,7 +78,7 @@ impl PluginFactory for RuntimePoolFactory {
         if !config.is_null() {
             return Err(meta("browser runtime pool config must be null"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_process::DuplexProcessContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>())
     }
@@ -116,14 +116,14 @@ struct Config {
 #[async_trait]
 impl PluginFactory for SessionBrowserFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let c: Config = serde_json::from_value(config.clone()).map_err(meta)?;
+        let c: Config = serde::Deserialize::deserialize(config).map_err(meta)?;
         c.runtime.validate().map_err(meta)?;
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<RuntimePoolContract>()
             .requiring_local::<rsi_media_protocol::MediaContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let c: Config = serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?;
+        let c: Config = serde::Deserialize::deserialize(plan.config().as_ref()).map_err(meta)?;
         let runtime = plan
             .local::<RuntimePoolContract>()?
             .acquire(c.runtime)

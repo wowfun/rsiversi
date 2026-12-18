@@ -494,7 +494,7 @@ impl PluginFactory for BrowserAuthorityFactory {
                 "browser authority takes no configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_api_protocol::DeviceAdministrationContract>()
             .requiring_local::<rsi_configuration_access::ConfigurationAccessContract>())
     }

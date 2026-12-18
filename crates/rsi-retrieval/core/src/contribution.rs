@@ -28,7 +28,7 @@ impl PluginFactory for RetrievalToolsFactory {
                 "Retrieval Agent contribution configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<RetrievalContract>()
             .requiring_local::<AgentGenerationInputsContract>()
             .requiring_local::<DomainRegistrarContract>()

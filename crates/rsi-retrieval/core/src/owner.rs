@@ -30,7 +30,7 @@ impl PluginFactory for RetrievalFactory {
                 "Retrieval configuration belongs to rsi.retrieval Settings".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<SettingsContract>()
             .requiring_local::<CredentialsResolveContract>())
     }

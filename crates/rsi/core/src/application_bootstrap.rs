@@ -153,7 +153,7 @@ mod native {
             if !config.is_null() {
                 return Err(activation("bootstrap configuration must be null"));
             }
-            Ok(PreparedActivation::new(ConfigValue::Null))
+            Ok(PreparedActivation::unchanged())
         }
         async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
             let result = self.activate_inner(plan).await;

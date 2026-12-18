@@ -80,7 +80,7 @@ impl PluginFactory for SharedNativeAddonFactory {
             ));
         }
         Ok(crate::integration_source::requirements(
-            PreparedActivation::new(ConfigValue::Null)
+            PreparedActivation::unchanged()
                 .requiring_local::<rsi_service_host::ServiceOwnerContract>(),
         ))
     }
@@ -247,7 +247,7 @@ impl PluginFactory for NativeAddonFactory {
                 "native addon manager configuration must be null".into(),
             ));
         }
-        let mut prepared = PreparedActivation::new(ConfigValue::Null);
+        let mut prepared = PreparedActivation::unchanged();
         if self.require_service_owner {
             prepared = prepared.requiring_local::<rsi_service_host::ServiceOwnerContract>();
         }

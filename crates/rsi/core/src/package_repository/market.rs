@@ -224,7 +224,7 @@ impl PluginFactory for PackageMarketFactory {
                 "package market takes no configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DeviceAdministrationContract>()
             .requiring_local::<ApiRegistrarContract>())
     }

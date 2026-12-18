@@ -51,7 +51,7 @@ impl PluginFactory for AgentToolsFactory {
         // The per-role allowance is for bounded container overhead, not persona text.
         let retained = config.roles.len() * 16 * 1024 + bytes * 3;
         let markdown = config.markdown_agents;
-        let mut prepared = PreparedActivation::with_state(desired.clone(), config, retained)
+        let mut prepared = PreparedActivation::unchanged_with_state(config, retained)
             .requiring_local::<ToolRegistrarContract>()
             .requiring_local::<TurnServiceContract>();
         if markdown {

@@ -772,7 +772,7 @@ impl PluginFactory for ClientFactory {
                 "Directory client config must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<ApiClientContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<ApiClientContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = Client::new(plan.local::<ApiClientContract>()?);

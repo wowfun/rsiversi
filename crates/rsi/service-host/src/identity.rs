@@ -27,16 +27,14 @@ pub struct ServiceIdentityFactory;
 #[async_trait]
 impl PluginFactory for ServiceIdentityFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Config = serde_json::from_value(desired.clone())
+        let config: Config = Config::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         rsi_storage::validate_identifier("identity storage backend", &config.backend)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let bytes = std::mem::size_of::<Config>() + config.backend.len();
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, bytes)
-                .requiring_local::<DomainFacilityContract>()
-                .requiring_local::<ServiceOwnerContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, bytes)
+            .requiring_local::<DomainFacilityContract>()
+            .requiring_local::<ServiceOwnerContract>())
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<Config>()?;

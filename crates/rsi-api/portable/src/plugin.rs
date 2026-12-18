@@ -66,14 +66,14 @@ pub struct PortableApiClientFactory;
 #[async_trait]
 impl PluginFactory for PortableApiClientFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let value: ImportConfig = serde_json::from_value(config.clone()).map_err(|_| invalid())?;
+        let value: ImportConfig = ImportConfig::deserialize(config).map_err(|_| invalid())?;
         service(&value.service)?;
         let requirement = Requirement::new(
             value.service.clone(),
             portable::CONTRACT,
             ContractVersion(portable::VERSION),
         );
-        Ok(PreparedActivation::with_state(config.clone(), value, 256).requiring(requirement))
+        Ok(PreparedActivation::unchanged_with_state(value, 256).requiring(requirement))
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<ImportConfig>()?;
@@ -112,7 +112,7 @@ pub struct PortableApiExportFactory;
 #[async_trait]
 impl PluginFactory for PortableApiExportFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let value: ExportConfig = serde_json::from_value(config.clone()).map_err(|_| invalid())?;
+        let value: ExportConfig = ExportConfig::deserialize(config).map_err(|_| invalid())?;
         service(&value.service)?;
         for key in &value.operations {
             key.validate().map_err(|_| invalid())?;
@@ -123,7 +123,7 @@ impl PluginFactory for PortableApiExportFactory {
             return Err(invalid());
         }
         let bytes = serde_json::to_vec(config).map_err(|_| invalid())?.len();
-        Ok(PreparedActivation::with_state(config.clone(), value, bytes)
+        Ok(PreparedActivation::unchanged_with_state(value, bytes)
             .requiring_local::<ApiClientContract>())
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

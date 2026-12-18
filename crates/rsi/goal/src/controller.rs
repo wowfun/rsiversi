@@ -751,7 +751,7 @@ impl PluginFactory for GoalControllerFactory {
                 "Goal controller configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<SessionContinuationsContract>()
             .requiring_local::<TurnServiceContract>())
     }

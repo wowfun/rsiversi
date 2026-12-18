@@ -34,7 +34,7 @@ impl PluginFactory for FilesToolsFactory {
                 "Files Tools configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<FilesContract>()
             .requiring_local::<ToolRegistrarContract>())
     }

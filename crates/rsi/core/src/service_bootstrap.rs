@@ -86,7 +86,7 @@ impl PluginFactory for Bootstrap {
         if !config.is_null() {
             return Err(activation("Service bootstrap configuration must be null"));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let native = crate::native_addons::bootstrap::stage(

@@ -59,7 +59,7 @@ fn invalid(e: impl std::fmt::Display) -> MetaError {
 )]
 impl PluginFactory for AutomationFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let c: Config = serde_json::from_value(config.clone()).map_err(invalid)?;
+        let c: Config = Config::deserialize(config).map_err(invalid)?;
         if !c.directory.is_absolute()
             || c.sources.len() > 16
             || c.listen.is_some_and(|a| !a.ip().is_loopback())
@@ -81,7 +81,7 @@ impl PluginFactory for AutomationFactory {
             }
         }
         crate::require_native_platform().map_err(meta)?;
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ApiRegistrarContract>()
             .requiring_local::<rsi_browser::RuntimePoolContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>()
@@ -93,7 +93,7 @@ impl PluginFactory for AutomationFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         crate::require_native_platform().map_err(meta)?;
         let config: Config =
-            serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?;
+            serde::Deserialize::deserialize(plan.config().as_ref()).map_err(meta)?;
         let directory = config.directory.clone();
         let (ledger, policy) = tokio::task::spawn_blocking(move || {
             let ledger = Ledger::open(&directory.join("ledger"), now())?;

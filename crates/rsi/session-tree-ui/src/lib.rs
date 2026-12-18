@@ -138,7 +138,7 @@ fn no_config(value: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "Agent tree UI configuration must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(ConfigValue::Null))
+    Ok(PreparedActivation::unchanged())
 }
 fn meta(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())

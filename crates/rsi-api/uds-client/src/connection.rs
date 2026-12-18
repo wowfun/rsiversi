@@ -154,7 +154,7 @@ impl PluginFactory for UdsClientFactory {
                 "bound local connection requires null configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         UdsClient::open(plan.context().runtime().execution().clone(), self.clone())

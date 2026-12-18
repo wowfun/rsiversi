@@ -91,7 +91,7 @@ fn prepare(config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "workbench feature configuration must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(ConfigValue::Null)
+    Ok(PreparedActivation::unchanged()
         .requiring_local::<rsi_api_protocol::ApiClientContract>()
         .requiring_local::<rsi_ui::UiContract>())
 }

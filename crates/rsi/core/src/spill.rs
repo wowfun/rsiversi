@@ -13,7 +13,7 @@ impl PluginFactory for StandardSpillFactory {
                 "standard Spill config must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_service_host::ServiceOwnerContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {

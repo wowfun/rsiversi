@@ -13,7 +13,7 @@ impl PluginFactory for ListenerFactory {
         if !desired.is_null() {
             return Err(failure("ACP listener takes no configuration"));
         }
-        Ok(PreparedActivation::new(desired.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ServiceOwnerContract>()
             .requiring_local::<rsi_api_protocol::ConnectionDescriptionContract>()
             .requiring_local::<rsi_session_protocol::SessionContract>()

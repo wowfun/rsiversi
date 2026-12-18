@@ -1122,12 +1122,12 @@ struct Config {
 #[async_trait]
 impl PluginFactory for NavigationFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let input: Config = serde_json::from_value(config.clone())
+        let input: Config = Config::deserialize(config)
             .map_err(|_| MetaError::InvalidInput("invalid navigation configuration".into()))?;
         if input.backend.is_empty() || input.backend.len() > 256 {
             return Err(MetaError::InvalidInput("invalid navigation backend".into()));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DomainFacilityContract>()
             .requiring_local::<rsi_execution::ExecutionResolverContract>()
             .requiring_local::<SessionStoreContract>()
@@ -1137,7 +1137,7 @@ impl PluginFactory for NavigationFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let input: Config =
-            serde_json::from_value(plan.config().as_ref().clone()).map_err(activation)?;
+            serde::Deserialize::deserialize(plan.config().as_ref()).map_err(activation)?;
         let domain = plan
             .local::<DomainFacilityContract>()?
             .open(

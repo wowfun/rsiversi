@@ -48,7 +48,7 @@ fn no_config(desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "Session UI configuration must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(ConfigValue::Null))
+    Ok(PreparedActivation::unchanged())
 }
 /// Exact UI target whose lifetime depends on the actual Session controller.
 #[derive(Debug, Clone, Default)]

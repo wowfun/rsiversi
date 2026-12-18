@@ -35,7 +35,7 @@ impl PluginFactory for Factory {
         if !config.is_null() {
             return Err(invalid());
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring(Requirement::new(
                 self.service.clone(),
                 portable::CONTRACT,

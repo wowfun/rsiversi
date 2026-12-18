@@ -34,7 +34,7 @@ impl PluginFactory for LanguageToolsFactory {
         if !config.is_null() {
             return Err(meta("language Tool config must be null"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<LanguageContract>()
             .requiring_local::<ToolRegistrarContract>())
     }

@@ -21,7 +21,6 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_process::ProcessContract;
 use rsi_tools_protocol::{ToolError, ToolRegistrarContract};
-use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -234,7 +233,7 @@ impl PluginFactory for ApplyPatchToolFactory {
             ));
         }
         Ok(
-            PreparedActivation::with_state(Value::Null, (), self.retained_bytes())
+            PreparedActivation::unchanged_with_state((), self.retained_bytes())
                 .requiring_local::<ToolRegistrarContract>()
                 .requiring_local::<ProcessContract>(),
         )
@@ -267,7 +266,7 @@ mod linux {
     use super::{
         APPLY_PATCH_HELPER_MARKER, APPLY_PATCH_TOOL_TIMEOUT_MS, ActivationPlan,
         ApplyPatchToolFactory, HELPER_STDERR_CAPTURE_BYTES, HELPER_TERMINATION_GRACE_MS, MetaError,
-        PathBuf, ProcessContract, ToolError, ToolRegistrarContract, Value, patch_engine,
+        PathBuf, ProcessContract, ToolError, ToolRegistrarContract, patch_engine,
     };
     use async_trait::async_trait;
     use rsi_process::{Process, ProcessError, ProcessSpec};
@@ -275,7 +274,7 @@ mod linux {
         ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistration, ToolResult,
     };
     use serde::Deserialize;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::sync::Arc;
 
     pub(super) fn activate_tool(

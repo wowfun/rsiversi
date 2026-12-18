@@ -167,7 +167,7 @@ impl PluginFactory for ShellFactory {
                 maximum_surfaces: default_surfaces(),
             }
         } else {
-            serde_json::from_value(desired.clone())
+            Configuration::deserialize(desired)
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
         if !(1..=16).contains(&config.maximum_surfaces) {
@@ -175,8 +175,7 @@ impl PluginFactory for ShellFactory {
                 "Shell maximum_surfaces must be within 1..=16".into(),
             ));
         }
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
+        Ok(PreparedActivation::unchanged_with_state(
             config,
             std::mem::size_of::<Configuration>(),
         ))

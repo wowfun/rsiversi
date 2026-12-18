@@ -169,7 +169,7 @@ impl PluginFactory for LifecycleFactory {
                 "lifecycle configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ServiceOwnerContract>()
             .requiring_local::<HostGenerationContract>())
     }

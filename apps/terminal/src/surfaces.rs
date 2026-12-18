@@ -38,14 +38,10 @@ struct RendererFactory(mpsc::WeakSender<CliRenderMessage>);
 #[async_trait]
 impl PluginFactory for RendererFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: RenderConfig = serde_json::from_value(desired.clone())
+        let config: RenderConfig = serde::Deserialize::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let bytes = config.session_id.as_str().len() + 8;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            bytes,
-        ))
+        Ok(PreparedActivation::unchanged_with_state(config, bytes))
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<RenderConfig>()?;

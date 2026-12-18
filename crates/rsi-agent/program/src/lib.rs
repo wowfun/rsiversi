@@ -295,7 +295,7 @@ impl PluginFactory for ProgramRuntimeFactory {
                 ProgramRuntimeSource::Direct(config) => config.heap_bytes(),
                 ProgramRuntimeSource::Shared { .. } => 0,
             };
-        let mut prepared = PreparedActivation::with_state(desired.clone(), source, retained)
+        let mut prepared = PreparedActivation::unchanged_with_state(source, retained)
             .requiring_local::<JobsContract>()
             .requiring_local::<DuplexProcessContract>();
         if shared {

@@ -281,14 +281,12 @@ pub struct SessionControllerFactory;
 #[async_trait]
 impl PluginFactory for SessionControllerFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Configuration = serde_json::from_value(desired.clone())
+        let config: Configuration = Configuration::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let bytes = std::mem::size_of::<Configuration>() + config.session_id.as_str().len();
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, bytes)
-                .requiring_local::<SessionContract>()
-                .requiring_local::<ObservationSinkContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, bytes)
+            .requiring_local::<SessionContract>()
+            .requiring_local::<ObservationSinkContract>())
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

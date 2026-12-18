@@ -199,7 +199,7 @@ impl PluginFactory for ClientPreferencesFactory {
                 "Client preferences configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(Value::Null).requiring_local::<SettingsContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<SettingsContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let composer = json!({"type":"object","properties":{"submit_key":{"type":"string","enum":["enter","mod_enter"]},"busy_submit":{"type":"string","enum":["queue","steer"]}},"required":["submit_key","busy_submit"],"additionalProperties":false});

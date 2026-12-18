@@ -28,8 +28,10 @@ pub trait PluginFactory: fmt::Debug + Send + Sync + 'static {
     /// Validates and normalizes desired configuration and selects exact
     /// requirements for one activation attempt.
     ///
-    /// Preparation has no generation [`crate::Context`] and cannot access the
-    /// services it is deciding.
+    /// Use [`PreparedActivation::unchanged`] or [`PreparedActivation::unchanged_with_state`]
+    /// when activation uses the desired value. Deserialize directly from its
+    /// borrowed JSON representation. Preparation has no generation
+    /// [`crate::Context`] and cannot access the services it is deciding.
     fn prepare(&self, desired: &ConfigValue) -> Result<PreparedActivation>;
 
     /// Activates one prepared generation using exact injected capabilities and

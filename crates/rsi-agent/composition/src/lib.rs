@@ -111,7 +111,7 @@ impl PluginFactory for AgentCompositionFactory {
                 "Agent composition configuration must be null".to_owned(),
             ));
         }
-        let prepared = PreparedActivation::new(ConfigValue::Null)
+        let prepared = PreparedActivation::unchanged()
             .requiring_local::<ToolCatalogProviderContract>()
             .requiring_local::<AgentGenerationRootContract>();
         Ok(if self.source.is_none() {
@@ -1345,7 +1345,7 @@ impl PluginFactory for AgentRegistrarFactory {
                 "Agent registrar configuration must be null".to_owned(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {

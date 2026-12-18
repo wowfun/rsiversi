@@ -738,7 +738,7 @@ impl PluginFactory for ProfileGenerationFactory {
                 "static Profile generation configuration must be null".to_owned(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
@@ -1885,7 +1885,7 @@ impl PluginFactory for ProfileFactory {
                 "Profile bootstrap configuration must be null".to_owned(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null))
+        Ok(PreparedActivation::unchanged())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {

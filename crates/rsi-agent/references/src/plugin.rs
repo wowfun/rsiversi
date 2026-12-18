@@ -23,7 +23,7 @@ impl PluginFactory for ReferencesFactory {
                 "References configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<SessionStoreContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<SessionStoreContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let references = Arc::new(References::new(

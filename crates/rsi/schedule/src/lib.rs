@@ -925,7 +925,7 @@ impl PluginFactory for ScheduleControllerFactory {
                 "Schedule controller configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<SessionStoreContract>()
             .requiring_local::<TurnServiceContract>()
             .requiring_local::<TurnExecutionContract>()

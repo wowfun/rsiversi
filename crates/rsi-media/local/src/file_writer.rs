@@ -82,7 +82,7 @@ pub struct LocalAttachmentWriterFactory;
 #[async_trait]
 impl PluginFactory for LocalAttachmentWriterFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: LocalAttachmentWriterConfig = serde_json::from_value(desired.clone())
+        let config: LocalAttachmentWriterConfig = LocalAttachmentWriterConfig::deserialize(desired)
             .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
         if !config.root.is_absolute() {
             return Err(MetaError::InvalidInput(
@@ -103,11 +103,7 @@ impl PluginFactory for LocalAttachmentWriterFactory {
             ));
         }
         let retained = config.root.as_os_str().len() + 64;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            retained,
-        ))
+        Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

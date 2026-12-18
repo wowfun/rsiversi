@@ -135,7 +135,7 @@ impl PluginFactory for PermissionFactory {
                 "Session permission takes no configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DomainRegistrarContract>()
             .requiring_local::<ContributionRegistrarContract>())
     }

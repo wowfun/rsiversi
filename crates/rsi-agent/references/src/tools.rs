@@ -23,7 +23,7 @@ impl PluginFactory for ReferenceToolsFactory {
                 "Reference Tools configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ReferencesContract>()
             .requiring_local::<ToolRegistrarContract>())
     }

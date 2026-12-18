@@ -74,7 +74,7 @@ impl PluginFactory for Factory {
                 "Profile leaf owner requires null configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DomainFacilityContract>()
             .requiring_local::<ConfigurationAccessContract>()
             .requiring_local::<rsi_api_protocol::DeviceAdministrationContract>()

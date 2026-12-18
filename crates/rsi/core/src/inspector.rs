@@ -47,7 +47,7 @@ impl PluginFactory for InspectorFactory {
                 "Inspector requires frozen declarations and null configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ApiRegistrarContract>()
             .requiring_local::<rsi_configuration_access::ConfigurationAccessContract>())
     }

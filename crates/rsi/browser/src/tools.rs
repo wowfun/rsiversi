@@ -24,7 +24,7 @@ impl PluginFactory for SessionBrowserToolsFactory {
         if !config.is_null() {
             return Err(meta("browser Tool config must be null"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ToolRegistrarContract>()
             .requiring_local::<ContributionRegistrarContract>())
     }

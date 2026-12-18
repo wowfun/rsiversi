@@ -36,13 +36,12 @@ impl PluginFactory for JobsToolsFactory {
                 "Jobs tools configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::with_state(Value::Null, (), 0)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ToolRegistrarContract>()
             .requiring_local::<JobsContract>())
     }
 
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let (): () = plan.take_state()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let registrar = plan.local::<ToolRegistrarContract>()?;
         let jobs = plan.local::<JobsContract>()?;
         let registrations = registrations(jobs).map_err(|error| {

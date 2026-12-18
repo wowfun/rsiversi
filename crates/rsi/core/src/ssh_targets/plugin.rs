@@ -33,7 +33,7 @@ impl PluginFactory for Factory {
                 "SSH target owner requires null configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DomainFacilityContract>()
             .requiring_local::<crate::profile_management::Contract>()
             .requiring_local::<rsi_configuration_access::ConfigurationAccessContract>()

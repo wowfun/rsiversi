@@ -32,7 +32,7 @@ impl PluginFactory for Factory {
                 "Workspace review UI configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<UiContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<UiContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let selections = Arc::new(Selections::default());

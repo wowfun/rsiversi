@@ -51,7 +51,7 @@ impl PluginFactory for RetrievalApiFactory {
         if !config.is_null() {
             return Err(meta("Exa credential API configuration must be null"));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ApiRegistrarContract>()
             .requiring_local::<ConfigurationAccessContract>()
             .requiring_local::<CredentialsStatusContract>()

@@ -24,13 +24,12 @@ impl PluginFactory for OutputReadToolFactory {
                 "output_read configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::with_state(Value::Null, (), 0)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<SpillReaderContract>()
             .requiring_local::<ToolRegistrarContract>())
     }
 
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let (): () = plan.take_state()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let cache = plan.local::<SpillReaderContract>()?;
         let definition = ToolDefinition::new("output_read",
             "Read a page of a completed text or command output using its opaque locator. Offsets count raw bytes. Cache entries can expire; this tool cannot read arbitrary paths.",

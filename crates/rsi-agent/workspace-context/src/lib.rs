@@ -924,17 +924,13 @@ fn workspace_context_config_retained_bytes(
 #[async_trait]
 impl PluginFactory for WorkspaceContextFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: WorkspaceContextConfig = serde_json::from_value(desired.clone())
+        let config: WorkspaceContextConfig = WorkspaceContextConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config
             .validate()
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let retained = workspace_context_config_retained_bytes(&config)?;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            retained,
-        ))
+        Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

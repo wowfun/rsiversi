@@ -139,7 +139,7 @@ impl PluginFactory for ModelSelectionFactory {
                 "model selection takes no configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(desired.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DomainRegistrarContract>()
             .requiring_local::<ContributionRegistrarContract>()
             .requiring_local::<LanguageCallContract>())

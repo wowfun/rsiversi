@@ -59,8 +59,7 @@ impl PluginFactory for PortableProviderFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         let retained = rsi_api_protocol::measure_json(desired, portable::MAXIMUM_METADATA_BYTES)
             .map_err(|_| invalid_config())?;
-        let config: Config =
-            serde_json::from_value(desired.clone()).map_err(|_| invalid_config())?;
+        let config: Config = Config::deserialize(desired).map_err(|_| invalid_config())?;
         rsi_ai_protocol::validate_identifier("service", &config.service)
             .map_err(|_| invalid_config())?;
         if !config.language && !config.image {
@@ -74,8 +73,8 @@ impl PluginFactory for PortableProviderFactory {
             portable::PROVIDER_CONTRACT,
             ContractVersion(portable::PROVIDER_VERSION),
         );
-        let mut prepared = PreparedActivation::with_state(desired.clone(), config, retained)
-            .requiring(requirement);
+        let mut prepared =
+            PreparedActivation::unchanged_with_state(config, retained).requiring(requirement);
         if language {
             prepared = prepared.requiring_local::<LanguageRegistrarContract>();
         }

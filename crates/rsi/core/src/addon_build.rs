@@ -180,7 +180,7 @@ impl PluginFactory for BuildFactory {
                 "build service configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ProcessContract>()
             .requiring_local::<SandboxContract>())
     }

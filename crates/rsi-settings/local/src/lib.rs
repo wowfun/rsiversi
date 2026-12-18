@@ -188,18 +188,14 @@ pub struct LocalSettingsFactory;
 #[async_trait]
 impl PluginFactory for LocalSettingsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: LocalSettingsConfig = serde_json::from_value(desired.clone())
+        let config: LocalSettingsConfig = LocalSettingsConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config.validate().map_err(|error| match error {
             SettingsError::Unsupported(_) => MetaError::Activation(error.to_string()),
             _ => MetaError::InvalidInput(error.to_string()),
         })?;
-        let retained = config.path.as_os_str().len() + 32;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            retained,
-        ))
+        let retained = config.path.as_os_str().len() + size_of::<LocalSettingsConfig>();
+        Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
@@ -693,6 +689,37 @@ mod config_validation_tests {
 #[cfg(test)]
 mod factory_preparation_tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn local_settings_retains_one_desired_document_and_its_typed_state() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("missing/settings.json");
+        let config = serde_json::json!({"path":path, "maximum_document_bytes":1024});
+        let expected = "settings".len()
+            + "1".len()
+            + serde_json::to_vec(&config).unwrap().len()
+            + size_of::<LocalSettingsConfig>()
+            + path.as_os_str().len();
+        let runtime = rsi_meta::Runtime::default();
+        let proof = runtime
+            .prepare(
+                rsi_meta::ResolvedFactory::linked(
+                    "settings",
+                    "1",
+                    rsi_meta::UpdateMode::Replayable,
+                    std::sync::Arc::new(LocalSettingsFactory),
+                ),
+                config,
+            )
+            .unwrap();
+        let held = runtime.resource_snapshot().retained_plugin_bytes.current;
+        drop(proof);
+        assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 0);
+        assert!(runtime.shutdown().await.is_complete());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        assert_eq!(held, expected);
+    }
 
     #[test]
     fn preparation_distinguishes_invalid_input_from_unavailable_native_capability() {

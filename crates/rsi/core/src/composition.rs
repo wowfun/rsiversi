@@ -2499,7 +2499,7 @@ impl PluginFactory for SessionJobsFinalizerFactory {
                 "Session Jobs finalizer configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(Value::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<JobsContract>()
             .requiring_local::<TurnFinalizationContract>())
     }

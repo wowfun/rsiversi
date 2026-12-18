@@ -20,7 +20,7 @@ impl PluginFactory for HistoryToolsFactory {
         if !config.is_null() {
             return Err(meta("history Tool config must be null"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<HistoryContract>()
             .requiring_local::<ToolRegistrarContract>())
     }

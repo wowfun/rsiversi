@@ -372,16 +372,14 @@ pub struct WorkspaceFactory;
 #[async_trait]
 impl PluginFactory for WorkspaceFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: WorkspaceConfig = serde_json::from_value(desired.clone())
+        let config: WorkspaceConfig = WorkspaceConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         rsi_storage::validate_identifier("workspace backend", &config.backend)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let retained = config.backend.len();
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, retained)
-                .requiring_local::<DomainFacilityContract>()
-                .requiring_local::<ExecutionResolverContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, retained)
+            .requiring_local::<DomainFacilityContract>()
+            .requiring_local::<ExecutionResolverContract>())
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

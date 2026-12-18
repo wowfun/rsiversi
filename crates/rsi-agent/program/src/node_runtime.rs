@@ -237,8 +237,7 @@ impl PluginFactory for NodeRuntimeFactory {
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         configuration.validate().map_err(MetaError::InvalidInput)?;
         let retained = size_of_val(&configuration) + configuration.heap_bytes();
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
+        Ok(PreparedActivation::unchanged_with_state(
             configuration,
             retained,
         ))
@@ -308,11 +307,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
         let node = root.path().join("probe");
-        std::fs::write(
-            &node,
-            "#!/bin/sh\nprintf '%1048577s' ''\nexit 17\n",
-        )
-        .unwrap();
+        std::fs::write(&node, "#!/bin/sh\nprintf '%1048577s' ''\nexit 17\n").unwrap();
         std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = ProgramConfiguration {
             node,

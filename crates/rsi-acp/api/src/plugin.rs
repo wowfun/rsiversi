@@ -10,7 +10,7 @@ fn prepare(value: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
             "external-conversation API configuration must be null".into(),
         ));
     }
-    Ok(PreparedActivation::new(ConfigValue::Null))
+    Ok(PreparedActivation::unchanged())
 }
 /// Ordinary authenticated API endpoint plugin over the Host-owned service.
 #[derive(Debug, Default)]

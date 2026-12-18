@@ -195,13 +195,8 @@ pub(crate) struct SourceFactory(
 #[cfg(not(unix))]
 #[async_trait::async_trait]
 impl rsi_meta::PluginFactory for SourceFactory {
-    fn prepare(
-        &self,
-        config: &rsi_meta::ConfigValue,
-    ) -> rsi_meta::Result<rsi_meta::PreparedActivation> {
-        Ok(requirements(rsi_meta::PreparedActivation::new(
-            config.clone(),
-        )))
+    fn prepare(&self, _: &rsi_meta::ConfigValue) -> rsi_meta::Result<rsi_meta::PreparedActivation> {
+        Ok(requirements(rsi_meta::PreparedActivation::unchanged()))
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
         let supply = plan

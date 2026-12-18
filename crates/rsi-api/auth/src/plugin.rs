@@ -21,16 +21,14 @@ pub struct DeviceAuthFactory;
 #[async_trait]
 impl PluginFactory for DeviceAuthFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: DeviceAuthConfig = serde_json::from_value(desired.clone())
+        let config: DeviceAuthConfig = DeviceAuthConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         rsi_storage::validate_identifier("device storage backend", &config.backend)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let bytes = config.backend.len();
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, bytes)
-                .requiring_local::<DomainFacilityContract>()
-                .requiring_local::<EndpointIdentityContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, bytes)
+            .requiring_local::<DomainFacilityContract>()
+            .requiring_local::<EndpointIdentityContract>())
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<DeviceAuthConfig>()?;

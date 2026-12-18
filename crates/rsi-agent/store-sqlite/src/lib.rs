@@ -1226,7 +1226,7 @@ fn store_config_retained_bytes(config: &SqliteStoreConfig) -> rsi_meta::Result<u
 #[async_trait]
 impl PluginFactory for SqliteStoreFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: SqliteStoreConfig = serde_json::from_value(desired.clone())
+        let config: SqliteStoreConfig = SqliteStoreConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config.validate().map_err(|error| match error {
             StoreError::Unsupported(_) => MetaError::Activation(error.to_string()),
@@ -1234,7 +1234,7 @@ impl PluginFactory for SqliteStoreFactory {
         })?;
         let has_blank_backend = config.blank_backend.is_some();
         let retained = store_config_retained_bytes(&config)?;
-        let prepared = PreparedActivation::with_state(desired.clone(), config, retained);
+        let prepared = PreparedActivation::unchanged_with_state(config, retained);
         Ok(if has_blank_backend {
             prepared.requiring_local::<rsi_storage::StorageHubContract>()
         } else {

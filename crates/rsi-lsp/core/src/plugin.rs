@@ -20,16 +20,16 @@ fn meta(e: impl std::fmt::Display) -> MetaError {
 #[async_trait]
 impl PluginFactory for LanguageFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let value: Config = serde_json::from_value(config.clone()).map_err(meta)?;
+        let value: Config = serde::Deserialize::deserialize(config).map_err(meta)?;
         value.validate().map_err(meta)?;
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_process::DuplexProcessContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>()
             .requiring_local::<rsi_files_protocol::FilesContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let service = LanguageService::new(
-            serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?,
+            serde::Deserialize::deserialize(plan.config().as_ref()).map_err(meta)?,
             plan.local::<rsi_process::DuplexProcessContract>()?,
             plan.local::<rsi_sandbox::SandboxContract>()?,
             plan.local::<rsi_files_protocol::FilesContract>()?,

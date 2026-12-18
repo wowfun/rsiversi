@@ -431,13 +431,12 @@ pub struct SpillLocalFactory;
 #[async_trait]
 impl PluginFactory for SpillLocalFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: SpillLocalConfig = serde_json::from_value(desired.clone())
+        let config: SpillLocalConfig = SpillLocalConfig::deserialize(desired)
             .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
         config
             .validate()
             .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
+        Ok(PreparedActivation::unchanged_with_state(
             config,
             std::mem::size_of::<SpillLocalConfig>(),
         ))

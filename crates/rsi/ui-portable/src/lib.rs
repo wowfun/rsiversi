@@ -35,7 +35,7 @@ pub struct PortableUiFactory;
 #[async_trait]
 impl PluginFactory for PortableUiFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Config = serde_json::from_value(desired.clone()).map_err(|_| invalid())?;
+        let config: Config = Config::deserialize(desired).map_err(|_| invalid())?;
         if !rsi_ui_protocol::name_valid(&config.service) {
             return Err(invalid());
         }
@@ -44,7 +44,7 @@ impl PluginFactory for PortableUiFactory {
             portable::CONTRACT,
             ContractVersion(portable::VERSION),
         );
-        Ok(PreparedActivation::with_state(desired.clone(), config, 256)
+        Ok(PreparedActivation::unchanged_with_state(config, 256)
             .requiring(requirement)
             .requiring_local::<UiContract>())
     }

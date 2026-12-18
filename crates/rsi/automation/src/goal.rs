@@ -42,7 +42,7 @@ impl PluginFactory for BrowserToolsFactory {
                 "preview tools config must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<BrowserRegistryContract>()
             .requiring_local::<ToolRegistrarContract>())
     }

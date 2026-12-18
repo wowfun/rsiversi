@@ -23,7 +23,7 @@ impl PluginFactory for ProgramToolsFactory {
                 "program Tool configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(Value::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ProgramRuntimeContract>()
             .requiring_local::<JobsContract>()
             .requiring_local::<rsi_agent_turn_protocol::TurnServiceContract>()

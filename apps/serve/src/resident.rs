@@ -106,7 +106,7 @@ impl PluginFactory for ManagerFactory {
         if !config.is_null() {
             return Err(failure("Web manager takes no configuration"));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ServiceOwnerContract>()
             .requiring_local::<ApiDispatchContract>()
             .requiring_local::<ConnectionDescriptionContract>()
@@ -801,7 +801,8 @@ impl PluginFactory for ListenerFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let mut context = plan.context().clone();
         if let Some(pool) = &self.shared_assets {
-            let supply = context.provide_local::<SharedAssetPoolContract>(Arc::new(pool.clone()))?;
+            let supply =
+                context.provide_local::<SharedAssetPoolContract>(Arc::new(pool.clone()))?;
             plan.defer(
                 "withdraw listener shared web asset pool",
                 Box::new(move || {

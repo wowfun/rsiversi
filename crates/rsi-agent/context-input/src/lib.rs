@@ -71,7 +71,7 @@ impl PluginFactory for ContextInputFactory {
                 "context input takes no configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(desired.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_agent_composition_protocol::DomainRegistrarContract>()
             .requiring_local::<ContributionRegistrarContract>())
     }

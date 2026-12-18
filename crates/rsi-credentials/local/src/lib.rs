@@ -376,7 +376,7 @@ impl CredentialsLocalFactory {
 #[async_trait]
 impl PluginFactory for CredentialsLocalFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: CredentialsLocalConfig = serde_json::from_value(desired.clone())
+        let config: CredentialsLocalConfig = CredentialsLocalConfig::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         config
             .validate()
@@ -391,11 +391,7 @@ impl PluginFactory for CredentialsLocalFactory {
                     + binding.variable.len()
             })
             .sum::<usize>();
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            retained,
-        ))
+        Ok(PreparedActivation::unchanged_with_state(config, retained))
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {

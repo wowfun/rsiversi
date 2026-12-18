@@ -30,7 +30,7 @@ impl PluginFactory for Factory {
         if !config.is_null() {
             return Err(meta("external Agent Tool configuration must be null"));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ExternalConversationsContract>()
             .requiring_local::<ToolRegistrarContract>())
     }

@@ -150,7 +150,7 @@ impl PluginFactory for UiApiFactory {
                 "UI API expects null configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ApiRegistrarContract>()
             .requiring_local::<UiTargetBinderContract>())
     }

@@ -66,7 +66,7 @@ impl PluginFactory for ServicePresetSettingsFactory {
                 "preset settings configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(config.clone()).requiring_local::<SettingsContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<SettingsContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let registration = plan

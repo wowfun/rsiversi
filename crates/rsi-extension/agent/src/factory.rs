@@ -89,7 +89,7 @@ impl PluginFactory for AgentAdapterFactory {
         if !config.is_null() {
             return Err(meta("Agent adapter requires null configuration"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ExtensionContract>()
             .requiring_local::<SessionStoreContract>()
             .requiring_local::<rsi_agent_turn_protocol::TurnExecutionContract>()

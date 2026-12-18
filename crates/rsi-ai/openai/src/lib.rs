@@ -308,7 +308,7 @@ impl rsi_meta::PluginFactory for OpenAiFactory {
         &self,
         desired: &rsi_meta::ConfigValue,
     ) -> rsi_meta::Result<rsi_meta::PreparedActivation> {
-        let config: OpenAiPluginConfig = serde_json::from_value(desired.clone())
+        let config: OpenAiPluginConfig = OpenAiPluginConfig::deserialize(desired)
             .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
         rsi_ai_protocol::validate_identifier("deployment", &config.deployment)
             .map_err(rsi_meta::MetaError::InvalidInput)?;
@@ -340,8 +340,7 @@ impl rsi_meta::PluginFactory for OpenAiFactory {
             .len();
         let language = config.language;
         let image = config.image;
-        let mut prepared = rsi_meta::PreparedActivation::with_state(
-            desired.clone(),
+        let mut prepared = rsi_meta::PreparedActivation::unchanged_with_state(
             PreparedOpenAiPlugin { config, adapter },
             retained,
         );

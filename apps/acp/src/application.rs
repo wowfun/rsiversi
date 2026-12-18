@@ -36,7 +36,7 @@ impl PluginFactory for ApplicationFactory {
                 "ACP stdio accepts no application arguments or configuration".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<AcpAttachmentContract>())
+        Ok(PreparedActivation::unchanged().requiring_local::<AcpAttachmentContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let runner = Arc::new(Runner {

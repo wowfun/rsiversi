@@ -176,7 +176,7 @@ impl PluginFactory for WorkspaceSkillToolsFactory {
                 "skill Tool configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::new(ConfigValue::Null)
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<WorkspaceContextContract>()
             .requiring_local::<ToolRegistrarContract>())
     }

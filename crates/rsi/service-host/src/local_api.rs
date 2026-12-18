@@ -219,17 +219,15 @@ pub struct LocalApiFactory;
 #[async_trait]
 impl PluginFactory for LocalApiFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Config = serde_json::from_value(desired.clone())
+        let config: Config = Config::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         validate_launch_key(&config.launch_key)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let bytes = std::mem::size_of::<Config>() + config.launch_key.len();
-        Ok(
-            PreparedActivation::with_state(desired.clone(), config, bytes)
-                .requiring_local::<ServiceOwnerContract>()
-                .requiring_local::<ApiDispatchContract>()
-                .requiring_local::<ConnectionDescriptionContract>(),
-        )
+        Ok(PreparedActivation::unchanged_with_state(config, bytes)
+            .requiring_local::<ServiceOwnerContract>()
+            .requiring_local::<ApiDispatchContract>()
+            .requiring_local::<ConnectionDescriptionContract>())
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<Config>()?;

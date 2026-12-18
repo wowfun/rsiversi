@@ -100,7 +100,7 @@ impl PluginFactory for LinkedPresentationFactory {
         if !desired.is_null() {
             return Err(invalid("linked renderer configuration must be null"));
         }
-        Ok(PreparedActivation::new(desired.clone()))
+        Ok(PreparedActivation::unchanged())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         plan.context()
@@ -183,13 +183,11 @@ impl PluginFactory for PortablePresentationFactory {
         if !desired.is_null() {
             return Err(invalid("portable renderer configuration must be null"));
         }
-        Ok(
-            PreparedActivation::new(desired.clone()).requiring(Requirement::new(
-                wire::SERVICE,
-                wire::CONTRACT,
-                ContractVersion(wire::VERSION),
-            )),
-        )
+        Ok(PreparedActivation::unchanged().requiring(Requirement::new(
+            wire::SERVICE,
+            wire::CONTRACT,
+            ContractVersion(wire::VERSION),
+        )))
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let capability = plan

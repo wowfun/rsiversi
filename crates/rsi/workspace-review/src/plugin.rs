@@ -31,18 +31,19 @@ struct Config {
 #[async_trait]
 impl PluginFactory for WorkspaceReviewFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let input: Config = serde_json::from_value(config.clone()).map_err(meta)?;
+        let input: Config = Config::deserialize(config).map_err(meta)?;
         if !input.directory.is_absolute() || !input.program.is_absolute() {
             return Err(meta("review scratch and Git executable must be absolute"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<TurnServiceContract>()
             .requiring_local::<rsi_process::ProcessContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>()
             .requiring_local::<rsi_files_protocol::FilesContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let input: Config = serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?;
+        let input: Config =
+            serde::Deserialize::deserialize(plan.config().as_ref()).map_err(meta)?;
         let root = Root::open(input.directory).await.map_err(meta)?;
         let git = Git {
             process: plan.local::<rsi_process::ProcessContract>()?,
@@ -89,7 +90,7 @@ impl PluginFactory for WorkspaceReviewApiFactory {
         if !config.is_null() {
             return Err(meta("workspace review API config must be null"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<WorkspaceReviewContract>()
             .requiring_local::<ApiRegistrarContract>()
             .requiring_local::<rsi_execution::ExecutionResolverContract>()

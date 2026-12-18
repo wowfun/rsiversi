@@ -137,12 +137,11 @@ fn default_capacity() -> usize {
 #[async_trait]
 impl PluginFactory for ContextBudgetFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let parsed: Config = serde_json::from_value(config.clone())
-            .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
+        let parsed: Config =
+            Config::deserialize(config).map_err(|e| MetaError::InvalidInput(e.to_string()))?;
         let budget = ContextBudget::new(parsed.maximum_bytes)
             .map_err(|e| MetaError::InvalidInput(e.to_string()))?;
-        Ok(PreparedActivation::with_state(
-            config.clone(),
+        Ok(PreparedActivation::unchanged_with_state(
             budget,
             std::mem::size_of::<Pool>(),
         ))

@@ -40,7 +40,7 @@ impl PluginFactory for Factory {
         if !config.is_null() {
             return Err(failure("Host management takes no configuration"));
         }
-        Ok(PreparedActivation::new(config.clone())
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<ServiceOwnerContract>()
             .requiring_local::<rsi_api_protocol::ConnectionDescriptionContract>()
             .requiring_local::<rsi_process::ProcessContract>()
