@@ -1520,11 +1520,10 @@ export function mountWorkbenchApp(
 
   const selectViewTab = () => {
     const { viewMode } = controller.store.getSnapshot();
-    for (const tab of topbar.querySelectorAll<HTMLButtonElement>("[data-view-mode]")) {
-      const selected = tab.dataset.viewMode === viewMode;
-      tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-    }
+    const tabs = topbar.querySelectorAll<HTMLButtonElement>("[data-view-mode]");
+    // Changing the focused tab's tabindex can flush pending style changes.
+    for (const tab of tabs) tab.tabIndex = tab.dataset.viewMode === viewMode ? 0 : -1;
+    for (const tab of tabs) tab.setAttribute("aria-selected", String(tab.tabIndex === 0));
   };
 
   const sessionOpenInApp = localLauncher.button({
@@ -2716,6 +2715,8 @@ export function mountWorkbenchApp(
           activeQuery = query;
           historyItems = projectItems(entries, mode);
         } else if (live === liveSource) {
+          // Loading inherited history can move the unchanged local rows.
+          if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);
           return historyItems.length + replies.length;
         }
         if (live && (live !== liveSource || modeChanged || filterChanged)) {
@@ -2801,15 +2802,11 @@ export function mountWorkbenchApp(
       pendingSessionOpenAnchor || (foldOnly && durableRows.isVirtualized()
         ? durableRows.isPinnedToEnd() : nearListEnd(transcript))
     );
-    const virtualAnchor =
-      !anchorToEnd && (prepended || (modeChanged && durableRows.isVirtualized()))
-        ? durableRows.captureAnchor()
-        : null;
-    const anchor = prepended && !durableRows.isVirtualized()
-      ? transcript.querySelector<HTMLElement>("[data-entry-id]")
-      : null;
-    const anchorTop = anchor?.getBoundingClientRect().top;
-    const previousHeight = prepended && !durableRows.isVirtualized() ? transcript.scrollHeight : 0;
+    const keepRow = !anchorToEnd && (prepended || modeChanged);
+    const inheritedAnchor = keepRow ? inheritedHistory?.rows.captureAnchor() : null;
+    const anchor = keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null;
+    if (modeChanged && !sessionChanged) selectViewTab();
+    if (modeChanged || sessionChanged) syncStagePanels();
     const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
     if (transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
       transcript.setAttribute("aria-labelledby", targetLabelledBy);
@@ -2860,7 +2857,7 @@ export function mountWorkbenchApp(
       inheritedHistory = mounted;
       inherited = mounted.rows.render(
         state.inheritedEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery,
-        {resetMeasurements:sessionChanged},
+        {anchor:inheritedAnchor, resetMeasurements:sessionChanged},
       );
       if (mounted.divider.hidden !== (inherited === 0)) mounted.divider.hidden = inherited === 0;
     } else if (inheritedHistory) {
@@ -2875,20 +2872,13 @@ export function mountWorkbenchApp(
       modeChanged,
       localeChanged,
       trajectoryQuery,
-      { anchorToEnd, anchor: virtualAnchor, resetMeasurements: sessionChanged },
+      { anchorToEnd, anchor, resetMeasurements: sessionChanged },
     );
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
-    if (matches && !durableRows.isVirtualized()) {
-      if (prepended) {
-        transcript.scrollTop += anchor?.isConnected && anchorTop !== undefined
-          ? anchor.getBoundingClientRect().top - anchorTop : transcript.scrollHeight - previousHeight;
-      } else if (anchorToEnd) {
-        transcript.scrollTop = transcript.scrollHeight;
-      }
-    }
+    if (matches && anchorToEnd && !durableRows.isVirtualized()) transcript.scrollTop = transcript.scrollHeight;
     const turns = durableRows.getTurns();
     if (lastDurableTurns !== turns || changed) {
       lastDurableTurns = turns;
@@ -3520,7 +3510,6 @@ export function mountWorkbenchApp(
       if (next.activeSessionId && (next.activeWorkspace !== prevModel.activeWorkspace || next.activeWorkspaceId !== prevModel.activeWorkspaceId)) {
         sessionOpenInApp.refresh();
       }
-      if (next.viewMode !== prevModel.viewMode) selectViewTab();
     }
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
     const historyOpened = next.historyLoaded && !prevModel.historyLoaded;
@@ -3612,14 +3601,12 @@ export function mountWorkbenchApp(
         readPane?.sync?.();
       }
     }
-    if (
-      sessionChanged ||
+    if (!sessionChanged && next.viewMode === prevModel.viewMode && (
       next.activeWorkspace !== prevModel.activeWorkspace ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
       next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
-      next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins ||
-      next.viewMode !== prevModel.viewMode
-    ) {
+      next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins
+    )) {
       syncStagePanels();
     }
   });
@@ -4066,7 +4053,6 @@ export function mountWorkbenchApp(
   sessionSurfacesView.sync();
   renderInteractions();
   renderRightDock();
-  syncStagePanels();
 
   return {
     controller,

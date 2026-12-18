@@ -29,6 +29,7 @@ export interface VirtualListController<T, M extends string = string> {
   update: (items: readonly T[], mode: M, options?: VirtualListUpdateOptions) => void;
   itemAtViewportOffset: (offset: number) => T | undefined;
   captureAnchor: () => VirtualListAnchor | null;
+  restoreMountedAnchor: (anchor: VirtualListAnchor) => void;
   scrollToIndex: (index: number, focus?: boolean) => HTMLElement | undefined;
   scrollToKey: (key: string, align?: "start" | "nearest") => HTMLElement | undefined;
   getMountedCount: () => number;
@@ -222,10 +223,10 @@ export function createVirtualList<T, M extends string = string>(
     resizeObserver = new ResizeObserver(entries => {
       if (disposed) return;
       const modeHeights = ensureModeHeights(mode);
-      const nearBottom = pinnedToEnd || nearListEnd(scrollPort);
-      const hostTop = nearBottom ? 0 : getHostTopOffset();
-      const relScrollTop = nearBottom ? 0 : Math.max(0, scrollPort.scrollTop - hostTop);
-      const firstVisible = nearBottom ? 0 : findIndexAtOffset(relScrollTop);
+      const nearBottom = virtualized && (pinnedToEnd || nearListEnd(scrollPort));
+      const keepRow = virtualized && !nearBottom;
+      const hostTop = keepRow ? getHostTopOffset() : 0;
+      const firstVisible = keepRow ? findIndexAtOffset(scrollPort.scrollTop - hostTop) : 0;
 
       let firstChanged = items.length;
       let aboveDelta = 0;
@@ -244,9 +245,7 @@ export function createVirtualList<T, M extends string = string>(
         if (idx === undefined) continue;
         const prev = heights[idx]!;
         if (Math.abs(measured - prev) < 0.5) continue;
-        if (!nearBottom && idx < firstVisible) {
-          aboveDelta += measured - prev;
-        }
+        if (idx < firstVisible) aboveDelta += measured - prev;
         modeHeights.set(key, measured);
         heights[idx] = measured;
         firstChanged = Math.min(firstChanged, idx);
@@ -528,7 +527,16 @@ export function createVirtualList<T, M extends string = string>(
     );
   }
 
+  function restoreMountedAnchor(anchor: VirtualListAnchor) {
+    const row = mounted.get(anchor.key);
+    if (!row) return;
+    hostTopDirty = true;
+    const offset = row.getBoundingClientRect().top - scrollPort.getBoundingClientRect().top;
+    scrollPort.scrollTop += offset - anchor.offsetFromViewportTop;
+  }
+
   return {
+    restoreMountedAnchor,
     update(nextItems, nextMode, opts = {}) {
       if (disposed) return;
       hostTopDirty = true;
@@ -566,6 +574,7 @@ export function createVirtualList<T, M extends string = string>(
       if (!virtualized) {
         pinnedToEnd = Boolean(opts.anchorToEnd);
         reconcile(true);
+        if (opts.anchor && !pinnedToEnd) restoreMountedAnchor(opts.anchor);
         return;
       }
 

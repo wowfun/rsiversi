@@ -622,16 +622,20 @@ scrolling or measuring the rows changes that window, render only keys
 entering it. Keep mounted controls and their bindings intact. Updating
 the list refreshes the displayed items even if their keys are unchanged.
 Opening a conversation or switching views near the bottom synchronously mounts the tail
-window at the scroll bottom. Measure against the destination layout, including
-the composer statistics and reading column. An opening with no rows keeps
+window at the scroll bottom. Read the old scroll position before changing
+tabs or panel geometry. Apply the destination panel inset, composer statistics
+and reading width together before positioning the rows. An opening with no rows keeps
 its initial anchor for the first content. A jump to the end also keeps the last row in
 view while the visible range and spacer heights change. Preserve the
 reader's distance from the end when a layout pass temporarily shortens
 the list. A reader within 25 CSS pixels of the end follows
 incoming text through large updates. Moving farther up releases that position
 until the reader returns. The current position before a text update decides
-whether to follow even if the scroll event has not arrived. Switching views or prepending earlier history in
-the middle preserves the top visible anchor row and pixel offset. A keyed
+whether to follow even if the scroll event has not arrived.
+When switching views or loading earlier history in the middle, keep the
+first visible row and its offset from the viewport top if the row is shared
+and the new scroll range permits it. This applies to inherited and local
+history, including lists short enough to fit entirely in the DOM. A keyed
 jump aligns its row to the viewport start when there is enough content below
 it. Changes to estimated heights above the anchor move the render window and
 scroll position together so the destination stays mounted. Pointer hover, keyboard focus, or primary-button

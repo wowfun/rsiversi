@@ -1378,6 +1378,7 @@ window.__E2E__ = {
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
     await checkLiveReasoning(page, locale, false);
+    await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
     await checkCodeFenceHighlights(page);
     await checkCodeBlockLayout(page);
@@ -8546,6 +8547,39 @@ https://operator:${password}@example.invalid  `;
   assert.equal(await copy.getAttribute('aria-label'), locale === 'en' ? 'Copied' : '已复制');
   assert(await copy.evaluate(el => el === document.activeElement && !!el.querySelector('[data-icon="check"]')));
   await page.locator('textarea[name="prompt"]').focus();
+}
+
+async function checkTranscriptAnchor(page) {
+  const offsets = await page.evaluate(() => {
+    const store = window.__E2E__.controller.store;
+    const transcript = document.querySelector(".rsi-transcript");
+    const rows = prefix => Array.from({length:40}, (_, i) => ({
+      id:prefix+i, role:"user", text:"Prompt " + i, turnId:prefix+i,
+    }));
+    const entries = rows("own-");
+    const positions = [];
+    for (const inherited of [false, true]) {
+      const inheritedEntries = inherited ? rows("parent-") : [];
+      store.setState(s => ({...s, entries, inheritedEntries, liveEntries:[], viewMode:"chat",
+        earlierHistoryBefore:1, loadingEarlierHistory:false}));
+      const key = inherited ? "parent-6" : "own-6";
+      const offset = () => transcript.querySelector('[data-entry-id="' + key + '"]').getBoundingClientRect().top -
+        transcript.getBoundingClientRect().top;
+      transcript.scrollTop += offset() + 6;
+      positions.push(offset());
+      for (const viewMode of ["trajectory", "chat"]) {
+        store.setState(s => ({...s, viewMode}));
+        positions.push(offset());
+      }
+      store.setState(s => ({...s, loadingEarlierHistory:true}));
+      store.setState(s => ({...s, inheritedEntries:[...rows("earlier-"), ...inheritedEntries],
+        loadingEarlierHistory:false, earlierHistoryBefore:null}));
+      positions.push(offset());
+    }
+    store.setState(s => ({...s, entries:[], inheritedEntries:[]}));
+    return positions;
+  });
+  for (const top of offsets) assert(Math.abs(top + 6) <= 1, "shared row moved across tabs: " + offsets);
 }
 
 async function checkTrajectoryWindow(page) {
