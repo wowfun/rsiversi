@@ -13,6 +13,13 @@ terminated and all pending operations fail; no callback is replayed. This is
 liveness detection, not CPU or memory confinement. Graceful teardown uses the
 protocol before native termination, including on Windows.
 
+An ordinary extension reads its explicit launch from the admitted Profile.
+A product that has already resolved a package can bind its typed launch to
+the factory. Binding checks the launch once, accepts only null Profile
+configuration and keeps the selection immutable across generation restarts.
+Arguments and environment values are omitted from diagnostics. Sandbox and
+Process still check the actual execution plan at their own boundaries.
+
 An extension connection owns one ManagedDuplexProcess. Its independent reader
 and writer allow replies and callbacks while other requests await user input.
 The protocol is newline-delimited UTF-8 JSON, at most 1 MiB before the newline.

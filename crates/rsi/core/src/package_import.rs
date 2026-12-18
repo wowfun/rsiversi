@@ -256,7 +256,6 @@ async fn prepare_import(
         environment: private_environment(&root)?,
         generation,
     };
-    launch.validate().map_err(error)?;
     let running = start_importer(&root, launch, resolved.clone()).await?;
     let result = async {
         let connection = running.lookup_local::<rsi_extension::ExtensionContract>()
@@ -418,7 +417,9 @@ async fn start_importer(
             "importer",
             Arc::new(
                 rsi_extension::ExtensionFactory::new(Arc::new(rsi_extension::RejectRequests))
-                    .retaining(resolved),
+                    .retaining(resolved)
+                    .with_launch(launch)
+                    .map_err(error)?,
             ),
         ),
     ] {
@@ -432,11 +433,7 @@ async fn start_importer(
         .start(Profile::new([
             ProfileEntry::new("process", "process", json!({})),
             ProfileEntry::new("sandbox", "sandbox", json!({})),
-            ProfileEntry::new(
-                "importer",
-                "importer",
-                serde_json::to_value(launch).map_err(error)?,
-            ),
+            ProfileEntry::new("importer", "importer", serde_json::Value::Null),
         ]))
         .await
         .map_err(error)

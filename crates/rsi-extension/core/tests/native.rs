@@ -1,4 +1,4 @@
-use rsi_extension::{ExtensionContract, ExtensionFactory, Handler};
+use rsi_extension::{ExtensionContract, ExtensionFactory, Handler, Launch};
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use serde_json::json;
 use std::sync::Arc;
@@ -7,13 +7,14 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 #[ignore = "opt-in installed Node executable via RSI_EXTENSION_NODE"]
 async fn native_process_handshake_multiplex_cancellation_and_cleanup() {
-    run_native(false).await;
+    run_native(false, false).await;
+    run_native(false, true).await;
 }
 
 #[tokio::test]
 #[ignore = "opt-in installed Node executable via RSI_EXTENSION_NODE"]
 async fn minimal_peer_preserves_control_progress_and_paged_bodies_at_capacity() {
-    run_native(true).await;
+    run_native(true, false).await;
 }
 
 #[derive(Debug, Default)]
@@ -52,8 +53,31 @@ impl Handler for Callbacks {
     }
 }
 
+#[test]
+fn bound_launch_rejects_profile_replacement_and_redacts_process_details() {
+    use rsi_meta::PluginFactory;
+    let root = tempfile::tempdir().unwrap();
+    let mut launch = Launch {
+        program: root.path().join("shim.cmd"),
+        cwd: root.path().to_owned(),
+        arguments: vec!["private-argument".into()],
+        generation: "fixture".into(),
+        environment: std::collections::BTreeMap::from([("X".into(), "private-value".into())]),
+    };
+    let factory = || ExtensionFactory::new(Arc::new(Callbacks::default()));
+    assert!(factory().with_launch(launch.clone()).is_err());
+    launch.program = root.path().join("executable");
+    let replacement = serde_json::to_value(&launch).unwrap();
+    let bound = factory().with_launch(launch).unwrap();
+    assert!(!format!("{bound:?}").contains("private-"));
+    assert!(bound.prepare(&serde_json::Value::Null).is_ok());
+    assert!(bound.prepare(&replacement).is_err());
+    assert!(factory().prepare(&replacement).is_ok());
+    assert!(factory().prepare(&serde_json::Value::Null).is_err());
+}
+
 #[allow(clippy::too_many_lines)] // One process lifetime proves admission, wire progress and owned teardown.
-async fn run_native(saturate_and_paged: bool) {
+async fn run_native(saturate_and_paged: bool, bound: bool) {
     let node = std::env::var("RSI_EXTENSION_NODE").expect("explicit installed Node path");
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::default();
@@ -84,8 +108,10 @@ async fn run_native(saturate_and_paged: bool) {
         .await
         .unwrap();
     #[cfg(windows)]
-    let environment =
-        std::collections::BTreeMap::from([("SystemRoot", std::env::var("SystemRoot").unwrap())]);
+    let environment = std::collections::BTreeMap::from([(
+        "SystemRoot".to_owned(),
+        std::env::var("SystemRoot").unwrap(),
+    )]);
     #[cfg(not(windows))]
     let environment = std::collections::BTreeMap::<String, String>::new();
     let callbacks = Arc::new(Callbacks::default());
@@ -101,11 +127,35 @@ async fn run_native(saturate_and_paged: bool) {
             .to_owned(),
         "native-test".into(),
     ];
-    let extension = runtime.root().apply(ResolvedFactory::linked("extension", "test", UpdateMode::Replayable,
-        Arc::new(ExtensionFactory::new(callbacks.clone()))), json!({
-            "program": node, "cwd": root.path(), "generation": "native-test", "environment": environment,
-            "arguments": arguments
-        })).await.unwrap();
+    let launch = Launch {
+        program: node.into(),
+        cwd: root.path().to_owned(),
+        arguments,
+        environment,
+        generation: "native-test".into(),
+    };
+    let factory = ExtensionFactory::new(callbacks.clone());
+    let (factory, config) = if bound {
+        (
+            factory.with_launch(launch).unwrap(),
+            serde_json::Value::Null,
+        )
+    } else {
+        (factory, serde_json::to_value(launch).unwrap())
+    };
+    let extension = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "extension",
+                "test",
+                UpdateMode::Replayable,
+                Arc::new(factory),
+            ),
+            config,
+        )
+        .await
+        .unwrap();
     let connection = runtime.root().lookup_local::<ExtensionContract>().unwrap();
     let cancellation = CancellationToken::new();
     let token = cancellation.clone();

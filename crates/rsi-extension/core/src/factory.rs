@@ -35,7 +35,7 @@ pub fn verify_handshake_reply(reply: &serde_json::Value) -> Result<(), String> {
 }
 
 /// Fully explicit trusted process launch. Secrets must not be stored in Profiles.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
     /// Installed executable; command-shell shims are not accepted.
@@ -48,6 +48,11 @@ pub struct Launch {
     pub environment: BTreeMap<String, String>,
     /// Exact immutable generation identity.
     pub generation: String,
+}
+impl std::fmt::Debug for Launch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Launch").finish_non_exhaustive()
+    }
 }
 impl Launch {
     /// Checks the executable, working directory, environment and generation boundary.
@@ -83,6 +88,7 @@ impl LocalContract for ExtensionContract {
 pub struct ExtensionFactory {
     handler: Arc<dyn Handler>,
     resources: Option<Arc<dyn crate::LaunchResources>>,
+    launch: Option<Launch>,
 }
 impl ExtensionFactory {
     /// Binds a family adapter; it is not acquired from untrusted request data.
@@ -90,8 +96,19 @@ impl ExtensionFactory {
         Self {
             handler,
             resources: None,
+            launch: None,
         }
     }
+    /// Binds an already resolved process selection. The Profile must supply null.
+    ///
+    /// # Errors
+    /// Rejects a launch outside the executable, environment or generation bounds.
+    pub fn with_launch(mut self, launch: Launch) -> rsi_meta::Result<Self> {
+        launch.validate()?;
+        self.launch = Some(launch);
+        Ok(self)
+    }
+
     /// Binds immutable launch resources supplied by the owning product.
     #[must_use]
     pub fn retaining(mut self, resources: Arc<dyn crate::LaunchResources>) -> Self {
@@ -102,16 +119,25 @@ impl ExtensionFactory {
 #[async_trait]
 impl PluginFactory for ExtensionFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let launch: Launch = serde_json::from_value(config.clone()).map_err(meta)?;
-        launch.validate()?;
-        Ok(PreparedActivation::new(config.clone())
+        if self.launch.is_some() {
+            if !config.is_null() {
+                return Err(MetaError::InvalidInput(
+                    "bound extension configuration must be null".into(),
+                ));
+            }
+        } else {
+            Launch::deserialize(config).map_err(meta)?.validate()?;
+        }
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<DuplexProcessContract>()
             .requiring_local::<SandboxContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let launch: Launch =
-            serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?;
-        self.activate_launch(plan, launch).await
+        let launch = match &self.launch {
+            Some(launch) => launch.clone(),
+            None => Launch::deserialize(plan.config().as_ref()).map_err(meta)?,
+        };
+        self.start(plan, launch).await
     }
 }
 impl ExtensionFactory {
@@ -122,6 +148,10 @@ impl ExtensionFactory {
         launch: Launch,
     ) -> rsi_meta::Result<()> {
         launch.validate()?;
+        self.start(plan, launch).await
+    }
+
+    async fn start(&self, plan: ActivationPlan, launch: Launch) -> rsi_meta::Result<()> {
         let confined = plan
             .local::<SandboxContract>()?
             .confine(ProcessRequest {

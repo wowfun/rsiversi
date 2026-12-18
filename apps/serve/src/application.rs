@@ -243,11 +243,12 @@ async fn start_process(
     .map_err(failure)?;
 
     let factory = rsi_extension::ExtensionFactory::new(Arc::new(rsi_extension::RejectRequests))
-        .retaining(resolved);
+        .retaining(resolved)
+        .with_launch(launch)?;
     let child = scope
         .apply(
             super::resident::linked("rsi.web.application.process", Arc::new(factory)),
-            serde_json::to_value(launch).map_err(failure)?,
+            ConfigValue::Null,
         )
         .await?;
 

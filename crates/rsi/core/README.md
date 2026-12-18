@@ -50,6 +50,9 @@ current-name lookup, installer or downloader runs during generation activation.
 Applications can acquire the leased process provider through
 `package_extension_factory`. For background preparation they may use
 `resolve_package_process` before activating the same supervised provider.
+The Web application and package importer bind the resolved
+[launch](../../rsi-extension/core/README.md) directly to that provider.
+Their child Profiles contain no serialized runtime environment.
 Agent presets can select the ordinary
 `rsi.extension.process` and `rsi.extension.agent` factories.
 The process configuration supplies an absolute
