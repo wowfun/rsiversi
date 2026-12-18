@@ -1,3 +1,5 @@
+import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
+import { slotList } from "./slot-list.ts";
 import { t } from "../kernel/i18n.ts";
 import { conversationTitle, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
 import {
@@ -56,7 +58,7 @@ export function findSidebarControl(root: HTMLElement, control: HTMLElement | nul
 }
 
 export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void,
-  archive: (target: ConversationLabel) => void, conversationVisible: () => boolean) {
+  archive: (target: ConversationLabel) => void, conversationVisible: () => boolean, slots: SlotRegistry) {
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
@@ -90,11 +92,93 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     title: Text;
     active: boolean;
     badge?: HTMLSpanElement;
+    leading?: () => void;
+    trailing?: () => void;
+    action?: () => void;
     pin?: HTMLButtonElement;
     archive?: HTMLButtonElement;
   }
   const flatRowPool: HTMLElement[] = [];
   const rowBindings = new WeakMap<HTMLElement, SessionRow>();
+
+  type Extension = "leading" | "trailing" | "action";
+  type SyncRow = (binding: SessionRow, previous?: SessionSummaryItem) => void;
+  const extensions = new Set<SyncRow>();
+
+  function watchRowSlot(key: Extension, name: SlotName) {
+    function sync(binding: SessionRow, previous?: SessionSummaryItem) {
+      const {item, row} = binding;
+      const visible = !item.draftKind && (key !== "leading" || (!item.attention && !item.archived));
+      if (binding[key]) {
+        if (visible && previous?.sessionId === item.sessionId && (key !== "action" || item.title === previous.title)) return;
+        binding[key]();
+      }
+      if (!visible) return;
+      const host = doc.createElement("span");
+      const {sessionId} = item;
+      const props = key === "action" ? {sessionId, displayTitle:item.title ?? ""} : {sessionId};
+      const display = slotList<true>(host, slots, name, (entry, child) =>
+        slots.mountContribution(entry, child, `row:${sessionId}:${entry.pluginId}:${entry.id}`, props, "root"),
+        {focusOnRemoval: () => row.focus()});
+      if (key === "action") row.parentElement!.insertBefore(host, row.nextSibling);
+      else if (key === "leading") row.prepend(host);
+      else row.append(host);
+      binding[key] = () => {
+        binding[key] = undefined;
+        if (key === "action" && host.contains(doc.activeElement)) row.focus();
+        display(undefined);
+        host.remove();
+      };
+      display(true);
+    }
+    // Only a first or last registration affects the presence of row hosts.
+    function refresh() {
+      const visible = slots.contributionsFor(name).length > 0;
+      if (visible === extensions.has(sync)) return;
+      if (visible) extensions.add(sync);
+      else extensions.delete(sync);
+      for (const row of root.querySelectorAll(".rsi-session-item")) {
+        const binding = rowBindings.get(row.parentElement!)!;
+        if (visible) sync(binding);
+        else binding[key]?.();
+      }
+    }
+    refresh();
+    return slots.subscribe(name, refresh);
+  }
+
+  let watchers: (() => void)[] | undefined;
+  function show(visible: boolean) {
+    if (visible === !!watchers) return;
+    root.hidden = !visible;
+    if (visible) {
+      watchers = [
+        watchRowSlot("leading", "sidebar.session.row.leading"),
+        watchRowSlot("trailing", "sidebar.session.row.trailing"),
+        watchRowSlot("action", "sidebar.workspaces.session.row.action"),
+      ];
+    } else {
+      for (const stop of watchers!) stop();
+      watchers = undefined;
+      if (extensions.size) {
+        extensions.clear();
+        for (const row of root.querySelectorAll(".rsi-session-item")) releaseRow(row.parentElement!);
+      }
+    }
+  }
+  show(true);
+
+  function releaseRow(wrapper: HTMLElement) {
+    const binding = rowBindings.get(wrapper)!;
+    binding.leading?.();
+    binding.trailing?.();
+    binding.action?.();
+  }
+
+  function clearSections() {
+    if (extensions.size) for (const view of sections.values()) view.releaseRows();
+    sections.clear();
+  }
 
   function clearFlatVirtual(): void {
     if (!flatVirtual) return;
@@ -302,6 +386,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       binding.archive.remove();
       binding.archive = undefined;
     }
+    if (extensions.size) for (const sync of extensions) sync(binding, previous);
     return wrapper;
   }
 
@@ -418,6 +503,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         }
       }
       if (!limit) {
+        if (extensions.size) releaseRows();
         children?.remove();
         children = more = undefined;
         visible.clear();
@@ -448,6 +534,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       while (cursor && cursor !== more) {
         const next = cursor.nextSibling;
+        if (extensions.size) releaseRow(cursor as HTMLElement);
         visible.delete(rowBindings.get(cursor as HTMLElement)!.item.sessionId);
         cursor.remove();
         cursor = next;
@@ -481,7 +568,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       draw();
     };
 
-    return {section, draw, update(next: Group) {
+    function releaseRows() {
+      for (const wrapper of visible.values()) releaseRow(wrapper);
+    }
+
+    return {section, draw, releaseRows, update(next: Group) {
       group = next;
       const {activeWorkspaceId, activeSessionId} = controller.store.getSnapshot();
       const active = key === activeWorkspaceId;
@@ -520,7 +611,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       lastSelected = activeSessionId;
       if (!flatContainer || !flatVirtual || !flatContainer.isConnected) {
         clearFlatVirtual();
-        sections.clear();
+        clearSections();
         root.replaceChildren();
         flatContainer = doc.createElement("div");
         flatContainer.className = "rsi-session-flat-tree";
@@ -539,6 +630,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           getFocusTarget: el => rowBindings.get(el)!.row,
           renderItem: (item, existing) => renderSessionRow(item, existing ?? flatRowPool.pop()),
           onUnmountItem: (_key, el) => {
+            if (extensions.size) releaseRow(el);
             if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) flatRowPool.push(el);
           },
         });
@@ -599,6 +691,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     lastSelected = activeSessionId;
     for (const [key, view] of sections) {
       if (groups.has(key)) continue;
+      if (extensions.size) view.releaseRows();
       view.section.remove();
       sections.delete(key);
     }
@@ -637,6 +730,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
   return {
     root,
+    show,
     labels,
     render,
     updateSelection,
@@ -648,6 +742,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       render();
     },
     dispose() {
+      show(false);
+      clearSections();
       clearFlatVirtual();
     },
   };

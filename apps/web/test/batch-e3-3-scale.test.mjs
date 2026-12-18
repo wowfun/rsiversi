@@ -462,11 +462,61 @@ function flatDirectory(read) {
     workspaces: [], activeSessionId: null, recentNext: { token: "page" }, recentError: null,
   });
   const controller = { store, refreshRecentSessions: direction => read(direction, store) };
-  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
   doc.body.append(browser.root);
   store.subscribe(browser.render);
   return { browser, store };
 }
+
+test("row contributions keep published session identity through drafts, updates and folding", () => {
+  const {doc} = createFakeEnv();
+  const sessions = ["a","b","c","d"].map(sessionId => ({
+    sessionId, title:sessionId, workspaceId:"one", cwd:"/one", attention:false,
+  }));
+  sessions[2].draftKind = "shared";
+  sessions[3].draftKind = "local";
+  const store = createStore({
+    sessions, activeWorkspaceId:"one", activeSessionId:null,
+    workspaces:[{id:"one",name:"one",path:"/one",location:{kind:"local"}}],
+  });
+  const slots = new SlotRegistry();
+  const plugin = slots.forGeneration("marks@1", "marks");
+  const current = new Map();
+  for (const slot of ["sidebar.session.row.leading","sidebar.session.row.trailing","sidebar.workspaces.session.row.action"]) {
+    plugin.register({slot, id:slot, order:0, render(host, ctx) {
+      const key = slot.split(".").at(-1) + ctx.props.sessionId;
+      current.set(key,ctx);
+      host.textContent = key;
+      return () => current.delete(key);
+    }});
+  }
+  const browser = createWorkspaceBrowser(doc, {store,hasRetainedWorkspaceDraft:()=>false}, () => {}, () => {}, () => true, slots);
+  doc.body.append(browser.root);
+  store.subscribe(browser.render);
+  browser.render();
+  const entries = () => [...current.keys()].sort();
+  assert.deepEqual(entries(), ["actiona","actionb","leadinga","leadingb","trailinga","trailingb"]);
+  const stable = current.get("trailingb");
+  const stale = current.get("actionb");
+  const [a,b,c,d] = sessions;
+  store.setState(s => ({...s, sessions:[{...b, title:"edited", attention:true},a,{...c,draftKind:undefined},d]}));
+  assert.deepEqual(entries(), ["actiona","actionb","actionc","leadinga","leadingc","trailinga","trailingb","trailingc"]);
+  assert.equal(current.get("trailingb"),stable);
+  assert.equal(stale.isActionValid(),false);
+  assert.deepEqual(current.get("actionb").props,{sessionId:"b",displayTitle:"edited"});
+  const toggle = browser.root.querySelector('[data-action="toggle-workspace"]');
+  toggle.onclick();
+  assert.equal(current.size,0);
+  assert.equal(stable.isActionValid(),false);
+  toggle.onclick();
+  assert.equal(current.size,8);
+  const before = current.get("actionc");
+  browser.setGroupBy("flat");
+  assert.equal(before.isActionValid(),false);
+  assert.equal(current.size,8);
+  browser.dispose();
+  assert.equal(current.size,0);
+});
 
 test("workspace groups keep pending actions, focus and row identity across selection and reordering", async () => {
   const {doc} = createFakeEnv();
@@ -483,7 +533,7 @@ test("workspace groups keep pending actions, focus and row identity across selec
     store, hasRetainedWorkspaceDraft:() => false,
     setSessionPin(id, pinned) { calls.push([id,pinned]); return pending.promise; },
   };
-  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
   doc.body.append(browser.root);
   store.subscribe(browser.render);
   browser.render();
@@ -525,7 +575,7 @@ test("a grouped refresh drops removed rows without losing the paging action or a
   }));
   const ws = {id:"one", name:"alpha", path:"/one", location:{kind:"local"}};
   const store = createStore({sessions, activeWorkspaceId:"one", activeSessionId:"13", workspaces:[ws]});
-  const browser = createWorkspaceBrowser(doc, {store, hasRetainedWorkspaceDraft:() => false}, () => {}, () => {}, () => true);
+  const browser = createWorkspaceBrowser(doc, {store, hasRetainedWorkspaceDraft:() => false}, () => {}, () => {}, () => true, new SlotRegistry());
   doc.body.append(browser.root);
   store.subscribe(browser.render);
   browser.render();
@@ -645,7 +695,7 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
     },
   };
 
-  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
   doc.body.appendChild(browser.root);
   browser.render();
 
@@ -676,7 +726,7 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
   assert.ok(mountedFlatRows > 0 && mountedFlatRows <= 48, `expected <= 48 mounted flat rows, got ${mountedFlatRows}`);
 
   // Remounting reads persisted "flat" directly without extra writes.
-  const browser2 = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  const browser2 = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
   assert.equal(browser2.getGroupBy(), "flat");
   assert.equal(localStorage._writes, 1);
 
@@ -1088,7 +1138,7 @@ test("flat Session controls follow reused rows while an earlier pin is pending",
       return pins.length === 1 ? first.promise : second.promise;
     },
   };
-  const browser = createWorkspaceBrowser(doc, controller, () => {}, item => archives.push(item.sessionId), () => true);
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, item => archives.push(item.sessionId), () => true, new SlotRegistry());
   doc.body.append(browser.root);
   browser.setGroupBy("flat");
   const row = browser.root.querySelector('[data-session-id="s0"]');
@@ -1172,11 +1222,14 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
       },
       async refreshRecentSessions() {},
     };
-    const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+    const slots = new SlotRegistry();
+    const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, slots);
     browser.root.clientHeight = 800;
     doc.body.appendChild(browser.root);
     browser.setGroupBy("flat");
 
+    const tree = browser.root.querySelector(".rsi-session-flat-tree");
+    tree.getBoundingClientRect = () => ({top:-browser.root.scrollTop, width:220});
     const maxTop = Math.max(1, 3000 * 34 - browser.root.clientHeight);
     for (let step = 1; step <= 24; step++) {
       browser.root.scrollTop = Math.round((maxTop * step) / 24);
@@ -1190,15 +1243,41 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
       `expected pooled flat row recycling to create <=96 div elements across 24 steps of 3,000 sessions, got ${divCreations}`,
     );
 
+    assert.equal(oldest.childElementCount, 1, "no extension hosts on an ordinary Session button");
+    let mounted = 0;
+    const live = new Set();
+    const stop = slots.forGeneration("tags@1", "tags").register({
+      slot:"sidebar.session.row.trailing", id:"status", order:0,
+      render(host, ctx) {
+        assert.equal(ctx.sessionId, null);
+        const {sessionId} = ctx.props;
+        live.add(ctx);
+        mounted++;
+        host.textContent = sessionId;
+        return () => live.delete(ctx);
+      },
+    });
+    function checkMarks() {
+      const rows = browser.root.querySelectorAll(".rsi-session-item");
+      assert.ok(rows.length > 0);
+      assert.equal(live.size, rows.length);
+      for (const row of rows) assert.equal(row.lastElementChild.textContent, row.dataset.sessionId);
+    }
+    checkMarks();
+    const prior = [...live];
+    browser.render();
+    assert.equal(mounted, prior.length);
     oldest.onclick?.();
     assert.deepEqual(selected, ["conv-00001"], "pooled row click handler must dispatch to the rebound current item");
 
-    const tree = browser.root.querySelector(".rsi-session-flat-tree");
-    tree.getBoundingClientRect = () => ({top:-browser.root.scrollTop, width:220});
     pointer.matches = true;
     pointer.dispatchEvent(new Event("change"));
     browser.root.scrollTop = 2_500 * 44;
     browser.root.dispatchEvent({type:"scroll"});
+    checkMarks();
+    assert(prior.every(ctx => !ctx.isActionValid()));
+    stop();
+    assert.equal(live.size, 0);
     assert.ok(browser.root.querySelector('[data-session-id="conv-00500"]'));
     browser.root.scrollTop = 3_000 * 44 - browser.root.clientHeight;
     browser.root.dispatchEvent({type:"scroll"});

@@ -343,19 +343,32 @@ test("SlotRegistry enforces all 5 slot kinds (single, list, keyed, chain w/ over
     },
   });
   const firstAlpha = alphaEl;
+  let current;
   const rBeta = slots.register({
     id: "beta",
     slot: "sidebar.footer.action",
     pluginId: "p2",
     order: 2,
-    render(el) {
-      el.textContent = "B";
+    render(el, ctx) {
+      current = ctx;
+      el.textContent = ctx.props?.wide ? "Beta" : "B";
     },
   });
   assert.equal(listHost.textContent, "AB");
   assert.equal(listHost.find(el => el === firstAlpha), firstAlpha, "unchanged peer must stay mounted");
   listOutlet.update({ only: "beta" });
   assert.equal(listHost.textContent, "B");
+  const narrow = current;
+  const wide = {wide:true};
+  listOutlet.show(true, wide);
+  assert.equal(listHost.textContent, "Beta");
+  assert.equal(narrow.isActionValid(), false);
+  const expanded = current;
+  listOutlet.update({props:wide});
+  assert.equal(expanded, current);
+  listOutlet.update({props:undefined});
+  assert.equal(listHost.textContent, "B");
+  assert.equal(expanded.isActionValid(), false);
   rAlpha();
   rBeta();
   listOutlet.dispose();

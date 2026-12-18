@@ -4750,6 +4750,69 @@ async function checkSidebarPanels(context, origin, locale) {
     const schedule = action('open-schedules');
     const nav = page.locator('[data-action="toggle-navigation"]:visible');
     const focused = control => control.evaluate(el => el === document.activeElement);
+    const published = page.locator('.rsi-session-item[data-session-id="sess_a"]');
+    await published.waitFor();
+    await page.evaluate(() => {
+      const {slots} = window.__E2E__.app;
+      const plugin = slots.forGeneration("marks@1", "marks");
+      for (const [id, number] of [["tasks","2"],["plugins","3"]]) plugin.register({
+        slot:"sidebar.panellist.trailing", id, order:0,
+        render(host, {props:{wide,active}}) {
+          host.textContent = wide ? number : "•";
+          host.dataset.current = String(active);
+        },
+      });
+      for (const place of ["leading","trailing"]) plugin.register({
+        slot:"sidebar.session.row." + place, id:place, order:0,
+        render(host) { host.textContent = place === "leading" ? "!" : "2"; },
+      });
+      plugin.register({
+        slot:"sidebar.workspaces.session.row.action", id:"open", order:0,
+        render(host, ctx) {
+          const control = document.createElement('button');
+          control.textContent = "+";
+          control.setAttribute("aria-label", "Track " + ctx.props.displayTitle);
+          control.onclick = () => { window.__tracked = ctx; };
+          host.append(control);
+          return () => { control.onclick = null; };
+        },
+      });
+    });
+    const mark = schedule.locator('[data-slot="sidebar.panellist.trailing"]');
+    const pluginMark = action("open-plugins").locator('[data-slot="sidebar.panellist.trailing"]');
+    assert.equal(await mark.textContent(), "2");
+    assert.equal(await pluginMark.textContent(), "3");
+    assert.equal(await schedule.getAttribute("aria-describedby"), await mark.getAttribute("id"));
+    const start = published.locator('[data-slot="sidebar.session.row.leading"]');
+    const end = published.locator('[data-slot="sidebar.session.row.trailing"]');
+    await start.waitFor();
+    await end.waitFor();
+    await published.focus();
+    assert(await end.isHidden());
+    const quick = page.getByRole("button", {name:"Track Session A"});
+    await quick.focus();
+    await quick.press("Enter");
+    assert.deepEqual(await page.evaluate(() => window.__tracked.props), {sessionId:"sess_a",displayTitle:"Session A"});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-${locale}.png`)});
+    await nav.click();
+    assert.equal(await page.evaluate(() => window.__tracked.isActionValid()), false);
+    assert.equal(await mark.textContent(), "•");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-rail-${locale}.png`)});
+    await nav.click();
+    await action("open-plugins").click();
+    assert.equal(await pluginMark.locator("[data-current]").getAttribute("data-current"),"true");
+    await action("close-plugins").click();
+    assert.equal(await pluginMark.locator("[data-current]").getAttribute("data-current"),"false");
+    await published.focus();
+    await quick.focus();
+    await quick.press("Enter");
+    assert.equal(await page.evaluate(() => window.__tracked.isActionValid()), true);
+    assert.equal(await page.evaluate(() => {
+      window.__E2E__.app.slots.discardGeneration("marks@1");
+      return window.__tracked.isActionValid();
+    }), false);
+    assert(await focused(published));
+    assert.equal(await start.count() + await end.count() + await quick.count(), 0);
     await pin.focus();
     await pin.press('Enter');
     assert(await focused(more));

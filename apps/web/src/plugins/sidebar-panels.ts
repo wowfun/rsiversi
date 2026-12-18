@@ -1,10 +1,10 @@
 import { t } from "../kernel/i18n.ts";
-import type { SlotRegistry } from "../kernel/slots.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
 export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: () => void, openSchedules: () => void,
-  createPluginDraft: () => void, panelId: string) {
+  createPluginDraft: () => void, panelId: string, marks: SlotAuthorityHandle | undefined) {
   const root = doc.createElement("div");
   root.className = "rsi-panel-list";
   const choices = doc.createElement("div");
@@ -27,7 +27,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   function label(button: HTMLButtonElement, name: string) {
     button.title = name;
     button.setAttribute("aria-label", name);
-    button.lastElementChild!.textContent = name;
+    button.children[1]!.textContent = name;
   }
   const plugins = action("open-plugins", "plugins", openPlugins);
   const schedule = action("open-schedules", "clock", openSchedules);
@@ -78,6 +78,29 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   choicesScroll.append(browse, create, contributions);
   choices.append(choicesScroll);
   root.append(plugins, reminderRow, more, choices);
+  function trailing(button: HTMLButtonElement, id: string) {
+    const mark = doc.createElement("span");
+    mark.id = "rsi-panel-mark-" + id;
+    button.setAttribute("aria-describedby", mark.id);
+    button.append(mark);
+    mark.hidden = true;
+    const outlet = marks?.mountOutlet(mark, {only:id, visible:false});
+    let previous: {wide:boolean; active:boolean} | undefined;
+    return (wide?: boolean) => {
+      if (!outlet) return;
+      const active = button.getAttribute("aria-current") === "page";
+      if (wide === previous?.wide && (!previous || active === previous.active)) return;
+      previous = wide === undefined ? undefined : {wide, active};
+      outlet.show(!!previous, previous);
+    };
+  }
+  const pluginMark = trailing(plugins, "plugins");
+  const taskMark = trailing(schedule, "tasks");
+  let wide: boolean | undefined;
+  function syncMarks() {
+    pluginMark(wide);
+    taskMark(reminderRow.parentElement === root ? wide : choices.matches(":popover-open") ? true : undefined);
+  }
   choices.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
       event.altKey || event.ctrlKey || event.metaKey) return;
@@ -105,6 +128,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   const anchored = CSS.supports("position-area", "bottom");
   choices.addEventListener("beforetoggle", e => {
     if (e.newState === "open") {
+      if (reminderRow.parentElement !== root) taskMark(true);
       showActions(true);
       if (!anchored) {
         const bounds = more.getBoundingClientRect();
@@ -113,6 +137,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       }
     } else {
       if (contributions.contains(doc.activeElement)) more.focus();
+      if (reminderRow.parentElement !== root) taskMark(undefined);
       showActions(undefined);
     }
   });
@@ -136,6 +161,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       more.before(reminderRow);
     } else choicesScroll.prepend(reminderRow, divider);
     labelPin();
+    syncMarks();
     (pinning ? schedule : more).focus();
   }
   pin.onclick = () => setPinned(reminderRow.parentElement !== root);
@@ -149,5 +175,12 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     labelPin();
   }
   localize();
-  return {root, plugins, schedules: schedule, more, localize, unmountActions: () => showActions(undefined)};
+  return {
+    root, plugins, schedules: schedule, more, localize, syncMarks,
+    setLayout(expanded: boolean | undefined) {
+      showActions(undefined);
+      wide = expanded;
+      syncMarks();
+    },
+  };
 }

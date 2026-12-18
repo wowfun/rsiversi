@@ -50,7 +50,10 @@ alongside `Store<S>`:
 `apps/web/src/kernel/slot-catalog.ts` and `apps/web/src/kernel/slots.ts` define
 and enforce the complete client composition contract:
 - The catalog declares the supported slots, their scope and inline placement, and
-  reusable component factories. The Session panel's keyed activity-item outlets
+  reusable component factories. Within a plugin generation the registration
+  ID identifies one contribution. Registering it in a different slot moves
+  it. Use distinct IDs for simultaneous contributions.
+- The Session panel's keyed activity-item outlets
   use the activity identity as their key. Status and actions render inline.
   Both receive the item identity and current status. Actions also receive
   `dismissOverlay` for closing a floating panel after navigation. Details
@@ -60,6 +63,19 @@ and enforce the complete client composition contract:
   heading and its close caption use inline hosts inside their text
   containers. Sidebar panel-list and session-row trailing actions also
   render inline.
+- `sidebar.panellist.trailing` displays non-interactive content for the
+  matching launcher ID (`plugins` or `tasks`). Its root props are `wide`
+  and `active`. It describes the launcher, including on the icon rail.
+- `sidebar.session.row.leading` and `sidebar.session.row.trailing` render
+  inline marks for published Sessions. Both receive only `sessionId`.
+  Rows needing attention and archived rows omit the leading mark.
+  `sidebar.workspaces.session.row.action` renders independent controls
+  beside the Session button and also receives the saved `displayTitle`
+  or an empty string. Removing a focused control restores row focus.
+  These root contributions never select or bind the Session. Removal,
+  hiding or folding the directory, switching lists and recycling a
+  virtual row retire the affected actions.
+  With no contributions, the lists have no per-row hosts or listeners.
 - The Session panel owns two Session lists, `conversation.session.panel.environment.row`
   and `conversation.session.panel.section`. Both receive `presentation`
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay
@@ -107,8 +123,9 @@ and enforce the complete client composition contract:
     the owner supplies the fallback. Root outlets use the same election.
   - `list`: mounts all matching entries in deterministic order (`only` filter
     supported), preserving unchanged sibling DOM, focus, and state across peer
-    changes. Owner fallback content is present only while the filtered
-    list is empty. All siblings belong to the Session that began the render.
+    changes. Replacing owner props retires the old renderings and their
+    actions. A Session list also retires them on Session change. Owner
+    fallback content is present only while the filtered list is empty.
   - `keyed`: dispatches by `entryKey` with priority ordering and crash
     abdication to lower-priority entries for that key or `fallback`.
     Both `single` and `keyed` preserve the current control and its focus on

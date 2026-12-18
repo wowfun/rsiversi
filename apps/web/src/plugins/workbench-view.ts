@@ -1043,7 +1043,7 @@ export function mountWorkbenchApp(
   heroTitle.append(headline, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
   const archive = createArchiveAction(shell, controller);
-  const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden));
+  const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden), slots);
   function chooseDraftDirectory() {
     openWorkspacePicker(shell, controller, "blank", bridge, composition.handles["conversation.hero.workspace.directoryFlow"]);
   }
@@ -1114,6 +1114,7 @@ export function mountWorkbenchApp(
     panelArea.hidden = true;
     mainArea.hidden = false;
     showHome();
+    panels.syncMarks();
     workspaceBrowser.updateSelection();
     renderRightDock();
     if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
@@ -1135,6 +1136,7 @@ export function mountWorkbenchApp(
     panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
     panelArea.hidden = false;
     opener.setAttribute("aria-current", "page");
+    panels.syncMarks();
     workspaceBrowser.updateSelection();
     renderRightDock();
     const close = () => showConversation(true);
@@ -1230,7 +1232,7 @@ export function mountWorkbenchApp(
     historySearch = undefined;
     workspaceActions.hidden = false;
     workspaceAdd.show(dock.store.getSnapshot().leftOpen);
-    workspaceBrowser.root.hidden = false;
+    workspaceBrowser.show(dock.store.getSnapshot().leftOpen);
   }
   function searchConversations() {
     if (historySearch) {
@@ -1254,7 +1256,7 @@ export function mountWorkbenchApp(
     });
     workspaceActions.hidden = true;
     workspaceAdd.show(false);
-    workspaceBrowser.root.hidden = true;
+    workspaceBrowser.show(false);
     workspaceActions.after(historySearch.element);
     historySearch.focus();
   }
@@ -1296,7 +1298,7 @@ export function mountWorkbenchApp(
   dragTarget.dataset.rsiDragRegion = "deep";
   const unsubTitlebarDrag = bridge.isDesktop ? bridge.bindTitlebarDrag?.(dragTarget) : undefined;
   const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
-    () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
+    () => startDraftWith(t("nav.pluginPrompt")), panelArea.id, composition.handles["sidebar.panellist.trailing"]);
   const connBadge = doc.createElement("span");
   connBadge.className = "rsi-status-dot";
   function showConnection() {
@@ -1371,13 +1373,14 @@ export function mountWorkbenchApp(
     if (!dockState.leftOpen) {
       clearHistorySearch();
       workspaceAdd.show(false);
+      workspaceBrowser.show(false);
     }
     (desktopMenu?.navigation ?? headerNavigation)?.setAttribute("aria-expanded", String(dockState.leftOpen));
     const rail = !desktopMenu && dockState.sidebarMode !== "drawer" && !dockState.leftOpen;
     leftAside.classList.toggle("is-drawer", dockState.sidebarMode === "drawer");
     leftAside.hidden = !dockState.leftOpen && !rail;
     leftAside.classList.toggle("is-rail", rail);
-    panels.unmountActions();
+    panels.setLayout(leftAside.hidden ? undefined : !rail);
     leftAside.replaceChildren();
     renderDrawerScrim();
     const newSession = t("nav.newSession");
@@ -1467,6 +1470,7 @@ export function mountWorkbenchApp(
 
     workspaceActions.replaceChildren(heading, searchBtn, options, menu, workspaceAdd.group);
     workspaceBrowser.render();
+    workspaceBrowser.show(!historySearch);
     const sessionContainer = workspaceBrowser.root;
 
     const disconnectLabel = t("nav.disconnect");
@@ -4135,7 +4139,7 @@ export function mountWorkbenchApp(
       switcher.sync(false);
       showHeroOptions(undefined);
       showOverlay(undefined);
-      panels.unmountActions();
+      panels.setLayout(undefined);
       unmountRightPlugin();
       unsubKey();
       unsubTitlebarDrag?.();

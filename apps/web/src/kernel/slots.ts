@@ -678,7 +678,7 @@ export class SlotRegistry {
       RegisteredSlotContribution,
       { host: HTMLElement; dispose: () => void }
     >() : undefined;
-    let listEpoch = 0;
+    let listEpoch: number | undefined;
     let winner: RegisteredSlotContribution | undefined;
     let rejected: WeakSet<RegisteredSlotContribution> | undefined;
     const eligible = (item: RegisteredSlotContribution) =>
@@ -931,14 +931,19 @@ export class SlotRegistry {
       update(next) {
         requireOwner();
         if (disposed) return;
+        const {props, instanceId, scope} = opts;
         Object.assign(opts, next);
+        if (props !== opts.props || instanceId !== opts.instanceId || scope !== opts.scope) listEpoch = undefined;
         element.dataset.slotScope = effectiveScope();
         sync();
       },
       show(nextVisible, nextProps) {
         if (nextVisible) requireOwner();
         if (disposed || (nextVisible === opts.visible && (nextProps === undefined || nextProps === opts.props))) return;
-        if (nextProps !== undefined) opts.props = nextProps;
+        if (nextProps !== undefined && nextProps !== opts.props) {
+          listEpoch = undefined;
+          opts.props = nextProps;
+        }
         opts.visible = nextVisible;
         sync();
       },

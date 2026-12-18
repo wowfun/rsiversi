@@ -1574,7 +1574,7 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
     recentNext: "cursor-next-page",
   }));
 
-  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, new SlotRegistry());
   doc.body.append(browser.root);
   browser.root.clientHeight = 520;
   browser.render();
