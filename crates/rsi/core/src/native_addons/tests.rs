@@ -28,6 +28,9 @@ fn failed_current_selection_cannot_be_bypassed_by_a_saved_catalog() {
         .unwrap();
     manager.refresh().unwrap();
     let _retained = manager.snapshot().unwrap();
+    let selected = manager.catalog().unwrap();
+    let early = manager.changes_since(&selected);
+    assert!(!early.has_changed().unwrap());
     std::fs::write(root.join("bad.bin"), b"invalid executable").unwrap();
     let manifest = root.join("addon.toml");
     std::fs::write(&manifest, format!("format = 2\nscope = 'agent'\nid = 'fixture.failed'\nplugin = 'fixture.failed'\ntarget = '{}'\nartifact = 'bad.bin'\n", crate::native_addon_target())).unwrap();
@@ -40,4 +43,17 @@ fn failed_current_selection_cannot_be_bypassed_by_a_saved_catalog() {
         manager.snapshot().is_err(),
         "retained catalogs cannot bypass current admission"
     );
+    assert!(
+        !early.has_changed().unwrap(),
+        "a failed candidate was not published"
+    );
+    store.disable("fixture.failed").unwrap();
+    manager.refresh().unwrap();
+    let current = manager.catalog().unwrap();
+    assert!(early.has_changed().unwrap());
+    // Returning to the original linked catalog reuses the very same selection.
+    assert!(selected.same_generation(&current));
+    let other = StandardAddonSet::new([]).unwrap();
+    assert!(manager.changes_since(&other).has_changed().unwrap());
+    assert!(!manager.changes_since(&current).has_changed().unwrap());
 }

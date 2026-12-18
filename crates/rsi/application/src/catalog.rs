@@ -34,7 +34,6 @@ impl CatalogFollower {
         program: ProfileProgram,
         updater: ProfileUpdateHandle,
         control: &dyn ProfileControl,
-        refresh_initial: bool,
     ) -> Self {
         let stop = CancellationToken::new();
         let tasks = TaskTracker::new();
@@ -48,7 +47,6 @@ impl CatalogFollower {
             status: control.subscribe(),
             stop: stop.clone(),
             diagnostic: diagnostic.clone(),
-            refresh_initial,
         };
         execution.spawn_detached(tasks.track_future(worker.run()));
         tasks.close();
@@ -84,7 +82,6 @@ struct Worker {
     status: watch::Receiver<rsi_host::ProfileStatus>,
     stop: CancellationToken,
     diagnostic: Arc<Mutex<Option<String>>>,
-    refresh_initial: bool,
 }
 impl Worker {
     fn stopped(&self) -> bool {
@@ -106,13 +103,11 @@ impl Worker {
             if self.stopped() {
                 return;
             }
-            if !std::mem::take(&mut self.refresh_initial) {
-                tokio::select! {
-                    biased;
-                    () = self.stop.cancelled() => return,
-                    status = self.status.changed() => { if status.is_err() { return; } continue; }
-                    change = self.changes.changed() => if change.is_err() { return; },
-                }
+            tokio::select! {
+                biased;
+                () = self.stop.cancelled() => return,
+                status = self.status.changed() => { if status.is_err() { return; } continue; }
+                change = self.changes.changed() => if change.is_err() { return; },
             }
             let candidate = self
                 .execution

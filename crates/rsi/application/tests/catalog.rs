@@ -163,9 +163,17 @@ async fn pending_catalog_retries_after_a_concurrent_owner_input_commit() {
     });
     let runtime = Runtime::default();
     let program = ProfileProgram::from_profile(Profile::default());
-    let profile = ScopedProfile::start_following(source.clone(), &runtime.root(), program.clone())
-        .await
-        .unwrap();
+    let changes = source.changes();
+    let prepared = source.snapshot().unwrap();
+    let profile = ScopedProfile::start_subscribed(
+        &prepared,
+        &runtime.root(),
+        program.clone(),
+        source.clone(),
+        changes,
+    )
+    .await
+    .unwrap();
     let gate = Arc::new(GatedLeaf {
         entered: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
@@ -186,6 +194,10 @@ async fn pending_catalog_retries_after_a_concurrent_owner_input_commit() {
     let pending = updater.submit(updater.input_revision(), input).unwrap();
     gate.entered.notified().await;
     let captured = source.captures.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        captured, 1,
+        "an unchanged prepared Host must not be captured again"
+    );
     source.publish(Some(host("latest")));
     until(|| source.captures.load(std::sync::atomic::Ordering::SeqCst) > captured).await;
     // The in-progress owner command holds revision N while the follower queues N.

@@ -22,18 +22,15 @@ pub(crate) async fn start(
     parent: Option<&Context>,
 ) -> Result<ProfileOwner> {
     composition.preflight_service(program.clone(), launch_key.as_deref())?;
-    if let Some(source) = composition.service_catalog_source(launch_key.clone()) {
+    if let Some((staging, changes)) = composition.native_subscription() {
         let parent =
             parent.ok_or_else(|| boot("a staged composition must remain in its owning Runtime"))?;
-        let mut owner = ProfileOwner::start_scoped(
-            build(&composition, launch_key.as_deref())?,
-            composition.paths().clone(),
-            parent,
-            program.clone(),
-        )
-        .await?;
-        owner.follow_catalog(source, program)?;
-        return Ok(owner);
+        let host = build(&composition, launch_key.as_deref())?;
+        let source = composition.service_catalog_source(staging, launch_key);
+        let profile = ScopedProfile::start_subscribed(&host, parent, program, source, changes)
+            .await
+            .map_err(boot)?;
+        return Ok(ProfileOwner::scoped(composition.paths().clone(), profile));
     }
     let paths = composition.paths().clone();
     let mut builder =
@@ -108,6 +105,7 @@ impl PluginFactory for Bootstrap {
         let epoch = native
             .lookup_local::<rsi_api_protocol::HostGenerationContract>()
             .ok_or_else(|| activation("Service epoch was not published"))?;
+        let changes = staging.manager.changes();
         let composition = self
             .composition
             .clone()
@@ -115,21 +113,19 @@ impl PluginFactory for Bootstrap {
             .map_err(activation)?
             .with_native_staging(staging.as_ref().clone())
             .map_err(activation)?;
-        let source = composition
-            .service_catalog_source(self.launch_key.clone())
-            .expect("staged composition");
+        let source =
+            composition.service_catalog_source(staging.as_ref().clone(), self.launch_key.clone());
         // Actual activation owns builtin preset materialization; catalog snapshots
         // and linked preflight remain free of those writes.
-        let mut profile = ScopedProfile::start(
+        let profile = ScopedProfile::start_subscribed(
             &build(&composition, self.launch_key.as_deref()).map_err(activation)?,
             plan.context(),
             self.program.clone(),
+            source,
+            changes,
         )
         .await
         .map_err(activation)?;
-        profile
-            .follow_catalog(source, self.program.clone())
-            .map_err(activation)?;
         let profile = Arc::new(profile);
         let cleanup = profile.clone();
         plan.defer(

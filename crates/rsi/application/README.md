@@ -44,8 +44,11 @@ with no global resource counters; `profile_snapshot` and `profile_status` reuse 
 same Profile control. Inspection of a retired scope is generation-fenced.
 
 `ScopedProfile::start_following` consumes an owner-supplied `ProfileCatalogSource`.
-It subscribes before capturing the initial frozen Host, then submits replacement
-inputs through the same Profile updater. Source notifications coalesce; a full
+It subscribes before capturing the initial frozen Host. Owners with a prepared
+Host use `start_subscribed` with the matching change receiver. The receiver must
+cover every publication after the supplied snapshot, including any change
+during startup. Both paths submit replacement inputs through the same Profile
+updater only on a source notification. Source notifications coalesce. A full
 Profile queue retains one pending input. A concurrent owner input commit retries
 that pending catalog against the current input revision without requiring another
 source notification. Preparation errors preserve the current

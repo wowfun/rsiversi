@@ -57,27 +57,28 @@ pub(crate) async fn start_client(
     factory: Arc<dyn PluginFactory>,
 ) -> Result<crate::ProfileOwner> {
     let program = ProfileProgram::from_profile(Profile::default());
-    #[allow(unused_mut)]
-    let mut connection = crate::ProfileOwner::start_scoped(
-        client_host(composition, plugin, factory.clone()).map_err(error)?,
-        composition.paths().clone(),
-        parent,
-        program.clone(),
-    )
-    .await?;
     #[cfg(unix)]
-    if let Some(staging) = composition.native_staging() {
-        connection.follow_catalog(
-            Arc::new(ClientCatalog {
-                composition: composition.catalog_base(),
-                staging,
-                plugin,
-                factory,
-            }),
-            program,
-        )?;
+    let catalog = composition.native_subscription().map(|(staging, changes)| {
+        let source = Arc::new(ClientCatalog {
+            composition: composition.catalog_base(),
+            staging,
+            plugin,
+            factory: factory.clone(),
+        });
+        (source, changes)
+    });
+    let host = client_host(composition, plugin, factory).map_err(error)?;
+    let paths = composition.paths().clone();
+    #[cfg(unix)]
+    if let Some((source, changes)) = catalog {
+        let profile = rsi_application::ScopedProfile::start_subscribed(
+            &host, parent, program, source, changes,
+        )
+        .await
+        .map_err(error)?;
+        return Ok(crate::ProfileOwner::scoped(paths, profile));
     }
-    Ok(connection)
+    crate::ProfileOwner::start_scoped(host, paths, parent, program).await
 }
 
 fn client_host(

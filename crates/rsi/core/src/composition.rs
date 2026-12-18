@@ -886,16 +886,27 @@ impl StandardComposition {
     }
 
     #[cfg(unix)]
+    pub(crate) fn native_subscription(
+        &self,
+    ) -> Option<(
+        crate::native_addons::NativeStaging,
+        tokio::sync::watch::Receiver<u64>,
+    )> {
+        let staging = self.native_staging.as_ref()?;
+        let changes = staging.manager.changes_since(self.native_catalog.as_ref()?);
+        Some((staging.clone(), changes))
+    }
+
+    #[cfg(unix)]
     pub(crate) fn service_catalog_source(
         &self,
+        staging: crate::native_addons::NativeStaging,
         launch_key: Option<String>,
-    ) -> Option<Arc<dyn rsi_application::ProfileCatalogSource>> {
-        self.native_staging.clone().map(|staging| {
-            Arc::new(ServiceCatalog {
-                composition: self.catalog_base(),
-                staging,
-                launch_key,
-            }) as Arc<dyn rsi_application::ProfileCatalogSource>
+    ) -> Arc<dyn rsi_application::ProfileCatalogSource> {
+        Arc::new(ServiceCatalog {
+            composition: self.catalog_base(),
+            staging,
+            launch_key,
         })
     }
 

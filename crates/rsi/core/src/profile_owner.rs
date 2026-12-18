@@ -36,22 +36,13 @@ impl std::fmt::Debug for ProfileOwner {
     }
 }
 impl ProfileOwner {
-    #[cfg(unix)]
-    pub(crate) fn follow_catalog(
-        &mut self,
-        source: Arc<dyn rsi_application::ProfileCatalogSource>,
-        program: ProfileProgram,
-    ) -> Result<()> {
-        match self {
-            Self::Scoped { profile, .. } => Arc::get_mut(profile)
-                .ok_or_else(|| error("Profile already shared"))?
-                .follow_catalog(source, program)
-                .map_err(error),
-            Self::Root(_) | Self::Product { .. } => Err(RsiError::Boot(
-                "catalog following requires a uniquely owned child Profile".into(),
-            )),
+    pub(crate) fn scoped(paths: HostPaths, profile: ScopedProfile) -> Self {
+        Self::Scoped {
+            paths,
+            profile: Arc::new(profile),
         }
     }
+
     pub(crate) async fn start_scoped(
         host: Host,
         paths: HostPaths,
@@ -61,10 +52,7 @@ impl ProfileOwner {
         let profile = ScopedProfile::start(&host, parent, program)
             .await
             .map_err(error)?;
-        Ok(Self::Scoped {
-            paths,
-            profile: Arc::new(profile),
-        })
+        Ok(Self::scoped(paths, profile))
     }
 
     pub(crate) fn paths(&self) -> Option<&HostPaths> {

@@ -741,8 +741,11 @@ parent cannot resolve those Service-local authorities.
 
 Application, Service and Client input followers (both HTTP and daemon UDS clients)
 coalesce successful staging publications and submit complete inputs through their
-existing Profile updaters. Entry points and
-connections retain their declared RestartRequired policy. Child shutdown closes
+existing Profile updaters. Each starts with its selected catalog. A subscription
+established after selection checks the published generation under the staging
+lock and delivers any intervening change. An unchanged catalog requires no
+initial reread or Profile replacement. Entry points and connections retain
+their declared RestartRequired policy. Child shutdown closes
 input admission; stopped Profile handles release executable catalog references.
 The native worker closes staging, drains actual mapped artifacts and callbacks,
 then releases an acquired Service Owner. A failed native finalization retains

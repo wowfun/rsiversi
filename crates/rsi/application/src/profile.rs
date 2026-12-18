@@ -28,7 +28,20 @@ impl ScopedProfile {
             .prepare(move || capture.snapshot())
             .await
             .map_err(|_| crate::ApplicationError::TaskStopped)??;
-        let mut profile = Self::start(&host, parent, program.clone()).await?;
+        Self::start_subscribed(&host, parent, program, source, changes).await
+    }
+
+    /// Mounts a prepared Host, then follows changes to the same catalog.
+    /// Subscribe before selecting the Host or mark the receiver changed if
+    /// the source published a different generation before subscription.
+    pub async fn start_subscribed(
+        host: &Host,
+        parent: &Context,
+        program: ProfileProgram,
+        source: Arc<dyn crate::ProfileCatalogSource>,
+        changes: tokio::sync::watch::Receiver<u64>,
+    ) -> Result<Self> {
+        let mut profile = Self::start(host, parent, program.clone()).await?;
         profile.follower = Some(crate::catalog::CatalogFollower::start(
             parent.runtime().execution(),
             source,
@@ -36,30 +49,8 @@ impl ScopedProfile {
             program,
             profile.updater.clone(),
             profile.control.as_ref(),
-            false,
         ));
         Ok(profile)
-    }
-    /// Attaches one owner catalog source and immediately captures its latest input.
-    pub fn follow_catalog(
-        &mut self,
-        source: Arc<dyn crate::ProfileCatalogSource>,
-        program: ProfileProgram,
-    ) -> Result<()> {
-        if self.follower.is_some() {
-            return Err(crate::ApplicationError::CatalogAlreadyFollowed);
-        }
-        let changes = source.changes();
-        self.follower = Some(crate::catalog::CatalogFollower::start(
-            self.context.runtime().execution(),
-            source,
-            changes,
-            program,
-            self.updater.clone(),
-            self.control.as_ref(),
-            true,
-        ));
-        Ok(())
     }
     /// Prepares before activating, with fresh Local identities for the frozen catalog.
     pub async fn start(host: &Host, parent: &Context, program: ProfileProgram) -> Result<Self> {

@@ -184,6 +184,7 @@ mod native {
             let staging = native
                 .lookup_local::<NativeStagingContract>()
                 .ok_or_else(|| activation("native staging did not publish its source"))?;
+            let changes = staging.manager.changes();
             let mut composition = self.composition.clone();
             composition.service = composition
                 .service
@@ -199,20 +200,23 @@ mod native {
             });
             plan.context()
                 .provide_local::<rsi_application::ProfileCatalogContract>(source.clone())?;
-            let mut child = ScopedProfile::start(&host, plan.context(), self.program.clone())
-                .await
-                .map_err(|error| {
-                    let diagnostic = diagnostics.take().unwrap_or_else(|| boot(error));
-                    let failure = activation(&diagnostic);
-                    *self
-                        .diagnostic
-                        .lock()
-                        .expect("bootstrap diagnostic poisoned") = Some(diagnostic);
-                    failure
-                })?;
-            child
-                .follow_catalog(source, self.program.clone())
-                .map_err(activation)?;
+            let child = ScopedProfile::start_subscribed(
+                &host,
+                plan.context(),
+                self.program.clone(),
+                source,
+                changes,
+            )
+            .await
+            .map_err(|error| {
+                let diagnostic = diagnostics.take().unwrap_or_else(|| boot(error));
+                let failure = activation(&diagnostic);
+                *self
+                    .diagnostic
+                    .lock()
+                    .expect("bootstrap diagnostic poisoned") = Some(diagnostic);
+                failure
+            })?;
             let child = Arc::new(child);
             let cleanup = child.clone();
             plan.defer(

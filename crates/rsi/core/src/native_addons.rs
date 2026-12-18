@@ -369,6 +369,23 @@ impl NativeAddonManager {
         self.changed.subscribe()
     }
 
+    pub(crate) fn changes_since(
+        &self,
+        selected: &StandardAddonSet,
+    ) -> tokio::sync::watch::Receiver<u64> {
+        // Publication replaces the catalog and sends under this same lock.
+        let state = self.state();
+        let mut changes = self.changes();
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|current| !selected.same_generation(&current.catalog))
+        {
+            changes.mark_changed();
+        }
+        changes
+    }
+
     pub(crate) fn retain_service_owner(
         &self,
         lease: Arc<rsi_service_host::HostOwnerLease>,
