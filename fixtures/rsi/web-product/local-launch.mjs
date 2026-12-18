@@ -129,7 +129,9 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       assert.match(await denied.locator('#error').textContent(), /rsi web/);
       assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap']);
       await denied.locator('#reconnect-button').click();
-      await denied.locator('#error').filter({ hasText: /No active browser session/ }).waitFor();
+      const missing = await denied.locator('html').getAttribute('lang') === 'zh-CN'
+        ? '没有可用的浏览器会话，请重新登录。' : 'No active browser session was found. Sign in to reconnect.';
+      await denied.getByText(missing, {exact:true}).waitFor();
       assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap', '/api/v2/browser-bootstrap']);
       const command = await denied.locator('#login-heading code').innerText();
       assert.equal(command, 'rsi devices register browser');

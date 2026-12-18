@@ -164,7 +164,10 @@ itself negotiates the service connection.
   fallback login (`POST /api/v2/login`). The probe verifies the registration command shown
   on the page and signs in with its receipt. A rejected launch must wait for an
   explicit keyboard action. Reusing the authenticated root costs no recovery
-  request. A public tab can reconnect after another tab signs in.
+  request. In a fresh context the rejected link and an explicit reconnect
+  each make one request. The reconnect message must report the missing
+  session in the selected launcher language. A public tab can reconnect
+  after another tab signs in.
   Login probes continue when the workbench
   document has committed and its root has mounted, including while images load.
 The isolated deterministic provider can bind a single tool to a specified
