@@ -13,6 +13,9 @@ pub enum TodoStatus {
     Completed,
 }
 
+const MAXIMUM_CONTENT_BYTES: usize = 512;
+const MAXIMUM_LIST_BYTES: usize = 64 * 1024;
+
 /// One bounded task line.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,9 +30,13 @@ impl TodoItem {
     /// # Errors
     /// Rejects empty content, control characters and oversized text.
     pub fn new(content: String, status: TodoStatus) -> Result<Self, String> {
-        let item = Self { content, status };
-        item.validate()?;
-        Ok(item)
+        if content.len() > MAXIMUM_CONTENT_BYTES
+            || content.trim().is_empty()
+            || content.chars().any(char::is_control)
+        {
+            return Err("Todo content must be one nonempty line of at most 512 UTF-8 bytes".into());
+        }
+        Ok(Self { content, status })
     }
     /// Returns the human-readable task.
     pub fn content(&self) -> &str {
@@ -38,15 +45,6 @@ impl TodoItem {
     /// Returns its declared status.
     pub const fn status(&self) -> TodoStatus {
         self.status
-    }
-    fn validate(&self) -> Result<(), String> {
-        if self.content.trim().is_empty()
-            || self.content.len() > 512
-            || self.content.chars().any(char::is_control)
-        {
-            return Err("Todo content must be one nonempty line of at most 512 UTF-8 bytes".into());
-        }
-        Ok(())
     }
 }
 impl<'de> Deserialize<'de> for TodoItem {
@@ -71,50 +69,25 @@ impl TodoList {
     /// Validates one complete replacement (64 items and 64 KiB encoded maximum).
     ///
     /// # Errors
-    /// Rejects invalid items or a list exceeding either bound.
+    /// Rejects a list exceeding either bound.
     pub fn new(items: Vec<TodoItem>) -> Result<Self, String> {
-        let list = Self(items);
-        list.validate()?;
-        Ok(list)
+        // Only quotes and backslashes escape. Each item contributes one delimiter.
+        const MAXIMUM_ROW_BYTES: usize =
+            r#",{"content":"","status":"in_progress"}"#.len() + 2 * MAXIMUM_CONTENT_BYTES;
+        if items.len() > 64 {
+            return Err("Todo list exceeds 64 items".into());
+        }
+        if 1 + items.len() * MAXIMUM_ROW_BYTES > MAXIMUM_LIST_BYTES
+            && !rsi_agent_session_protocol::compact_json_len(&items)
+                .is_ok_and(|len| len <= MAXIMUM_LIST_BYTES)
+        {
+            return Err("Todo state exceeds 64 KiB".into());
+        }
+        Ok(Self(items))
     }
     /// Returns task order as supplied by the model.
     pub fn items(&self) -> &[TodoItem] {
         &self.0
-    }
-    /// Checks list bounds using the immutable items' construction proofs.
-    ///
-    /// # Errors
-    /// Rejects an exceeded list bound.
-    pub fn validate(&self) -> Result<(), String> {
-        if self.0.len() > 64 {
-            return Err("Todo list exceeds 64 items".into());
-        }
-        let encoded = 2
-            + self.0.len().saturating_sub(1)
-            + self
-                .0
-                .iter()
-                .map(|item| {
-                    // Controls are excluded by TodoItem; only quotes and backslashes escape.
-                    let status = match item.status {
-                        TodoStatus::Pending => "pending",
-                        TodoStatus::InProgress => "in_progress",
-                        TodoStatus::Completed => "completed",
-                    };
-                    r#"{"content":"","status":""}"#.len()
-                        + status.len()
-                        + item.content.len()
-                        + item
-                            .content
-                            .bytes()
-                            .filter(|byte| matches!(byte, b'"' | b'\\'))
-                            .count()
-                })
-                .sum::<usize>();
-        if encoded > 64 * 1024 {
-            return Err("Todo state exceeds 64 KiB".into());
-        }
-        Ok(())
     }
 }
 impl<'de> Deserialize<'de> for TodoList {
@@ -166,6 +139,23 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn escaped_list_can_fill_the_exact_wire_limit() {
+        let task = |content| TodoItem::new(content, TodoStatus::InProgress).unwrap();
+        let mut items = vec![task("\\".repeat(512)); 62];
+        let over = serde_json::to_vec(&items).unwrap().len() - MAXIMUM_LIST_BYTES;
+        for extra in 0..=1 {
+            let plain = over - extra;
+            items[0] = task("a".repeat(plain) + &"\\".repeat(512 - plain));
+            let wire = serde_json::to_vec(&items).unwrap();
+            assert_eq!(wire.len(), MAXIMUM_LIST_BYTES + extra);
+            assert_eq!(
+                serde_json::from_slice::<TodoList>(&wire).is_ok(),
+                extra == 0
+            );
+        }
+    }
+
     #[test]
     fn item_utf8_list_count_and_encoded_bytes_are_independent_bounds() {
         assert!(TodoItem::new("字".repeat(171), TodoStatus::Pending).is_err());

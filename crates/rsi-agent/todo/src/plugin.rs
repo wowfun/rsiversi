@@ -33,6 +33,37 @@ struct WriteTool;
 struct Arguments {
     todos: TodoList,
 }
+impl Arguments {
+    fn canonical(value: serde_json::Value) -> serde_json::Result<serde_json::Value> {
+        let args = Self::deserialize(&value)?;
+        // Serde also accepts positional structs and objects with status first.
+        let ordered = value
+            .get("todos")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| {
+                items.iter().all(|item| {
+                    item.as_object()
+                        .and_then(|fields| fields.keys().next())
+                        .is_some_and(|first| first == "content")
+                })
+            });
+        if ordered {
+            Ok(value)
+        } else {
+            serde_json::to_value(args)
+        }
+    }
+    fn confirmed(
+        intent: &serde_json::Value,
+        result: &serde_json::Value,
+    ) -> ContributionResult<Self> {
+        let args = Self::deserialize(intent).map_err(invalid)?;
+        if intent != result && args.todos != Self::deserialize(result).map_err(invalid)?.todos {
+            return Err(invalid("Todo result disagrees with its exact ToolIntent"));
+        }
+        Ok(args)
+    }
+}
 fn invalid(error: impl std::fmt::Display) -> ContributionError {
     ContributionError::Invalid(error.to_string())
 }
@@ -49,13 +80,9 @@ impl ToolExecutor for WriteTool {
         if execution.cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let args: Arguments = serde_json::from_value(arguments)
-            .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-        ToolResult::new(
-            serde_json::to_value(args).map_err(|e| ToolError::InvalidInput(e.to_string()))?,
-            vec![],
-            false,
-        )
+        let args =
+            Arguments::canonical(arguments).map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+        ToolResult::new(args, vec![], false)
     }
 }
 impl ToolSettlementContributor for Todo {
@@ -63,12 +90,7 @@ impl ToolSettlementContributor for Todo {
         let SessionFactBody::ToolIntent { arguments, .. } = context.intent.body() else {
             return Err(invalid("Todo settlement requires a ToolIntent"));
         };
-        let args: Arguments = serde_json::from_value(arguments.clone()).map_err(invalid)?;
-        let actual: Arguments =
-            serde_json::from_value(context.result.value.clone()).map_err(invalid)?;
-        if actual.todos != args.todos {
-            return Err(invalid("Todo result disagrees with its exact ToolIntent"));
-        }
+        let args = Arguments::confirmed(arguments, &context.result.value)?;
         let (revision, _) = self.state.current(context.domains).map_err(invalid)?;
         Ok(ToolSettlement {
             publications: vec![],
@@ -131,7 +153,7 @@ impl PluginFactory for TodoFactory {
         let definition = DomainDefinition::new(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).map_err(activation)?,
             &TodoList::default(),
-            rsi_agent_composition_protocol::DomainValidation::NoReferences(TodoList::validate),
+            rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .map_err(activation)?
         .with_fork_policy(DomainForkPolicy::ResetToInitial);
@@ -195,6 +217,27 @@ impl PluginFactory for TodoFactory {
             }),
         )
     }
+}
+
+#[test]
+fn settlement_compares_normalized_lists_and_refuses_invalid_identical_values() {
+    use serde_json::json;
+    let canonical = json!({"todos":[{"content":"first","status":"in_progress"}]});
+    let positional = json!({"todos":[["first","in_progress"]]});
+    let reversed = json!({"todos":[{"status":"in_progress","content":"first"}]});
+    for value in [canonical.clone(), reversed, positional.clone()] {
+        assert_eq!(
+            Arguments::canonical(value).unwrap().to_string(),
+            canonical.to_string()
+        );
+    }
+    Arguments::confirmed(&positional, &canonical).unwrap();
+    Arguments::confirmed(&canonical, &canonical).unwrap();
+    let empty = json!({"todos":[]});
+    assert!(Arguments::confirmed(&canonical, &empty).is_err());
+    let invalid = json!({"todos":[{"content":"  ","status":"pending"}]});
+    assert!(Arguments::confirmed(&invalid, &invalid).is_err());
+    assert!(Arguments::confirmed(&canonical, &invalid).is_err());
 }
 
 const CODEC_VERSION: u32 = 1;
