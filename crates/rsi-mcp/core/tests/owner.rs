@@ -1,6 +1,7 @@
 #[allow(dead_code)]
 mod support;
 use async_trait::async_trait;
+use futures_util::{FutureExt, poll};
 use rsi_mcp::{McpFactory, McpOwnerContract};
 use rsi_meta::{
     ActivationPlan, ConfigValue, PluginFactory, PreparedActivation, ResolvedFactory, Runtime,
@@ -128,7 +129,7 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     assert!(owner.is_stdio("private-local"));
     assert_eq!(owner.http_transport("private-local").unwrap(), None);
     assert_eq!(owner.http_transport("fixture").unwrap(), None);
-    check_unchanged_remote_keeps_seed(&owner, Vec::new()).await;
+    check_unchanged_remote_keeps_seed(&owner, Vec::new());
     check_remote_rejection_and_abandonment(&runtime, &owner, stdio.clone()).await;
     let access = runtime
         .root()
@@ -184,24 +185,10 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     fixture.shutdown().await;
 }
 
-async fn check_unchanged_remote_keeps_seed(
-    owner: &rsi_mcp::McpOwner,
-    config: Vec<rsi_mcp::SshServer>,
-) {
-    use std::{
-        future::Future,
-        task::{Context, Poll, Waker},
-    };
+fn check_unchanged_remote_keeps_seed(owner: &rsi_mcp::McpOwner, config: Vec<rsi_mcp::SshServer>) {
     let before = owner.seed().unwrap();
-    let mut apply = Box::pin(owner.set_remote_stdio(config));
-    match apply.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(result) => result.unwrap(),
-        Poll::Pending => {
-            assert!(!owner.settings_pending(), "unchanged inputs became pending");
-            assert_eq!(owner.seed().unwrap().sha256(), before.sha256());
-            apply.await.unwrap();
-        }
-    }
+    assert_eq!(owner.set_remote_stdio(config).now_or_never(), Some(Ok(())));
+    assert!(!owner.settings_pending());
     assert_eq!(owner.seed().unwrap().sha256(), before.sha256());
 }
 
@@ -219,7 +206,7 @@ async fn check_remote_rejection_and_abandonment(
     };
     owner.set_remote_stdio(remote("remote-good")).await.unwrap();
     assert!(!owner.settings_pending());
-    check_unchanged_remote_keeps_seed(owner, remote("remote-good")).await;
+    check_unchanged_remote_keeps_seed(owner, remote("remote-good"));
     assert_eq!(
         owner.set_remote_stdio(remote("private-local")).await,
         Err(rsi_mcp::McpError::Protocol)
@@ -229,27 +216,18 @@ async fn check_remote_rejection_and_abandonment(
     assert!(!owner.settings_pending());
     owner.refresh(None, CancellationToken::new()).await.unwrap();
     {
-        use std::{
-            future::Future,
-            task::{Context, Poll, Waker},
-        };
         let service = runtime
             .root()
             .lookup_local::<rsi_mcp::McpContract>()
             .unwrap();
         let mut busy: rsi_mcp::McpConfig = serde_json::from_value(stdio).unwrap();
         busy.servers.extend(
-            remote("remote-good")
+            remote("intervening")
                 .into_iter()
                 .map(rsi_mcp::ServerConfig::from),
         );
-        let mut configure = Box::pin(service.configure(busy));
-        assert!(matches!(
-            configure
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Pending
-        ));
+        let mut configure = std::pin::pin!(service.configure(busy.clone()));
+        assert!(poll!(&mut configure).is_pending());
         assert_eq!(
             owner.set_remote_stdio(remote("remote-busy")).await,
             Err(rsi_mcp::McpError::Busy)
@@ -258,28 +236,28 @@ async fn check_remote_rejection_and_abandonment(
         assert!(!owner.is_ssh_stdio("remote-busy"));
         assert!(!owner.settings_pending());
         configure.await.unwrap();
-        let mut abandoned = Box::pin(owner.set_remote_stdio(remote("remote-new")));
-        assert!(matches!(
-            abandoned
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Pending
-        ));
-        drop(abandoned);
+        assert!(
+            owner
+                .set_remote_stdio(remote("remote-new"))
+                .now_or_never()
+                .is_none()
+        );
         assert!(owner.is_ssh_stdio("remote-new"));
         assert!(owner.settings_pending());
         // Let the already accepted retirement release configuration admission.
         tokio::task::yield_now().await;
-        let mut repeated = Box::pin(owner.set_remote_stdio(remote("remote-new")));
-        assert!(matches!(
-            repeated
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Pending
-        ));
         assert!(owner.settings_pending());
         assert!(owner.seed().is_err());
-        drop(repeated);
+        // Intervene again so reapplying the accepted inputs also has an entry to retire.
+        service.configure(busy).await.unwrap();
+        assert!(
+            owner
+                .set_remote_stdio(remote("remote-new"))
+                .now_or_never()
+                .is_none()
+        );
+        assert!(owner.settings_pending());
+        assert!(owner.seed().is_err());
         tokio::task::yield_now().await;
         owner.refresh(None, CancellationToken::new()).await.unwrap();
         assert!(!owner.settings_pending());

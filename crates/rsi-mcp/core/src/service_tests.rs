@@ -183,21 +183,40 @@ impl DuplexProcess for Unused {
         unreachable!()
     }
 }
+fn held_server() -> ServerConfig {
+    ServerConfig {
+        resource_templates: false,
+        id: "held".into(),
+        enabled: true,
+        tools: vec![],
+        transport: TransportConfig::StreamableHttp {
+            oauth: None,
+            url: "http://127.0.0.1/".into(),
+            credential: None,
+        },
+    }
+}
+
+#[tokio::test]
+async fn publishing_without_retirements_is_ready_and_keeps_existing_entries() {
+    use futures_util::FutureExt as _;
+    let service = McpService::new(Arc::new(Unused), Arc::new(Unused), Arc::new(Unused));
+    let publish = |config| assert_eq!(service.configure(config).now_or_never(), Some(Ok(())));
+    publish(McpConfig::default());
+    let mut config = McpConfig::default();
+    config.servers.push(held_server());
+    publish(config.clone());
+    let original = service.entry("held").unwrap();
+    publish(config);
+    assert!(Arc::ptr_eq(&original, &service.entry("held").unwrap()));
+    service.shutdown().await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn configuration_wait_is_bounded_but_retirement_keeps_admission_until_settled() {
     let service = McpService::new(Arc::new(Unused), Arc::new(Unused), Arc::new(Unused));
     let entry = Arc::new(Entry::new(
-        ServerConfig {
-            resource_templates: false,
-            id: "held".into(),
-            enabled: true,
-            tools: vec![],
-            transport: TransportConfig::StreamableHttp {
-                oauth: None,
-                url: "http://127.0.0.1/".into(),
-                credential: None,
-            },
-        },
+        held_server(),
         false,
         Arc::new(AtomicBool::new(false)),
     ));

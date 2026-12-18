@@ -18,7 +18,10 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use tokio::sync::{Semaphore, oneshot};
+use tokio::{
+    sync::{Semaphore, oneshot},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 #[derive(Debug)]
@@ -64,10 +67,9 @@ impl Entry {
             own_settlement_failed: AtomicBool::new(false),
         }
     }
-    fn invalidate(&self) {
-        if self.retired.load(Ordering::Acquire) {
-            self.stop.cancel();
-        }
+    fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+        self.stop.cancel();
         if let Some(verified) = self.verified.lock().expect("MCP entry poisoned").as_ref() {
             verified.connection.close();
         }
@@ -94,9 +96,7 @@ impl Entry {
             self.settlement_failed.store(true, Ordering::Release);
         })
     }
-    async fn shutdown(&self) -> bool {
-        self.retired.store(true, Ordering::Release);
-        self.invalidate();
+    async fn finish_retirement(&self) -> bool {
         // A connecting refresh keeps its permit until its connection is closed.
         let _permit = self.refresh.acquire().await;
         let value = self.verified.lock().expect("MCP entry poisoned").take();
@@ -114,7 +114,6 @@ pub struct McpService {
     seed: Mutex<Option<SeedCache>>,
     entries: RwLock<BTreeMap<String, Arc<Entry>>>,
     configure: Arc<Semaphore>,
-    tasks: TaskTracker,
     closed: AtomicBool,
     settlement_failed: Arc<AtomicBool>,
     credentials: Arc<dyn CredentialsResolve>,
@@ -160,7 +159,6 @@ impl McpService {
             entries: RwLock::new(BTreeMap::new()),
             seed: Mutex::new(None),
             configure: Arc::new(Semaphore::new(1)),
-            tasks: TaskTracker::new(),
             closed: AtomicBool::new(false),
             settlement_failed: Arc::new(AtomicBool::new(false)),
             credentials,
@@ -199,7 +197,10 @@ impl McpService {
     }
     // All rejection is synchronous and precedes publication. The Settings owner
     // publishes its matching inputs before yielding to retirement.
-    pub(crate) fn begin_configuration(&self, config: McpConfig) -> Result<oneshot::Receiver<bool>> {
+    pub(crate) fn begin_configuration(
+        &self,
+        config: McpConfig,
+    ) -> Result<Option<JoinHandle<bool>>> {
         config.validate().map_err(|_| McpError::Protocol)?;
         let permit = self
             .configure
@@ -213,39 +214,46 @@ impl McpService {
             let mut entries = self.entries.write().expect("MCP entries poisoned");
             let mut old = std::mem::take(&mut *entries);
             for config in config.servers {
-                let entry = if old
+                if old
                     .get(&config.id)
                     .is_some_and(|entry| entry.config == config)
                 {
-                    old.remove(&config.id).expect("selected entry")
+                    let entry = old.remove(&config.id).expect("selected entry");
+                    entries.insert(config.id, entry);
                 } else {
-                    Arc::new(Entry::new(
-                        config,
-                        self.all_tools,
-                        self.settlement_failed.clone(),
-                    ))
-                };
-                entries.insert(entry.config.id.clone(), entry);
+                    entries.insert(
+                        config.id.clone(),
+                        Arc::new(Entry::new(
+                            config,
+                            self.all_tools,
+                            self.settlement_failed.clone(),
+                        )),
+                    );
+                }
             }
             for entry in old.values() {
-                entry.retired.store(true, Ordering::Release);
-                entry.invalidate();
+                entry.retire();
             }
             old
         };
-        let (send, receive) = oneshot::channel();
-        self.tasks.spawn(async move {
+        if old.is_empty() {
+            return Ok(None);
+        }
+        // The permit also joins abandoned retirements at service shutdown.
+        Ok(Some(tokio::spawn(async move {
+            let _permit = permit;
             let mut failed = false;
-            for (_, entry) in old {
-                failed |= entry.shutdown().await;
+            for entry in old.into_values() {
+                failed |= entry.finish_retirement().await;
             }
-            drop(permit);
-            let _ = send.send(failed);
-        });
-        Ok(receive)
+            failed
+        })))
     }
-    pub(crate) async fn settle_configuration(receive: oneshot::Receiver<bool>) -> Result<()> {
-        let failed = tokio::time::timeout(std::time::Duration::from_secs(30), receive)
+    pub(crate) async fn settle_configuration(retirement: Option<JoinHandle<bool>>) -> Result<()> {
+        let Some(job) = retirement else {
+            return Ok(());
+        };
+        let failed = tokio::time::timeout(std::time::Duration::from_secs(30), job)
             .await
             .map_err(|_| McpError::Timeout)?
             .map_err(|_| McpError::Disconnected)?;
@@ -540,14 +548,11 @@ impl McpService {
             .cloned()
             .collect::<Vec<_>>();
         for entry in &entries {
-            entry.retired.store(true, Ordering::Release);
-            entry.invalidate();
+            entry.retire();
         }
         for entry in entries {
-            entry.shutdown().await;
+            entry.finish_retirement().await;
         }
-        self.tasks.close();
-        self.tasks.wait().await;
         if self.settlement_failed.load(Ordering::Acquire) {
             Err(McpError::Disconnected)
         } else {
@@ -563,8 +568,7 @@ impl Drop for McpService {
             .expect("MCP entries poisoned")
             .values()
         {
-            entry.retired.store(true, Ordering::Release);
-            entry.invalidate();
+            entry.retire();
         }
     }
 }

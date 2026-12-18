@@ -69,8 +69,7 @@ pub(crate) async fn discover(
     let info = if connection.modern() {
         response
             .pointer_mut("/_meta/io.modelcontextprotocol~1serverInfo")
-            .map(Value::take)
-            .unwrap_or_else(|| json!({}))
+            .map_or_else(|| json!({}), Value::take)
     } else {
         response
             .get_mut("serverInfo")

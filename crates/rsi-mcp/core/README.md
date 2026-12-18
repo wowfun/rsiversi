@@ -131,9 +131,14 @@ SSE events are ignored after bounded framing, including non-JSON keep-alives.
 `id` and `retry` fields are ignored: this transport does not implement SSE
 reconnection or Last-Event-ID replay. Event names reset at every blank line.
 
-Failed process settlement remains a service shutdown error. Configuration reports
-settlement failure for entries retired by that operation; historical failure in a
-different entry does not reject later unrelated configuration changes.
+Applying an empty, initial or unchanged catalog with no entries to retire
+finishes in the publishing call. Unchanged entries keep their live connections.
+Only replaced or removed entries need asynchronous cleanup. Its task holds
+configuration admission through the last retirement, so shutdown also waits
+for cleanup after a timeout or abandoned waiter.
+Failed process settlement remains a service shutdown error. Configuration
+reports settlement failure for entries retired by that operation. Historical
+failure in a different entry does not reject later unrelated changes.
 The Settings owner retains only [SSH server inputs](../protocol/README.md)
 for the remote catalog. It validates the complete HTTP/Local/SSH candidate and acquires
 service configuration admission before publishing SSH inputs. Rejection preserves
