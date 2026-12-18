@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 /// Platform I/O for one admitted exchange; no connection admission or domain state.
@@ -54,7 +54,6 @@ struct Connection {
     transport: Arc<dyn ConnectionTransport>,
     endpoint: EndpointId,
     retiring: CancellationToken,
-    calls: [Arc<Semaphore>; 3],
     input: [ByteBudget; 3],
     output: [ByteBudget; 3],
     retained: [ByteBudget; 3],
@@ -65,32 +64,38 @@ struct Work {
     state: Mutex<WorkState>,
     drained: Notify,
 }
+impl Work {
+    fn state(&self) -> std::sync::MutexGuard<'_, WorkState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 #[derive(Debug, Default)]
 struct WorkState {
     closed: bool,
-    active: usize,
+    active: [u8; 3],
 }
 #[derive(Debug)]
-struct WorkLease(Arc<Work>);
+struct WorkLease {
+    work: Arc<Work>,
+    lane: usize,
+}
 impl Drop for WorkLease {
     fn drop(&mut self) {
-        let last = {
-            let mut state = self
-                .0
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.active -= 1;
-            state.active == 0
+        let drained = {
+            let mut state = self.work.state();
+            state.active[self.lane] -= 1;
+            state.closed && state.active == [0; 3]
         };
-        if last {
-            self.0.drained.notify_waiters();
+        if drained {
+            self.work.drained.notify_waiters();
         }
     }
 }
+
 struct Admission {
-    permit: OwnedSemaphorePermit,
-    capacity: Option<FiniteResponseCapacity>,
+    receiving: ApiResponseCapacity,
     work: WorkLease,
 }
 fn budgets() -> [ByteBudget; 3] {
@@ -186,33 +191,16 @@ impl ClientConnection {
 
     /// Fences this client and releases local observations, without stopping its remote Host.
     pub fn retire(&self) {
-        self.inner
-            .work
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closed = true;
+        self.inner.work.state().closed = true;
         self.inner.retiring.cancel();
     }
     /// Fences admission and awaits local connection cleanup, including unpolled streams.
     pub async fn close(&self) {
         self.retire();
-        loop {
-            let changed = self.inner.work.drained.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self
-                .inner
-                .work
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .active
-                == 0
-            {
-                return;
-            }
-            changed.await;
+        let work = &self.inner.work;
+        let drained = work.drained.notified();
+        if work.state().active != [0; 3] {
+            drained.await;
         }
     }
 }
@@ -274,11 +262,6 @@ impl Connection {
             execution,
             endpoint,
             retiring: CancellationToken::new(),
-            calls: [
-                Arc::new(Semaphore::new(4)),
-                Arc::new(Semaphore::new(4)),
-                Arc::new(Semaphore::new(16)),
-            ],
             input: budgets(),
             output: budgets(),
             retained: budgets(),
@@ -287,11 +270,7 @@ impl Connection {
     }
 
     fn admit(&self, operation: &OperationSpec, input: &RetainedBytes) -> Result<Admission> {
-        let mut state = self
-            .work
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.work.state();
         if state.closed {
             return Err(ApiError::ShuttingDown);
         }
@@ -301,29 +280,31 @@ impl Connection {
             ));
         }
         let lane = operation.class.lane();
-        let permit = self.calls[lane]
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-        let capacity = if operation.class == OperationClass::Subscription {
-            None
+        if state.active[lane] == [4, 4, 16][lane] {
+            return Err(ApiError::Capacity);
+        }
+        let budget = &self.output[lane];
+        let maximum = operation.maximum_response_bytes;
+        let receiving = if operation.class == OperationClass::Subscription {
+            ApiResponseCapacity::Subscription {
+                budget: budget.clone(),
+                maximum,
+            }
+        } else if operation.effect == OperationEffect::Mutation {
+            ApiResponseCapacity::Finite(budget.reserve(maximum)?.into())
         } else {
-            Some(if operation.effect == OperationEffect::Mutation {
-                self.output[lane]
-                    .reserve(operation.maximum_response_bytes)?
-                    .into()
-            } else {
-                FiniteResponseCapacity::Measured {
-                    budget: self.output[lane].clone(),
-                    maximum: operation.maximum_response_bytes,
-                }
+            ApiResponseCapacity::Finite(FiniteResponseCapacity::Measured {
+                budget: budget.clone(),
+                maximum,
             })
         };
-        state.active += 1;
+        state.active[lane] += 1;
         Ok(Admission {
-            permit,
-            capacity,
-            work: WorkLease(self.work.clone()),
+            receiving,
+            work: WorkLease {
+                work: self.work.clone(),
+                lane,
+            },
         })
     }
     async fn exchange(
@@ -333,18 +314,7 @@ impl Connection {
         epoch: Option<&HostEpoch>,
         admission: Admission,
     ) -> Result<(HostEpoch, ApiOutput)> {
-        let Admission {
-            permit,
-            capacity,
-            work,
-        } = admission;
-        let output = match capacity {
-            Some(capacity) => ApiResponseCapacity::Finite(capacity),
-            None => ApiResponseCapacity::Subscription {
-                budget: self.output[operation.class.lane()].clone(),
-                maximum: operation.maximum_response_bytes,
-            },
-        };
+        let Admission { receiving, work } = admission;
         let (epoch, output) = self
             .transport
             .exchange(
@@ -353,8 +323,8 @@ impl Connection {
                 &self.endpoint,
                 epoch,
                 ClientResponseCapacity {
-                    receiving: output,
-                    retained: self.retained[operation.class.lane()].clone(),
+                    receiving,
+                    retained: self.retained[work.lane].clone(),
                 },
                 &self.retiring,
             )
@@ -368,7 +338,6 @@ impl Connection {
                     None,
                 );
                 self.execution.spawn_detached(async move {
-                    let _permit = permit;
                     let _work = work;
                     driver.await;
                 });
@@ -405,32 +374,52 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn data_saturation_does_not_block_policy_discovery_or_subscriptions() {
-        let connection = Connection::new(
+    async fn close_fences_all_lanes_and_waits_for_their_last_call() {
+        let client = ClientConnection::from_negotiated(
             Execution::native(tokio::runtime::Handle::current()),
-            EndpointId::from_bytes([1; 16]),
             Arc::new(UnusedTransport),
-        );
+            ConnectionDescription {
+                wire_version: rsi_api_protocol::API_WIRE_VERSION,
+                endpoint_id: EndpointId::from_bytes([1; 16]),
+                host_epoch: HostEpoch::from_bytes([2; 16]),
+            },
+        )
+        .unwrap();
+        let input = ByteBudget::default().copy(b"{}").unwrap();
+        let mut subscription = operations_operation();
+        subscription.class = OperationClass::Subscription;
         let discovery = operation_operation();
         discovery.validate().unwrap();
-        let mut data = discovery.clone();
-        data.class = OperationClass::Data;
-        let input = ByteBudget::default()
-            .encode(&serde_json::json!({}), data.maximum_request_bytes)
-            .unwrap();
-        let held: Vec<_> = (0..4)
-            .map(|_| connection.admit(&data, &input).unwrap())
-            .collect();
-        assert!(matches!(
-            connection.admit(&data, &input),
-            Err(ApiError::Capacity)
-        ));
-        let policy = connection.admit(&discovery, &input).unwrap();
-        let control = connection.admit(&describe_operation(), &input).unwrap();
-        let mut subscription = data;
-        subscription.class = OperationClass::Subscription;
-        let subscription = connection.admit(&subscription, &input).unwrap();
-        drop((held, policy, control, subscription));
-        assert_eq!(connection.work.state.lock().unwrap().active, 0);
+        let lanes = [
+            (operations_operation(), 4),
+            (discovery, 4),
+            (subscription, 16),
+        ];
+        let mut held = Vec::new();
+        for (operation, limit) in &lanes {
+            let admit = || client.inner.admit(operation, &input);
+            held.extend((0..*limit).map(|_| admit().unwrap()));
+            assert!(matches!(admit(), Err(ApiError::Capacity)));
+            drop(held.pop());
+            held.push(admit().unwrap());
+        }
+
+        let mut first = std::pin::pin!(client.close());
+        let mut second = std::pin::pin!(client.close());
+        assert!(futures_util::poll!(&mut first).is_pending());
+        for (operation, _) in &lanes {
+            assert!(matches!(
+                client.inner.admit(operation, &input),
+                Err(ApiError::ShuttingDown)
+            ));
+        }
+        let last = held.pop().unwrap();
+        drop(held);
+        assert!(futures_util::poll!(&mut second).is_pending());
+        assert!(futures_util::poll!(&mut first).is_pending());
+        drop(last);
+        assert!(futures_util::poll!(&mut first).is_ready());
+        assert!(futures_util::poll!(&mut second).is_ready());
+        client.close().await;
     }
 }

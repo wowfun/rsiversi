@@ -4,10 +4,14 @@ This shared Rust library owns negotiated connection lifetime and API decoding fo
 native and browser connection plugins. It owns no socket, browser handle,
 credential store or domain state. `ClientConnection` requires an explicit
 Execution and a transport, verifies the connection description and exact operation
-catalog, admits 4/4/16 calls under independent input, receiving and completed-response
-byte pools, and drains
-owned work on close. Each pool has a separate 2 MiB control or 64 MiB data/subscription
-limit. Reads reserve receiving bytes after validating response headers, using
+catalog and admits up to 4 control, 4 data and 16 subscription calls without
+queuing. Each call holds one slot in its lane through completion, including
+the lifetime of a returned stream's driver. Close fences all three lanes and
+waits for those same slots to drain. Input, receiving and completed responses
+have independent byte pools. Each pool has a separate 2 MiB control or
+64 MiB data/subscription limit.
+
+Reads reserve receiving bytes after validating response headers, using
 the declared payload length when available; an unknown-length finite body still
 requires its complete ceiling before body polling. A large read ceiling cannot
 occupy the receiving pool while waiting for the server. Mutations retain their
@@ -18,13 +22,11 @@ application holds too much data. Domain clients consume the resulting ApiClient 
 
 `ConnectionTransport` owns one exchange's I/O, exact generation headers,
 deadlines and delivery uncertainty. It receives reserved mutation storage or a
-bounded read receiving pool
-and a destination budget for completed responses, plus the connection's cancellation
-signal. Dropping its exchange or stream must
-release the corresponding local I/O. A returned stream has no hidden unbounded
-queue; the shared connection supervises one-item delivery and retains its call
-slot until that driver settles. Admitted mutation jobs survive response-waiter
-drop. Connection retirement fences admission and cancels local exchanges; it
+bounded read receiving pool, a destination budget for completed responses
+and the connection's cancellation signal. Dropping the exchange or stream
+releases the corresponding local I/O. The shared connection supervises
+one-item delivery. Admitted mutations survive response-waiter drop.
+Connection retirement fences admission and cancels local exchanges. It
 never stops the remote deployment or undoes a remote mutation.
 
 Finite decoding acquires its response reservation before polling body bytes.
