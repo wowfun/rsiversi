@@ -1793,6 +1793,7 @@ window.__E2E__ = {
       await touchPage.locator('.rsi-inspector-choices:popover-open button').first().waitFor();
       await touchPage.keyboard.press('Escape');
       await checkModelCatalogRefresh(touchPage);
+      await checkCompactQueue(touchPage, locale, touchTargets);
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -7697,6 +7698,33 @@ async function checkToolResults(page, locale) {
       window.__E2E__.controller.store.setState(s => ({...s,...previous}));
     }, previous);
   }
+}
+
+async function checkCompactQueue(page, locale, touchTargets) {
+  await page.setViewportSize({width:390, height:240});
+  await page.evaluate(async () => {
+    const {controller} = window.__E2E__;
+    await controller.selectSession('usage-fixture');
+    controller.store.setState(s => ({...s, queue:{...s.queue, items:Array.from({length:10}, (_, i) => ({
+      slot_id:'item'+i, accepted_control_seq:2+i, message_id:'ask'+i, preview:'Queue row '+i,
+    }))}}));
+  });
+  const prompt = page.locator('textarea[name=prompt]');
+  await prompt.fill('Review the draft. '.repeat(40));
+  const check = async button => {
+    await button.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}));
+    await touchTargets(button, 1);
+  };
+  const rows = page.locator('[data-queue-slot]');
+  for (const button of [rows.first(), rows.last()]) {
+    await check(button);
+    await button.tap();
+    await page.locator('.rsi-queue-dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.rsi-queue-dialog').waitFor({state:'detached'});
+  }
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'queue-short-'+locale+'.png')});
+  await check(page.locator('[data-action=send-prompt]'));
 }
 
 async function checkCompactGoal(page, locale, touchTargets) {

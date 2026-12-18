@@ -1767,7 +1767,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: hidden auto;
   --rsi-reading-width: clamp(680px, 64cqw, 880px);
   --rsi-column-width: min(calc(100% - 32px), calc(var(--rsi-reading-width) + 32px));
   --rsi-chat-space: calc(100% - var(--rsi-reading-width) - var(--rsi-scrollbar-width) - 2px);
@@ -1782,13 +1782,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
 .rsi-new-conversation .rsi-conversation-body {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
   padding-block-end: 32px;
   margin-inline-end: 2px;
-  overflow-y: auto;
   scrollbar-gutter: stable;
 }
 .rsi-conversation-body::-webkit-scrollbar { width: 5px; }
@@ -1864,7 +1859,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-conversation-body { padding-block-end: max(16px, env(safe-area-inset-bottom)); }
-  .rsi-new-conversation:not(:has(.rsi-goal-bar)) .rsi-composer { position: sticky; bottom: 0; }
+  .rsi-new-conversation [data-slot="conversation.input.dock"]:not(:has(.rsi-goal-bar)) + .rsi-composer {
+    position: sticky;
+    bottom: 0;
+  }
 }
 
 .rsi-entry {
@@ -4964,8 +4962,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-queue-dialog textarea { font-size: 16px; }
 }
 
-.rsi-conversation-body:has(.rsi-goal-bar) { overflow-y: auto; }
-.rsi-conversation-body:has(.rsi-goal-bar) .rsi-transcript-area { overflow: clip; }
 .rsi-goal-bar {
   display: flex;
   margin-bottom: 6px;
@@ -5285,7 +5281,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: calc(44px + 2 * 16px);
+  overflow-y: clip;
 }
 .rsi-new-conversation .rsi-transcript-area { display: contents; }
 

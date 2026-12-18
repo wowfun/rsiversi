@@ -2138,9 +2138,13 @@ limit unless the user supplies a positive maximum. The editor also lets the
 user raise an exhausted limit without losing charged rounds. A blocked Goal
 shows its reason. The controls use the displayed phase and live activation.
 The dock aligns its left and right edges with the composer in both empty
-and active conversations. The Goal editor and the queue share that width. When the keyboard reduces the available
-height, users can scroll between the Goal controls and the prompt. Either
-field accepts Enter to submit a valid edit and Escape to cancel, except during
+and active conversations. The Goal editor and the queue share that width.
+When the keyboard reduces the available height, the conversation scrolls
+between the transcript, input dock and prompt. The transcript keeps room
+for a touch target between its vertical insets. Its contents and session
+panel cannot cover a queue action below it. The dock controls its own
+placement independently of changes to message contents. Either Goal field
+accepts Enter to submit a valid edit and Escape to cancel, except during
 text composition. Shift+Enter inserts a line break in the objective.
 
 A selected Session command displays its catalog name and invokes its registered
