@@ -112,12 +112,11 @@ wire.
 
 Language tool declarations always retain a bounded JSON function schema and
 may additionally carry one bounded provider-neutral Lark freeform projection.
-Because Tools is a reusable capability with a wider identifier and JSON node
-budget, the Language request boundary revalidates imported Tool definitions
-against the AI name and JSON structure limits before provider I/O.
-It trusts the immutable Tools definition's construction invariant rather than
-repeating Tools validation. Encoded schema and grammar totals remain bounded
-by the Language request's aggregate allowance.
+Language admission applies the narrower AI name and node limits to imported
+Tools. It uses the [Tools measurements](../../rsi-tools/protocol/README.md)
+for schema nodes and aggregate schema and grammar bytes. Tools already
+bounds depth at least as tightly as AI. The full options envelope is measured
+with the selected definitions.
 Adapters that cannot preserve freeform semantics reject the request during
 Prepare; they must not silently downgrade it to a function call. Every
 normalized tool call records whether the provider emitted function or freeform
@@ -224,8 +223,8 @@ recursive destruction chain.
 
 Validated request options and requests share immutable Tool definitions across
 clones and context planning. Constructor and wire decoding still establish their
-own request aggregate limits; composition catalog measurements admit allocation
-and do not replace Language request validation.
+own request aggregate limits; the composition catalog may
+include additional tools omitted from a request.
 
 Portable `LanguageInput.request` preserves the caller's original settings. For
 translation, its explicit output cap wins; otherwise the captured

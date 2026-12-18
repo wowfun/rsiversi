@@ -1476,12 +1476,12 @@ fn retained_tool_deadline_is_bounded_during_factory_preparation() {
 }
 
 #[derive(Debug)]
-struct EmptyTools;
+struct FixtureTools(Vec<rsi_tools_protocol::ToolDefinition>);
 
 #[async_trait]
-impl rsi_tools_protocol::ToolRuntime for EmptyTools {
+impl rsi_tools_protocol::ToolRuntime for FixtureTools {
     fn visit_definitions(&self, visitor: &mut dyn FnMut(&rsi_tools_protocol::ToolDefinition)) {
-        let _ = visitor;
+        self.0.iter().for_each(visitor);
     }
 
     fn scheduling(&self, name: &str) -> Option<rsi_tools_protocol::ToolScheduling> {
@@ -1503,8 +1503,8 @@ impl rsi_tools_protocol::ToolRuntime for EmptyTools {
             .map(|definition| (definition.name().to_owned(), definition.program_role()))
             .collect()
     }
-    fn definition(&self, _name: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
-        None
+    fn definition(&self, name: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
+        self.0.iter().find(|tool| tool.name() == name).cloned()
     }
 
     fn prepare(
@@ -1537,10 +1537,16 @@ impl rsi_tools_protocol::ToolRuntime for EmptyTools {
 }
 
 pub(super) fn context_pin() -> AgentCompositionPin {
+    context_pin_with_tools(Vec::new())
+}
+
+pub(super) fn context_pin_with_tools(
+    tools: Vec<rsi_tools_protocol::ToolDefinition>,
+) -> AgentCompositionPin {
     AgentCompositionPin::new(
         rsi_agent_session_protocol::AgentPresetId::new("test-agent").unwrap(),
         "a".repeat(64),
-        Arc::new(EmptyTools),
+        Arc::new(FixtureTools(tools)),
         Arc::new(rsi_agent_context::DefaultContextBuilder::default()),
         rsi_agent_composition_protocol::DomainCatalog::default(),
         rsi_agent_composition_protocol::ContributionCatalog::default(),

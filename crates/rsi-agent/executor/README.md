@@ -375,10 +375,13 @@ The first ordinary attempt asks the cursor to prepare either its request or a
 summary from one call-local projection. A returned summary enters the existing
 compaction loop; retries and post-summary emission rebuild against their current
 Fact prefix. Optional planning capacity refusal retains the ordinary emission path.
-Tool options reserve conservative construction workspace before copying schemas,
-then shrink to their measured canonical weight. Those options stay charged while
-available for compaction recovery; a built request independently charges its own
-copy through provider preparation and settlement.
+The executor filters the pinned catalog before collecting shared
+[Tool definitions](../../rsi-tools/protocol/README.md). The temporary selection
+contains at most the admitted catalog's handles. It retains only the validated
+options for this Step, reserving their exact encoded weight before handing
+them to planning. Omitted schemas consume no request credit. Recovery options
+keep their credit while a built request independently charges its own weight
+through provider preparation and settlement.
 If an executor reclaims history containing a completed Model event but no turn
 terminal, it records interruption rather than repeating the completed external
 effect.

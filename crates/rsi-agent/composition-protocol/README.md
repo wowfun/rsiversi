@@ -147,7 +147,7 @@ the executing claim's selection is resolved and before preparation callbacks.
 The runtime is the only retained owner of captured tool schemas. Its registration
 view contains names and identities, without cloning the definitions into another
 catalog; when a capture contributes zero additional tools, it omits a second
-runtime and reuses the preset's immutable `ToolRuntime` and cached schema weight
+runtime and reuses the preset's immutable `ToolRuntime` and catalog admission
 while recording the `Ready` application view. The same selection and catalog survive provider retries; a later request series
 resolves both again. A source must not infer that selection from the Header or a
 fresh Session read, which may describe a different choice.
@@ -553,12 +553,13 @@ holders. Models cannot call those operations or supply retained-result identitie
 The process-free reporting Tool requires explicit execution preparation before
 start, so its review participates in the same approval binding as other Tools.
 
-A pin caches the exact encoded weight of its immutable, selected Tool catalog
-without cloning definitions. Before a deep copy, measurement enforces the AI
-request Tool count, aggregate schema/grammar bound and total request encoding
-bound. Clones share that measurement. Delegation and private
-reporting views create a fresh cache because they change catalog membership;
-Executor reserves options credit from this weight before copying definitions.
+A pin admits its immutable Tool catalog against the AI count and combined
+schema and grammar limits. Clones share this result. Changing membership
+through delegation, private reporting or additional request Tools requires
+a new admission. The catalog can
+include tools omitted by a Step. The [executor](../executor/README.md)
+owns the Context charge for its selected options.
+
 ## Staged BeforeStep contributions
 
 Fork drafts retain their already transformed baseline and its source owners until

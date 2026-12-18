@@ -83,7 +83,7 @@ pub struct AgentCompositionPin {
     tools: Arc<dyn ToolRuntime>,
     application: Option<Arc<request_tools::RequestPreparation>>,
     requires_local_application: bool,
-    tool_weight: Arc<OnceLock<Result<usize>>>,
+    catalog_admission: Arc<OnceLock<Result<()>>>,
     context_builder: Arc<dyn ModelContextBuilder>,
     prompt: Option<(Arc<dyn PromptAssembler>, rsi_meta_scope::ScopeKey)>,
     tool_order: Option<Arc<[String]>>,
@@ -123,7 +123,7 @@ impl AgentCompositionPin {
             tools,
             application: None,
             requires_local_application: false,
-            tool_weight: Arc::default(),
+            catalog_admission: Arc::default(),
             context_builder,
             prompt: None,
             tool_order: None,
@@ -212,57 +212,28 @@ impl AgentCompositionPin {
         Arc::clone(&self.tools)
     }
 
-    /// Exact encoded array weight of the immutable selected Tool catalog, cached
-    /// without copying schema payloads. Cloned pins share the measurement.
+    /// Checks the immutable catalog once across all clones of this pin.
     ///
     /// # Errors
     /// Returns [`AgentCompositionError::InvalidInput`] if the catalog exceeds
-    /// its bounded encoded allowance.
-    pub fn tool_definition_weight(&self) -> Result<usize> {
-        self.tool_weight
+    /// the AI count or combined schema and grammar allowance.
+    pub fn validate_tool_catalog(&self) -> Result<()> {
+        self.catalog_admission
             .get_or_init(|| {
-                let mut weights = Some((2usize, 0usize, 0usize));
+                let mut count = 0usize;
+                let mut schema_bytes = 0usize;
                 self.tools.visit_definitions(&mut |definition| {
-                    weights = weights.and_then(|(bytes, schemas, count)| {
-                        let count = count.checked_add(1)?;
-                        if count > rsi_ai_protocol::MAX_TOOLS {
-                            return None;
-                        }
-                        let measure = |value: &serde_json::Value| {
-                            rsi_api_protocol::measure_json(
-                                value,
-                                rsi_ai_protocol::MAX_TOOL_SCHEMA_BYTES,
-                            )
-                            .ok()
-                        };
-                        let schemas = schemas
-                            .checked_add(measure(definition.input_schema())?)?
-                            .checked_add(definition.freeform().map_or(Some(0), |freeform| {
-                                rsi_api_protocol::measure_json(
-                                    freeform.grammar(),
-                                    rsi_ai_protocol::MAX_TOOL_SCHEMA_BYTES,
-                                )
-                                .ok()
-                            })?)?;
-                        let bytes = bytes
-                            .checked_add(
-                                rsi_api_protocol::measure_json(
-                                    definition,
-                                    rsi_ai_protocol::MAX_REQUEST_BYTES,
-                                )
-                                .ok()?,
-                            )?
-                            .checked_add(usize::from(count > 1))?;
-                        (schemas <= rsi_ai_protocol::MAX_TOOL_SCHEMA_BYTES
-                            && bytes <= rsi_ai_protocol::MAX_REQUEST_BYTES)
-                            .then_some((bytes, schemas, count))
-                    });
+                    count += 1;
+                    schema_bytes = schema_bytes.saturating_add(definition.encoded_schema_bytes());
                 });
-                weights.map(|(bytes, _, _)| bytes).ok_or_else(|| {
-                    AgentCompositionError::InvalidInput(
-                        "Tool catalog exceeds AI count, schema or request encoding bounds".into(),
-                    )
-                })
+                if count > rsi_ai_protocol::MAX_TOOLS
+                    || schema_bytes > rsi_ai_protocol::MAX_TOOL_SCHEMA_BYTES
+                {
+                    return Err(AgentCompositionError::InvalidInput(
+                        "Tool catalog exceeds AI count or schema limits".into(),
+                    ));
+                }
+                Ok(())
             })
             .clone()
     }
@@ -274,7 +245,7 @@ impl AgentCompositionPin {
         policy: Option<&rsi_agent_session_protocol::DelegationPolicy>,
     ) -> Self {
         if let Some(policy) = policy {
-            self.tool_weight = Arc::default();
+            self.catalog_admission = Arc::default();
             self.unrestricted_tools = Some(Arc::clone(&self.tools));
             self.tools = Arc::new(scoped_tools::ScopedTools {
                 inner: self.tools,
@@ -291,7 +262,7 @@ impl AgentCompositionPin {
         names: Option<Arc<std::collections::BTreeSet<String>>>,
     ) -> Self {
         if let Some(names) = names {
-            self.tool_weight = Arc::default();
+            self.catalog_admission = Arc::default();
             self.tools = Arc::new(scoped_tools::ScopedTools {
                 inner: self.tools,
                 allowed: scoped_tools::ToolScope::Except(names),
@@ -314,7 +285,7 @@ impl AgentCompositionPin {
             owner,
             contract.clone(),
         )?);
-        self.tool_weight = Arc::default();
+        self.catalog_admission = Arc::default();
         self.output_contract = Some(contract);
         Ok(self)
     }

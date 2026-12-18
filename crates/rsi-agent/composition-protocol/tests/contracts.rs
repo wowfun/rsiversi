@@ -516,8 +516,7 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
         .pin(&AgentPresetId::new("alpha").unwrap(), None)
         .await
         .unwrap();
-    assert_eq!(base.tool_definition_weight().unwrap(), 2);
-    assert_eq!(base.clone().tool_definition_weight().unwrap(), 2);
+    base.validate_tool_catalog().unwrap();
     let contract = OutputContract::new(serde_json::json!({"type":"object"})).unwrap();
     let reporting = base
         .clone()
@@ -532,13 +531,7 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
             .definition(REPORT_RESULT_TOOL)
             .is_some()
     );
-    assert_eq!(
-        reporting.tool_definition_weight().unwrap(),
-        serde_json::to_vec(&reporting.tools().definitions())
-            .unwrap()
-            .len()
-    );
-    assert!(reporting.tool_definition_weight().unwrap() > base.tool_definition_weight().unwrap());
+    reporting.validate_tool_catalog().unwrap();
     assert!(base.tools().definition(REPORT_RESULT_TOOL).is_none());
     assert_eq!(base.tools().program_role(REPORT_RESULT_TOOL), None);
     assert_eq!(base.tools().scheduling(REPORT_RESULT_TOOL), None);
@@ -574,8 +567,7 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
     )
     .unwrap();
     let restricted = reporting.clone().for_delegation(Some(&policy));
-    assert_eq!(restricted.tool_definition_weight().unwrap(), 2);
-    assert!(reporting.tool_definition_weight().unwrap() > 2);
+    restricted.validate_tool_catalog().unwrap();
     assert!(restricted.tools().definition(REPORT_RESULT_TOOL).is_none());
     assert_eq!(restricted.tools().program_role(REPORT_RESULT_TOOL), None);
     assert_eq!(restricted.tools().scheduling(REPORT_RESULT_TOOL), None);
@@ -583,10 +575,9 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
     assert!(reporting.tools().definition(REPORT_RESULT_TOOL).is_some());
 }
 
-#[test]
-fn cloned_pins_measure_the_borrowed_catalog_only_once() {
+fn catalog_pin(definitions: Vec<ToolDefinition>) -> (AgentCompositionPin, Arc<EmptyTools>) {
     let tools = Arc::new(EmptyTools {
-        definitions: Vec::new(),
+        definitions,
         visits: std::sync::atomic::AtomicUsize::new(0),
     });
     let pin = AgentCompositionPin::new(
@@ -599,35 +590,60 @@ fn cloned_pins_measure_the_borrowed_catalog_only_once() {
         Arc::new(GenerationOwner),
     )
     .unwrap();
-    assert_eq!(pin.tool_definition_weight().unwrap(), 2);
-    assert_eq!(pin.clone().tool_definition_weight().unwrap(), 2);
+    (pin, tools)
+}
+
+#[test]
+fn cloned_pins_admit_the_borrowed_catalog_only_once() {
+    let (pin, tools) = catalog_pin(Vec::new());
+    pin.validate_tool_catalog().unwrap();
+    pin.clone().validate_tool_catalog().unwrap();
     assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
 #[test]
-fn borrowed_catalog_rejects_aggregate_ai_schema_bound_before_owned_enumeration() {
+fn catalog_rechecks_schema_limit_when_membership_changes() {
     let schema = serde_json::json!({"type":"object", "description":"x".repeat(rsi_ai_protocol::MAX_TOOL_SCHEMA_BYTES / 2)});
-    let tools = Arc::new(EmptyTools {
-        definitions: ["first", "second"]
+    let (pin, tools) = catalog_pin(
+        ["first", "second"]
             .into_iter()
             .map(|name| ToolDefinition::new(name, "test", schema.clone()).unwrap())
             .collect(),
-        visits: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let pin = AgentCompositionPin::new(
-        AgentPresetId::new("schema-bound").unwrap(),
-        "a".repeat(64),
-        tools.clone(),
-        Arc::new(rsi_agent_context::DefaultContextBuilder::default()),
-        rsi_agent_composition_protocol::DomainCatalog::default(),
-        rsi_agent_composition_protocol::ContributionCatalog::default(),
-        Arc::new(GenerationOwner),
-    )
-    .unwrap();
+    );
     assert!(matches!(
-        pin.tool_definition_weight(),
+        pin.validate_tool_catalog(),
         Err(AgentCompositionError::InvalidInput(_))
     ));
-    assert!(pin.clone().tool_definition_weight().is_err());
+    assert!(pin.clone().validate_tool_catalog().is_err());
     assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    pin.clone()
+        .without_preset_tools(Some(Arc::new(["first".to_owned()].into())))
+        .validate_tool_catalog()
+        .unwrap();
+    assert!(pin.validate_tool_catalog().is_err());
+}
+
+#[test]
+fn full_catalog_with_maximum_escaping_fits_the_request_envelope() {
+    use rsi_ai_protocol::{MAX_REQUEST_BYTES, MAX_TOOL_SCHEMA_BYTES, MAX_TOOLS};
+    use rsi_tools_protocol::{MAXIMUM_TOOL_DESCRIPTION_BYTES, MAXIMUM_TOOL_IDENTIFIER_BYTES};
+    let description = "\n".repeat(MAXIMUM_TOOL_DESCRIPTION_BYTES);
+    let schema = serde_json::json!({"x":"y".repeat(MAX_TOOL_SCHEMA_BYTES / MAX_TOOLS - 8)});
+    let mut definitions: Vec<_> = (0..MAX_TOOLS)
+        .map(|n| {
+            let name = format!("{n:0MAXIMUM_TOOL_IDENTIFIER_BYTES$}");
+            ToolDefinition::new(name, &description, schema.clone()).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        definitions[0].encoded_schema_bytes() * MAX_TOOLS,
+        MAX_TOOL_SCHEMA_BYTES
+    );
+    assert!(serde_json::to_vec(&definitions).unwrap().len() < MAX_REQUEST_BYTES);
+    let (pin, _) = catalog_pin(definitions.clone());
+    pin.validate_tool_catalog().unwrap();
+    definitions.push(ToolDefinition::new("extra", "", serde_json::json!(true)).unwrap());
+    definitions[0] = ToolDefinition::new("small", "", serde_json::json!(true)).unwrap();
+    let (pin, _) = catalog_pin(definitions);
+    assert!(pin.validate_tool_catalog().is_err());
 }

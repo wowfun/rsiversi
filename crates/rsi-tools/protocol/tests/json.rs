@@ -327,6 +327,63 @@ fn model_facing_tool_text_rejects_terminal_escape_controls() {
 }
 
 #[test]
+fn declaration_clones_share_payloads_and_keep_local_flags_independent() {
+    let tool = ToolDefinition::new("parse", "Read JSON", json!({"type":"object"}))
+        .unwrap()
+        .with_freeform(FreeformToolDefinition::new(FreeformFormat::Lark, "start: WORD").unwrap());
+    let other = tool.clone().requiring_full_access();
+    assert!(!tool.requires_full_access());
+    assert!(other.requires_full_access());
+    assert!(std::ptr::eq(tool.input_schema(), other.input_schema()));
+    assert!(std::ptr::eq(tool.description(), other.description()));
+    assert!(std::ptr::eq(tool.name(), other.name()));
+    assert!(std::ptr::eq(
+        tool.freeform().unwrap().grammar(),
+        other.freeform().unwrap().grammar()
+    ));
+    let wire = serde_json::to_value(other).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "name":"parse", "description":"Read JSON", "input_schema":{"type":"object"},
+            "freeform":{"format":"lark", "grammar":"start: WORD"}
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<ToolDefinition>(wire).unwrap(),
+        tool
+    );
+}
+
+#[test]
+fn admitted_sizes_follow_schema_values_and_the_current_quoted_grammar() {
+    let schema = json!({"items": [true, null, {"description":"汉字\t\n\""}]});
+    let bytes = serde_json::to_vec(&schema).unwrap().len();
+    let definition = ToolDefinition::new("check", "", schema).unwrap();
+    assert_eq!(definition.input_schema_nodes(), 6);
+    assert_eq!(definition.encoded_schema_bytes(), bytes);
+    let quoted = "start: \"中\" \n\t\\";
+    let first = definition
+        .with_freeform(FreeformToolDefinition::new(FreeformFormat::Lark, quoted).unwrap());
+    let next = first
+        .clone()
+        .with_freeform(FreeformToolDefinition::new(FreeformFormat::Lark, "x").unwrap());
+    assert_eq!(
+        first.encoded_schema_bytes(),
+        bytes + serde_json::to_vec(quoted).unwrap().len()
+    );
+    assert_eq!(next.encoded_schema_bytes(), bytes + 3);
+    let decoded: ToolDefinition =
+        serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
+    assert_eq!(decoded, first);
+    let boolean = ToolDefinition::new("check", "", json!(false)).unwrap();
+    assert_eq!(
+        (boolean.input_schema_nodes(), boolean.encoded_schema_bytes()),
+        (1, 5)
+    );
+}
+
+#[test]
 fn typed_tool_definitions_enforce_json_structure_bounds() {
     let mut too_deep = serde_json::Value::Bool(true);
     for _ in 0..=MAXIMUM_TOOL_JSON_DEPTH {

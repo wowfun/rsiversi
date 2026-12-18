@@ -29,12 +29,15 @@ buffers carry opaque admission ownership into the actual prepared or blocking jo
 Checkpoint reads transfer deferred admission rather than reserving the format
 maximum while queued. Validated exact-length admission occurs within the Store's
 read snapshot, keeping allocation authority alive after caller cancellation.
-Immutable composition pins cache borrowed Tool-catalog weights; request validation
-caches canonical weights and projection reuses its caller's admission. This avoids
-repeated full-catalog accounting while preserving admission before schema copies.
-Construction workspace shrinks after options are built, but the frozen options
-and each independently copied request keep separate ownership credits. Dropping
-the options credit at provider dispatch would hide the copy needed for recovery.
+Charging the entire Tool catalog as construction workspace can reject a small
+Step because of schemas it never selects. The pin now admits catalog count and
+schema totals once. The array alone fits the 16 MiB request limit by construction.
+At most 1,024 declarations contribute 2 MiB of schemas and grammars together,
+plus at most 256 name bytes, twice 4 KiB of escaped description and under
+128 bytes of fixed JSON per declaration. Measuring that array separately
+would repeat the work for the actual request. Selection uses bounded handles
+to shared declarations. Each frozen options set and each independent request
+keep their own canonical credit because both can outlive dispatch for recovery.
 Admission fails immediately on pressure so parked parents cannot wait for children
 that require the same credit. A failed admitted Fact drops mutable cursor state and
 releases its workspace; the invalid cursor cannot retry ingestion or project a

@@ -57,9 +57,12 @@ the bounded nesting depth, independently of the number of siblings.
 
 `ToolDefinition` and `FreeformToolDefinition` establish their bounds during
 construction and deserialization. Their fields are immutable outside this
-package. Attaching an already validated freeform grammar is infallible; typed
-consumers trust these invariants without repeating schema traversal or JSON
-serialization. Catalog registration still owns its scheduling, timeout,
+package. Copies share the name, description, schema tree and grammar text.
+Attaching a validated grammar or setting local execution metadata changes
+only the receiving definition. A wire decode admits its own values. Typed
+consumers can reuse the schema's admitted node count and the combined
+encoded bytes of the schema and optional quoted grammar. Every JSON value
+counts once, including the root at depth zero and excluding object keys. Catalog registration still owns its scheduling, timeout,
 uniqueness and aggregate limits. Narrower capabilities retain their own limits.
 
 `validate_model_tool_name` exposes the same name admission used by definitions

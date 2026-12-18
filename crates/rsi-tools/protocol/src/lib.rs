@@ -73,42 +73,42 @@ pub fn safe_tool_text(bytes: &[u8]) -> String {
 }
 
 /// Provider-neutral tool declaration shared by Tools, AI, and Agent.
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
+#[schemars(with = "WireDefinition")]
 pub struct ToolDefinition {
+    wire: Arc<WireDefinition>,
+    input_nodes: usize,
+    input_bytes: usize,
+    scheduling: ToolScheduling,
+    program_role: ToolProgramRole,
+    requires_full_access: bool,
+}
+
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename = "ToolDefinition")]
+struct WireDefinition {
     name: String,
     description: String,
     input_schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     freeform: Option<FreeformToolDefinition>,
-    #[serde(skip)]
-    scheduling: ToolScheduling,
-    #[serde(skip)]
-    program_role: ToolProgramRole,
-    #[serde(skip)]
-    requires_full_access: bool,
+}
+
+impl Serialize for ToolDefinition {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.wire.serialize(serializer)
+    }
 }
 
 impl<'de> Deserialize<'de> for ToolDefinition {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireDefinition {
-            name: String,
-            description: String,
-            input_schema: Value,
-            #[serde(default)]
-            freeform: Option<FreeformToolDefinition>,
-        }
-
-        let wire = WireDefinition::deserialize(deserializer)?;
-        let mut definition = Self::new(wire.name, wire.description, wire.input_schema)
-            .map_err(serde::de::Error::custom)?;
-        definition.freeform = wire.freeform;
-        Ok(definition)
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Self::from_wire(WireDefinition::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -119,21 +119,28 @@ impl ToolDefinition {
         description: impl Into<String>,
         input_schema: Value,
     ) -> Result<Self> {
-        let name = name.into();
-        let description = description.into();
-        validate_model_tool_name(&name)?;
-        validate_tool_description(&description)?;
-        if !matches!(input_schema, Value::Object(_) | Value::Bool(_)) {
+        Self::from_wire(WireDefinition {
+            name: name.into(),
+            description: description.into(),
+            input_schema,
+            freeform: None,
+        })
+    }
+
+    fn from_wire(wire: WireDefinition) -> Result<Self> {
+        validate_model_tool_name(&wire.name)?;
+        validate_tool_description(&wire.description)?;
+        if !matches!(wire.input_schema, Value::Object(_) | Value::Bool(_)) {
             return Err(ToolError::InvalidInput(
                 "tool input schema must be an object or boolean JSON Schema".into(),
             ));
         }
-        validate_json("tool input schema", &input_schema)?;
+        let (input_nodes, input_bytes) =
+            checked_json_size("tool input schema", &wire.input_schema)?;
         Ok(Self {
-            name,
-            description,
-            input_schema,
-            freeform: None,
+            wire: Arc::new(wire),
+            input_nodes,
+            input_bytes,
             scheduling: ToolScheduling::Exclusive,
             program_role: ToolProgramRole::Unavailable,
             requires_full_access: false,
@@ -142,29 +149,39 @@ impl ToolDefinition {
 
     /// Returns the exact model-visible name.
     pub fn name(&self) -> &str {
-        &self.name
+        &self.wire.name
     }
 
     /// Returns the model-visible description.
     pub fn description(&self) -> &str {
-        &self.description
+        &self.wire.description
     }
 
     /// Returns the bounded object or boolean JSON Schema.
-    pub const fn input_schema(&self) -> &Value {
-        &self.input_schema
+    pub fn input_schema(&self) -> &Value {
+        &self.wire.input_schema
+    }
+
+    /// Number of JSON values in the input schema, including its root.
+    pub const fn input_schema_nodes(&self) -> usize {
+        self.input_nodes
+    }
+
+    /// Compact JSON bytes of the input schema plus the optional quoted grammar.
+    pub fn encoded_schema_bytes(&self) -> usize {
+        self.input_bytes + self.freeform().map_or(0, |f| f.grammar_bytes)
     }
 
     /// Adds an already validated provider-neutral freeform grammar projection.
     #[must_use]
     pub fn with_freeform(mut self, freeform: FreeformToolDefinition) -> Self {
-        self.freeform = Some(freeform);
+        Arc::make_mut(&mut self.wire).freeform = Some(freeform);
         self
     }
 
     /// Returns the optional freeform projection.
-    pub const fn freeform(&self) -> Option<&FreeformToolDefinition> {
-        self.freeform.as_ref()
+    pub fn freeform(&self) -> Option<&FreeformToolDefinition> {
+        self.wire.freeform.as_ref()
     }
 
     /// Selects explicit process-local execution scheduling for this Tool.
@@ -240,6 +257,8 @@ pub enum ToolScheduling {
 pub struct FreeformToolDefinition {
     format: FreeformFormat,
     grammar: String,
+    #[serde(skip)]
+    grammar_bytes: usize,
 }
 
 impl<'de> Deserialize<'de> for FreeformToolDefinition {
@@ -277,7 +296,13 @@ impl FreeformToolDefinition {
             MAXIMUM_FREEFORM_GRAMMAR_BYTES,
             false,
         )?;
-        Ok(Self { format, grammar })
+        let grammar_bytes =
+            output::bounded_json_len(&grammar, MAXIMUM_TOOL_JSON_BYTES, "tool freeform grammar")?;
+        Ok(Self {
+            format,
+            grammar,
+            grammar_bytes,
+        })
     }
 
     /// Returns the grammar family.
@@ -1721,14 +1746,19 @@ fn validate_safe_text(
 
 /// Validates one bounded JSON value.
 pub fn validate_json(kind: &str, value: &Value) -> Result<()> {
-    validate_json_structure(kind, value)?;
-    output::bounded_json_len(value, MAXIMUM_TOOL_JSON_BYTES, kind)?;
-    Ok(())
+    checked_json_size(kind, value).map(drop)
 }
 
-fn validate_json_structure(kind: &str, value: &Value) -> Result<()> {
+fn checked_json_size(kind: &str, value: &Value) -> Result<(usize, usize)> {
+    let nodes = validate_json_structure(kind, value)?;
+    let bytes = output::bounded_json_len(value, MAXIMUM_TOOL_JSON_BYTES, kind)?;
+    Ok((nodes, bytes))
+}
+
+fn validate_json_structure(kind: &str, value: &Value) -> Result<usize> {
     let mut remaining = MAXIMUM_TOOL_JSON_NODES;
-    validate_json_node(kind, value, MAXIMUM_TOOL_JSON_DEPTH + 1, &mut remaining)
+    validate_json_node(kind, value, MAXIMUM_TOOL_JSON_DEPTH + 1, &mut remaining)?;
+    Ok(MAXIMUM_TOOL_JSON_NODES - remaining)
 }
 
 fn validate_json_node(

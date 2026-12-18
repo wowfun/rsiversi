@@ -339,9 +339,9 @@ impl AgentCompositionPin {
                 names: names.into_iter().collect(),
                 owners,
             });
-            self.tool_weight = Arc::default();
+            self.catalog_admission = Arc::default();
         }
-        self.tool_definition_weight()?;
+        self.validate_tool_catalog()?;
         self.application = Some(Arc::new(RequestPreparation {
             view,
             instruction,

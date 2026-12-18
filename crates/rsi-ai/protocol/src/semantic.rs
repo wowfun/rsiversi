@@ -1817,7 +1817,13 @@ fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<
     for tool in tools {
         validation::tool_name("tools.name", tool.name())
             .map_err(|reason| SemanticError::new("tool.invalid_name", "tools", reason))?;
-        validate_json("tools.input_schema", tool.input_schema())?;
+        const { assert!(rsi_tools_protocol::MAXIMUM_TOOL_JSON_DEPTH <= crate::MAX_JSON_DEPTH) };
+        if tool.input_schema_nodes() > crate::MAX_JSON_NODES {
+            return Err(json_error(
+                "tools.input_schema",
+                validation::JsonStructureError::TooManyNodes,
+            ));
+        }
         if !names.insert(tool.name()) {
             return Err(SemanticError::new(
                 "request.duplicate_tool",
@@ -1825,17 +1831,7 @@ fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<
                 "contains duplicate tool names",
             ));
         }
-        schema_bytes =
-            schema_bytes
-                .saturating_add(validation::encoded_len(tool.input_schema()).map_err(
-                    |reason| SemanticError::new("tool.invalid_schema", "tools", reason),
-                )?);
-        if let Some(freeform) = tool.freeform() {
-            schema_bytes =
-                schema_bytes.saturating_add(validation::encoded_len(freeform.grammar()).map_err(
-                    |reason| SemanticError::new("tool.invalid_freeform", "tools", reason),
-                )?);
-        }
+        schema_bytes = schema_bytes.saturating_add(tool.encoded_schema_bytes());
     }
     if schema_bytes > MAX_TOOL_SCHEMA_BYTES {
         return Err(SemanticError::new(

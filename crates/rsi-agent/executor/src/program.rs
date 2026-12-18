@@ -154,13 +154,14 @@ impl Driver {
                 .map(|result| (result, vec![]));
         };
         let (sender, mut receiver) = mpsc::channel(MAXIMUM_PROGRAM_OUTSTANDING_CALLS);
+        let mut definitions = Vec::new();
+        composition.tools().visit_definitions(&mut |definition| {
+            if program_eligible(definition) {
+                definitions.push(definition.clone());
+            }
+        });
         let extension = ProgramToolCalls(Arc::new(Dispatch {
-            definitions: composition
-                .tools()
-                .definitions()
-                .into_iter()
-                .filter(program_eligible)
-                .collect(),
+            definitions,
             sender,
             capacity: Arc::new(Semaphore::new(MAXIMUM_PROGRAM_OUTSTANDING_CALLS)),
         }));

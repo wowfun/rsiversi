@@ -565,11 +565,22 @@ fn request_revalidates_imported_tool_definitions_at_the_ai_boundary() {
         .expect_err("AI owns the narrower provider-neutral name bound");
     assert_eq!(error.code(), "tool.invalid_name");
 
+    let at_limit = ToolDefinition::new(
+        "allowed",
+        "",
+        json!({"nodes": vec![serde_json::Value::Null; rsi_ai_protocol::MAX_JSON_NODES - 2]}),
+    )
+    .unwrap();
+    request
+        .clone()
+        .with_tools(vec![at_limit], ToolChoice::Auto)
+        .expect("exactly the AI node bound");
+
     let tools_valid_ai_rejects = ToolDefinition::new(
         "wide",
         "",
         json!({
-            "nodes": vec![serde_json::Value::Null; rsi_ai_protocol::MAX_JSON_NODES]
+            "nodes": vec![serde_json::Value::Null; rsi_ai_protocol::MAX_JSON_NODES - 1]
         }),
     )
     .expect("within the Tools JSON node bound");

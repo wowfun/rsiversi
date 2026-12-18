@@ -32,29 +32,21 @@ pub(super) fn admitted_options(
     ),
     rsi_agent_session_protocol::TurnOutcome,
 > {
-    let include_tools = selected_tools.is_none_or(|names| !names.is_empty());
-    let definition_bytes = if include_tools {
+    let mut definitions = Vec::new();
+    if selected_tools.is_none_or(|names| !names.is_empty()) {
         composition
-            .tool_definition_weight()
-            .map_err(|error| failure_outcome("context.capacity", error.to_string()))?
-    } else {
-        0
-    };
-    let mut credit = budget
-        .reserve(
-            definition_bytes
-                .checked_mul(2)
-                .and_then(|n| n.checked_add(2048))
-                .ok_or_else(|| {
-                    failure_outcome("context.capacity", "request option weight overflow")
-                })?,
-        )
-        .map_err(|_| {
-            failure_outcome(
-                "context.capacity",
-                "request options exceed Context capacity",
-            )
-        })?;
+            .validate_tool_catalog()
+            .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
+        composition.tools().visit_definitions(&mut |definition| {
+            if selected_tools.is_none_or(|names| {
+                names
+                    .binary_search_by(|name| name.as_str().cmp(definition.name()))
+                    .is_ok()
+            }) {
+                definitions.push(definition.clone());
+            }
+        });
+    }
     let mut settings = rsi_ai_protocol::LanguageSettings::default()
         .with_optional_reasoning_effort(model.reasoning_effort.clone());
     if let Some(cap) = output_cap {
@@ -62,20 +54,6 @@ pub(super) fn admitted_options(
             .with_max_output_tokens(cap)
             .map_err(|error| options_failure(&error))?;
     }
-    let mut definitions: Vec<_> = if include_tools {
-        composition.tools().definitions()
-    } else {
-        Vec::new()
-    }
-    .into_iter()
-    .filter(|definition| {
-        selected_tools.is_none_or(|names| {
-            names
-                .binary_search_by(|name| name.as_str().cmp(definition.name()))
-                .is_ok()
-        })
-    })
-    .collect();
     if definitions.len() > 1
         && let Some(order) = composition.tool_order()
     {
@@ -102,7 +80,7 @@ pub(super) fn admitted_options(
         Vec::new(),
     )
     .map_err(|error| options_failure(&error))?;
-    credit.resize(options.encoded_weight()).map_err(|_| {
+    let credit = budget.reserve(options.encoded_weight()).map_err(|_| {
         failure_outcome(
             "context.capacity",
             "request options exceed Context capacity",
@@ -367,6 +345,55 @@ mod tests {
     };
 
     #[test]
+    fn only_selected_tools_consume_request_credit_in_presentation_order() {
+        use rsi_agent_context::ContextBudget;
+        use rsi_tools_protocol::ToolDefinition;
+        let large = ToolDefinition::new(
+            "omitted",
+            "",
+            serde_json::json!({"description": "x".repeat(64 * 1024)}),
+        )
+        .unwrap();
+        let small = |name| ToolDefinition::new(name, "", true.into()).unwrap();
+        let pin =
+            crate::tests::context_pin_with_tools(vec![small("b"), large, small("c"), small("a")])
+                .with_tool_order(vec!["c".into()]);
+        let model = rsi_agent_session_protocol::ModelSelection {
+            model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
+            reasoning_effort: None,
+        };
+        let selected = ["a".into(), "b".into(), "c".into()];
+        let prepare =
+            |budget: &ContextBudget| admitted_options(budget, &pin, &model, None, Some(&selected));
+        let budget = ContextBudget::new(4096).unwrap();
+        let (options, credit) = prepare(&budget).unwrap();
+        let weight = options.encoded_weight();
+        assert_eq!(budget.used(), weight);
+        let request = rsi_ai_protocol::LanguageRequest::new_with_options(
+            vec![rsi_ai_protocol::Message::user_text("work").unwrap()],
+            options,
+        )
+        .unwrap();
+        assert!(
+            request
+                .tools()
+                .iter()
+                .map(ToolDefinition::name)
+                .eq(["c", "b", "a"])
+        );
+        drop(request);
+        drop(credit);
+        assert_eq!(budget.used(), 0);
+        assert!(admitted_options(&budget, &pin, &model, None, None).is_err());
+        assert_eq!(budget.used(), 0);
+        let exact = ContextBudget::new(weight).unwrap();
+        assert_eq!(prepare(&exact).unwrap().1.bytes(), weight);
+        let short = ContextBudget::new(weight - 1).unwrap();
+        assert!(prepare(&short).is_err());
+        assert_eq!(short.used(), 0);
+    }
+
+    #[test]
     fn request_owned_tool_missing_from_presentation_order_remains_admitted() {
         let pin = crate::tests::context_pin()
             .with_tool_order(vec![])
@@ -407,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn options_release_construction_headroom_but_retain_the_recovery_copy() {
+    fn options_retain_their_credit_during_request_recovery() {
         let pin = crate::tests::context_pin();
         let budget = rsi_agent_context::ContextBudget::new(8192).unwrap();
         let model = rsi_agent_session_protocol::ModelSelection {
