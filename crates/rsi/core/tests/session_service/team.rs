@@ -164,9 +164,7 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create_standard_session(&running, &fixture, "team-lead").await;
     assert_eq!(
         board(&handle).await,
@@ -176,57 +174,10 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
     assert_eq!(*provider.offered.lock().unwrap(), [0]);
     let enable = mode(&handle, true).await;
     let original = handle.execute_command(enable.clone()).await.unwrap();
-    provider.root.lock().unwrap().push_back((
-        "team_task_create",
-        json!({
-            "subject":"Review tests","description":"Check the integration","write_scopes":["tests"]
-        }),
-    ));
-    run_message_to_terminal(&handle, "create").await;
-    let mut pending = board(&handle).await;
-    assert_eq!(pending["tasks"][0]["revision"], 1);
-    assert_eq!(
-        handle.team_task(task(1)).await.unwrap().as_deref(),
-        Some("Check the integration")
-    );
-    assert_eq!(
-        handle
-            .team_task(TeamTaskRead {
-                id: 2.try_into().unwrap(),
-                ..task(1)
-            })
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(pending["total"], 1, "{pending}");
-    {
-        let mut calls = provider.root.lock().unwrap();
-        for name in ["alpha", "beta"] {
-            calls.push_back((
-                "spawn_agent",
-                json!({
-                    "task_name":name,"message":"claim-shared-task","fork_turns":"none"
-                }),
-            ));
-        }
-        // Keep the lead's control stream active during the claims.
-        calls.push_back(("wait_agent", json!({"timeout_ms":1000})));
-    }
-    run_message_to_terminal(&handle, "contend").await;
-    let claimed = tokio::time::timeout(Duration::from_secs(10), assert_race(&running, &handle))
-        .await
-        .unwrap();
-    assert!(
-        provider.offered.lock().unwrap()[1..]
-            .iter()
-            .all(|n| *n == 5)
-    );
+    let (mut pending, claimed) = contend_for_shared_task(&provider, &running, &handle).await;
     drop(handle);
     assert!(running.shutdown().await.is_clean());
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = running
         .session_service()
         .unwrap()
@@ -280,4 +231,58 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
     assert!(running.shutdown().await.is_clean());
     server.abort();
     let _ = server.await;
+}
+
+async fn contend_for_shared_task(
+    provider: &Provider,
+    running: &RunningRsi,
+    handle: &Arc<dyn SessionHandle>,
+) -> (Value, Value) {
+    provider.root.lock().unwrap().push_back((
+        "team_task_create",
+        json!({
+            "subject":"Review tests","description":"Check the integration","write_scopes":["tests"]
+        }),
+    ));
+    run_message_to_terminal(handle, "create").await;
+    let pending = board(handle).await;
+    assert_eq!(pending["tasks"][0]["revision"], 1);
+    assert_eq!(
+        handle.team_task(task(1)).await.unwrap().as_deref(),
+        Some("Check the integration")
+    );
+    assert_eq!(
+        handle
+            .team_task(TeamTaskRead {
+                id: 2.try_into().unwrap(),
+                ..task(1)
+            })
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(pending["total"], 1, "{pending}");
+    {
+        let mut calls = provider.root.lock().unwrap();
+        for name in ["alpha", "beta"] {
+            calls.push_back((
+                "spawn_agent",
+                json!({
+                    "task_name":name,"message":"claim-shared-task","fork_turns":"none"
+                }),
+            ));
+        }
+        // Keep the lead's control stream active during the claims.
+        calls.push_back(("wait_agent", json!({"timeout_ms":1000})));
+    }
+    run_message_to_terminal(handle, "contend").await;
+    let claimed = tokio::time::timeout(Duration::from_secs(10), assert_race(running, handle))
+        .await
+        .unwrap();
+    assert!(
+        provider.offered.lock().unwrap()[1..]
+            .iter()
+            .all(|n| *n == 5)
+    );
+    (pending, claimed)
 }

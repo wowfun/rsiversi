@@ -128,6 +128,12 @@ struct Fixture {
 }
 
 impl Fixture {
+    async fn boot(&self) -> RunningRsi {
+        RunningRsi::boot(composition(self.paths.clone()), &self.profile)
+            .await
+            .unwrap()
+    }
+
     fn base_document(&self, _unit: &str) -> std::path::PathBuf {
         self.paths.state().join("base").join("store.json")
     }
@@ -314,19 +320,27 @@ async fn create_standard_session(
     fixture: &Fixture,
     id: &str,
 ) -> Arc<dyn rsi_session_protocol::SessionHandle> {
+    let workspace = running
+        .workspace_registry()
+        .unwrap()
+        .get_or_create(&fixture.workspace)
+        .await
+        .unwrap();
+    create_in_workspace(running, workspace.id, SessionId::new(id).unwrap()).await
+}
+
+async fn create_in_workspace(
+    running: &RunningRsi,
+    workspace_id: rsi_workspace_protocol::WorkspaceId,
+    session_id: SessionId,
+) -> Arc<dyn rsi_session_protocol::SessionHandle> {
     running
         .session_service()
         .unwrap()
         .create(CreateSession {
             fork: None,
-            workspace_id: running
-                .workspace_registry()
-                .unwrap()
-                .get_or_create(&fixture.workspace)
-                .await
-                .unwrap()
-                .id,
-            session_id: SessionId::new(id).unwrap(),
+            workspace_id,
+            session_id,
             agent_preset_id: None,
         })
         .await
@@ -520,9 +534,7 @@ async fn standard_plan_commands_reach_the_actual_projection_and_provider_context
     use rsi_agent_session_protocol::{CommandArguments, DomainRequestId, SessionCommandInvocation};
     let (endpoint, requests, provider) = capturing_provider().await;
     let fixture = fixture(&endpoint);
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let application = running.session_service().unwrap();
     let handle = application
         .create(CreateSession {
@@ -605,9 +617,7 @@ async fn standard_product_applies_project_instructions_by_default_on_create_and_
         "DEFAULT_PROJECT_INSTRUCTION_MARKER",
     )
     .unwrap();
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let application = running.session_service().unwrap();
     let created = application
         .create(CreateSession {
@@ -1091,9 +1101,7 @@ async fn independent_media_upload_survives_message_rejection_and_host_restart() 
             .is_empty()
     );
     daemon.shutdown().await;
-    let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = fixture.boot().await;
     assert_eq!(
         restarted
             .media_service()
@@ -1118,9 +1126,7 @@ mod directory_picker;
 async fn builtin_workflow_is_discoverable_but_cannot_prepare_without_an_active_runtime() {
     let (endpoint, provider) = provider().await;
     let fixture = fixture(&endpoint);
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let workspace = running
         .workspace_registry()
         .unwrap()
@@ -1169,4 +1175,24 @@ async fn session_wire(
         panic!("expected a unary Session reply")
     };
     Ok(serde_json::from_slice(reply.json.as_bytes()).unwrap())
+}
+
+async fn paired_viewer(
+    running: &RunningRsi,
+    name: &str,
+) -> (rsi_api_protocol::CallOrigin, rsi_api_protocol::DeviceId) {
+    let paired = running
+        .device_administration()
+        .unwrap()
+        .register(name)
+        .await
+        .unwrap();
+    let origin = rsi_api_protocol::CallOrigin::Device(
+        running
+            .device_authentication()
+            .unwrap()
+            .authenticate(&paired.token)
+            .unwrap(),
+    );
+    (origin, paired.record.id)
 }

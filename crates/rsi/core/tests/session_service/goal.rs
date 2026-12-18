@@ -30,9 +30,7 @@ async fn cancel_uncharged_draft_or_published_goal_without_provider_spend() {
     for published in [false, true] {
         let (endpoint, requests, provider) = capturing_provider().await;
         let fixture = fixture(&endpoint);
-        let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-            .await
-            .unwrap();
+        let running = fixture.boot().await;
         let handle = create(&running, &fixture, "abandon-unaccepted").await;
         let stage = |goal: &str| GoalAction::Create {
             id: DomainRequestId::new(goal).unwrap(),
@@ -120,9 +118,7 @@ async fn ordinary_draft_publication_then_restart_resume_allocates_first_goal_rou
     use rsi_agent_session_protocol::{CommandArguments, ContributionId, SessionCommandInvocation};
     let (endpoint, requests, provider) = capturing_provider().await;
     let fixture = fixture(&endpoint);
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "unadmitted-baseline").await;
     // Stage through the public command seam: exactly the durable state before
     // the controller's first submit, without a timing race in this regression.
@@ -151,9 +147,7 @@ async fn ordinary_draft_publication_then_restart_resume_allocates_first_goal_rou
     assert!(state(&handle).await.goal.unwrap().reservation.is_none());
     drop(handle);
     assert!(running.shutdown().await.is_clean());
-    let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = fixture.boot().await;
     let handle = restarted
         .session_service()
         .unwrap()
@@ -203,9 +197,7 @@ async fn stopped(handle: &Arc<dyn SessionHandle>) -> rsi_goal::GoalLiveState {
 async fn draft_goal_drives_exact_allocations_and_restart_reads_do_not_arm() {
     let (endpoint, requests, provider) = capturing_provider().await;
     let fixture = fixture(&endpoint);
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "goal-rounds").await;
     assert_eq!(state(&handle).await, GoalState::default());
     assert!(!handle.goal_status().await.unwrap().armed);
@@ -236,9 +228,7 @@ async fn draft_goal_drives_exact_allocations_and_restart_reads_do_not_arm() {
     );
     drop(handle);
     assert!(running.shutdown().await.is_clean());
-    let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = fixture.boot().await;
     let handle = restarted
         .session_service()
         .unwrap()
@@ -296,9 +286,7 @@ async fn real_report_tool_completes_only_after_its_source_turn() {
         .await
         .unwrap();
     });
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "goal-report").await;
     start(&handle, 3).await;
     let live = stopped(&handle).await;
@@ -325,9 +313,7 @@ async fn a_maximum_escaped_blocker_survives_host_restart() {
             .await
             .unwrap();
     });
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "escaped-blocker").await;
     control(
         &handle,
@@ -349,9 +335,7 @@ async fn a_maximum_escaped_blocker_survives_host_restart() {
     drop(handle);
     assert!(running.shutdown().await.is_clean());
     provider.abort();
-    let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = fixture.boot().await;
     let handle = restarted
         .session_service()
         .unwrap()
@@ -409,9 +393,7 @@ async fn finite_goal_round_creates_and_completes_one_real_workflow() {
         .await
         .unwrap();
     });
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = running
         .session_service()
         .unwrap()
@@ -506,9 +488,7 @@ async fn control(handle: &Arc<dyn SessionHandle>, id: &str, action: GoalAction) 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pause_keeps_claimed_round_running_then_resume_preserves_allocation() {
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "goal-pause").await;
     start(&handle, 2).await;
     entered(&gate).await;
@@ -558,9 +538,7 @@ async fn pause_keeps_claimed_round_running_then_resume_preserves_allocation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn application_edit_extends_a_claimed_goal_and_clear_leaves_the_current_turn_running() {
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "goal-edit").await;
     start(&handle, 1).await;
     entered(&gate).await;
@@ -659,46 +637,11 @@ async fn application_edit_extends_a_claimed_goal_and_clear_leaves_the_current_tu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn application_goal_edits_on_a_blank_keep_receipts_and_start_no_turn() {
-    use rsi_agent_session_protocol::CommandRevision;
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "blank-goal").await;
     let id = handle.header().await.unwrap().session_id().clone();
-    let CommandRevision::Draft { revision: draft } = handle.commands().await.unwrap().revision()
-    else {
-        panic!("new session must still be a draft");
-    };
-    assert!(matches!(
-        handle.prepare_application_commands(Some(draft + 1)).await,
-        Err(
-            rsi_session_protocol::SessionError::CommandRevisionConflict {
-                actual: CommandRevision::Draft { .. },
-                ..
-            }
-        )
-    ));
-    let (first, second) = tokio::join!(
-        handle.prepare_application_commands(Some(draft)),
-        handle.prepare_application_commands(Some(draft))
-    );
-    let (revision, duplicate) = match (first, second) {
-        (Ok(revision), Err(error)) | (Err(error), Ok(revision)) => (revision, error),
-        result => panic!("one caller must publish the observed draft: {result:?}"),
-    };
-    assert!(matches!(
-        duplicate,
-        rsi_session_protocol::SessionError::CommandRevisionConflict {
-            actual: CommandRevision::Durable { .. },
-            ..
-        }
-    ));
-    assert_eq!(
-        revision,
-        handle.prepare_application_commands(None).await.unwrap()
-    );
-    assert_eq!(revision, CommandRevision::Durable { control_seq: 1 });
+    let revision = prepare_same_draft_twice(&handle).await;
     let goal_id = DomainRequestId::new("draft-review").unwrap();
     let create = GoalControl {
         published_at_ms: Some(10.try_into().unwrap()),
@@ -756,9 +699,7 @@ async fn application_goal_edits_on_a_blank_keep_receipts_and_start_no_turn() {
     );
     assert!(running.shutdown().await.is_clean());
     drop(handle);
-    let reopened = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let reopened = fixture.boot().await;
     let handle = reopened
         .session_service()
         .unwrap()
@@ -785,9 +726,7 @@ async fn application_goal_edits_on_a_blank_keep_receipts_and_start_no_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn application_disarm_keeps_the_claimed_turn_and_writes_no_goal_change() {
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "plugin-disarm").await;
     handle.disarm_application_goal().await.unwrap();
     start(&handle, 3).await;
@@ -842,9 +781,7 @@ async fn policy_block_preserves_the_running_round_and_survives_reattachment() {
 
 async fn authored_stop(action: GoalAction, phase: GoalPhase) {
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "plugin-stop").await;
     let stale = handle.commands().await.unwrap().revision();
     start(&handle, 3).await;
@@ -897,9 +834,7 @@ async fn authored_stop(action: GoalAction, phase: GoalPhase) {
     let session_id = handle.header().await.unwrap().session_id().clone();
     drop(handle);
     assert!(running.shutdown().await.is_clean());
-    let reopened = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let reopened = fixture.boot().await;
     let handle = reopened
         .session_service()
         .unwrap()
@@ -922,9 +857,7 @@ async fn authored_stop(action: GoalAction, phase: GoalPhase) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_targets_claimed_goal_and_settles_without_another_round() {
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "goal-cancel").await;
     start(&handle, 3).await;
     entered(&gate).await;
@@ -986,9 +919,7 @@ async fn cancel_targets_claimed_goal_and_settles_without_another_round() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_leaves_host_driver_owned_and_host_shutdown_settles_it() {
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "goal-detach").await;
     start(&handle, 3).await;
     entered(&gate).await;
@@ -1004,9 +935,7 @@ async fn detach_leaves_host_driver_owned_and_host_shutdown_settles_it() {
     assert!(report.is_clean(), "{report:?}");
     // A process restart releases caller-held Store owners as well as Host supplies.
     drop(attached);
-    let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = fixture.boot().await;
     let attached = restarted
         .session_service()
         .unwrap()
@@ -1068,62 +997,8 @@ async fn remote_stale_cancel_is_known_rejection_and_fresh_cancel_settles_exact_r
     entered(&gate).await;
     let header = handle.header().await.unwrap();
     let target = serde_json::json!(header.session_id());
-    let device = daemon
-        .running
-        .device_administration()
-        .unwrap()
-        .register("Goal viewer")
-        .await
-        .unwrap();
-    let caller = rsi_api_protocol::CallOrigin::Device(
-        daemon
-            .running
-            .device_authentication()
-            .unwrap()
-            .authenticate(&device.token)
-            .unwrap(),
-    );
-    for (operation, input) in [
-        (
-            rsi_session_api::Operation::GoalControl,
-            serde_json::json!({
-                "request_id":"viewer-stop", "expected_revision":{"kind":"durable","control_seq":1},
-                "action":{"action":"cancel","id":"test-goal"}
-            }),
-        ),
-        (
-            rsi_session_api::Operation::GoalControl,
-            serde_json::json!({
-                "request_id":"viewer-complete", "expected_revision":{"kind":"durable","control_seq":1},
-                "action":{"action":"complete","id":"test-goal","source":{"kind":"owner"}}
-            }),
-        ),
-        (
-            rsi_session_api::Operation::CancelWorkflow,
-            serde_json::json!("viewer-run"),
-        ),
-    ] {
-        assert!(matches!(
-            session_wire(&daemon.running, caller.clone(), operation, &target, input).await,
-            Err(rsi_api_protocol::ApiError::Unauthorized)
-        ));
-    }
-    assert!(matches!(
-        session_wire(&daemon.running, rsi_api_protocol::CallOrigin::Local, rsi_session_api::Operation::GoalControl,
-            &target, serde_json::json!({
-                "request_id":"unattributed", "expected_revision":handle.commands().await.unwrap().revision(),
-                "action":{"action":"complete","id":"test-goal","source":{"kind":"plugin","name":"some-package"}}
-            })).await,
-        Err(rsi_api_protocol::ApiError::Unauthorized)
-    ));
-    assert!(handle.goal_status().await.unwrap().armed);
-    assert!(
-        handle
-            .command_status(&DomainRequestId::new("viewer-stop").unwrap())
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let (caller, _) = paired_viewer(&daemon.running, "Goal viewer").await;
+    assert_unauthorized_goal_edits(&daemon.running, &handle, &caller, &target).await;
     let request_id = DomainRequestId::new("stale-cancel").unwrap();
     let rejected = handle
         .control_goal(GoalControl {
@@ -1217,9 +1092,7 @@ async fn failed_source_turn_overrides_model_completion_claim() {
         .await
         .unwrap();
     });
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "goal-failed-report").await;
     start(&handle, 3).await;
     assert_eq!(stopped(&handle).await.stage, GoalDriverStage::Disarmed);
@@ -1241,9 +1114,7 @@ async fn failed_source_turn_overrides_model_completion_claim() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn human_turn_defers_first_goal_allocation_without_disarming() {
     let (fixture, gate, provider) = gated().await;
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create(&running, &fixture, "human-before-goal").await;
     let human = tokio::spawn({
         let handle = handle.clone();
@@ -1277,4 +1148,93 @@ async fn human_turn_defers_first_goal_allocation_without_disarming() {
     drop((updates, handle));
     assert!(running.shutdown().await.is_clean());
     provider.abort();
+}
+
+async fn prepare_same_draft_twice(
+    handle: &Arc<dyn SessionHandle>,
+) -> rsi_agent_session_protocol::CommandRevision {
+    use rsi_agent_session_protocol::CommandRevision;
+    let CommandRevision::Draft { revision: draft } = handle.commands().await.unwrap().revision()
+    else {
+        panic!("new session must still be a draft");
+    };
+    assert!(matches!(
+        handle.prepare_application_commands(Some(draft + 1)).await,
+        Err(
+            rsi_session_protocol::SessionError::CommandRevisionConflict {
+                actual: CommandRevision::Draft { .. },
+                ..
+            }
+        )
+    ));
+    let (first, second) = tokio::join!(
+        handle.prepare_application_commands(Some(draft)),
+        handle.prepare_application_commands(Some(draft))
+    );
+    let (revision, duplicate) = match (first, second) {
+        (Ok(revision), Err(error)) | (Err(error), Ok(revision)) => (revision, error),
+        result => panic!("one caller must publish the observed draft: {result:?}"),
+    };
+    assert!(matches!(
+        duplicate,
+        rsi_session_protocol::SessionError::CommandRevisionConflict {
+            actual: CommandRevision::Durable { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        revision,
+        handle.prepare_application_commands(None).await.unwrap()
+    );
+    assert_eq!(revision, CommandRevision::Durable { control_seq: 1 });
+    revision
+}
+
+async fn assert_unauthorized_goal_edits(
+    running: &RunningRsi,
+    handle: &Arc<dyn SessionHandle>,
+    caller: &rsi_api_protocol::CallOrigin,
+    target: &serde_json::Value,
+) {
+    for (operation, input) in [
+        (
+            rsi_session_api::Operation::GoalControl,
+            serde_json::json!({
+                "request_id":"viewer-stop", "expected_revision":{"kind":"durable","control_seq":1},
+                "action":{"action":"cancel","id":"test-goal"}
+            }),
+        ),
+        (
+            rsi_session_api::Operation::GoalControl,
+            serde_json::json!({
+                "request_id":"viewer-complete", "expected_revision":{"kind":"durable","control_seq":1},
+                "action":{"action":"complete","id":"test-goal","source":{"kind":"owner"}}
+            }),
+        ),
+        (
+            rsi_session_api::Operation::CancelWorkflow,
+            serde_json::json!("viewer-run"),
+        ),
+    ] {
+        assert!(matches!(
+            session_wire(running, caller.clone(), operation, target, input).await,
+            Err(rsi_api_protocol::ApiError::Unauthorized)
+        ));
+    }
+    assert!(matches!(
+        session_wire(running, rsi_api_protocol::CallOrigin::Local, rsi_session_api::Operation::GoalControl,
+            target, serde_json::json!({
+                "request_id":"unattributed", "expected_revision":handle.commands().await.unwrap().revision(),
+                "action":{"action":"complete","id":"test-goal","source":{"kind":"plugin","name":"some-package"}}
+            })).await,
+        Err(rsi_api_protocol::ApiError::Unauthorized)
+    ));
+    assert!(handle.goal_status().await.unwrap().armed);
+    assert!(
+        handle
+            .command_status(&DomainRequestId::new("viewer-stop").unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

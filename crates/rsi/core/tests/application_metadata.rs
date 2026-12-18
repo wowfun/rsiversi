@@ -5,6 +5,18 @@ use rsi::{
 use rsi_host::HostPaths;
 use std::collections::BTreeMap;
 
+fn homes(root: &tempfile::TempDir) -> HostPaths {
+    let root = root.path();
+    HostPaths::new(
+        root.join("config"),
+        root.join("data"),
+        root.join("state"),
+        root.join("cache"),
+        root.join("tmp"),
+    )
+    .unwrap()
+}
+
 fn metadata(plugin: &str, content: &[u8]) -> ApplicationCatalogMetadata {
     ApplicationCatalogMetadata::new(
         [plugin.to_owned()],
@@ -38,14 +50,7 @@ fn metadata_is_order_independent_and_rejects_ambiguous_input() {
 #[test]
 fn application_profiles_and_reserved_ids_do_not_change_service_launch_identity() {
     let root = tempfile::tempdir().unwrap();
-    let paths = HostPaths::new(
-        root.path().join("config"),
-        root.path().join("data"),
-        root.path().join("state"),
-        root.path().join("cache"),
-        root.path().join("tmp"),
-    )
-    .unwrap();
+    let paths = homes(&root);
     let key = |metadata: ApplicationCatalogMetadata| {
         let profile = ProfileCatalog::new(paths.clone(), metadata.clone())
             .host(&HostProfileId::new("standard").unwrap())
@@ -85,14 +90,7 @@ fn identical_core_offer_is_allowed_but_same_name_cannot_claim_another_version() 
 #[test]
 fn service_catalog_lists_and_protects_explicit_builtins() {
     let root = tempfile::tempdir().unwrap();
-    let paths = HostPaths::new(
-        root.path().join("config"),
-        root.path().join("data"),
-        root.path().join("state"),
-        root.path().join("cache"),
-        root.path().join("tmp"),
-    )
-    .unwrap();
+    let paths = homes(&root);
     let catalog = ProfileCatalog::new(paths, metadata("fixture.a", b"format = 1\n"));
     let id = ApplicationProfileId::new("fixture").unwrap();
     assert_eq!(catalog.list_applications().unwrap().len(), 1);
@@ -109,14 +107,7 @@ fn service_catalog_lists_and_protects_explicit_builtins() {
 #[tokio::test]
 async fn standard_preset_manager_preserves_the_service_launch_identity() {
     let root = tempfile::tempdir().unwrap();
-    let paths = HostPaths::new(
-        root.path().join("config"),
-        root.path().join("data"),
-        root.path().join("state"),
-        root.path().join("cache"),
-        root.path().join("tmp"),
-    )
-    .unwrap();
+    let paths = homes(&root);
     let metadata = metadata("fixture.a", b"format = 1\n");
     let profile = ProfileCatalog::new(paths.clone(), metadata.clone())
         .host(&HostProfileId::new("standard").unwrap())
@@ -216,14 +207,7 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
 #[test]
 fn base_metadata_matches_registered_application_factories() {
     let root = tempfile::tempdir().unwrap();
-    let paths = HostPaths::new(
-        root.path().join("config"),
-        root.path().join("data"),
-        root.path().join("state"),
-        root.path().join("cache"),
-        root.path().join("tmp"),
-    )
-    .unwrap();
+    let paths = homes(&root);
     let catalog = rsi::base_application_catalog(StandardComposition::new(
         paths.clone(),
         BTreeMap::new(),
@@ -262,14 +246,7 @@ impl rsi::ApplicationCatalogProvider for BaseProvider {
 #[test]
 fn application_build_must_match_all_reserved_factory_ids_before_activation() {
     let root = tempfile::tempdir().unwrap();
-    let paths = HostPaths::new(
-        root.path().join("config"),
-        root.path().join("data"),
-        root.path().join("state"),
-        root.path().join("cache"),
-        root.path().join("tmp"),
-    )
-    .unwrap();
+    let paths = homes(&root);
     for extra in [false, true] {
         let plugins = if extra {
             rsi::BASE_APPLICATION_PLUGINS

@@ -12,9 +12,7 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("agent.profile.toml"),
         "format = 1\n[[steps]]\nkind = \"plugin\"\nid = \"context\"\nplugin = \"rsi.agent.context.default\"\n").unwrap();
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let workspace = running
         .workspace_registry()
         .unwrap()
@@ -22,17 +20,7 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
         .await
         .unwrap();
     let session_id = SessionId::new("permission-selected").unwrap();
-    let handle = running
-        .session_service()
-        .unwrap()
-        .create(CreateSession {
-            session_id: session_id.clone(),
-            workspace_id: workspace.id.clone(),
-            agent_preset_id: None,
-            fork: None,
-        })
-        .await
-        .unwrap();
+    let handle = create_in_workspace(&running, workspace.id.clone(), session_id.clone()).await;
     let command = ContributionId::new(SessionPermission::COMMAND).unwrap();
     assert!(
         handle
@@ -48,54 +36,7 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
         sandbox: rsi_sandbox::SandboxMode::DangerFullAccess,
         approval: ApprovalPromptPolicy::Never,
     };
-    let settings = running.settings_access().unwrap();
-    let before = settings.read("rsi.agent").await.unwrap();
-    let applied = settings
-        .set_fields(
-            "rsi.agent",
-            &before.version(),
-            None,
-            [("permission_default".into(), serde_json::json!(selected))]
-                .into_iter()
-                .collect(),
-        )
-        .await
-        .unwrap();
-    let inherited_id = SessionId::new("permission-inherited").unwrap();
-    let inherited = running
-        .session_service()
-        .unwrap()
-        .create(CreateSession {
-            session_id: inherited_id.clone(),
-            workspace_id: workspace.id,
-            agent_preset_id: None,
-            fork: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        inherited.header().await.unwrap().settings().permission(),
-        Some(&selected)
-    );
-    assert!(
-        handle
-            .header()
-            .await
-            .unwrap()
-            .settings()
-            .permission()
-            .is_none()
-    );
-    settings
-        .replace("rsi.agent", &applied.version(), before.value.into_value())
-        .await
-        .unwrap();
-    assert_eq!(
-        inherited.header().await.unwrap().settings().permission(),
-        Some(&selected)
-    );
-    inherited.prepare_application_commands(None).await.unwrap();
-    drop(inherited);
+    let inherited_id = assert_default_inheritance(&running, &handle, workspace.id, &selected).await;
     let request_id = DomainRequestId::new("choose-full-access").unwrap();
     let revision = handle.prepare_application_commands(None).await.unwrap();
     let invocation = SessionCommandInvocation {
@@ -128,9 +69,7 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
     );
     drop(handle);
     assert!(running.shutdown().await.is_clean());
-    let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = fixture.boot().await;
     let inherited = restarted
         .session_service()
         .unwrap()
@@ -161,32 +100,7 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
         handle.command_status(&request_id).await.unwrap().unwrap(),
         receipt
     );
-    let mut projections = handle.observe_projections().await.unwrap();
-    let snapshot = projections.next().await.unwrap().unwrap();
-    let view = snapshot
-        .snapshot()
-        .entries()
-        .iter()
-        .find(|entry| entry.producer().as_str() == SessionPermission::VIEW)
-        .unwrap();
-    assert_eq!(view.view().unwrap().value(), &serde_json::json!(selected));
-    drop(projections);
-    let mut updates = handle.observe(ObservationCursor::default()).await.unwrap();
-    let saved = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while let Some(update) = updates.next().await {
-            if let SessionObservation::Control { record, .. } = update.unwrap()
-                && let AgentControlRecordBody::DomainStateCommitted { commit } = record.body()
-                && commit.request_id() == Some(&request_id)
-            {
-                return SessionPermission::from_snapshot(commit.updates()[0].snapshot()).unwrap();
-            }
-        }
-        None
-    })
-    .await
-    .unwrap();
-    assert_eq!(saved, Some(selected));
-    drop(updates);
+    assert_restored_permission(&handle, &request_id, selected).await;
     assert!(restarted.shutdown().await.is_clean());
 }
 
@@ -198,9 +112,7 @@ async fn workspace_mutations_follow_the_selected_permission_before_and_after_pub
     use serde_json::json;
 
     let fixture = fixture("http://127.0.0.1:1");
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = create_standard_session(&running, &fixture, "permission-for-files").await;
     let header = handle.header().await.unwrap();
     for durable in [false, true] {
@@ -247,4 +159,82 @@ async fn workspace_mutations_follow_the_selected_permission_before_and_after_pub
     }
     drop(handle);
     assert!(running.shutdown().await.is_clean());
+}
+
+async fn assert_default_inheritance(
+    running: &RunningRsi,
+    handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
+    workspace_id: rsi_workspace_protocol::WorkspaceId,
+    selected: &SessionPermission,
+) -> SessionId {
+    let settings = running.settings_access().unwrap();
+    let before = settings.read("rsi.agent").await.unwrap();
+    let applied = settings
+        .set_fields(
+            "rsi.agent",
+            &before.version(),
+            None,
+            [("permission_default".into(), serde_json::json!(selected))]
+                .into_iter()
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let inherited_id = SessionId::new("permission-inherited").unwrap();
+    let inherited = create_in_workspace(running, workspace_id, inherited_id.clone()).await;
+    assert_eq!(
+        inherited.header().await.unwrap().settings().permission(),
+        Some(selected)
+    );
+    assert!(
+        handle
+            .header()
+            .await
+            .unwrap()
+            .settings()
+            .permission()
+            .is_none()
+    );
+    settings
+        .replace("rsi.agent", &applied.version(), before.value.into_value())
+        .await
+        .unwrap();
+    assert_eq!(
+        inherited.header().await.unwrap().settings().permission(),
+        Some(selected)
+    );
+    inherited.prepare_application_commands(None).await.unwrap();
+    inherited_id
+}
+
+async fn assert_restored_permission(
+    handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
+    request_id: &DomainRequestId,
+    selected: SessionPermission,
+) {
+    let mut projections = handle.observe_projections().await.unwrap();
+    let snapshot = projections.next().await.unwrap().unwrap();
+    let view = snapshot
+        .snapshot()
+        .entries()
+        .iter()
+        .find(|entry| entry.producer().as_str() == SessionPermission::VIEW)
+        .unwrap();
+    assert_eq!(view.view().unwrap().value(), &serde_json::json!(selected));
+    drop(projections);
+    let mut updates = handle.observe(ObservationCursor::default()).await.unwrap();
+    let saved = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(update) = updates.next().await {
+            if let SessionObservation::Control { record, .. } = update.unwrap()
+                && let AgentControlRecordBody::DomainStateCommitted { commit } = record.body()
+                && commit.request_id() == Some(request_id)
+            {
+                return SessionPermission::from_snapshot(commit.updates()[0].snapshot()).unwrap();
+            }
+        }
+        None
+    })
+    .await
+    .unwrap();
+    assert_eq!(saved, Some(selected));
 }

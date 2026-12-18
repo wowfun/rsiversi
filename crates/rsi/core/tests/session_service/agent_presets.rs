@@ -257,7 +257,7 @@ async fn authoring_copies_preflights_and_fences_both_native_writes() {
         expected: revision.clone(),
         draft: AgentPresetDraft {
             content: "[invalid-secret-example".into(),
-            changes: Default::default(),
+            changes: BTreeMap::new(),
         },
     };
     let Err(AgentPresetEditError::Invalid { reason }) = client.put(&invalid).await.unwrap() else {

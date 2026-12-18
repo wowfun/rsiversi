@@ -240,26 +240,8 @@ async fn context_input_is_non_waking_and_enters_once_before_the_human_question()
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
-    let handle = running
-        .session_service()
-        .unwrap()
-        .create(CreateSession {
-            fork: None,
-            workspace_id: running
-                .workspace_registry()
-                .unwrap()
-                .get_or_create(&fixture.workspace)
-                .await
-                .unwrap()
-                .id,
-            session_id: SessionId::new("context-input").unwrap(),
-            agent_preset_id: None,
-        })
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "context-input").await;
     withdraw_draft(&handle).await;
     verify_file_admission_and_receipt_retry(&handle, &file, &object).await;
     assert!(requests.lock().unwrap().is_empty());
@@ -315,9 +297,7 @@ async fn context_input_is_non_waking_and_enters_once_before_the_human_question()
     assert!(running.shutdown().await.is_clean());
     drop(handle);
     assert_eq!(requests.lock().unwrap().len(), 1);
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let handle = running
         .session_service()
         .unwrap()

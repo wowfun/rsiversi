@@ -8,26 +8,10 @@ async fn plan_tasks_start_a_new_session_then_steer_with_the_original_command_ide
     use rsi_agent_session_protocol::{CommandMessageSource, CommandOutcome};
     let (endpoint, requests, provider) = capturing_provider().await;
     let fixture = fixture(&endpoint);
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
     let service = running.session_service().unwrap();
     let id = SessionId::new("plan-task").unwrap();
-    let mut handle = service
-        .create(CreateSession {
-            workspace_id: running
-                .workspace_registry()
-                .unwrap()
-                .get_or_create(&fixture.workspace)
-                .await
-                .unwrap()
-                .id,
-            session_id: id.clone(),
-            agent_preset_id: None,
-            fork: None,
-        })
-        .await
-        .unwrap();
+    let mut handle = create_standard_session(&running, &fixture, id.as_str()).await;
     let held = command_request(
         &handle,
         "context-input",
@@ -84,34 +68,12 @@ async fn plan_tasks_start_a_new_session_then_steer_with_the_original_command_ide
             ..invocation
         };
         assert!(handle.execute_command(different).await.is_err());
-        let received = requests.lock().unwrap();
-        assert_eq!(received.len(), index + 1);
-        let messages = received.last().unwrap()["messages"].as_array().unwrap();
-        if index == 0 {
-            assert!(
-                messages
-                    .iter()
-                    .any(|m| m["content"].to_string().contains("held before Plan"))
-            );
-        }
-        assert!(messages.iter().filter(|m| m["role"] == "user").any(|m| {
-            m["content"] == task
-                || m["content"]
-                    .as_array()
-                    .is_some_and(|parts| parts.iter().any(|p| p["text"] == task))
-        }));
-        assert!(
-            messages
-                .iter()
-                .any(|m| m["content"].to_string().contains("Plan mode is enabled."))
-        );
+        assert_plan_request(&requests.lock().unwrap(), index, task);
     }
     assert!(running.shutdown().await.is_clean());
     drop(handle);
     drop(service);
-    let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = fixture.boot().await;
     let attached = restarted
         .session_service()
         .unwrap()
@@ -164,115 +126,10 @@ async fn standard_plan_policy_denies_bash_before_intent_start_or_filesystem_effe
         .unwrap();
     });
     let fixture = fixture(&endpoint);
-    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-        .await
-        .unwrap();
-    let handle = running
-        .session_service()
-        .unwrap()
-        .create(CreateSession {
-            fork: None,
-            workspace_id: running
-                .workspace_registry()
-                .unwrap()
-                .get_or_create(&fixture.workspace)
-                .await
-                .unwrap()
-                .id,
-            session_id: SessionId::new("plan-denied-bash").unwrap(),
-            agent_preset_id: None,
-        })
-        .await
-        .unwrap();
-    let header = handle.header().await.unwrap();
-    let target = serde_json::json!(header.session_id());
-    let paired = running
-        .device_administration()
-        .unwrap()
-        .register("Plan viewer")
-        .await
-        .unwrap();
-    let viewer = rsi_api_protocol::CallOrigin::Device(
-        running
-            .device_authentication()
-            .unwrap()
-            .authenticate(&paired.token)
-            .unwrap(),
-    );
-    use rsi_session_api::Operation;
-    let listed = session_wire(
-        &running,
-        viewer.clone(),
-        Operation::Commands,
-        &target,
-        serde_json::Value::Null,
-    )
-    .await
-    .unwrap();
-    let catalog: rsi_agent_session_protocol::SessionCommandsView =
-        serde_json::from_value(listed["body"].clone()).unwrap();
-    let request = SessionCommandInvocation {
-        command: catalog
-            .commands()
-            .iter()
-            .find(|entry| entry.name() == "plan")
-            .unwrap()
-            .id()
-            .clone(),
-        request_id: DomainRequestId::new("viewer-plan").unwrap(),
-        expected_revision: catalog.revision(),
-        arguments: CommandArguments::new("on".into()).unwrap(),
-    };
-    for (operation, input) in [
-        (Operation::ExecuteCommand, serde_json::json!(request)),
-        (Operation::Compact, serde_json::json!("viewer-compact")),
-    ] {
-        assert!(matches!(
-            session_wire(&running, viewer.clone(), operation, &target, input).await,
-            Err(rsi_api_protocol::ApiError::Unauthorized)
-        ));
-    }
-    assert!(
-        handle
-            .command_status(&request.request_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let selection = rsi_session_protocol::SelectSessionModel {
-        request_id: DomainRequestId::new("viewer-model").unwrap(),
-        expected_revision: catalog.revision(),
-        selection: rsi_agent_session_protocol::ModelSelection::baseline(header.settings()),
-    };
-    let receipt = session_wire(
-        &running,
-        viewer,
-        Operation::SelectModel,
-        &target,
-        serde_json::json!(selection),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        receipt["body"]["invocation_sha256"],
-        selection.invocation().unwrap().digest().unwrap()
-    );
-    let commands = handle.commands().await.unwrap();
-    handle
-        .execute_command(SessionCommandInvocation {
-            command: commands
-                .commands()
-                .iter()
-                .find(|entry| entry.name() == "plan")
-                .unwrap()
-                .id()
-                .clone(),
-            request_id: DomainRequestId::new("plan-enable").unwrap(),
-            expected_revision: commands.revision(),
-            arguments: CommandArguments::new("".into()).unwrap(),
-        })
-        .await
-        .unwrap();
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "plan-denied-bash").await;
+    assert_plan_viewer_permissions(&running, &handle).await;
+    plan_command(&handle, "plan-enable", "").await;
     run_message_to_terminal(&handle, "attempt-denied-bash").await;
     let history = handle.history_before(None, 64).await.unwrap();
     assert!(!history.has_more);
@@ -346,18 +203,7 @@ async fn command_request(
     args: serde_json::Value,
 ) -> SessionCommandInvocation {
     let catalog = handle.commands().await.unwrap();
-    SessionCommandInvocation {
-        command: catalog
-            .commands()
-            .iter()
-            .find(|command| command.name() == name)
-            .unwrap()
-            .id()
-            .clone(),
-        request_id: DomainRequestId::new(id).unwrap(),
-        expected_revision: catalog.revision(),
-        arguments: CommandArguments::new(args).unwrap(),
-    }
+    catalog_request(&catalog, name, id, args)
 }
 async fn plan_view(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) -> serde_json::Value {
     let snapshot = handle
@@ -415,26 +261,9 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-            .await
-            .unwrap();
-        let handle = running
-            .session_service()
-            .unwrap()
-            .create(CreateSession {
-                fork: None,
-                workspace_id: running
-                    .workspace_registry()
-                    .unwrap()
-                    .get_or_create(&fixture.workspace)
-                    .await
-                    .unwrap()
-                    .id,
-                session_id: SessionId::new(format!("plan-review-{choice}")).unwrap(),
-                agent_preset_id: None,
-            })
-            .await
-            .unwrap();
+        let running = fixture.boot().await;
+        let handle =
+            create_standard_session(&running, &fixture, &format!("plan-review-{choice}")).await;
         plan_command(&handle, "enable", "").await;
         let worker_handle = handle.clone();
         let worker = tokio::spawn(async move {
@@ -488,9 +317,7 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
             assert_eq!(calls.load(Ordering::SeqCst), 2);
             assert!(running.shutdown().await.is_clean());
             drop(handle);
-            let restarted = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
-                .await
-                .unwrap();
+            let restarted = fixture.boot().await;
             let attached = restarted
                 .session_service()
                 .unwrap()
@@ -563,5 +390,104 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
         }
         assert!(running.shutdown().await.is_clean());
         server.abort();
+    }
+}
+
+fn assert_plan_request(received: &[serde_json::Value], index: usize, task: &str) {
+    assert_eq!(received.len(), index + 1);
+    let messages = received.last().unwrap()["messages"].as_array().unwrap();
+    if index == 0 {
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["content"].to_string().contains("held before Plan"))
+        );
+    }
+    assert!(messages.iter().filter(|m| m["role"] == "user").any(|m| {
+        m["content"] == task
+            || m["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|p| p["text"] == task))
+    }));
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["content"].to_string().contains("Plan mode is enabled."))
+    );
+}
+
+async fn assert_plan_viewer_permissions(
+    running: &RunningRsi,
+    handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
+) {
+    use rsi_session_api::Operation;
+    let header = handle.header().await.unwrap();
+    let target = serde_json::json!(header.session_id());
+    let (viewer, _) = paired_viewer(running, "Plan viewer").await;
+    let listed = session_wire(
+        running,
+        viewer.clone(),
+        Operation::Commands,
+        &target,
+        serde_json::Value::Null,
+    )
+    .await
+    .unwrap();
+    let catalog: rsi_agent_session_protocol::SessionCommandsView =
+        serde_json::from_value(listed["body"].clone()).unwrap();
+    let request = catalog_request(&catalog, "plan", "viewer-plan", serde_json::json!("on"));
+    for (operation, input) in [
+        (Operation::ExecuteCommand, serde_json::json!(request)),
+        (Operation::Compact, serde_json::json!("viewer-compact")),
+    ] {
+        assert!(matches!(
+            session_wire(running, viewer.clone(), operation, &target, input).await,
+            Err(rsi_api_protocol::ApiError::Unauthorized)
+        ));
+    }
+    assert!(
+        handle
+            .command_status(&request.request_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let selection = rsi_session_protocol::SelectSessionModel {
+        request_id: DomainRequestId::new("viewer-model").unwrap(),
+        expected_revision: catalog.revision(),
+        selection: rsi_agent_session_protocol::ModelSelection::baseline(header.settings()),
+    };
+    let receipt = session_wire(
+        running,
+        viewer,
+        Operation::SelectModel,
+        &target,
+        serde_json::json!(selection),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        receipt["body"]["invocation_sha256"],
+        selection.invocation().unwrap().digest().unwrap()
+    );
+}
+
+fn catalog_request(
+    catalog: &rsi_agent_session_protocol::SessionCommandsView,
+    name: &str,
+    id: &str,
+    args: serde_json::Value,
+) -> SessionCommandInvocation {
+    SessionCommandInvocation {
+        command: catalog
+            .commands()
+            .iter()
+            .find(|command| command.name() == name)
+            .unwrap()
+            .id()
+            .clone(),
+        request_id: DomainRequestId::new(id).unwrap(),
+        expected_revision: catalog.revision(),
+        arguments: CommandArguments::new(args).unwrap(),
     }
 }

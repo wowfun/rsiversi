@@ -618,10 +618,7 @@ async fn history_observed_epoch_replacement_rejects_old_candidates_but_keeps_fro
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn imported_history_resumes_from_the_saved_workspace_without_running_its_replies() {
     use rsi_agent_session_protocol::ImportedReply;
-    use rsi_session_protocol::{
-        ChatExchange, ChatImport,
-        export::{ExportEvent, ExportFormat, ExportOptions},
-    };
+    use rsi_session_protocol::{ChatExchange, ChatImport};
     let (endpoint, requests, provider) = capturing_provider().await;
     let fixture = fixture(&endpoint);
     let boot = || RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile);
@@ -687,25 +684,7 @@ async fn imported_history_resumes_from_the_saved_workspace_without_running_its_r
         Some("PRIVATE_THOUGHT")
     );
     assert!(page.entries[3].is_error);
-    for format in [ExportFormat::Markdown, ExportFormat::Json] {
-        for include in ["m", "r"] {
-            let mut options = ExportOptions {
-                format,
-                ..Default::default()
-            };
-            options.select(include).unwrap();
-            let mut export = handle.export(options).await.unwrap();
-            let mut text = String::new();
-            while let Some(item) = export.next().await {
-                if let ExportEvent::Chunk { text: chunk, .. } = item.unwrap() {
-                    text.push_str(&chunk)
-                }
-            }
-            assert!(text.contains("ARCHIVE_QUESTION") && text.contains("ARCHIVE_ANSWER"));
-            assert_eq!(text.contains("PRIVATE_THOUGHT"), include == "r");
-            assert!(!text.contains("effect_id"));
-        }
-    }
+    assert_imported_exports(&handle).await;
     run_message_with_text_to_terminal(&handle, "continue-import", "NEW_REQUEST").await;
     {
         let requests = requests.lock().unwrap();
@@ -728,4 +707,27 @@ async fn imported_history_resumes_from_the_saved_workspace_without_running_its_r
     }
     assert!(host.shutdown().await.is_clean());
     provider.abort();
+}
+
+async fn assert_imported_exports(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) {
+    use rsi_session_protocol::export::{ExportEvent, ExportFormat, ExportOptions};
+    for format in [ExportFormat::Markdown, ExportFormat::Json] {
+        for include in ["m", "r"] {
+            let mut options = ExportOptions {
+                format,
+                ..Default::default()
+            };
+            options.select(include).unwrap();
+            let mut export = handle.export(options).await.unwrap();
+            let mut text = String::new();
+            while let Some(item) = export.next().await {
+                if let ExportEvent::Chunk { text: chunk, .. } = item.unwrap() {
+                    text.push_str(&chunk);
+                }
+            }
+            assert!(text.contains("ARCHIVE_QUESTION") && text.contains("ARCHIVE_ANSWER"));
+            assert_eq!(text.contains("PRIVATE_THOUGHT"), include == "r");
+            assert!(!text.contains("effect_id"));
+        }
+    }
 }

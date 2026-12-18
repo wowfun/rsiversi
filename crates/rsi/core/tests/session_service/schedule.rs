@@ -1,6 +1,10 @@
 use super::*;
 use rsi_agent_schedule::ScheduleState;
-use rsi_session_protocol::SessionHandle;
+use rsi_agent_session_protocol::{
+    CommandArguments, ContributionId, DomainRequestId, SessionCommandInvocation,
+};
+use rsi_session_protocol::{ScheduleCatalogStream, ScheduleCatalogUpdate, SessionHandle};
+use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 fn response(call: Option<(&str, &str, serde_json::Value)>) -> Response {
     let (delta, reason) = match call {
@@ -23,25 +27,7 @@ fn response(call: Option<(&str, &str, serde_json::Value)>) -> Response {
         )))
         .unwrap()
 }
-async fn create(running: &RunningRsi, fixture: &Fixture, id: &str) -> Arc<dyn SessionHandle> {
-    running
-        .session_service()
-        .unwrap()
-        .create(CreateSession {
-            fork: None,
-            workspace_id: running
-                .workspace_registry()
-                .unwrap()
-                .get_or_create(&fixture.workspace)
-                .await
-                .unwrap()
-                .id,
-            session_id: SessionId::new(id).unwrap(),
-            agent_preset_id: None,
-        })
-        .await
-        .unwrap()
-}
+use super::create_standard_session as create;
 async fn state(handle: &Arc<dyn SessionHandle>) -> ScheduleState {
     let snapshot = handle
         .observe_projections()
@@ -94,19 +80,8 @@ async fn due_reminder_uses_normal_turn_and_cannot_create_a_successor() {
             _ => response(None),
         } }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let running = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
     let handle = create(&running, &fixture, "schedule-once").await;
     run_message_to_terminal(&handle, "create-reminder").await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -168,18 +143,32 @@ fn select_clock_profile(fixture: &Fixture) {
     profile.push_str("\n[[steps]]\nkind='patch'\ntarget='rsi-schedule-controller'\nenabled=false\n\n[[steps]]\nkind='plugin'\nid='fixture-schedule'\nplugin='fixture.schedule.controller'\n");
     std::fs::write(&fixture.profile, profile).unwrap();
 }
-fn composition_with_clock(fixture: &Fixture, clock: Arc<ManualClock>) -> StandardComposition {
+async fn boot_with_clock(fixture: &Fixture, clock: Arc<ManualClock>) -> RunningRsi {
+    boot_controller(
+        fixture,
+        Arc::new(rsi_schedule::ScheduleControllerFactory::with_clock(clock)),
+    )
+    .await
+}
+
+async fn boot_controller(
+    fixture: &Fixture,
+    controller: Arc<dyn rsi_meta::PluginFactory>,
+) -> RunningRsi {
     let mut addon = rsi::StandardAddonBuilder::new("fixture.schedule");
     addon
         .register_linked(
             "fixture.schedule.controller",
             "1",
             rsi_meta::UpdateMode::RestartRequired,
-            Arc::new(rsi_schedule::ScheduleControllerFactory::with_clock(clock)),
+            controller,
         )
         .unwrap();
-    composition(fixture.paths.clone())
-        .with_addons(rsi::StandardAddonSet::new([addon.build().unwrap()]).unwrap())
+    let composition = composition(fixture.paths.clone())
+        .with_addons(rsi::StandardAddonSet::new([addon.build().unwrap()]).unwrap());
+    RunningRsi::boot(composition, &fixture.profile)
+        .await
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -214,38 +203,9 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
     let calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    let app = Router::new().route("/v1/chat/completions", post({
-        let (calls, entered, release) = (calls.clone(), entered.clone(), release.clone());
-        move |Json(body): Json<serde_json::Value>| {
-            let index = calls.fetch_add(1, Ordering::SeqCst);
-            let (entered, release) = (entered.clone(), release.clone());
-            async move {
-                if index == 0 {
-                    return response(Some(("task","schedule_create",serde_json::json!({
-                        "prompt":"Check this release", "rule":{"kind":"after","delay_ms":900000}
-                    }))));
-                }
-                if index == 2 {
-                    assert!(body["messages"].to_string().contains("[SCHEDULE REMINDER]"));
-                    entered.notify_one();
-                    release.notified().await;
-                }
-                response(None)
-            }
-        }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let boot = || {
-        RunningRsi::boot(
-            composition_with_clock(&fixture, clock.clone()),
-            &fixture.profile,
-        )
-    };
-    let running = boot().await.unwrap();
+    let app = operator_run_provider(&calls, &entered, &release);
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
     let session = SessionId::new("schedule-restart").unwrap();
     let handle = create(&running, &fixture, session.as_str()).await;
     run_message_to_terminal(&handle, "create-rule").await;
@@ -302,7 +262,7 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
     drop(handle);
     drop(service);
     assert!(running.shutdown().await.is_clean());
-    let restarted = boot().await.unwrap();
+    let restarted = boot_with_clock(&fixture, clock.clone()).await;
     let service = restarted.session_service().unwrap();
     assert!(
         service
@@ -314,7 +274,7 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
     );
     let handle = service.attach(&session).await.unwrap();
     assert_eq!(state(&handle).await, before_restart);
-    clock.advance(840000);
+    clock.advance(840_000);
     let after = settled(&handle, 1).await;
     assert!(after.reminders[0].consumed);
     assert_eq!(after.reservation.unwrap().occurrence_ms, before.due_ms);
@@ -344,17 +304,8 @@ async fn operator_run_calls_the_model_after_the_automatic_allowance_is_spent() {
             }
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let running = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
     let session = SessionId::new("schedule-allowance").unwrap();
     let handle = create(&running, &fixture, session.as_str()).await;
     run_message_to_terminal(&handle, "create-recurring").await;
@@ -406,16 +357,8 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    select_clock_profile(&fixture);
-    let running = RunningRsi::boot(
-        composition_with_clock(&fixture, ManualClock::new()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock).await;
     for i in 0..=SCHEDULE_CATALOG_PAGE_SIZE {
         let handle = create(&running, &fixture, &format!("schedule-page-{i}")).await;
         run_message_to_terminal(&handle, "create-task").await;
@@ -449,12 +392,12 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
         changes.next().await.unwrap().unwrap(),
         ScheduleCatalogUpdate::Complete { pages: 2 }
     ));
-    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+    let page = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    let ScheduleCatalogUpdate::Page { index: 1, sessions } = changed else {
+    let ScheduleCatalogUpdate::Page { index: 1, sessions } = page else {
         panic!("only the archived group should be republished");
     };
     assert!(sessions[0].archived);
@@ -469,12 +412,12 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
     }
     // An empty domain on the first Store page must pull in the last group.
     assert!(service.delete_scheduled_task(task).await.unwrap());
-    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+    let page = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    let ScheduleCatalogUpdate::Page { index: 0, sessions } = changed else {
+    let ScheduleCatalogUpdate::Page { index: 0, sessions } = page else {
         panic!("expected the joined page");
     };
     assert_eq!(sessions.len(), SCHEDULE_CATALOG_PAGE_SIZE);
@@ -490,10 +433,6 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn operator_schedules_without_a_turn_and_resumes_one_overdue_occurrence_after_restart() {
-    use rsi_agent_session_protocol::{
-        CommandArguments, ContributionId, DomainRequestId, SessionCommandInvocation,
-    };
-    use serde_json::json;
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
     let app = Router::new().route(
@@ -506,26 +445,10 @@ async fn operator_schedules_without_a_turn_and_resumes_one_overdue_occurrence_af
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let boot = || {
-        RunningRsi::boot(
-            composition_with_clock(&fixture, clock.clone()),
-            &fixture.profile,
-        )
-    };
-    let running = boot().await.unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
     let session = SessionId::new("owner-reminders").unwrap();
     let handle = create(&running, &fixture, session.as_str()).await;
-    let command = |name: &str, expected_revision, value| SessionCommandInvocation {
-        command: ContributionId::new(rsi_agent_schedule::SCHEDULE_CHANGE).unwrap(),
-        request_id: DomainRequestId::new(name).unwrap(),
-        expected_revision,
-        arguments: CommandArguments::new(value).unwrap(),
-    };
     let args = json!({"action":"create","prompt":"Original work","rule":{"kind":"every","interval_ms":60000}});
     let revision = handle.commands().await.unwrap().revision();
     assert!(
@@ -575,7 +498,7 @@ async fn operator_schedules_without_a_turn_and_resumes_one_overdue_occurrence_af
     assert!(running.shutdown().await.is_clean());
 
     clock.advance(180_000);
-    let restarted = boot().await.unwrap();
+    let restarted = boot_with_clock(&fixture, clock.clone()).await;
     let handle = restarted
         .session_service()
         .unwrap()
@@ -594,42 +517,10 @@ async fn operator_schedules_without_a_turn_and_resumes_one_overdue_occurrence_af
     );
     handle.execute_command(resume).await.unwrap();
     let after = settled(&handle, 1).await;
-    assert_eq!(after.reservation.unwrap().occurrence_ms, 1_180_000);
+    assert_eq!(after.reservation.as_ref().unwrap().occurrence_ms, 1_180_000);
     assert_eq!(after.reminders[0].due_ms, 1_240_000);
 
-    let plan = handle
-        .execute_command(SessionCommandInvocation {
-            command: ContributionId::new("rsi.plan-policy.command").unwrap(),
-            request_id: DomainRequestId::new("plan").unwrap(),
-            expected_revision: handle.commands().await.unwrap().revision(),
-            arguments: CommandArguments::new("".into()).unwrap(),
-        })
-        .await
-        .unwrap();
-    let pause = handle
-        .execute_command(command(
-            "pause-in-plan",
-            plan.revision(),
-            json!({"action":"edit","expected":after.reminders[0],"active":false}),
-        ))
-        .await
-        .unwrap();
-    let paused = state(&handle).await;
-    assert!(!paused.reminders[0].active);
-    let denied = command(
-        "resume-in-plan",
-        pause.revision(),
-        json!({"action":"edit","expected":paused.reminders[0],"active":true}),
-    );
-    assert!(
-        handle
-            .execute_command(denied)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("plan mode")
-    );
-    assert_eq!(state(&handle).await, paused);
+    assert_plan_allows_only_pause(&handle, &after).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     drop(handle);
     assert!(restarted.shutdown().await.is_clean());
@@ -678,80 +569,9 @@ async fn overdue_delivery_after_restart(target: RestartTarget) {
             _ => response(None),
         } }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let running = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
-    let handle = create(&running, &fixture, "schedule-restart").await;
-    let mut changes = running
-        .session_service()
-        .unwrap()
-        .observe_scheduled_tasks()
-        .await
-        .unwrap();
-    use rsi_session_protocol::ScheduleCatalogUpdate;
-    assert!(matches!(
-        changes.next().await.unwrap().unwrap(),
-        ScheduleCatalogUpdate::Complete { pages: 0 }
-    ));
-    run_message_to_terminal(&handle, "create-reminder").await;
-    let before = state(&handle).await;
-    assert_eq!(before.allocated_rounds, 0);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    drop(handle);
-    let catalog = running
-        .session_service()
-        .unwrap()
-        .scheduled_tasks(None)
-        .await
-        .unwrap();
-    assert_eq!(catalog.sessions.len(), 1);
-    assert_eq!(
-        catalog.sessions[0].position.session_id.as_str(),
-        "schedule-restart"
-    );
-    assert_eq!(
-        catalog.sessions[0].reminders[0].rule.id,
-        before.reminders[0].id
-    );
-    let update = tokio::time::timeout(std::time::Duration::from_secs(3), changes.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let ScheduleCatalogUpdate::Page { index: 0, sessions } = update else {
-        panic!("expected new task page")
-    };
-    assert_eq!(sessions[0].reminders, catalog.sessions[0].reminders);
-    assert!(matches!(
-        changes.next().await.unwrap().unwrap(),
-        ScheduleCatalogUpdate::Complete { pages: 1 }
-    ));
-    assert!(!catalog.sessions[0].archived);
-    assert!(!catalog.sessions[0].exhausted);
-    assert!(catalog.next.is_none());
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    if !matches!(target, RestartTarget::Active) {
-        set_archived(&running, "schedule-restart", true).await;
-        let update = tokio::time::timeout(std::time::Duration::from_secs(3), changes.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(
-            matches!(update, ScheduleCatalogUpdate::Page { index: 0, sessions }
-            if sessions.len() == 1 && sessions[0].archived && sessions[0].reminders[0].rule.id == before.reminders[0].id)
-        );
-    }
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
+    let (before, changes) = create_restart_reminder(&running, &fixture, &calls, &target).await;
     if matches!(target, RestartTarget::PendingRestart) {
         disable_navigation(&fixture.profile);
         assert!(matches!(
@@ -783,12 +603,7 @@ async fn overdue_delivery_after_restart(target: RestartTarget) {
     if !matches!(target, RestartTarget::PendingRestart) {
         clock.advance(5000);
     }
-    let restarted = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let restarted = boot_with_clock(&fixture, clock.clone()).await;
     if matches!(target, RestartTarget::Archived) {
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(500), delivered.notified())
@@ -861,19 +676,8 @@ async fn verify_restarted_recurrence(rule: serde_json::Value) {
             }
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let running = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
     let handle = create(&running, &fixture, "schedule-recurrence").await;
     run_message_to_terminal(&handle, "create-recurring").await;
     let original = state(&handle).await.reminders.remove(0);
@@ -893,12 +697,7 @@ async fn verify_restarted_recurrence(rule: serde_json::Value) {
     drop(handle);
     assert!(running.shutdown().await.is_clean());
     clock.advance(5 * 60_000 + 37);
-    let restarted = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let restarted = boot_with_clock(&fixture, clock.clone()).await;
     let handle = restarted
         .session_service()
         .unwrap()
@@ -975,7 +774,7 @@ impl rsi_agent_schedule::ScheduleController for GatedController {
         session: &SessionId,
         activate: Option<rsi_agent_session_protocol::DomainRevision>,
     ) {
-        self.service.refresh_pending(session, activate).await
+        self.service.refresh_pending(session, activate).await;
     }
 
     fn epoch(&self) -> rsi_agent_schedule::ScheduleEpoch {
@@ -1091,34 +890,8 @@ async fn cancellation_after_durable_create_before_arm_retains_disarmed_intent() 
         let index = counter.fetch_add(1, Ordering::SeqCst);
         async move { if index == 0 { response(Some(("create", "schedule_create", serde_json::json!({"prompt":"Must remain disarmed", "rule":{"kind":"after","delay_ms":1}})))) } else { response(None) } }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let clock = ManualClock::new();
-    let gate = Arc::new(ArmGate::default());
-    gate.block_disarm.store(true, Ordering::SeqCst);
-    select_clock_profile(&fixture);
-    let mut addon = rsi::StandardAddonBuilder::new("fixture.schedule");
-    addon
-        .register_linked(
-            "fixture.schedule.controller",
-            "1",
-            rsi_meta::UpdateMode::RestartRequired,
-            Arc::new(GatedFactory {
-                clock: clock.clone(),
-                gate: gate.clone(),
-            }),
-        )
-        .unwrap();
-    let running = RunningRsi::boot(
-        composition(fixture.paths.clone())
-            .with_addons(rsi::StandardAddonSet::new([addon.build().unwrap()]).unwrap()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let (running, gate) = boot_blocking_disarm(&fixture, &clock).await;
     let handle = create(&running, &fixture, "schedule-cancel-before-arm").await;
     let task = tokio::spawn({
         let handle = handle.clone();
@@ -1156,44 +929,9 @@ async fn operator_delete_stops_future_runs_and_preserves_a_claimed_sibling() {
     let calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    let app = Router::new().route("/v1/chat/completions", post({
-        let (calls, entered, release) = (calls.clone(), entered.clone(), release.clone());
-        move |axum::Json(body): axum::Json<serde_json::Value>| {
-            let index = calls.fetch_add(1, Ordering::SeqCst);
-            let (entered, release) = (entered.clone(), release.clone());
-            async move {
-                match index {
-                    0 => response(Some(("first","schedule_create",serde_json::json!({"prompt":"Skip this one","rule":{"kind":"after","delay_ms":1}})))),
-                    2 => response(Some(("second","schedule_create",serde_json::json!({"prompt":"Keep this delivery","rule":{"kind":"every","interval_ms":60000}})))),
-                    4 => {
-                        let messages = body["messages"].to_string();
-                        assert!(messages.contains("[SCHEDULE CHANGE]"));
-                        assert!(messages.contains("change: deleted") && messages.contains("Skip this one"));
-                        entered.notify_one();
-                        release.notified().await;
-                        response(None)
-                    }
-                    5 => {
-                        let messages = body["messages"].to_string();
-                        assert!(messages.matches("[SCHEDULE CHANGE]").count() >= 2);
-                        response(None)
-                    }
-                    _ => response(None),
-                }
-            }
-        }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let running = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let app = deletion_provider(&calls, &entered, &release);
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
     let session_id = SessionId::new("schedule-delete").unwrap();
     let handle = create(&running, &fixture, session_id.as_str()).await;
     run_message_to_terminal(&handle, "create-first").await;
@@ -1261,9 +999,7 @@ async fn operator_delete_stops_future_runs_and_preserves_a_claimed_sibling() {
     drop((handle, service));
     assert!(running.shutdown().await.is_clean());
     clock.advance(60_000);
-    let restarted = RunningRsi::boot(composition_with_clock(&fixture, clock), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = boot_with_clock(&fixture, clock).await;
     let handle = restarted
         .session_service()
         .unwrap()
@@ -1295,17 +1031,8 @@ async fn deleting_a_cold_reminder_or_one_with_a_full_inbox_does_not_enqueue_cont
             }
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let run = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let run = boot_with_clock(&fixture, clock.clone()).await;
     let session_id = SessionId::new("cold-delete").unwrap();
     let handle = create(&run, &fixture, session_id.as_str()).await;
     run_message_to_terminal(&handle, "create-first-reminder").await;
@@ -1316,9 +1043,7 @@ async fn deleting_a_cold_reminder_or_one_with_a_full_inbox_does_not_enqueue_cont
     drop(handle);
     assert!(run.shutdown().await.is_clean());
 
-    let restarted = RunningRsi::boot(composition_with_clock(&fixture, clock), &fixture.profile)
-        .await
-        .unwrap();
+    let restarted = boot_with_clock(&fixture, clock).await;
     let service = restarted.session_service().unwrap();
     let task = |index: usize| rsi_session_protocol::ScheduledTaskId {
         session_id: session_id.clone(),
@@ -1375,19 +1100,8 @@ async fn shutdown_settles_a_claimed_one_shot_without_rearming_it_on_restart() {
             }
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let clock = ManualClock::new();
-    select_clock_profile(&fixture);
-    let running = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let running = boot_with_clock(&fixture, clock.clone()).await;
     let handle = create(&running, &fixture, "schedule-shutdown-round").await;
     run_message_to_terminal(&handle, "create-reminder").await;
     clock.advance(1);
@@ -1400,12 +1114,7 @@ async fn shutdown_settles_a_claimed_one_shot_without_rearming_it_on_restart() {
         .await
         .unwrap();
     assert!(shutdown.is_clean(), "{shutdown:?}");
-    let restarted = RunningRsi::boot(
-        composition_with_clock(&fixture, clock.clone()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let restarted = boot_with_clock(&fixture, clock.clone()).await;
     let handle = restarted
         .session_service()
         .unwrap()
@@ -1423,10 +1132,6 @@ async fn shutdown_settles_a_claimed_one_shot_without_rearming_it_on_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "One gated product race verifies both the committed policy and rejected Schedule state."
-)]
 async fn plan_enablement_while_schedule_disarm_is_blocked_rejects_the_mutation() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
@@ -1434,34 +1139,8 @@ async fn plan_enablement_while_schedule_disarm_is_blocked_rejects_the_mutation()
         let index = counter.fetch_add(1, Ordering::SeqCst);
         async move { if index == 0 { response(Some(("create", "schedule_create", serde_json::json!({"prompt":"Must remain disarmed", "rule":{"kind":"after","delay_ms":1}})))) } else { response(None) } }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let provider = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let clock = ManualClock::new();
-    let gate = Arc::new(ArmGate::default());
-    gate.block_disarm.store(true, Ordering::SeqCst);
-    select_clock_profile(&fixture);
-    let mut addon = rsi::StandardAddonBuilder::new("fixture.schedule");
-    addon
-        .register_linked(
-            "fixture.schedule.controller",
-            "1",
-            rsi_meta::UpdateMode::RestartRequired,
-            Arc::new(GatedFactory {
-                clock: clock.clone(),
-                gate: gate.clone(),
-            }),
-        )
-        .unwrap();
-    let running = RunningRsi::boot(
-        composition(fixture.paths.clone())
-            .with_addons(rsi::StandardAddonSet::new([addon.build().unwrap()]).unwrap()),
-        &fixture.profile,
-    )
-    .await
-    .unwrap();
+    let (fixture, provider, clock) = clock_fixture(app).await;
+    let (running, gate) = boot_blocking_disarm(&fixture, &clock).await;
     let handle = create(&running, &fixture, "schedule-plan-race").await;
     let task = tokio::spawn({
         let handle = handle.clone();
@@ -1531,4 +1210,211 @@ async fn plan_enablement_while_schedule_disarm_is_blocked_rejects_the_mutation()
     );
     assert!(running.shutdown().await.is_clean());
     provider.abort();
+}
+
+fn command(
+    name: &str,
+    expected_revision: rsi_agent_session_protocol::CommandRevision,
+    value: serde_json::Value,
+) -> SessionCommandInvocation {
+    SessionCommandInvocation {
+        command: ContributionId::new(rsi_agent_schedule::SCHEDULE_CHANGE).unwrap(),
+        request_id: DomainRequestId::new(name).unwrap(),
+        expected_revision,
+        arguments: CommandArguments::new(value).unwrap(),
+    }
+}
+
+async fn assert_plan_allows_only_pause(handle: &Arc<dyn SessionHandle>, after: &ScheduleState) {
+    let plan = handle
+        .execute_command(SessionCommandInvocation {
+            command: ContributionId::new("rsi.plan-policy.command").unwrap(),
+            request_id: DomainRequestId::new("plan").unwrap(),
+            expected_revision: handle.commands().await.unwrap().revision(),
+            arguments: CommandArguments::new("".into()).unwrap(),
+        })
+        .await
+        .unwrap();
+    let pause = handle
+        .execute_command(command(
+            "pause-in-plan",
+            plan.revision(),
+            json!({"action":"edit","expected":after.reminders[0],"active":false}),
+        ))
+        .await
+        .unwrap();
+    let paused = state(handle).await;
+    assert!(!paused.reminders[0].active);
+    let denied = command(
+        "resume-in-plan",
+        pause.revision(),
+        json!({"action":"edit","expected":paused.reminders[0],"active":true}),
+    );
+    assert!(
+        handle
+            .execute_command(denied)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("plan mode")
+    );
+    assert_eq!(state(handle).await, paused);
+}
+
+async fn create_restart_reminder(
+    running: &RunningRsi,
+    fixture: &Fixture,
+    calls: &AtomicUsize,
+    target: &RestartTarget,
+) -> (ScheduleState, ScheduleCatalogStream) {
+    let handle = create(running, fixture, "schedule-restart").await;
+    let mut changes = running
+        .session_service()
+        .unwrap()
+        .observe_scheduled_tasks()
+        .await
+        .unwrap();
+    assert!(matches!(
+        changes.next().await.unwrap().unwrap(),
+        ScheduleCatalogUpdate::Complete { pages: 0 }
+    ));
+    run_message_to_terminal(&handle, "create-reminder").await;
+    let before = state(&handle).await;
+    assert_eq!(before.allocated_rounds, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    drop(handle);
+    let catalog = running
+        .session_service()
+        .unwrap()
+        .scheduled_tasks(None)
+        .await
+        .unwrap();
+    assert_eq!(catalog.sessions.len(), 1);
+    assert_eq!(
+        catalog.sessions[0].position.session_id.as_str(),
+        "schedule-restart"
+    );
+    assert_eq!(
+        catalog.sessions[0].reminders[0].rule.id,
+        before.reminders[0].id
+    );
+    let update = tokio::time::timeout(std::time::Duration::from_secs(3), changes.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ScheduleCatalogUpdate::Page { index: 0, sessions } = update else {
+        panic!("expected new task page")
+    };
+    assert_eq!(sessions[0].reminders, catalog.sessions[0].reminders);
+    assert!(matches!(
+        changes.next().await.unwrap().unwrap(),
+        ScheduleCatalogUpdate::Complete { pages: 1 }
+    ));
+    assert!(!catalog.sessions[0].archived);
+    assert!(!catalog.sessions[0].exhausted);
+    assert!(catalog.next.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    if !matches!(target, RestartTarget::Active) {
+        set_archived(running, "schedule-restart", true).await;
+        let update = tokio::time::timeout(std::time::Duration::from_secs(3), changes.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(update, ScheduleCatalogUpdate::Page { index: 0, sessions }
+            if sessions.len() == 1 && sessions[0].archived && sessions[0].reminders[0].rule.id == before.reminders[0].id)
+        );
+    }
+    (before, changes)
+}
+
+async fn clock_fixture(app: Router) -> (Fixture, tokio::task::JoinHandle<()>, Arc<ManualClock>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let clock = ManualClock::new();
+    select_clock_profile(&fixture);
+    (fixture, provider, clock)
+}
+
+async fn boot_blocking_disarm(
+    fixture: &Fixture,
+    clock: &Arc<ManualClock>,
+) -> (RunningRsi, Arc<ArmGate>) {
+    let gate = Arc::new(ArmGate::default());
+    gate.block_disarm.store(true, Ordering::SeqCst);
+    let running = boot_controller(
+        fixture,
+        Arc::new(GatedFactory {
+            clock: clock.clone(),
+            gate: gate.clone(),
+        }),
+    )
+    .await;
+    (running, gate)
+}
+
+fn deletion_provider(
+    calls: &Arc<AtomicUsize>,
+    entered: &Arc<tokio::sync::Notify>,
+    release: &Arc<tokio::sync::Notify>,
+) -> Router {
+    Router::new().route("/v1/chat/completions", post({
+        let (calls, entered, release) = (calls.clone(), entered.clone(), release.clone());
+        move |axum::Json(body): axum::Json<serde_json::Value>| {
+            let index = calls.fetch_add(1, Ordering::SeqCst);
+            let (entered, release) = (entered.clone(), release.clone());
+            async move {
+                match index {
+                    0 => response(Some(("first","schedule_create",serde_json::json!({"prompt":"Skip this one","rule":{"kind":"after","delay_ms":1}})))),
+                    2 => response(Some(("second","schedule_create",serde_json::json!({"prompt":"Keep this delivery","rule":{"kind":"every","interval_ms":60000}})))),
+                    4 => {
+                        let messages = body["messages"].to_string();
+                        assert!(messages.contains("[SCHEDULE CHANGE]"));
+                        assert!(messages.contains("change: deleted") && messages.contains("Skip this one"));
+                        entered.notify_one();
+                        release.notified().await;
+                        response(None)
+                    }
+                    5 => {
+                        let messages = body["messages"].to_string();
+                        assert!(messages.matches("[SCHEDULE CHANGE]").count() >= 2);
+                        response(None)
+                    }
+                    _ => response(None),
+                }
+            }
+        }
+    }))
+}
+
+fn operator_run_provider(
+    calls: &Arc<AtomicUsize>,
+    entered: &Arc<tokio::sync::Notify>,
+    release: &Arc<tokio::sync::Notify>,
+) -> Router {
+    Router::new().route("/v1/chat/completions", post({
+        let (calls, entered, release) = (calls.clone(), entered.clone(), release.clone());
+        move |Json(body): Json<serde_json::Value>| {
+            let index = calls.fetch_add(1, Ordering::SeqCst);
+            let (entered, release) = (entered.clone(), release.clone());
+            async move {
+                if index == 0 {
+                    return response(Some(("task","schedule_create",serde_json::json!({
+                        "prompt":"Check this release", "rule":{"kind":"after","delay_ms":900_000}
+                    }))));
+                }
+                if index == 2 {
+                    assert!(body["messages"].to_string().contains("[SCHEDULE REMINDER]"));
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                response(None)
+            }
+        }
+    }))
 }

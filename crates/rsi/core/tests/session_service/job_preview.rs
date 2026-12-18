@@ -214,24 +214,7 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
         gate.local_addr().unwrap().port()
     );
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = requests.clone();
-    let app = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
-        let mut recorded = recorded.lock().unwrap();
-        let index = recorded.len();
-        recorded.push(body);
-        let (delta, reason) = match index {
-            0 => (serde_json::json!({"tool_calls":[{"index":0,"id":"bash-background","type":"function","function":{
-                "name":"bash","arguments":serde_json::json!({"command":command,"run_in_background":true}).to_string()
-            }}]}), "tool_calls"),
-            1 => (serde_json::json!({"content":"Job started."}), "stop"),
-            _ => (serde_json::json!({"content":"Completion received."}), "stop"),
-        };
-        async move {
-            let data = serde_json::json!({"choices":[{"delta":delta,"finish_reason":null}]});
-            let finish = serde_json::json!({"choices":[{"delta":{},"finish_reason":reason}],"usage":{"prompt_tokens":5,"completion_tokens":2}});
-            Response::builder().status(200).header("content-type","text/event-stream").body(Body::from(format!("data: {data}\n\ndata: {finish}\n\ndata: [DONE]\n\n"))).unwrap()
-        }
-    }));
+    let app = background_chat(command, requests.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = fixture(&format!(
         "http://localhost:{}",
@@ -240,18 +223,7 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let daemon = DaemonFixture::new(&fixture).await;
     let handle = job_session(&daemon, &fixture, "background-session").await;
-    let sender = handle.clone();
-    let launching =
-        tokio::spawn(async move { run_message_to_terminal(&sender, "start-background").await });
-    approve_job(&handle).await;
-    let (mut child, _) = tokio::time::timeout(std::time::Duration::from_secs(10), gate.accept())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut ready = [0; 5];
-    child.read_exact(&mut ready).await.unwrap();
-    assert_eq!(&ready, b"ready");
-    launching.await.unwrap();
+    let mut child = launch_background_bash(&handle, gate).await;
     assert_eq!(requests.lock().unwrap().len(), 2);
     let mut roster = handle.observe_background_jobs().await.unwrap();
     let rows = futures_util::StreamExt::next(&mut roster)
@@ -289,10 +261,81 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
         .await
         .unwrap();
     assert_eq!(reopened.next().await.unwrap().unwrap(), progress);
+    assert_job_control_access(&daemon.running, &handle, &identity).await;
+    drop(roster);
+    let before = handle.history_before(None, 128).await.unwrap();
+    assert_eq!(terminals(&before.facts), 1);
+    child.write_all(b"finish\n").await.unwrap();
+    let final_output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let frame = reopened.next().await.unwrap().unwrap();
+            if frame.status.is_terminal() {
+                break frame;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        final_output.stdout.bytes(8192).unwrap(),
+        b"fixture complete"
+    );
+    assert!(reopened.next().await.is_none());
+    assert_completion_wake(&handle, &requests).await;
+    daemon.shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+fn background_chat(command: String, recorded: Arc<Mutex<Vec<serde_json::Value>>>) -> Router {
+    Router::new().route("/v1/chat/completions", post(move |Json(body): Json<serde_json::Value>| {
+        let mut recorded = recorded.lock().unwrap();
+        let index = recorded.len();
+        recorded.push(body);
+        let (delta, reason) = match index {
+            0 => (serde_json::json!({"tool_calls":[{"index":0,"id":"bash-background","type":"function","function":{
+                "name":"bash","arguments":serde_json::json!({"command":command,"run_in_background":true}).to_string()
+            }}]}), "tool_calls"),
+            1 => (serde_json::json!({"content":"Job started."}), "stop"),
+            _ => (serde_json::json!({"content":"Completion received."}), "stop"),
+        };
+        async move {
+            let data = serde_json::json!({"choices":[{"delta":delta,"finish_reason":null}]});
+            let finish = serde_json::json!({"choices":[{"delta":{},"finish_reason":reason}],"usage":{"prompt_tokens":5,"completion_tokens":2}});
+            Response::builder().status(200).header("content-type","text/event-stream").body(Body::from(format!("data: {data}\n\ndata: {finish}\n\ndata: [DONE]\n\n"))).unwrap()
+        }
+    }))
+}
+
+async fn launch_background_bash(
+    handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
+    gate: tokio::net::TcpListener,
+) -> tokio::net::TcpStream {
+    let sender = handle.clone();
+    let launching =
+        tokio::spawn(async move { run_message_to_terminal(&sender, "start-background").await });
+    approve_job(handle).await;
+    let (mut child, _) = tokio::time::timeout(std::time::Duration::from_secs(10), gate.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut ready = [0; 5];
+    child.read_exact(&mut ready).await.unwrap();
+    assert_eq!(&ready, b"ready");
+    launching.await.unwrap();
+    child
+}
+
+async fn assert_job_control_access(
+    running: &RunningRsi,
+    handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
+    identity: &rsi_session_protocol::BackgroundJobId,
+) {
+    use rsi_session_api::Operation::{IsHostOwner, StopBackgroundJob};
     let header = handle.header().await.unwrap();
     let target = serde_json::json!(header.session_id());
-    let admin = daemon.running.device_administration().unwrap();
-    let auth = daemon.running.device_authentication().unwrap();
+    let admin = running.device_administration().unwrap();
+    let auth = running.device_authentication().unwrap();
     let paired = admin.register("Jobs viewer").await.unwrap();
     let viewer = rsi_api_protocol::CallOrigin::Device(auth.authenticate(&paired.token).unwrap());
     let owner = admin
@@ -300,10 +343,9 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
         .await
         .unwrap();
     let owner = rsi_api_protocol::CallOrigin::Device(auth.authenticate(&owner.token).unwrap());
-    use rsi_session_api::Operation::{IsHostOwner, StopBackgroundJob};
     for (origin, allowed) in [(viewer.clone(), false), (owner, true)] {
         let reply = session_wire(
-            &daemon.running,
+            running,
             origin,
             IsHostOwner,
             &target,
@@ -325,7 +367,7 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     ] {
         assert!(matches!(
             session_wire(
-                &daemon.running,
+                running,
                 viewer.clone(),
                 rsi_session_api::Operation::Cancel,
                 &target,
@@ -337,7 +379,7 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     }
     assert!(matches!(
         session_wire(
-            &daemon.running,
+            running,
             viewer,
             StopBackgroundJob,
             &target,
@@ -346,39 +388,27 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
         .await,
         Err(rsi_api_protocol::ApiError::Unauthorized)
     ));
-    drop(roster);
-    let before = handle.history_before(None, 128).await.unwrap();
-    let terminals = |facts: &[rsi_agent_session_protocol::SessionFact]| {
-        facts
-            .iter()
-            .filter(|fact| {
-                matches!(
-                    fact.body(),
-                    SessionFactBody::TurnTerminal {
-                        outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
-                        ..
-                    }
-                )
-            })
-            .count()
-    };
-    assert_eq!(terminals(&before.facts), 1);
-    child.write_all(b"finish\n").await.unwrap();
-    let final_output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let frame = reopened.next().await.unwrap().unwrap();
-            if frame.status.is_terminal() {
-                break frame;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        final_output.stdout.bytes(8192).unwrap(),
-        b"fixture complete"
-    );
-    assert!(reopened.next().await.is_none());
+}
+
+fn terminals(facts: &[rsi_agent_session_protocol::SessionFact]) -> usize {
+    facts
+        .iter()
+        .filter(|fact| {
+            matches!(
+                fact.body(),
+                SessionFactBody::TurnTerminal {
+                    outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+async fn assert_completion_wake(
+    handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
+    requests: &Mutex<Vec<serde_json::Value>>,
+) {
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
         let mut ticks = tokio::time::interval(std::time::Duration::from_millis(35));
         loop {
@@ -391,20 +421,15 @@ async fn explicit_background_bash_survives_turn_and_wakes_its_session_once() {
     })
     .await
     .unwrap();
-    {
-        let recorded = requests.lock().unwrap();
-        assert_eq!(recorded.len(), 3);
-        assert!(
-            recorded[2]["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|msg| msg["role"] == "user"
-                    && msg["content"].to_string().contains("fixture complete")
-                    && msg["content"].to_string().contains("Background job"))
-        );
-    }
-    daemon.shutdown().await;
-    server.abort();
-    let _ = server.await;
+    let recorded = requests.lock().unwrap();
+    assert_eq!(recorded.len(), 3);
+    assert!(
+        recorded[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|msg| msg["role"] == "user"
+                && msg["content"].to_string().contains("fixture complete")
+                && msg["content"].to_string().contains("Background job"))
+    );
 }
