@@ -752,18 +752,29 @@ impl HomeLock {
             rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
         #[cfg(windows)]
         let namespace = directory.pin_namespace().map_err(io_error)?;
+        #[cfg(not(unix))]
         reject_symlink(&path, "home lease")?;
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(false).read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options
-                .mode(0o600)
-                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-        }
         #[cfg(not(windows))]
-        let file = options.open(&path).map_err(io_error)?;
+        let file = {
+            let mut options = OpenOptions::new();
+            options.create(true).truncate(false).read(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options
+                    .mode(0o600)
+                    .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            options.open(&path).map_err(|error| {
+                #[cfg(unix)]
+                if error.raw_os_error() == Some(libc::ELOOP) {
+                    return ServiceHostError::Invalid(
+                        "home lease must not be a symbolic link".into(),
+                    );
+                }
+                io_error(error)
+            })?
+        };
         #[cfg(windows)]
         let file = {
             match rsi_files_native_fs::create_relative_private_file_no_follow(
@@ -786,20 +797,20 @@ impl HomeLock {
                 Err(e) => return Err(io_error(e)),
             }
         };
+        #[cfg(not(unix))]
         validate_lease_file(&path, &file)?;
-        #[cfg(unix)]
-        set_file_mode(&file, 0o600)?;
         match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(ServiceHostError::OwnerActive),
             Err(std::fs::TryLockError::Error(error)) => return Err(io_error(error)),
         }
-        validate_lease_file(&path, &file)?;
-        Ok(Self {
+        let lease = Self {
             file,
             #[cfg(windows)]
             _namespace: namespace,
-        })
+        };
+        validate_lease_file(&path, &lease.file)?;
+        Ok(lease)
     }
 }
 
@@ -943,9 +954,15 @@ fn create_private_directories(path: &Path) -> Result<(), ServiceHostError> {
     }
     #[cfg(not(windows))]
     {
-        fs::create_dir_all(path).map_err(io_error)?;
-        let metadata = fs::symlink_metadata(path).map_err(io_error)?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(path).map_err(io_error)?;
+                fs::symlink_metadata(path).map_err(io_error)?
+            }
+            Err(error) => return Err(io_error(error)),
+        };
+        if !metadata.is_dir() {
             return Err(ServiceHostError::Invalid(format!(
                 "private path is not a directory: {}",
                 path.display()
@@ -954,7 +971,9 @@ fn create_private_directories(path: &Path) -> Result<(), ServiceHostError> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+            if metadata.permissions().mode() & 0o7777 != 0o700 {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+            }
         }
         Ok(())
     }
@@ -1037,6 +1056,7 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), ServiceHostErro
     result
 }
 
+#[cfg(not(unix))]
 fn reject_symlink(path: &Path, label: &str) -> Result<(), ServiceHostError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(ServiceHostError::Invalid(
@@ -1064,6 +1084,14 @@ fn validate_lease_file(path: &Path, file: &File) -> Result<(), ServiceHostError>
             return Err(ServiceHostError::Invalid(
                 "home lease changed while opening".into(),
             ));
+        }
+        if file_metadata.nlink() != 1 {
+            return Err(ServiceHostError::Invalid(
+                "home lease must have a single link".into(),
+            ));
+        }
+        if file_metadata.mode() & 0o7777 != 0o600 {
+            set_file_mode(file, 0o600)?;
         }
     }
     Ok(())

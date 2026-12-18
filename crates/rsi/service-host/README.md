@@ -120,8 +120,11 @@ Readers take one bounded snapshot from the opened no-follow regular file.
 Concurrent publication can replace the name while a reader still holds
 the preceding snapshot. Readers may observe either complete generation.
 Only a lease must still identify the file named in the directory after
-acquisition. Process identity and interface checks still apply to each
-attachment or lifecycle operation.
+acquisition. Unix leases open without following the final component. After
+locking, the opened file must be regular, have one link and match the device
+and inode of the directory entry. Directory and lock permissions are repaired
+only when they differ from 0700 and 0600 respectively. Process identity and
+interface checks still apply to each attachment or lifecycle operation.
 The reader accepts the diagnostic build field from older owners while they
 finish serving. Lifecycle v1 reads its own stable subset across upgrades. Compatibility
 checks are separate from structural validation, so a rebuilt lifecycle client

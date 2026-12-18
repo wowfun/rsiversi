@@ -262,6 +262,28 @@ fn owner_metadata_rejects_unknown_fields_and_mode_endpoint_mismatch() {
 }
 
 #[test]
+fn leases_repair_private_modes_without_chmod_through_hard_links() {
+    let root = TempDir::new().unwrap();
+    let paths = paths(&root);
+    let directory = paths.owner_directory();
+    let file = paths.owner_lock();
+    std::fs::create_dir_all(directory).unwrap();
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let other = root.path().join("other");
+    std::fs::write(&other, b"outside").unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::hard_link(&other, file).unwrap();
+    assert!(HostOwnerLease::try_acquire(paths.clone()).is_err());
+    assert_eq!(std::fs::metadata(&other).unwrap().mode() & 0o777, 0o644);
+    std::fs::remove_file(file).unwrap();
+    std::fs::write(file, b"").unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let _lease = HostOwnerLease::try_acquire(paths.clone()).unwrap();
+    assert_eq!(std::fs::metadata(file).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(directory).unwrap().mode() & 0o777, 0o700);
+}
+
+#[test]
 fn open_owner_lock_inode_matches_the_path_after_acquisition() {
     let root = TempDir::new().unwrap();
     let paths = paths(&root);
