@@ -56,8 +56,13 @@ def scrub_file(path, secret):
     return True
 
 
+def name_surrogate(info):
+    # IsReparseTagNameSurrogate from winnt.h also covers WSL links.
+    return bool(getattr(info, 'st_reparse_tag', 0) & 0x20000000)
+
+
 def private_file(info):
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not name_surrogate(info)
 
 
 def redact_evidence(directory, secret, failure=None):
@@ -69,8 +74,9 @@ def redact_evidence(directory, secret, failure=None):
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
-                if entry.is_symlink() or (os.name == 'nt' and
-                        entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT):
+                if entry.is_symlink() or (
+                    os.name == 'nt' and name_surrogate(entry.stat(follow_symlinks=False))
+                ):
                     linked = True
                 elif entry.is_dir(follow_symlinks=False):
                     pending.append(entry.path)

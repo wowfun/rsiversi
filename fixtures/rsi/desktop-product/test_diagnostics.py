@@ -140,6 +140,38 @@ class DiagnosticsTest(unittest.TestCase):
                 redact_evidence(evidence, 'secret')
             self.assertEqual(outside.read_text(), 'secret')
             self.assertEqual((evidence / 'regular.log').read_text(), '[REDACTED]')
+    def test_log_tail_and_sweep_exclude_windows_name_surrogates_reported_as_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            linked = root / 'daemon.log'
+            linked.write_text('external sentinel')
+            regular = root / 'regular.log'
+            regular.write_text('placeholder')
+            original = Path.lstat
+            info = original(linked)
+            surrogate = Mock(st_mode=info.st_mode, st_size=info.st_size, st_nlink=1,
+                             st_reparse_tag=0xA000001D)  # IO_REPARSE_TAG_LX_SYMLINK
+            stderr = io.StringIO()
+            with patch.object(Path, 'lstat', lambda p: surrogate if p == linked else original(p)):
+                with contextlib.redirect_stderr(stderr):
+                    record_failure(root, 'probe', RuntimeError('probe'), None, None)
+                self.assertNotIn('external sentinel', stderr.getvalue())
+                with self.assertRaisesRegex(RuntimeError, 'symlink'):
+                    redact_evidence(root, 'placeholder')
+            self.assertEqual(regular.read_text(), '[REDACTED]')
+            self.assertEqual(linked.read_text(), 'external sentinel')
+
+    def test_sweep_reports_a_windows_link_even_without_a_text_extension(self):
+        entry = Mock()
+        entry.name = 'alias.bin'
+        entry.is_symlink.return_value = entry.is_dir.return_value = False
+        entry.stat.return_value.st_reparse_tag = 0xA000001D
+        with patch('diagnostics.os') as windows:
+            windows.name = 'nt'
+            windows.scandir.return_value.__enter__.return_value = [entry]
+            with self.assertRaisesRegex(RuntimeError, 'symlink'):
+                redact_evidence('evidence', 'placeholder')
+
     def test_sweep_rejects_shared_logs_and_still_redacts_private_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

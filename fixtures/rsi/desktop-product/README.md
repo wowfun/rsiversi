@@ -114,9 +114,11 @@ and log tails redact literal and JSON-escaped live keys.
 
 The final sweep redacts decoded JSON strings and literal or JSON-escaped key
 occurrences in text, log and HTML evidence. It rejects symlinks and Windows
-directory junctions before traversal. The sweep and log tails read only
-regular files with a single name. A hard link to text evidence fails the
-sweep without modifying that file or preventing redaction of other files.
+[name surrogates](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-isreparsetagnamesurrogate),
+including junctions and WSL links, before traversal or extension filtering.
+The sweep and log tails read only regular files with a single name. A linked
+entry or hard link to text evidence fails the sweep without modifying that
+file or preventing redaction of other files.
 The sweep excludes images and arbitrary encodings.
 A detected key or link fails an otherwise successful run. During failure it
 adds a note to the original exception. The startup regression test drives
