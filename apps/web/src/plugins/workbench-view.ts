@@ -833,10 +833,10 @@ export function mountWorkbenchApp(
   let frameHero = false;
   mainArea.append(replacement, topbar, errorBanner, trajectoryTools, heroFrame ? frame : conversationBody);
 
-  function syncStagePanels() {
+  function syncStagePanels(visible = !transcript.hidden) {
     const state = controller.store.getSnapshot();
     sessionPanel.update({
-      sessionId: state.activeSessionId,
+      sessionId: visible ? state.activeSessionId : null,
       viewMode: state.viewMode,
       cwd: state.activeSummary?.cwd || state.activeWorkspace?.path,
       location: state.activeWorkspace?.location,
@@ -3102,6 +3102,7 @@ export function mountWorkbenchApp(
   }
 
   function syncNativeReading() {
+    syncStagePanels();
     if (!transcript.hidden) return renderTranscript(false, true);
     trajectoryTools.hidden = true;
     if (displayedChat !== null) {
@@ -3879,6 +3880,7 @@ export function mountWorkbenchApp(
       lineage?.show(false);
       conversationHeading.removeAttribute("title");
       showHeaderActions(undefined);
+      if (sessionPanel.getLayoutMode() !== "closed") syncStagePanels(false);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {
@@ -3914,7 +3916,7 @@ export function mountWorkbenchApp(
     const historyOpened = next.historyLoaded && !prevModel.historyLoaded;
     const completed = next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn);
     if (completed && next.activeSessionId) void refreshActiveTelemetry(next.activeSessionId);
-    if (!sessionChanged && (historyOpened || completed) && sessionPanel.getLayoutMode() !== "closed") {
+    if (!sessionChanged && (historyOpened || completed) && sessionPanel.hasNativeBody()) {
       void refreshPanelDetails();
       if (!historyOpened) sessionPanel.refreshTools();
     }

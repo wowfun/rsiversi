@@ -1446,6 +1446,7 @@ window.__E2E__ = {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkChatAside(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
     await checkWorkflowSettlement(context, serverOrigin, locale);
     await checkConnectorTabs(context, serverOrigin, locale);
@@ -6162,6 +6163,109 @@ async function checkWorkflowSettlement(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkChatAside(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin+"/workbench");
+    const panel = page.locator("[data-session-panel]");
+    const toggle = page.locator("[data-action=toggle-session-panel]");
+    const details = panel.locator("[data-action=session-details]");
+    await details.waitFor();
+    const label = locale==="en"?"Checklist":"任务清单";
+    await page.evaluate(label=>{
+      const env = window.__E2E__;
+      const {slots,controller} = env;
+      const read = controller.readSessionPanelDetails.bind(controller);
+      env.panelReads = 0;
+      controller.readSessionPanelDetails = (...args)=>{ env.panelReads++;return read(...args); };
+      env.asides = [];
+      const plugin = slots.forGeneration("checklist@1","checklist");
+      plugin.register({slot:"conversation.session.panel.environment.row",id:"location",order:1,
+        render(host,ctx) { host.textContent=label;env.locationRow=ctx; }});
+      plugin.register({slot:"conversation.view",id:"other",title:"Timeline",order:1,
+        render(host) { host.textContent="Timeline"; }});
+      env.attachAside=()=>plugin.register({slot:"conversation.chat.aside",id:"list",order:0,
+        render(host,ctx) {
+          const done=document.createElement("button");
+          done.className="rsi-btn";
+          done.textContent=label;
+          done.onclick=ctx.props.dismissOverlay;
+          done.dataset.showing=ctx.props.presentation;
+          host.append(done);
+          env.asides.push(ctx);
+        }});
+    },label);
+    await details.focus();
+    await page.evaluate(()=>{ const env=window.__E2E__; env.removeAside=env.attachAside(); });
+    const check = panel.getByRole("button",{name:label});
+    assert(await check.isVisible(),"the active Chat aside supplies the panel");
+    assert.equal(await check.getAttribute("data-showing"),"docked");
+    assert(!(await page.evaluate(()=>window.__E2E__.locationRow.isActionValid())));
+    assert(await details.isHidden());
+    await check.click();
+    assert(await panel.isVisible());
+    await page.getByRole("tab",{name:"Timeline"}).click();
+    assert(await panel.isHidden());
+    assert(!(await page.evaluate(()=>window.__E2E__.asides[0].isActionValid())));
+    await page.locator("#rsi-tab-chat").click();
+    await check.waitFor();
+    await page.setViewportSize({width:390,height:780});
+    await panel.waitFor({state:"hidden"});
+    await toggle.press("Space");
+    await check.waitFor();
+    assert.equal(await check.getAttribute("data-showing"),"overlay");
+    await check.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert(await check.evaluate(el=>{
+      const style = getComputedStyle(el);
+      const ring = parseFloat(style.outlineWidth);
+      return el.matches(":focus-visible") && ring>=2 && el.getBoundingClientRect().bottom+ring+parseFloat(style.outlineOffset)
+        <= el.closest("aside").getBoundingClientRect().bottom;
+    }),"the panel's last button retains its complete focus ring");
+    if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) {
+      const {width,height}=await check.boundingBox();
+      console.info("aside touch",width,height);
+      assert(width>=44 && height>=44);
+    }
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"chat-aside-"+locale+".png")});
+    await check.click();
+    assert(await panel.isHidden());
+    await toggle.click();
+    await page.evaluate(()=>window.__E2E__.asides.at(-2).props.dismissOverlay());
+    assert(await panel.isVisible());
+    assert.equal(await page.evaluate(()=>window.__E2E__.panelReads),0);
+    await check.focus();
+    await page.evaluate(()=>window.__E2E__.removeAside());
+    await details.waitFor();
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    assert(await page.evaluate(()=>window.__E2E__.locationRow.isActionValid()));
+    assert.equal(await page.evaluate(()=>window.__E2E__.panelReads),1);
+    await page.evaluate(()=>{ const env=window.__E2E__;env.attachAside(); });
+    await check.waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    assert(await panel.isHidden());
+    const state=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      return {reads:env.panelReads, mounts:env.asides.map(ctx=>[ctx.sessionId,ctx.props.presentation,ctx.isActionValid()])};
+    });
+    console.info("aside states",JSON.stringify(state));
+    assert.equal(state.reads,1);
+    assert.deepEqual(state.mounts.map(row=>row[1]),["docked","docked","overlay","overlay","overlay"]);
+    assert(state.mounts.every(([id,,active])=>id==="sess_a"&&!active));
+    await page.evaluate(()=>{
+      const {slots}=window.__E2E__;
+      slots.discardGeneration("checklist@1");
+      slots.forGeneration("aside@2","fallback").register({slot:"conversation.chat.aside",id:"error",order:0,
+        render(host,ctx) { window.__failedAside=ctx;throw Error("render interrupted"); }});
+    });
+    await toggle.click();
+    await details.waitFor();
+    assert(!(await page.evaluate(()=>window.__failedAside.isActionValid())));
+    assert.equal(await page.evaluate(()=>window.__E2E__.panelReads),2);
+  } finally { await page.close(); }
 }
 
 async function checkPanelSections(context, origin, locale) {

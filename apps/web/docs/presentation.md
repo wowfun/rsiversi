@@ -2029,7 +2029,10 @@ appears as zero or as an exact total. The context meter is independent of this
 setting.
 
 Active Chat sessions expose a topbar `SessionPanel` toggle
-(`[data-action="toggle-session-panel"]`). The panel initially shows the working
+(`[data-action="toggle-session-panel"]`). A [Chat aside](renderers.md)
+can supply the panel body. The built-in details action and its meter give
+way to that body while it is visible. Panel buttons provide at least
+44 by 44 pixels on touch screens. The built-in panel initially shows the working
 folder, any SSH target, current activity and shared tasks. Extensions can
 add rows beneath the same Environment heading and sections with their own
 heading actions. Empty contributions leave no visible heading or spacing.

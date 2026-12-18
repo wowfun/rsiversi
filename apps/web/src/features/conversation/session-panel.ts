@@ -105,6 +105,7 @@ export interface SessionPanelController {
   dismissOverlay(): void;
   refreshTools(): void;
   getLayoutMode(): "closed" | "docked" | "overlay";
+  hasNativeBody(): boolean;
   detailsVisible(): boolean;
   setFoldMode(mode: TranscriptViewMode): void;
   setSandbox(mode: SandboxMode): void;
@@ -118,7 +119,10 @@ export interface SessionPanelOptions {
   doc: Document;
   storage?: SessionPanelStorage | null;
   slots?: SlotRegistry;
-  panelSlots?: ActivitySlots & {"conversation.session.panel.section.actions"?: SlotAuthorityHandle};
+  panelSlots?: ActivitySlots & {
+    "conversation.session.panel.section.actions"?: SlotAuthorityHandle;
+    "conversation.chat.aside"?: SlotAuthorityHandle;
+  };
   onSelectSubagent: (id: string) => void;
   onInspectSubagent?: (agent: Subagent) => void;
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
@@ -180,7 +184,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let teamSession: string | undefined;
   let board: TeamSummary | undefined;
   function showSharedTasks() {
-    if (layoutMode === "closed") return;
+    if (!hasNativeBody()) return;
     if (!board?.enabled || !board.total || teamSession !== lastData.sessionId) {
       sharedTasks?.clear();
       return;
@@ -302,6 +306,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function toggleDetails() {
     if (!details.hidden) return closeDetails();
     if (layoutMode === "closed") setOpen(true);
+    if (!hasNativeBody()) return;
     details.hidden = false;
     options.onDetailsOpen?.();
     folder.setAttribute("aria-expanded", "true");
@@ -311,7 +316,41 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     void refreshTools();
   }
 
-  function applyLayout(previousSession = lastData.sessionId, overlay = layoutMode === "overlay"): void {
+  const hasNativeBody = () => environment.parentNode === panel;
+
+  function syncMeter() {
+    contextMeterPill.hidden = lastData.sessionId === null || lastData.viewMode !== "chat" || !occupancy ||
+      (layoutMode !== "closed" && !hasNativeBody());
+  }
+
+  function releaseBody() {
+    closeDetails();
+    releaseActivity();
+    sharedTasks?.clear();
+    heading.actions?.show(false);
+    showRows?.(undefined);
+    showSections?.(undefined);
+    panel.replaceChildren();
+    onVisibilityChange?.(false);
+  }
+
+  function mountBody() {
+    if (layoutMode === "closed") return;
+    panel.replaceChildren(environment, sections);
+    const owner = {presentation:layoutMode};
+    heading.actions?.show(true);
+    showRows?.(owner);
+    showSections?.(owner);
+    renderPanelBody();
+    onVisibilityChange?.(true);
+    return releaseBody;
+  }
+
+  const aside = options.panelSlots?.["conversation.chat.aside"]?.mountOutlet(panel, {
+    visible:false, mountFallback:mountBody, focusOnRemoval, onSelection:syncMeter,
+  });
+
+  function applyLayout(previousSession = lastData.sessionId, overlay = layoutMode === "overlay") {
     const previousMode = layoutMode;
     const changedSession = previousSession !== lastData.sessionId;
     const canShow = lastData.sessionId !== null && lastData.viewMode === "chat";
@@ -329,7 +368,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toggleButton.disabled = !canShow;
     toggleButton.setAttribute("aria-expanded", String(effectiveOpen));
     if (!effectiveOpen && canShow && panel.contains(doc.activeElement)) toggleButton.focus({preventScroll:true});
-    if (!effectiveOpen || changedSession) closeDetails();
     const toggleLabel = !canShow
       ? t("sessionPanel.unavailable")
       : effectiveOpen
@@ -343,16 +381,15 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if ((previousMode === "docked") !== (layoutMode === "docked")) {
       onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
     }
-    if (layoutMode !== previousMode || changedSession) {
-      const owner = layoutMode === "closed" ? undefined : {presentation:layoutMode};
-      heading.actions?.show(effectiveOpen);
-      showRows?.(owner);
-      showSections?.(owner);
+    if (layoutMode === previousMode && !changedSession) return false;
+    if (aside) {
+      if (layoutMode === "closed") aside.show(false);
+      else aside.show(true, props({presentation:layoutMode}));
+    } else {
+      if (hasNativeBody()) releaseBody();
+      if (effectiveOpen) mountBody();
     }
-    const wasOpen = previousMode !== "closed";
-    if (effectiveOpen !== wasOpen || (effectiveOpen && changedSession)) {
-      onVisibilityChange?.(effectiveOpen);
-    }
+    return true;
   }
 
   function updateMeter() {
@@ -414,13 +451,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   function renderPanelBody(): void {
     const activeTurns = updateIndicators();
-    if (layoutMode === "closed") {
-      releaseActivity();
-      sharedTasks?.clear();
-      if (panel.childElementCount > 0) panel.replaceChildren();
-      return;
-    }
-    if (environment.parentNode !== panel) panel.append(environment, sections);
+    if (!hasNativeBody()) return;
     const {cwd, location} = lastData;
     heading.title.textContent = t("sessionPanel.environment");
     if (cwd && location) {
@@ -578,7 +609,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       }
     }
     applyLayout(lastData.sessionId, next);
-    renderPanelBody();
   }
 
   const toggle = () => setOpen(layoutMode === "closed");
@@ -603,6 +633,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     dismissOverlay,
     refreshTools,
     getLayoutMode: () => layoutMode,
+    hasNativeBody,
     detailsVisible: () => !details.hidden,
     setFoldMode,
     setSandbox(mode) {
@@ -621,9 +652,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       const room = hasDockRoom(stageWidth, readingWidth);
       if (room === fits) return;
       fits = room;
-      const previousMode = layoutMode;
       applyLayout();
-      if (previousMode !== layoutMode) renderPanelBody();
     },
     update(data) {
       const previous = lastData;
@@ -636,10 +665,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         previous.telemetry?.context?.window !== data.telemetry?.context?.window;
       if (meterChanged) updateMeter();
       const viewChanged = changedLocale || previous.sessionId !== data.sessionId || previous.viewMode !== data.viewMode;
-      if (viewChanged) applyLayout(previous.sessionId);
-      if (viewChanged || meterChanged) {
-        contextMeterPill.hidden = data.sessionId === null || data.viewMode !== "chat" || !occupancy;
-      }
+      const remounted = viewChanged && applyLayout(previous.sessionId);
+      if (viewChanged || meterChanged) syncMeter();
       const environmentChanged = previous.location?.kind !== data.location?.kind ||
         (previous.location?.kind === "ssh" && data.location?.kind === "ssh" && previous.location.target !== data.location.target);
       if (!details.hidden) {
@@ -649,20 +676,18 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }
-      if (viewChanged || previous.cwd !== data.cwd ||
-          environmentChanged ||
+      if (remounted) {
+        if (!hasNativeBody()) updateIndicators();
+      } else if (viewChanged || previous.cwd !== data.cwd || environmentChanged ||
           previous.activeSessionRunning !== data.activeSessionRunning ||
           previous.details !== data.details) renderPanelBody();
     },
     dispose() {
       doc.removeEventListener("pointerdown", onPointerDown);
       onEndInsetChange?.(0);
+      if (aside) aside.dispose();
+      else if (hasNativeBody()) releaseBody();
       heading.actions?.dispose();
-      showRows?.(undefined);
-      showSections?.(undefined);
-      closeDetails();
-      releaseActivity();
-      sharedTasks?.clear();
       panel.remove();
       toggleButton.remove();
       contextMeterPill.remove();

@@ -5581,6 +5581,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   box-shadow: var(--rsi-elevation-panel);
 }
 .rsi-session-panel[hidden] { display: none; }
+.rsi-session-panel :focus-visible { outline-offset: -2px; }
 .rsi-session-panel[data-mode="overlay"] {
   width: 280px;
   z-index: 18;
@@ -5757,7 +5758,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-team-detail p { margin: 0; white-space: pre-wrap; }
 @media (pointer: coarse) {
-  [data-panel-section] .rsi-btn-ghost { min-height: 44px; }
+  .rsi-session-panel button { min-width: 44px; min-height: 44px; }
 }
 .rsi-activity-fold { color: var(--rsi-text-muted); font-size: 13px; }
 .rsi-panel-subagents {

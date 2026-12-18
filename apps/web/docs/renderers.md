@@ -150,6 +150,15 @@ and enforce the complete client composition contract:
   touch, drags and drafts. Escape, activation, leaving the row and card,
   scrolling, recycling, hiding the list or unloading the provider ends
   the preview. Opening it never reads or selects a conversation.
+- `conversation.chat.aside` supplies the open Chat panel in its current
+  `presentation` (docked or overlay). Its `dismissOverlay` only dismisses
+  the occurrence that supplied it. The toggle and width reservation remain
+  with the workbench. A replacement retires the built-in body, including
+  its details controls, probes and extension rows. A failed renderer falls
+  back to the built-in body. Closing, switching views and switching Sessions
+  release the outgoing body. A focused control returns to the panel toggle
+  when its renderer is removed. Keep the keyboard focus outline visible
+  even at the bottom of the scrollable panel.
 - The Session panel owns two Session lists, `conversation.session.panel.environment.row`
   and `conversation.session.panel.section`. Both receive `presentation`
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay
