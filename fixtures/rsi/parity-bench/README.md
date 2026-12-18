@@ -80,8 +80,10 @@ an optional feature with its keyboard switch only if it is off. Compare the
 first usable view, including differences in which catalog entries and controls
 ship. Capture Discover before starting source setup. For Connectors wait for
 the native Add HTTP server action and the reference Add MCP server action in
-the Connectors group. Leave both actions unopened. No package is installed
-or account linked.
+the Connectors group. The reference opens package details on activation.
+After enabling Connectors, reopen the inventory from the same signed-in
+workbench before capturing the list. Leave both add actions unopened.
+No package is installed or account linked.
 
 For pairing, open the owner's settings before creating any invitation.
 Reuse the first authenticated browser's cookies and IndexedDB profile in

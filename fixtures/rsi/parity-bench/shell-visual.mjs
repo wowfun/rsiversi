@@ -28,6 +28,11 @@ function pixelRects(locator) {
   }));
 }
 
+function workbenchUrl(page) {
+  const {origin, pathname} = new URL(page.url());
+  return origin + pathname;
+}
+
 async function openPlugins(page) {
   if (native) {
     await page.locator('[data-action="open-plugins"]').click();
@@ -39,7 +44,8 @@ async function openPlugins(page) {
     else await panel.getByRole('button', {name:/^(Add HTTP server|添加 HTTP 服务器)$/}).waitFor();
     return;
   }
-  await page.getByRole('button', {name:/^(Plugins|插件)$/}).click();
+  const launcher = page.getByRole('button', {name:/^(Plugins|插件)$/});
+  await launcher.click();
   const panel = page.locator('[data-plugin-panel]');
   await panel.getByRole('button', {name:/^(Shell|终端)$/}).waitFor();
   if (surface === 'plugins') return;
@@ -47,13 +53,20 @@ async function openPlugins(page) {
   const toggle = panel.getByRole('switch', {
     name:discover ? /Custom plugin indexes|插件索引/ : /Connectors|连接器/,
   });
-  if (await toggle.getAttribute('aria-checked') === 'false') await toggle.press('Space');
+  const enable = await toggle.getAttribute('aria-checked') === 'false';
+  if (enable) await toggle.press('Space');
   if (discover) {
     await panel.getByRole('tab', {name:/^(Discover|发现)$/}).click();
     await panel.getByText(/^(No plugin indexes yet|还没有插件索引)$/).waitFor();
   } else {
-    await panel.locator('[data-mine-group="connectors"]')
-      .getByRole('button', {name:/^(Add MCP server|添加 MCP 服务器)$/}).waitFor();
+    const add = panel.locator('[data-mine-group="connectors"]')
+      .getByRole('button', {name:/^(Add MCP server|添加 MCP 服务器)$/});
+    if (enable) {
+      await add.waitFor();
+      await openIdleWorkbench(page, workbenchUrl(page), false, false);
+      await launcher.click();
+    }
+    await add.waitFor();
   }
 }
 
@@ -190,8 +203,7 @@ try {
             storageState = pairing ? await context.storageState({indexedDB:true})
               : {cookies:await context.cookies(), origins:[]};
             for (const entry of storageState.origins) entry.localStorage = [];
-            const {origin, pathname} = new URL(page.url());
-            workbench = origin + pathname;
+            workbench = workbenchUrl(page);
           }
           await context.close();
         } catch (error) {
