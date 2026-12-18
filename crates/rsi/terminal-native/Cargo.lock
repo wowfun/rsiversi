@@ -1707,7 +1707,6 @@ dependencies = [
  "rsi-agent-context",
  "rsi-agent-session-protocol",
  "rsi-ai-protocol",
- "rsi-api-protocol",
  "rsi-execution",
  "rsi-media-protocol",
  "rsi-meta",
