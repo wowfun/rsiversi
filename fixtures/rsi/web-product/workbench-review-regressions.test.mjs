@@ -1090,6 +1090,10 @@ const mockMux = {
       if (req.target !== "sess_a") throw Error("Incorrect parent read");
       return {target:req.target,body:{session,descendants:window.__E2E__.childRemoved ? [] : [
         {task_name:"Check evidence", parent_session_id:"sess_child_1", status:{session_id:"proof", has_waking_message:true}},
+        ...Array.from({length:6}, (_, i) => ({
+          task_name:"Check evidence "+(i+3), parent_session_id:i ? "proof-"+(i+2) : "proof",
+          status:{session_id:"proof-"+(i+3)},
+        })),
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
         ...Array.from({length:12}, (_,i) => ({task_name:"Older "+i, parent_session_id:"sess_a",status:{session_id:"old_"+i}})),
       ]}};
@@ -1646,6 +1650,19 @@ window.__E2E__ = {
         return width >= 44 && height >= 44 && node.contains(document.elementFromPoint(x + width/2, y + height/2));
       })), [true,true,true,true]);
       if (process.env.RSI_WEB_REPORT) await disclosure.screenshot({path:join(process.env.RSI_WEB_REPORT,'subagent-touch-'+locale+'.png')});
+      for (let i = 0; i < 7; i++) await touchActivity.locator("li > details > summary").nth(i).tap();
+      const deepest = touchActivity.getByRole("button", {name:"Check evidence 8",exact:true});
+      await deepest.evaluate(el => el.scrollIntoView({block:"center"}));
+      assert.deepEqual(await deepest.evaluate(el => {
+        const label = document.createRange();
+        label.selectNodeContents(el);
+        const hit = node => {
+          const {x,y,width,height} = node.getBoundingClientRect();
+          return width >= 44 && height >= 44 && node.contains(document.elementFromPoint(x + width/2, y + height/2));
+        };
+        return {lines:label.getClientRects().length, task:hit(el), side:hit(el.parentElement.querySelector(".rsi-open-subagent"))};
+      }),{lines:1,task:true,side:true});
+      if (process.env.RSI_WEB_REPORT) await disclosure.screenshot({path:join(process.env.RSI_WEB_REPORT,'subagent-deep-'+locale+'.png')});
       await touchAside.tap();
       await disclosure.waitFor({state:'hidden'});
       await touchPage.locator('#rsi-inspector').getByText('complete',{exact:true}).waitFor();

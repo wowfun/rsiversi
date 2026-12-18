@@ -5503,6 +5503,11 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   max-width: 100%;
   text-align: start;
 }
+.rsi-panel-subagents li > button { padding-inline: 4px; }
+.rsi-panel-subagents li > span:first-of-type {
+  font-size: 13px;
+  color: var(--rsi-text-muted);
+}
 .rsi-panel-subagents .rsi-open-subagent {
   display: inline-flex;
   align-items: center;
@@ -5533,8 +5538,12 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-panel-subagents ul {
   list-style: none;
   margin: 4px 0;
-  padding-inline-start: 12px;
+  padding-inline-start: 10px;
   border-inline-start: 1px solid var(--rsi-border);
+}
+.rsi-panel-subagents ul ul ul {
+  padding-inline-start: 4px;
+  border-inline-start: 0;
 }
 .rsi-panel-subagents summary {
   cursor: pointer;
