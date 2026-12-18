@@ -218,7 +218,7 @@ impl ScopeLayer for Layer {
 #[derive(Debug)]
 pub struct PromptRegistry {
     layers: ScopedLayers<Layer>,
-    tool_order: Option<Vec<String>>,
+    tool_order: BTreeMap<String, usize>,
     next_transform: AtomicU64,
 }
 
@@ -241,16 +241,33 @@ impl PromptRegistry {
         tool_order: Option<Vec<String>>,
     ) -> ContributionResult<Self> {
         render::validate_order(tool_order.as_deref())?;
-        Ok(Self {
+        Ok(Self::with_validated_order(
+            root,
+            maximum_scoped_layers,
+            tool_order,
+        ))
+    }
+
+    fn with_validated_order(
+        root: ScopeRoot,
+        maximum_scoped_layers: usize,
+        tool_order: Option<Vec<String>>,
+    ) -> Self {
+        Self {
             layers: ScopedLayers::new(
                 root,
                 maximum_scoped_layers,
                 |_| Layer::default(),
                 || async { Ok(()) },
             ),
-            tool_order,
+            tool_order: tool_order
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(rank, name)| (name, rank))
+                .collect(),
             next_transform: AtomicU64::new(0),
-        })
+        }
     }
 
     /// Registers one exact named section and its caller-owned removal effect.
@@ -395,6 +412,68 @@ impl PromptRegistry {
             .map(|(assembly, _)| assembly)
     }
 
+    fn resolve_sections(
+        &self,
+        input: &PromptInput<'_>,
+        presentation: &mut PromptPresentation,
+    ) -> ContributionResult<Option<PresentedText>> {
+        enum Source<'a> {
+            Registered(&'a PromptSection),
+            Literal(&'a str),
+        }
+        let native = self
+            .layers
+            .effective_named(input.scope, |layer| &layer.sections)
+            .map_err(|error| invalid(error.to_string()))?;
+        let literals = rsi_agent_composition_protocol::prompt_literals(
+            input.header,
+            input.instructions,
+            input.external_sections,
+            native.iter().map(|(name, _)| name.as_str()),
+        )?;
+        if native
+            .iter()
+            .filter(|(_, section)| section.complete)
+            .nth(1)
+            .is_some()
+        {
+            return Err(invalid("multiple complete prompt sections"));
+        }
+        let mut sections = Vec::with_capacity(native.len() + literals.len());
+        sections.extend(native.iter().map(|(name, section)| {
+            (
+                name.as_str(),
+                section.declaration.order,
+                Source::Registered(section),
+            )
+        }));
+        sections.extend(
+            literals
+                .iter()
+                .map(|(id, order, text)| (id.as_str(), *order, Source::Literal(text))),
+        );
+        sections.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| render::names(a.0, b.0)));
+        let mut complete = None;
+        for (name, _, source) in sections {
+            let resolved = match source {
+                Source::Registered(section) => {
+                    let resolved = section.declaration.resolve(input)?;
+                    if section.complete {
+                        complete = Some(resolved.clone());
+                    }
+                    resolved
+                }
+                Source::Literal(text) => PresentedText {
+                    name: name.to_owned(),
+                    text: text.to_owned(),
+                    interpolate: false,
+                },
+            };
+            presentation.sections.push(resolved);
+        }
+        Ok(complete)
+    }
+
     async fn prepare_presentation(
         &self,
         input: &PromptInput<'_>,
@@ -413,87 +492,7 @@ impl PromptRegistry {
                     .insert(name, provider.resolve(input)?);
             }
         }
-        let mut sections = defaults(input);
-        let native_sections = self
-            .layers
-            .effective_named(input.scope, |layer| &layer.sections)
-            .map_err(|error| invalid(error.to_string()))?;
-        let mut explicit_names = std::collections::BTreeSet::new();
-        for instruction in input.instructions {
-            if !explicit_names.insert(instruction.producer.to_string()) {
-                return Err(invalid(format!(
-                    "duplicate prompt section {}",
-                    instruction.producer
-                )));
-            }
-        }
-        for (name, section) in native_sections {
-            if !explicit_names.insert(name.clone()) {
-                return Err(invalid(format!("duplicate prompt section {name}")));
-            }
-            if let Some(index) = sections
-                .iter()
-                .position(|previous| previous.declaration.name.as_str() == name)
-            {
-                sections[index] = section;
-            } else {
-                sections.push(section);
-            }
-        }
-        for external in input.external_sections {
-            if !external.order.is_finite() {
-                return Err(invalid("external prompt section order must be finite"));
-            }
-            if external.text.len()
-                > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES
-            {
-                return Err(invalid("prompt section exceeds 256 KiB"));
-            }
-            let section_name =
-                ContributionId::new(&external.name).map_err(|error| invalid(error.to_string()))?;
-            if !explicit_names.insert(external.name.clone()) {
-                return Err(invalid(format!(
-                    "duplicate prompt section {}",
-                    external.name
-                )));
-            }
-            let section = PromptSection {
-                declaration: TextDeclaration {
-                    name: section_name,
-                    order: external.order,
-                    text: PromptText::Literal(external.text.as_str().into()),
-                    interpolate: false,
-                },
-                complete: false,
-            };
-            if let Some(index) = sections
-                .iter()
-                .position(|previous| previous.declaration.name.as_str() == external.name)
-            {
-                sections[index] = section;
-            } else {
-                sections.push(section);
-            }
-        }
-        sections.sort_by(|a, b| {
-            a.declaration
-                .order
-                .total_cmp(&b.declaration.order)
-                .then_with(|| {
-                    render::names(a.declaration.name.as_str(), b.declaration.name.as_str())
-                })
-        });
-        if sections.iter().filter(|section| section.complete).count() > 1 {
-            return Err(invalid("multiple complete prompt sections"));
-        }
-        let mut complete = None;
-        for section in sections {
-            let resolved = section.declaration.resolve(input)?;
-            if section.complete {
-                complete = Some(resolved.clone());
-            }
-            presentation.sections.push(resolved);
-        }
+        let complete = self.resolve_sections(input, &mut presentation)?;
         let mut contexts = self.contexts(input.scope)?;
         contexts.sort_by(|a, b| a.declaration.order.total_cmp(&b.declaration.order));
         for context in &contexts {
@@ -503,11 +502,7 @@ impl PromptRegistry {
                     .push(context.declaration.resolve(input)?);
             }
         }
-        let tool_order = render::ordered_tools(
-            input.tools.iter().cloned(),
-            input.known_tools,
-            self.tool_order.as_deref(),
-        )?;
+        let tool_order = render::ordered_tools(input.tools, input.known_tools, &self.tool_order)?;
         let mut registered: Vec<_> = layers
             .iter()
             .flat_map(|layer| layer.transforms.snapshot())
@@ -593,46 +588,6 @@ impl PromptRegistry {
         assembly.presentation.contexts = contexts;
         Ok(())
     }
-}
-
-#[allow(clippy::cast_precision_loss)] // The admitted contribution count is far below f64's exact integer range.
-fn defaults(input: &PromptInput<'_>) -> Vec<PromptSection> {
-    let mut sections = Vec::with_capacity(input.instructions.len() + 2);
-    let mut add = |name: ContributionId, order, text: &str| {
-        sections.push(PromptSection {
-            declaration: TextDeclaration {
-                name,
-                order,
-                text: PromptText::Literal(text.into()),
-                interpolate: false,
-            },
-            complete: false,
-        });
-    };
-    add(
-        ContributionId::new("rsi.header").expect("static name"),
-        -2000.0,
-        input.header.settings().system_prompt(),
-    );
-    if let Some(persona) = input
-        .header
-        .delegation_policy()
-        .and_then(|policy| policy.persona())
-    {
-        add(
-            ContributionId::new("rsi.delegation").expect("static name"),
-            -1000.0,
-            persona,
-        );
-    }
-    for (index, instruction) in input.instructions.iter().enumerate() {
-        add(
-            instruction.producer.clone(),
-            index as f64,
-            &instruction.text,
-        );
-    }
-    sections
 }
 
 /// Renders accepted presentation once; temporary variables never enter durable state.

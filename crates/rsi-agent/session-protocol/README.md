@@ -160,7 +160,15 @@ an explicit cleared marker; provenance is not Tool or policy authority.
 `StepPrepared.prompt` is an optional tagged `StepPrompt` replacement. `Assembled`
 contains the complete resolved system sections (`<= 256 KiB` per section,
 `<= 1 MiB` total) and up to 64 `attributed_digests` mapping contributing
-identities to their SHA-256 section digests; `AppendToHeader` appends its sections
+identities to their SHA-256 section digests. Attribution uses the external
+owner of a named section when supplied. Header and delegation otherwise
+belong to `rsi.prompt-assembly`. Other sections use their own producer.
+Each owner's digest covers its resolved sections in presentation order.
+Each name and text contributes its little-endian u64 UTF-8 byte length
+followed by the bytes. Construction validates the sections before hashing.
+Durable inputs must also validate the digest count and representation.
+
+`AppendToHeader` appends its sections
 after Header/persona. Omission retains the current Step's tagged value. Empty assembled
 sections clear the full system prompt; empty appended sections retain Header/persona.
 Step start/end resets the value to empty append mode. Tool selection and application

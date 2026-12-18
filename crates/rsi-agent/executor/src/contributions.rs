@@ -184,13 +184,10 @@ impl Driver {
         selection: &rsi_agent_session_protocol::ModelSelection,
         run: &StageRun<'_>,
     ) -> std::result::Result<AgentCompositionPin, DriveFailure> {
-        let mut reserved = std::collections::BTreeSet::new();
         let assigned = source.replaced_preset_tools(preset.preset_id());
         let request_preset = || preset.clone().without_preset_tools(assigned.clone());
         let selected = request_preset();
-        selected.tools().visit_definitions(&mut |tool| {
-            reserved.insert(tool.name().to_owned());
-        });
+        let reserved = selected.tool_names();
         let token = run.cancellation.child_token();
         let _guard = token.clone().drop_guard();
         let capture = tokio::time::timeout_at(
@@ -519,6 +516,11 @@ impl Driver {
                 }
             }
         }
+        let known_tools = native_prompt.as_ref().and_then(|_| {
+            composition
+                .pre_delegation_tool_names()
+                .or_else(|| (!filters.is_empty()).then(|| offered.clone()))
+        });
         if !filters.is_empty() {
             offered.retain(|name| filters.iter().all(|filter| filter.admits(name)));
         }
@@ -533,24 +535,15 @@ impl Driver {
         {
             let producer = ContributionId::new("rsi.prompt-assembly").expect("static producer");
             let previous_runtime = fold.runtime_context();
-            let known_tools = composition.known_tool_names();
-            let external_producers: Vec<(String, ContributionId)> = external_sections
-                .iter()
-                .map(|ext| (ext.name.clone(), ext.producer.clone()))
-                .collect();
             let result = run.callback(&producer, async {
                 let prepared = assembler.assemble(rsi_agent_composition_protocol::PromptInput {
                     cwd: claim.working_coordinates().path(),
                     header: claim.header(), model: selection.expect("BeforeStep selection"),
                     scope: Some(scope), instructions: prompt.sections(),
                     external_sections,
-                    tools: &offered, known_tools: &known_tools,
+                    tools: &offered, known_tools: known_tools.as_deref().unwrap_or(&offered),
                 }, run.token.clone()).await?;
-                let prompt = rsi_agent_session_protocol::StepPrompt::assembled_attributed(
-                    prepared.sections,
-                    &external_producers,
-                );
-                prompt.validate().map_err(|error| rsi_agent_composition_protocol::ContributionError::Invalid(error.to_string()))?;
+                let prompt = attributed_prompt(prepared.sections, external_sections)?;
                 let mut ordered_names: Vec<_> = prepared.tool_order.iter().map(String::as_str).collect();
                 ordered_names.sort_unstable();
                 if !ordered_names.into_iter().eq(offered.iter().map(String::as_str)) {
@@ -805,98 +798,45 @@ impl Driver {
     }
 }
 
-#[allow(clippy::cast_precision_loss)] // Admitted contribution count is <= 64, exact in f64.
 fn assemble_standalone_named_sections(
     header: &rsi_agent_session_protocol::SessionHeader,
     instructions: &[rsi_agent_session_protocol::StepInstruction],
     external_sections: &[rsi_agent_composition_protocol::NamedPromptSection],
 ) -> ContributionResult<rsi_agent_session_protocol::StepPrompt> {
-    use rsi_agent_composition_protocol::ContributionError;
-    let mut rows: Vec<(ContributionId, f64, String)> =
-        Vec::with_capacity(2 + instructions.len() + external_sections.len());
-    rows.push((
-        ContributionId::new("rsi.header").expect("static name"),
-        -2000.0,
-        header.settings().system_prompt().to_owned(),
-    ));
-    if let Some(persona) = header
-        .delegation_policy()
-        .and_then(|policy| policy.persona())
-    {
-        rows.push((
-            ContributionId::new("rsi.delegation").expect("static name"),
-            -1000.0,
-            persona.to_owned(),
-        ));
-    }
-    let mut explicit_names = std::collections::BTreeSet::new();
-    for (index, instruction) in instructions.iter().enumerate() {
-        if !explicit_names.insert(instruction.producer.to_string()) {
-            return Err(ContributionError::Invalid(format!(
-                "duplicate prompt section {}",
-                instruction.producer
-            )));
-        }
-        rows.push((
-            instruction.producer.clone(),
-            index as f64,
-            instruction.text.clone(),
-        ));
-    }
-    let mut external_producers = Vec::with_capacity(external_sections.len());
-    for external in external_sections {
-        if !external.order.is_finite() {
-            return Err(ContributionError::Invalid(
-                "external prompt section order must be finite".into(),
-            ));
-        }
-        if external.text.len() > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES
-        {
-            return Err(ContributionError::Invalid(
-                "prompt section exceeds 256 KiB".into(),
-            ));
-        }
-        let section_id = ContributionId::new(&external.name)
-            .map_err(|error| ContributionError::Invalid(error.to_string()))?;
-        if !explicit_names.insert(external.name.clone()) {
-            return Err(ContributionError::Invalid(format!(
-                "duplicate prompt section {}",
-                external.name
-            )));
-        }
-        external_producers.push((external.name.clone(), external.producer.clone()));
-        if let Some(existing) = rows.iter_mut().find(|(id, _, _)| id == &section_id) {
-            *existing = (section_id, external.order, external.text.clone());
-        } else {
-            rows.push((section_id, external.order, external.text.clone()));
-        }
-    }
+    let mut rows = rsi_agent_composition_protocol::prompt_literals(
+        header,
+        instructions,
+        external_sections,
+        std::iter::empty(),
+    )?;
     rows.sort_by(|a, b| {
         a.1.total_cmp(&b.1)
             .then_with(|| a.0.as_str().encode_utf16().cmp(b.0.as_str().encode_utf16()))
     });
-    let mut sections = Vec::with_capacity(rows.len());
-    let mut total_bytes = 0_usize;
-    for (producer, _, text) in rows {
-        if text.is_empty() {
-            continue;
-        }
-        total_bytes = total_bytes.checked_add(text.len()).ok_or_else(|| {
-            ContributionError::Invalid("assembled prompt byte count overflow".into())
-        })?;
-        if total_bytes > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_BYTES {
-            return Err(ContributionError::Invalid(
-                "assembled prompt exceeds 1 MiB".into(),
-            ));
-        }
-        sections.push(rsi_agent_session_protocol::StepInstruction { producer, text });
-    }
-    let prompt =
-        rsi_agent_session_protocol::StepPrompt::assembled_attributed(sections, &external_producers);
-    prompt
-        .validate()
-        .map_err(|error| ContributionError::Invalid(error.to_string()))?;
-    Ok(prompt)
+    let sections = rows
+        .into_iter()
+        .filter(|(_, _, text)| !text.is_empty())
+        .map(
+            |(producer, _, text)| rsi_agent_session_protocol::StepInstruction {
+                producer,
+                text: text.to_owned(),
+            },
+        )
+        .collect();
+    attributed_prompt(sections, external_sections)
+}
+
+fn attributed_prompt(
+    sections: Vec<rsi_agent_session_protocol::StepInstruction>,
+    external: &[rsi_agent_composition_protocol::NamedPromptSection],
+) -> ContributionResult<rsi_agent_session_protocol::StepPrompt> {
+    rsi_agent_session_protocol::StepPrompt::assembled_attributed(
+        sections,
+        external
+            .iter()
+            .map(|section| (section.name.as_str(), &section.producer)),
+    )
+    .map_err(|error| rsi_agent_composition_protocol::ContributionError::Invalid(error.to_string()))
 }
 
 #[cfg(test)]

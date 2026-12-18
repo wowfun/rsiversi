@@ -21,10 +21,11 @@ only the request's resulting text. Rendering moves unchanged text into its resul
 it does not clone the accepted presentation for literal or variable-free sections.
 
 Sections sort by finite order then UTF-16 code-unit name order.
-External `NamedPromptSection` entries supplied on `PromptInput` merge into the
-same ordered section table, rejecting non-finite orders, duplicate section names
-within the same scope, individual sections exceeding 256 KiB, or total assembled
-prompt bytes exceeding 1 MiB.
+The [composition protocol](../composition-protocol/README.md#native-prompt-preparation)
+merges named literals with the visible registration names. Assembly resolves
+registered providers in section order and copies each selected literal
+directly into the presentation. Rendered sections are limited to 256 KiB
+each and 1 MiB in total.
 Contexts sort stably by finite order. Variables use `[a-z][a-z0-9_]*`; strict
 `{{name}}` interpolation rejects malformed, unknown or unresolved values, preserves
 a lone unclosed opener, and never rescans substituted values. Literal sections opt
@@ -55,6 +56,8 @@ they cannot mutate Tool definitions or create authority. Tool order has exactly 
 `<unlisted-tools>` marker, no duplicate names, and validates named entries against
 the pre-restriction universe. Known restricted names may be absent. Remaining admitted
 names sort by UTF-16 code units at the marker. Omission uses that canonical name order.
+The registry fixes the position of each configured entry at construction.
+Assembly orders only admitted names and never emits a configured but hidden name.
 
 Only resolved Step sections and entered runtime context persist. Temporary variables,
 callbacks, schemas and registrations remain request/generation owned. Cancellation

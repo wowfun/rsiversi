@@ -74,39 +74,30 @@ pub(crate) fn validate_order(order: Option<&[String]>) -> ContributionResult<()>
 }
 
 pub(crate) fn ordered_tools(
-    admitted: impl Iterator<Item = String>,
+    admitted: &[String],
     known: &[String],
-    order: Option<&[String]>,
+    positions: &BTreeMap<String, usize>,
 ) -> ContributionResult<Vec<String>> {
-    let mut admitted: Vec<_> = admitted.collect();
     if admitted.iter().any(|name| name == TOOL_ORDER_REST) {
         return Err(invalid(
             "reserved Tool presentation marker used as a Tool name",
         ));
     }
-    admitted.sort_by(|a, b| names(a, b));
-    let Some(order) = order else {
-        return Ok(admitted);
+    let mut result = admitted.to_vec();
+    let Some(&rest) = positions.get(TOOL_ORDER_REST) else {
+        result.sort_unstable_by(|a, b| names(a, b));
+        return Ok(result);
     };
-    for name in order {
-        if name != TOOL_ORDER_REST && !known.contains(name) {
-            return Err(invalid(format!(
-                "unregistered Tool presentation name {name}"
-            )));
-        }
+    let known: BTreeSet<_> = known.iter().collect();
+    if let Some(name) = positions
+        .keys()
+        .find(|&name| name != TOOL_ORDER_REST && !known.contains(name))
+    {
+        return Err(invalid(format!(
+            "unregistered Tool presentation name {name}"
+        )));
     }
-    let mut result = Vec::with_capacity(admitted.len());
-    for name in order {
-        if name == TOOL_ORDER_REST {
-            result.extend(
-                admitted
-                    .iter()
-                    .filter(|name| !order.contains(name))
-                    .cloned(),
-            );
-        } else if admitted.contains(name) {
-            result.push(name.clone());
-        }
-    }
+    let rank = |name: &String| positions.get(name).copied().unwrap_or(rest);
+    result.sort_unstable_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| names(a, b)));
     Ok(result)
 }

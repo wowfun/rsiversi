@@ -38,6 +38,8 @@ merges native and opted-in external `NamedPromptSection` entries, records
 (at most 64 entries), and contributes runtime context to the same complete
 batch used to compute positional input references. The atomic publication retains
 the existing domain/rejection receipt contract. An earlier rejection skips assembly.
+Standalone assembly uses the [same literal selection](../composition-protocol/README.md#native-prompt-preparation)
+and records the same attribution as the native path.
 Legacy application captures without `merge_into_prompt_assembler` retain
 `AppendToHeader` and their original callback ordering. Presentation order is
 separately validated against admitted Tools and passed to Context request options;
@@ -375,7 +377,9 @@ The first ordinary attempt asks the cursor to prepare either its request or a
 summary from one call-local projection. A returned summary enters the existing
 compaction loop; retries and post-summary emission rebuild against their current
 Fact prefix. Optional planning capacity refusal retains the ordinary emission path.
-The executor filters the pinned catalog before collecting shared
+For prompt assembly the unfiltered name list serves both presentation
+validation and execution selection until a delegation or Step filter separates
+them. The executor filters the pinned catalog before collecting shared
 [Tool definitions](../../rsi-tools/protocol/README.md). The temporary selection
 contains at most the admitted catalog's handles. It retains only the validated
 options for this Step, reserving their exact encoded weight before handing

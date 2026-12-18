@@ -2332,15 +2332,9 @@ impl AgentKernel {
             .pin_session(&child_header, None)
             .await
             .map_err(turn_composition_error)?;
-        let tool_names: std::collections::BTreeSet<_> = composition
-            .tools()
-            .definitions()
-            .iter()
-            .map(|tool| tool.name().to_owned())
-            .collect();
-        let shadows_output = tool_names
-            .iter()
-            .any(|name| name == rsi_agent_session_protocol::REPORT_RESULT_TOOL);
+        let tool_names = composition.tool_names();
+        let shadows_output = request.output_contract.is_some()
+            && tool_names.contains(rsi_agent_session_protocol::REPORT_RESULT_TOOL);
         let policy = rsi_agent_session_protocol::DelegationPolicy::freeze(
             record.as_ref().map(|record| &record.seed.role).or_else(|| {
                 request
@@ -2364,7 +2358,7 @@ impl AgentKernel {
                 }))
             })
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        if request.output_contract.is_some() && shadows_output {
+        if shadows_output {
             return Err(TurnError::Invalid(
                 "catalog shadows the reserved output Tool".into(),
             ));

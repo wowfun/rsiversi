@@ -61,6 +61,14 @@ ordinary execution may reuse the loaded state at the now-committed revision.
 
 ## Native prompt preparation
 
+Native and standalone assembly share the same borrowed literals. Header
+and delegation defaults are supplied only when a named section has not
+replaced them. Native registrations, Step instructions and external sections
+must have distinct explicit names. External orders and section bounds are
+checked before resolving native section providers. The [prompt registry](../prompt-assembly/README.md)
+owns provider ordering and transforms. The [executor](../executor/README.md)
+records contributor attribution on the resulting sections.
+
 An optional `PromptAssembler` is captured with the immutable composition generation
 and its exact scope. Its borrowed input contains the Header, actual model selection,
 ordered native guidance, admitted Tool names and the pre-restriction Tool-name
@@ -201,6 +209,9 @@ selection digest identifies a composition; it contains no executable reconstruct
 A claim-scoped Tool view filters both definitions and preparation against frozen
 delegation names. Query, wait and retirement retain exact invocation identities.
 The base generation and other claims' catalogs remain immutable and independent.
+Delegation and application reservations use only names visible on the selected
+pin. Prompt ordering can recognize names hidden by delegation or Step filters.
+That wider set never contributes execution authority.
 
 Finite resource requests enter the generation driver as validated opaque values.
 The driver validates contribution output and measures its complete response once,

@@ -92,7 +92,7 @@ impl PluginFactory for PromptAssemblyFactory {
         let config: Config = if desired.is_null() {
             Config::default()
         } else {
-            serde_json::from_value(desired.clone())
+            Config::deserialize(desired)
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?
         };
         render::validate_order(config.tool_order.as_deref())
@@ -109,14 +109,11 @@ impl PluginFactory for PromptAssemblyFactory {
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<Config>()?;
         let scope = plan.local::<AgentPromptScopeContract>()?;
-        let registry = Arc::new(
-            PromptRegistry::new(
-                scope.root.clone(),
-                plan.context().runtime().limits().topology.maximum_fibers,
-                config.tool_order,
-            )
-            .map_err(activation)?,
-        );
+        let registry = Arc::new(PromptRegistry::with_validated_order(
+            scope.root.clone(),
+            plan.context().runtime().limits().topology.maximum_fibers,
+            config.tool_order,
+        ));
         let owner = plan.context();
         let mut registrations = Vec::new();
         for section in config.sections {

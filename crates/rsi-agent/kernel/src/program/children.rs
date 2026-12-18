@@ -102,10 +102,7 @@ impl LiveRun {
             })
             .await
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "One captured Program binding validates its child tree position, execution owner and output policy together"
-    )]
+
     async fn prepare_child(
         &self,
         ordinal: u32,
@@ -153,14 +150,12 @@ impl LiveRun {
             path,
             task_name,
         };
+        let tool_names = self.composition.tool_names();
+        let shadows_output = request.output_contract.is_some()
+            && tool_names.contains(rsi_agent_session_protocol::REPORT_RESULT_TOOL);
         let policy = rsi_agent_session_protocol::DelegationPolicy::freeze(
             request.role.as_ref(),
-            self.composition
-                .tools()
-                .definitions()
-                .iter()
-                .map(|tool| tool.name().to_owned())
-                .collect(),
+            tool_names,
             self.header.delegation_policy(),
         )
         .map_err(session_error)?;
@@ -200,14 +195,7 @@ impl LiveRun {
                 }))
             })
             .map_err(session_error)?;
-        if header.initial_output().is_some()
-            && self
-                .composition
-                .tools()
-                .definitions()
-                .iter()
-                .any(|tool| tool.name() == rsi_agent_session_protocol::REPORT_RESULT_TOOL)
-        {
+        if shadows_output {
             return Err(invalid("catalog shadows the reserved output Tool"));
         }
         let composition = self

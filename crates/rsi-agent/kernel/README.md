@@ -11,7 +11,9 @@ existing work, idempotent retries and separately owned workflow steps intact.
 Agent, plugin and Program children share the smallest free positive path
 segment and unique task name rules under their direct parent. Program and
 Agent spawns use the Store's validated tree snapshot once for sibling
-selection. Program steps retain their own admission limits.
+selection. Each spawn uses the current Tool names for both delegation and
+the reserved reporting name check. The collision check precedes any narrowing
+by the child's role. Program steps retain their own admission limits.
 When the live limit is tighter
 than the durable bound, spawns in the same tree share the root submission
 key, acquired in the usual session order. A delegated task uses the

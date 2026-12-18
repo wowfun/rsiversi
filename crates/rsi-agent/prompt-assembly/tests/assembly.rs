@@ -479,6 +479,123 @@ async fn suppression_restores_required_context_and_never_runs_optional_provider(
 }
 
 #[tokio::test]
+async fn literals_replace_defaults_and_reject_collisions_before_provider_resolution() {
+    use rsi_agent_composition_protocol::NamedPromptSection;
+    use rsi_agent_session_protocol::StepInstruction;
+
+    let runtime = Runtime::default();
+    let root = ScopeRoot::new(16).unwrap();
+    let global = root.create(&runtime.root()).await.unwrap();
+    let registry = PromptRegistry::new(root, 8, None).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let _lease = registry
+        .section(
+            global.context().meta(),
+            PromptSection {
+                declaration: TextDeclaration {
+                    text: PromptText::Provider(Arc::new(Sample {
+                        calls: calls.clone(),
+                        value: Arc::new(Mutex::new("from provider".into())),
+                    })),
+                    ..text("native", 30.0, "")
+                },
+                complete: false,
+            },
+        )
+        .await
+        .unwrap();
+    let header = header();
+    let model = ModelSelection::baseline(header.settings());
+    let cancel = CancellationToken::new();
+    let mut request = input(&header, &model, None);
+    let instruction = [StepInstruction {
+        producer: ContributionId::new("guide").unwrap(),
+        text: "instructions".to_owned(),
+    }];
+    request.instructions = &instruction;
+    let external = |name: &str| NamedPromptSection {
+        name: name.into(),
+        order: 5.0,
+        text: "{{literal}}".to_owned(),
+        producer: ContributionId::new("plugin").unwrap(),
+    };
+    for name in ["guide", "native"] {
+        let duplicate = [external(name)];
+        let mut duplicate_input = input(&header, &model, None);
+        duplicate_input.instructions = &instruction;
+        duplicate_input.external_sections = &duplicate;
+        assert!(
+            registry
+                .presentation(&duplicate_input, &cancel)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let sections = [external("rsi.header")];
+    request.external_sections = &sections;
+    let assembly = registry.presentation(&request, &cancel).await.unwrap();
+    let rendered = render(assembly).unwrap();
+    assert_eq!(
+        rendered
+            .sections
+            .iter()
+            .map(|s| (s.producer.as_str(), s.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("guide", "instructions"),
+            ("rsi.header", "{{literal}}"),
+            ("native", "from provider")
+        ]
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn configured_positions_survive_request_changes_and_only_the_rest_sorts() {
+    let header = header();
+    let model = ModelSelection::baseline(header.settings());
+    let registry = PromptRegistry::new(
+        ScopeRoot::new(16).unwrap(),
+        8,
+        Some(vec![
+            "z".into(),
+            TOOL_ORDER_REST.into(),
+            "b".into(),
+            "a".into(),
+        ]),
+    )
+    .unwrap();
+    let mut input = input(&header, &model, None);
+    let known = ["a", "b", "m", "z", "c"].map(str::to_owned);
+    input.known_tools = &known;
+    input.tools = &known;
+    let cancel = CancellationToken::new();
+    let first = registry.presentation(&input, &cancel).await.unwrap();
+    assert_eq!(first.tool_order, ["z", "c", "m", "b", "a"]);
+    let subset = ["b", "c"].map(str::to_owned);
+    input.tools = &subset;
+    assert_eq!(
+        registry
+            .presentation(&input, &cancel)
+            .await
+            .unwrap()
+            .tool_order,
+        ["c", "b"]
+    );
+    input.tools = &[];
+    assert!(
+        registry
+            .presentation(&input, &cancel)
+            .await
+            .unwrap()
+            .tool_order
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn order_uses_pre_restriction_names_without_granting_authority() {
     let runtime = Runtime::default();
     let root = ScopeRoot::new(16).unwrap();

@@ -18,7 +18,7 @@ mod manifest;
 mod prompt;
 pub use prompt::{
     AgentPromptScope, AgentPromptScopeContract, NamedPromptSection, PreparedPrompt,
-    PromptAssembler, PromptAssemblerContract, PromptInput,
+    PromptAssembler, PromptAssemblerContract, PromptInput, prompt_literals,
 };
 mod report;
 mod request_tools;
@@ -333,18 +333,23 @@ impl AgentCompositionPin {
         self.tool_order.as_deref()
     }
 
-    /// Names known before delegation restriction, plus any request-owned reporting Tool.
-    pub fn known_tool_names(&self) -> Vec<String> {
+    /// Names visible to this pin after delegation and application reservations.
+    pub fn tool_names(&self) -> std::collections::BTreeSet<String> {
         let mut names = std::collections::BTreeSet::new();
-        if let Some(tools) = &self.unrestricted_tools {
-            tools.visit_definitions(&mut |tool| {
-                names.insert(tool.name().to_owned());
-            });
-        }
         self.tools.visit_definitions(&mut |tool| {
             names.insert(tool.name().to_owned());
         });
-        names.into_iter().collect()
+        names
+    }
+
+    /// Wider presentation vocabulary for delegated claims, including any reporting Tool.
+    pub fn pre_delegation_tool_names(&self) -> Option<Vec<String>> {
+        let original = self.unrestricted_tools.as_ref()?;
+        let mut names = self.tool_names();
+        original.visit_definitions(&mut |tool| {
+            names.insert(tool.name().to_owned());
+        });
+        Some(names.into_iter().collect())
     }
 
     /// Returns the exact immutable domain definitions frozen with this generation.

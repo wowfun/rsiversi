@@ -21,6 +21,71 @@ pub struct NamedPromptSection {
     pub text: String,
 }
 
+/// Selects borrowed literal sections for both native and standalone assembly.
+/// The caller supplies the names of already merged scoped registrations.
+///
+/// # Errors
+/// Rejects duplicate explicit names, invalid external declarations and oversized text.
+#[allow(clippy::cast_precision_loss)] // Admitted instruction counts fit exactly in f64.
+pub fn prompt_literals<'a, 'n>(
+    header: &'a SessionHeader,
+    instructions: &'a [StepInstruction],
+    external: &'a [NamedPromptSection],
+    native_names: impl Iterator<Item = &'n str>,
+) -> ContributionResult<Vec<(ContributionId, f64, &'a str)>> {
+    use crate::ContributionError::Invalid;
+    let section_id =
+        |name: &str| ContributionId::new(name).map_err(|error| Invalid(error.to_string()));
+    let mut names: std::collections::BTreeSet<_> = native_names.collect();
+    let mut rows = Vec::with_capacity(2 + instructions.len() + external.len());
+    for section in external {
+        if !section.order.is_finite() {
+            return Err(Invalid(
+                "external prompt section order must be finite".into(),
+            ));
+        }
+        if section.text.len() > rsi_agent_session_protocol::MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES {
+            return Err(Invalid("prompt section exceeds 256 KiB".into()));
+        }
+        let id = section_id(&section.name)?;
+        if !names.insert(section.name.as_str()) {
+            return Err(Invalid(format!(
+                "duplicate prompt section {}",
+                section.name
+            )));
+        }
+        rows.push((id, section.order, section.text.as_str()));
+    }
+    if !names.contains("rsi.header") {
+        rows.push((
+            section_id("rsi.header")?,
+            -2000.0,
+            header.settings().system_prompt(),
+        ));
+    }
+    if !names.contains("rsi.delegation")
+        && let Some(persona) = header
+            .delegation_policy()
+            .and_then(|policy| policy.persona())
+    {
+        rows.push((section_id("rsi.delegation")?, -1000.0, persona));
+    }
+    for (index, instruction) in instructions.iter().enumerate() {
+        if !names.insert(instruction.producer.as_str()) {
+            return Err(Invalid(format!(
+                "duplicate prompt section {}",
+                instruction.producer
+            )));
+        }
+        rows.push((
+            instruction.producer.clone(),
+            index as f64,
+            instruction.text.as_str(),
+        ));
+    }
+    Ok(rows)
+}
+
 /// Immutable values borrowed from one admitted request series.
 #[derive(Debug)]
 pub struct PromptInput<'a> {

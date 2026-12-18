@@ -7,6 +7,54 @@ use rsi_tools_protocol::ToolResultIdentity;
 use serde_json::json;
 
 #[test]
+fn attribution_uses_ordered_utf8_sections_and_only_one_digest_per_owner() {
+    use rsi_agent_session_protocol::{StepInstruction, StepPrompt};
+    use sha2::{Digest as _, Sha256};
+
+    let id = |name: &str| ContributionId::new(name).unwrap();
+    let section = |name: &str, text: &str| StepInstruction {
+        producer: id(name),
+        text: text.to_owned(),
+    };
+    let named = id("owner");
+    let prompt = StepPrompt::assembled_attributed(
+        vec![
+            section("rsi.header", "rules"),
+            section("z", "中文"),
+            section("native", "guide"),
+            section("a", "last"),
+        ],
+        [("a", &named), ("z", &named)],
+    )
+    .unwrap();
+    prompt.validate().unwrap();
+    let StepPrompt::Assembled {
+        attributed_digests, ..
+    } = prompt
+    else {
+        unreachable!()
+    };
+    let mut expected = Sha256::new();
+    for bytes in ["z", "中文", "a", "last"] {
+        expected.update((bytes.len() as u64).to_le_bytes());
+        expected.update(bytes.as_bytes());
+    }
+    assert_eq!(attributed_digests.len(), 3);
+    assert_eq!(
+        attributed_digests[&named],
+        format!("{:x}", expected.finalize())
+    );
+    assert!(attributed_digests.contains_key(&id("rsi.prompt-assembly")));
+    assert!(attributed_digests.contains_key(&id("native")));
+    let many = |n| (0..n).map(|i| section(&format!("p{i}"), "one")).collect();
+    assert!(StepPrompt::assembled_attributed(many(64), []).is_ok());
+    assert!(StepPrompt::assembled_attributed(many(65), []).is_err());
+    assert!(
+        StepPrompt::assembled_attributed(vec![section("a", "1"), section("a", "2")], []).is_err()
+    );
+}
+
+#[test]
 fn assembled_prompt_retains_all_existing_default_budgets() {
     use rsi_agent_session_protocol::{
         MAXIMUM_ASSEMBLED_PROMPT_BYTES, MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES,

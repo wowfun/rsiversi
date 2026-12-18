@@ -568,6 +568,16 @@ async fn exact_name_lookup_observes_reporting_and_delegation_authority() {
     .unwrap();
     let restricted = reporting.clone().for_delegation(Some(&policy));
     restricted.validate_tool_catalog().unwrap();
+    assert!(restricted.tool_names().is_empty());
+    assert_eq!(
+        restricted.pre_delegation_tool_names().unwrap(),
+        [REPORT_RESULT_TOOL]
+    );
+    assert_eq!(
+        reporting.tool_names(),
+        [REPORT_RESULT_TOOL.to_owned()].into()
+    );
+    assert!(reporting.pre_delegation_tool_names().is_none());
     assert!(restricted.tools().definition(REPORT_RESULT_TOOL).is_none());
     assert_eq!(restricted.tools().program_role(REPORT_RESULT_TOOL), None);
     assert_eq!(restricted.tools().scheduling(REPORT_RESULT_TOOL), None);
@@ -596,6 +606,7 @@ fn catalog_pin(definitions: Vec<ToolDefinition>) -> (AgentCompositionPin, Arc<Em
 #[test]
 fn cloned_pins_admit_the_borrowed_catalog_only_once() {
     let (pin, tools) = catalog_pin(Vec::new());
+    assert!(pin.pre_delegation_tool_names().is_none());
     pin.validate_tool_catalog().unwrap();
     pin.clone().validate_tool_catalog().unwrap();
     assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);

@@ -61,75 +61,47 @@ impl StepPrompt {
         }
     }
 
-    /// Constructs an assembled prompt with explicit per-contributor SHA-256 digests.
-    #[must_use]
-    pub fn assembled_with_digests(
+    /// Admits the resolved sections and attributes each owner's ordered text.
+    ///
+    /// # Errors
+    /// Rejects invalid sections or more than 64 distinct contributing owners.
+    pub fn assembled_attributed<'a>(
         sections: Vec<StepInstruction>,
-        attributed_digests: std::collections::BTreeMap<ContributionId, String>,
-    ) -> Self {
-        Self::Assembled {
-            sections,
-            attributed_digests,
-        }
-    }
-
-    /// Constructs an assembled prompt and computes SHA-256 attribution digests per contributor.
-    #[must_use]
-    #[allow(clippy::missing_panics_doc)]
-    pub fn assembled_attributed(
-        sections: Vec<StepInstruction>,
-        external_producers: &[(String, ContributionId)],
-    ) -> Self {
+        external_producers: impl IntoIterator<Item = (&'a str, &'a ContributionId)>,
+    ) -> Result<Self> {
         use sha2::{Digest as _, Sha256};
-        let mut hashers: std::collections::BTreeMap<ContributionId, Sha256> =
-            std::collections::BTreeMap::new();
-        let default_owner =
-            ContributionId::new("rsi.prompt-assembly").expect("static contribution id");
+        use std::collections::BTreeMap;
+        validate_assembled_sections(&sections)?;
+        let external: BTreeMap<_, _> = external_producers.into_iter().collect();
+        let default_owner = ContributionId::new("rsi.prompt-assembly")?;
+        let mut hashers: BTreeMap<&ContributionId, Sha256> = BTreeMap::new();
         for section in &sections {
-            let owner = external_producers
-                .iter()
-                .find_map(|(name, producer)| {
-                    (name == section.producer.as_str()).then(|| producer.clone())
-                })
-                .unwrap_or_else(|| {
-                    if matches!(section.producer.as_str(), "rsi.header" | "rsi.delegation") {
-                        default_owner.clone()
-                    } else {
-                        section.producer.clone()
-                    }
-                });
+            let name = section.producer.as_str();
+            let owner = external.get(name).copied().unwrap_or(match name {
+                "rsi.header" | "rsi.delegation" => &default_owner,
+                _ => &section.producer,
+            });
             let hasher = hashers.entry(owner).or_default();
-            hasher.update((section.producer.as_str().len() as u64).to_le_bytes());
-            hasher.update(section.producer.as_str().as_bytes());
-            hasher.update((section.text.len() as u64).to_le_bytes());
-            hasher.update(section.text.as_bytes());
+            for text in [name, &section.text] {
+                hasher.update((text.len() as u64).to_le_bytes());
+                hasher.update(text.as_bytes());
+            }
         }
+        validate_owner_count(hashers.len())?;
         let attributed_digests = hashers
             .into_iter()
-            .map(|(owner, hasher)| (owner, format!("{:x}", hasher.finalize())))
+            .map(|(owner, hasher)| (owner.clone(), format!("{:x}", hasher.finalize())))
             .collect();
-        Self::Assembled {
+        Ok(Self::Assembled {
             sections,
             attributed_digests,
-        }
+        })
     }
 
     /// Borrows the resolved sections without discarding their ownership tag.
     pub fn sections(&self) -> &[StepInstruction] {
         match self {
             Self::Assembled { sections, .. } | Self::AppendToHeader { sections } => sections,
-        }
-    }
-
-    /// Borrows attributed contribution SHA-256 digests when in [`Self::Assembled`] mode.
-    pub const fn attributed_digests(
-        &self,
-    ) -> Option<&std::collections::BTreeMap<ContributionId, String>> {
-        match self {
-            Self::Assembled {
-                attributed_digests, ..
-            } => Some(attributed_digests),
-            Self::AppendToHeader { .. } => None,
         }
     }
 
@@ -141,25 +113,34 @@ impl StepPrompt {
                 sections,
                 attributed_digests,
             } => {
-                if attributed_digests.len() > 64 {
-                    return Err(SessionError::Invalid(
-                        "too many attributed prompt digests".into(),
-                    ));
-                }
+                validate_owner_count(attributed_digests.len())?;
                 for digest in attributed_digests.values() {
                     super::validate_sha256("attributed prompt digest", digest)?;
                 }
-                validate_sections(
-                    sections,
-                    66,
-                    MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES,
-                    MAXIMUM_ASSEMBLED_PROMPT_BYTES,
-                    false,
-                    "System prompt",
-                )
+                validate_assembled_sections(sections)
             }
         }
     }
+}
+
+fn validate_owner_count(count: usize) -> Result<()> {
+    if count > 64 {
+        return Err(SessionError::Invalid(
+            "too many attributed prompt digests".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_assembled_sections(sections: &[StepInstruction]) -> Result<()> {
+    validate_sections(
+        sections,
+        66,
+        MAXIMUM_ASSEMBLED_PROMPT_SECTION_BYTES,
+        MAXIMUM_ASSEMBLED_PROMPT_BYTES,
+        false,
+        "System prompt",
+    )
 }
 
 /// Validates a complete ordered Step instruction assembly.
