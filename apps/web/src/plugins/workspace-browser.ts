@@ -277,14 +277,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.setAttribute("role", "treeitem");
     }
     rowBindings.set(wrapper, binding);
-    const prefetch = () => controller.prefetchSessionHistory(binding.item.sessionId);
-    row.addEventListener("pointerenter", ev => {
-      if (ev.buttons === 0) prefetch();
-    });
-    row.addEventListener("focus", prefetch);
-    row.addEventListener("pointerdown", ev => {
-      if (ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) prefetch();
-    });
     row.onclick = () => { navigate(); void controller.selectSession(binding.item); };
     return binding;
   }

@@ -956,15 +956,6 @@ interface HistoryPageSnapshot {
   before: number | null;
 }
 
-interface PrefetchedHistoryRecord {
-  sessionId: string;
-  includeCoordinates: boolean;
-  abort: AbortController;
-  timer: ReturnType<typeof setTimeout>;
-  promise: Promise<HistoryPageSnapshot>;
-  resolvedPage?: HistoryPageSnapshot;
-}
-
 export class WorkbenchController {
   readonly mux: MuxClient;
   readonly setup: SetupController;
@@ -1009,7 +1000,6 @@ export class WorkbenchController {
 
   #selectionSeq = 0;
   #attachAbort?: AbortController;
-  #prefetchedHistory?: PrefetchedHistoryRecord;
   #pendingStreamAttach?: { run: () => void; cancel: () => void };
   #interactionRead = 0;
   #workspacePluginRead?: AbortController;
@@ -1455,7 +1445,6 @@ export class WorkbenchController {
       void this.selectSession(matching.sessionId);
       return;
     }
-    this.#clearPrefetchedHistory();
     const wsChanged = workspaceId !== snap.activeWorkspaceId;
     this.#selectionSeq += 1;
     this.#disposeSessionStreams();
@@ -1624,7 +1613,6 @@ export class WorkbenchController {
   }
 
   async archiveSession(session: string, action: ArchiveAction) {
-    this.#clearPrefetchedHistory();
     let uncertain = false;
     try {
       const activity = await changeArchive(this.mux, session, action);
@@ -1751,7 +1739,6 @@ export class WorkbenchController {
   }
 
   async forkThroughTurn(turnId: string): Promise<string | null> {
-    this.#clearPrefetchedHistory();
     const { activeSessionId, activeWorkspaceId } = this.store.getSnapshot();
     if (!activeSessionId || !turnId) return null;
     return this.createSession(activeWorkspaceId ?? undefined, {
@@ -1782,51 +1769,6 @@ export class WorkbenchController {
       if (selection === this.#selectionSeq) this.store.setState(s => ({...s, lastError:sessionErrorMessage(error)}));
       return null;
     }
-  }
-
-  #clearPrefetchedHistory(): void {
-    const prefetched = this.#prefetchedHistory;
-    if (!prefetched) return;
-    this.#prefetchedHistory = undefined;
-    clearTimeout(prefetched.timer);
-    prefetched.abort.abort();
-  }
-
-  prefetchSessionHistory(sessionId: string): void {
-    if (!sessionId) return;
-    const snap = this.store.getSnapshot();
-    if (sessionId === snap.activeSessionId) return;
-    if (this.#prefetchedHistory?.sessionId === sessionId) return;
-    this.#clearPrefetchedHistory();
-    const item = snap.sessions.find(i => i.sessionId === sessionId);
-    const includeCoordinates = !item?.workspaceCoordinates;
-    const abort = new AbortController();
-    const timer = setTimeout(() => {
-      if (this.#prefetchedHistory?.abort === abort) {
-        this.#prefetchedHistory = undefined;
-      }
-      abort.abort();
-    }, 2_000);
-    const promise = this.#readHistoryPage(sessionId, null, includeCoordinates, abort.signal);
-    const record: PrefetchedHistoryRecord = {
-      sessionId,
-      includeCoordinates,
-      abort,
-      timer,
-      promise,
-    };
-    this.#prefetchedHistory = record;
-    promise.then(
-      page => {
-        if (this.#prefetchedHistory === record) record.resolvedPage = page;
-      },
-      () => {
-        if (this.#prefetchedHistory === record) {
-          clearTimeout(record.timer);
-          this.#prefetchedHistory = undefined;
-        }
-      },
-    );
   }
 
   selectSession(selection: string | ConversationLabel): Promise<void> {
@@ -1884,31 +1826,48 @@ export class WorkbenchController {
     const snap = this.store.getSnapshot();
     const sameSession = sessionId === snap.activeSessionId;
     if (!sameSession) this.#clearTerminals();
-    const item = snap.sessions.find(row => row.sessionId === sessionId);
+    const {sessions} = snap;
+    const item = sessions.find(row => row.sessionId === sessionId);
     const coordinates = (sameSession ? snap.activeWorkspace : undefined) ?? item?.workspaceCoordinates;
     const draft = this.#selectComposer(`session:${sessionId}`);
     const bindingPending = sameSession && !snap.historyLoaded;
 
-    // Start the read before notifying the view. A completed prefetch opens in one update.
-    const prefetched = this.#prefetchedHistory;
-    let ready: HistoryPageSnapshot | undefined;
-    let read: Promise<HistoryPageSnapshot>;
-    if (prefetched?.sessionId === sessionId && (coordinates || prefetched.includeCoordinates)) {
-      this.#prefetchedHistory = undefined;
-      clearTimeout(prefetched.timer);
-      if (!bindingPending) ready = prefetched.resolvedPage;
-      if (!ready) attachAbort.signal.addEventListener("abort", () => prefetched.abort.abort(), {once:true});
-      read = prefetched.promise;
-    } else {
-      this.#clearPrefetchedHistory();
-      read = this.#readHistoryPage(sessionId, null, !coordinates, attachAbort.signal);
-    }
-
+    const read = this.#readHistoryPage(sessionId, null, !coordinates, attachAbort.signal);
     const selectedLabel = typeof selection === "string"
       ? item ?? (sameSession ? snap.activeSummary : undefined)
       : selection;
-    const history = (page: HistoryPageSnapshot, label: ConversationLabel | undefined) => {
-      const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
+    const workspace = sessionWorkspace(snap, item, coordinates);
+    this.store.setState(s => ({
+      ...s,
+      ...workspace,
+      activeSessionId: sessionId,
+      activeSummary: selectedLabel,
+      draft,
+      lastError: draft.error,
+      activeSessionRunning: bindingPending && s.activeSessionRunning,
+      lastTerminalTurn: undefined,
+      historyLoaded: false,
+      queue: emptyQueue,
+      entries: bindingPending ? s.entries : [],
+      earlierHistoryBefore: null,
+      reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
+      sessionModelSelection: null,
+      sessionModelUnavailableReason: null,
+      turnModelOverride: bindingPending ? s.turnModelOverride : null,
+      inheritedEntries: [], loadingEarlierHistory: false,
+      liveEntries: [], liveSurfaces: [], approvals: [], questions: [],
+      terminalCatalog: sameSession ? s.terminalCatalog : null,
+      terminalTabs: sameSession ? s.terminalTabs : [],
+      activeTerminalKey: this.#activeTerminalKey,
+    }));
+    if (workspace.activeWorkspaceId !== snap.activeWorkspaceId) this.#watchWorkspacePlugins();
+
+    let page: HistoryPageSnapshot;
+    try {
+      page = await read;
+      if (seq !== this.#selectionSeq) return;
+      const current = this.store.getSnapshot();
+      const pending = bindingPending && current.entries.length ? current.entries.slice() : undefined;
       this.#includePageUsage(page);
       if (page.durableControlSeq > 0) this.#observeControlRevision(page.durableControlSeq);
       const entries = page.entries.map(row => {
@@ -1924,65 +1883,26 @@ export class WorkbenchController {
         for (const row of pending) {
           if (!page.queue.items.some(item => row.id === `optimistic-${item.message_id}`)) entries.push(row);
         }
-        running ||= this.store.getSnapshot().activeSessionRunning;
+        running ||= current.activeSessionRunning;
       }
       this.#durableTurnRunning = running;
       this.#observedFactSeq = page.durableSeq;
-      return {
-        ...(page.durableSeq ? this.#publishedLabels(label) : undefined),
-        historyLoaded: true, entries, queue: page.queue,
-        earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
-        activeSessionRunning: running, lastTerminalTurn: page.lastTerminalTurn,
-      };
-    };
-
-    const workspace = sessionWorkspace(snap, item, ready?.coordinates ?? coordinates);
-    const loaded = ready && history(ready, selectedLabel);
-    this.store.setState(s => ({
-      ...s,
-      ...workspace,
-      activeSessionId: sessionId,
-      activeSummary: selectedLabel,
-      draft,
-      lastError: draft.error,
-      ...(loaded ?? {
-        activeSessionRunning: bindingPending && s.activeSessionRunning,
-        lastTerminalTurn: undefined,
-        historyLoaded: false,
-        queue: emptyQueue,
-        entries: bindingPending ? s.entries : [],
-        earlierHistoryBefore: null,
-      }),
-      reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
-      sessionModelSelection: null,
-      sessionModelUnavailableReason: null,
-      turnModelOverride: bindingPending ? s.turnModelOverride : null,
-      inheritedEntries: [], loadingEarlierHistory: false,
-      liveEntries: [], liveSurfaces: [], approvals: [], questions: [],
-      terminalCatalog: sameSession ? s.terminalCatalog : null,
-      terminalTabs: sameSession ? s.terminalTabs : [],
-      activeTerminalKey: this.#activeTerminalKey,
-    }));
-    if (workspace.activeWorkspaceId !== snap.activeWorkspaceId) this.#watchWorkspacePlugins();
-
-    let page = ready;
-    if (!page) {
-      try {
-        page = await read;
-        if (seq !== this.#selectionSeq) return;
-        const current = this.store.getSnapshot();
-        const contents = history(page, current.activeSummary);
-        const resolved = page.coordinates && sessionWorkspace(
-          current, current.sessions.find(row => row.sessionId === sessionId), page.coordinates,
-        );
-        this.store.setState(s => ({...s, ...resolved, ...contents}));
-        if (resolved && resolved.activeWorkspaceId !== current.activeWorkspaceId) this.#watchWorkspacePlugins();
-      } catch (error) {
-        if (seq === this.#selectionSeq) this.store.setState(s => ({
-          ...s, lastError: error instanceof Error ? error.message : String(error),
-        }));
-        return;
-      }
+      const resolved = page.coordinates && sessionWorkspace(
+        current, current.sessions === sessions ? item : current.sessions.find(row => row.sessionId === sessionId), page.coordinates,
+      );
+      const labels = page.durableSeq ? this.#publishedLabels(current.activeSummary) : undefined;
+      this.store.setState(s => ({
+        ...s, ...resolved, ...labels,
+        historyLoaded:true, entries, queue:page.queue,
+        earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
+        activeSessionRunning:running, lastTerminalTurn:page.lastTerminalTurn,
+      }));
+      if (resolved && resolved.activeWorkspaceId !== current.activeWorkspaceId) this.#watchWorkspacePlugins();
+    } catch (error) {
+      if (seq === this.#selectionSeq) this.store.setState(s => ({
+        ...s, lastError: error instanceof Error ? error.message : String(error),
+      }));
+      return;
     }
     const { durableSeq, durableControlSeq } = page;
     for (const intent of page.unmatchedToolIntents) rememberTool(this.#pendingTools, intent);
@@ -2456,7 +2376,6 @@ export class WorkbenchController {
   }
 
   async submitPrompt(text: string, delivery: Delivery = "next_turn"): Promise<{ restoreText?: string }> {
-    this.#clearPrefetchedHistory();
     const snap = this.store.getSnapshot();
     this.#flushPendingStreamAttach();
     const draft = snap.draft;
@@ -4024,7 +3943,6 @@ export class WorkbenchController {
     this.#unsubBridgeClose = null;
     this.#clearAttachmentPreviews();
     this.#stopWorkspacePlugins();
-    this.#clearPrefetchedHistory();
     this.#disposeSessionStreams();
     this.mux.close();
   }

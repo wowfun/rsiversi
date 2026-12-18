@@ -726,7 +726,6 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
   const refreshCalls = [];
   const controller = {
     store,
-    prefetchSessionHistory() {},
     async selectSession() {},
     async refreshRecentSessions(direction, limit) {
       refreshCalls.push({ direction, limit });
@@ -1183,7 +1182,6 @@ test("flat Session controls follow reused rows while an earlier pin is pending",
   const archives = [];
   const controller = {
     store,
-    prefetchSessionHistory() {},
     setSessionPin(id, pin) {
       pins.push([id, pin]);
       return pins.length === 1 ? first.promise : second.promise;
@@ -1267,7 +1265,6 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
     const selected = [];
     const controller = {
       store,
-      prefetchSessionHistory() {},
       async selectSession(item) {
         selected.push(item.sessionId);
       },

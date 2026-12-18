@@ -1405,6 +1405,7 @@ window.__E2E__ = {
     await checkEmptySessionLayout(context, serverOrigin, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkContributedViews(context, serverOrigin, locale);
+    await checkHistoryDemand(context, serverOrigin);
     await checkSidebarPanels(context, serverOrigin, locale);
     await checkFailedContributions(context, serverOrigin);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
@@ -5000,6 +5001,53 @@ async function checkContributedViews(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkHistoryDemand(context, origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440, height:900});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const rows = page.locator('.rsi-session-item[data-session-id^="browse-"]');
+    await page.locator('.rsi-session-item[data-session-id="sess_a"]').waitFor();
+    await page.evaluate(() => {
+      const {controller, wsA} = window.__E2E__;
+      const sessions = Array.from({length:5}, (_, i) => ({
+        workspaceId:wsA, sessionId:"browse-" + i, title:"Session " + i,
+      }));
+      controller.store.setState(s => ({...s, sessions, activeSessionId:null, activeWorkspaceId:wsA}));
+    });
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({req,path}) =>
+      path.includes("/conversation-history/") && String(req.target).startsWith("browse-")).length);
+    assert.equal(await rows.count(),5);
+    for (let i = 0; i < 5; i++) await rows.nth(i).hover();
+    const hover = await reads();
+    for (let i = 4; i >= 0; i--) await rows.nth(i).focus();
+    const focus = await reads();
+    await rows.nth(1).dispatchEvent("pointerdown", {pointerType:"touch", button:0});
+    await rows.nth(1).dispatchEvent("pointercancel", {pointerType:"touch"});
+    await rows.nth(0).hover();
+    await page.mouse.down();
+    await page.mouse.move(700, 180);
+    await page.mouse.up();
+    const cancel = await reads();
+    const selected = rows.nth(2);
+    await selected.click({trial:true});
+    const trial = await reads();
+    await selected.click();
+    const opened = id => page.waitForFunction(sessionId => {
+      const s = window.__E2E__.controller.store.getSnapshot();
+      return s.activeSessionId === sessionId && s.historyLoaded;
+    }, id);
+    await opened("browse-2");
+    const open = await reads();
+    await rows.nth(4).press("Enter");
+    await opened("browse-4");
+    const keyboard = await reads();
+    console.info("directory history reads", JSON.stringify({hover, focus, cancel, trial, open, keyboard}));
+    assert.deepEqual([hover, focus, cancel, trial, open, keyboard], [0,0,0,0,1,2]);
+  } finally { await page.close(); }
 }
 
 async function checkSidebarPanels(context, origin, locale, touch = false) {

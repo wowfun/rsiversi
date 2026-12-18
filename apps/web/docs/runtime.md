@@ -158,8 +158,12 @@ needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
 the original event boundary. Initial conversation opens and earlier-page loads request the
 server-derived [`session/conversation-history/12/read`](../../../crates/rsi/session-api/README.md)
-projection. Prefetch keeps the server rows until selection. Display
-converts each row directly to an entry, using the human message ID only
+projection. Selecting a Session starts its history read before publishing
+the pending view, including when opened by keyboard. The selected view
+publishes loaded history only after the reply. Browsing the directory,
+moving focus or cancelling a pointer gesture starts no history request.
+Changing the selection aborts the read and discards late replies.
+Display converts each row directly to an entry, using the human message ID only
 to reconcile the corresponding optimistic send. A fork lookup that needs
 only the terminal Turn and pagination cursor creates no display entries.
 The selected attachment merges Turn usage at the same cut as its transcript. Earlier pages can complete a partial Turn. Live settlements

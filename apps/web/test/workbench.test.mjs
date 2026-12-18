@@ -2004,7 +2004,7 @@ test("creating a draft keeps the requested identity and the Header's directory",
   assert.equal(row.cwd,"/origin/nested");
 });
 
-test("workspace selection uses a ready history page without publishing an intermediate directory", async t => {
+test("workspace selection reads one page without publishing an intermediate directory", async t => {
   const calls = [];
   const controller = new WorkbenchController({
     onStatusChange: () => () => {}, close() {},
@@ -2024,16 +2024,17 @@ test("workspace selection uses a ready history page without publishing an interm
   controller.store.setState(s => ({...s,workspaces:[workspace], sessions:[{
     sessionId:"listed",title:null,cwd:"/root",workspaceId:"ws",workspaceCoordinates:coordinates,
   }]}));
-  controller.prefetchSessionHistory("listed");
-  await new Promise(resolve => setImmediate(resolve));
   const selections = [];
   const stop = controller.store.subscribe(() => {
     const state = controller.store.getSnapshot();
     selections.push([state.activeSessionId,state.historyLoaded,controller.localSessionWorkspace]);
   });
   controller.selectWorkspace("ws");
+  assert.deepEqual(selections, [["listed",false,"/root/checkout"]]);
+  await new Promise(resolve => setImmediate(resolve));
   stop();
-  assert.deepEqual(selections, [["listed",true,"/root/checkout"]]);
+  assert.deepEqual(selections.at(-1), ["listed",true,"/root/checkout"]);
+  assert(selections.every(([id,,path]) => id === "listed" && path === "/root/checkout"));
   assert.equal(controller.store.getSnapshot().entries[0].text, "hello");
   assert.equal(calls.length, 1);
   assert.equal("include_coordinates" in calls[0].input, false);

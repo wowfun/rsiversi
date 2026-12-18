@@ -3630,7 +3630,7 @@ export function mountWorkbenchApp(
     const {rightOpen, rightTab, secondaryTab} = dock.store.getSnapshot();
     const splitReview = rightOpen && secondaryTab === "review";
     const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
-    if ((historyOpened || (sessionChanged && next.historyLoaded)) && (tab === "review" || splitReview)) {
+    if (historyOpened && (tab === "review" || splitReview)) {
       void controller.loadDiffReview();
     }
     if (!sessionChanged && (next.connected !== prevModel.connected || historyOpened)) {
