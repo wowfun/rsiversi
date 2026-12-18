@@ -42,16 +42,8 @@ impl Initialization {
         let mut bytes = 0usize;
         for (selector, program) in &self.programs {
             execution::validate_selector(selector)?;
-            program.validate().map_err(|_| FrameError::Invalid)?;
-            bytes = bytes
-                .saturating_add(selector.len())
-                .saturating_add(program.command.len());
-            for (key, value) in &program.environment {
-                bytes = bytes
-                    .saturating_add(key.len())
-                    .saturating_add(value.len())
-                    .saturating_add(2);
-            }
+            let selection_bytes = program.validate().map_err(|_| FrameError::Invalid)?;
+            bytes += selector.len() + selection_bytes;
             if bytes > rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES {
                 return Err(FrameError::Capacity);
             }
@@ -63,6 +55,31 @@ impl Initialization {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initialization_includes_selector_command_and_framed_environment_once() {
+        let maximum = rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES;
+        let mut policy = ProgramPolicy {
+            command: "tool".into(),
+            environment: vec![("K".into(), "v".repeat(maximum - 4 - 3 - 1))],
+        };
+        assert_eq!(policy.validate(), Ok(maximum - 1));
+        let initialization = |program| Initialization {
+            apply_patch: false,
+            workspace_context: false,
+            directory_picker: false,
+            programs: BTreeMap::from([("p".into(), program)]),
+        };
+        initialization(policy.clone()).validate().unwrap();
+        policy.environment[0].1.push('v');
+        assert_eq!(policy.validate(), Ok(maximum));
+        assert_eq!(
+            initialization(policy.clone()).validate(),
+            Err(FrameError::Capacity)
+        );
+        policy.environment[0].1.push('v');
+        assert_eq!(policy.validate(), Err(rsi_process::ProcessError::Capacity));
+    }
+
     #[test]
     fn builtin_selectors_cannot_be_replaced_and_count_toward_the_catalog_bound() {
         let policy = ProgramPolicy {

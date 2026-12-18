@@ -14,7 +14,7 @@ use rsi_meta_contract::LocalContract;
 use rsi_sandbox::{ConfinedProcess, MAXIMUM_SANDBOX_ARGUMENTS, MAXIMUM_SANDBOX_PLAN_BYTES};
 #[cfg(not(windows))]
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
@@ -164,15 +164,40 @@ fn validate_process_plan(process: &ConfinedProcess) -> Result<()> {
 
 /// Validates a complete explicit child environment without reading ambient values.
 pub fn validate_environment(environment: &[(OsString, OsString)]) -> Result<()> {
-    if environment.len() > MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES {
-        return Err(ProcessError::InvalidInput(format!(
-            "process environment exceeds {MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES} entries"
-        )));
+    validate_environment_pairs(environment.iter().map(|(name, value)| (name, value)))
+        .map(|_| ())
+        .map_err(|error| match error {
+            ProcessError::Capacity if environment.len() > MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES => {
+                ProcessError::InvalidInput(format!(
+                    "process environment exceeds {MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES} entries"
+                ))
+            }
+            ProcessError::Capacity => ProcessError::InvalidInput(format!(
+                "process environment exceeds {MAXIMUM_PROCESS_ENVIRONMENT_BYTES} bytes"
+            )),
+            error => error,
+        })
+}
+
+/// Validates borrowed native or text pairs and returns their framed byte count.
+/// A caller composing a larger selection can reuse the count and distinguish
+/// capacity exhaustion from malformed names or values.
+pub fn validate_environment_pairs<'a, S: AsRef<OsStr> + 'a>(
+    environment: impl ExactSizeIterator<Item = (&'a S, &'a S)>,
+) -> Result<usize> {
+    let entries = environment.len();
+    if entries > MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES {
+        return Err(ProcessError::Capacity);
     }
     let mut environment_bytes = 0_usize;
     #[cfg(not(windows))]
     let mut names = BTreeSet::new();
+    // Command compares Windows names using the same ordinal rule as spawn.
+    // It receives only names and empty values and never starts a process.
+    #[cfg(windows)]
+    let mut names = std::process::Command::new("");
     for (name, value) in environment {
+        let (name, value) = (name.as_ref(), value.as_ref());
         if name.is_empty() {
             return Err(ProcessError::InvalidInput(
                 "process environment names must be nonempty".into(),
@@ -187,37 +212,30 @@ pub fn validate_environment(environment: &[(OsString, OsString)]) -> Result<()> 
             ));
         }
         environment_bytes = environment_bytes
-            .checked_add(name.len())
-            .and_then(|bytes| bytes.checked_add(value.len()))
-            .and_then(|bytes| bytes.checked_add(2))
-            .ok_or_else(|| {
-                ProcessError::InvalidInput("process environment byte count overflowed".into())
-            })?;
+            .saturating_add(name.len())
+            .saturating_add(value.len())
+            .saturating_add(2);
         if environment_bytes > MAXIMUM_PROCESS_ENVIRONMENT_BYTES {
-            return Err(ProcessError::InvalidInput(format!(
-                "process environment exceeds {MAXIMUM_PROCESS_ENVIRONMENT_BYTES} bytes"
-            )));
+            return Err(ProcessError::Capacity);
         }
         #[cfg(not(windows))]
-        if !names.insert(name) {
+        if entries > 1 && !names.insert(name) {
             return Err(ProcessError::InvalidInput(
                 "process environment names must be unique".into(),
             ));
         }
-    }
-    #[cfg(windows)]
-    {
-        // Command's environment map uses Windows ordinal name comparison. Only
-        // names enter this map; no process starts and no ambient values are read.
-        let mut names = std::process::Command::new("");
-        names.envs(environment.iter().map(|(name, _)| (name, "")));
-        if names.get_envs().count() != environment.len() {
-            return Err(ProcessError::InvalidInput(
-                "process environment names must be unique on Windows".into(),
-            ));
+        #[cfg(windows)]
+        if entries > 1 {
+            names.env(name, "");
         }
     }
-    Ok(())
+    #[cfg(windows)]
+    if entries > 1 && names.get_envs().count() != entries {
+        return Err(ProcessError::InvalidInput(
+            "process environment names must be unique on Windows".into(),
+        ));
+    }
+    Ok(environment_bytes)
 }
 
 fn validate_capture(stdout: usize, stderr: usize, grace: u64) -> Result<()> {
@@ -478,6 +496,35 @@ mod tests {
                 "accepted an environment entry that process APIs cannot represent: {spec:?}"
             );
         }
+    }
+
+    #[test]
+    fn borrowed_environment_checks_native_name_identity_and_framing() {
+        let mut env = std::collections::BTreeMap::from([(
+            "X".to_owned(),
+            "x".repeat(MAXIMUM_PROCESS_ENVIRONMENT_BYTES - 3),
+        )]);
+        assert_eq!(
+            validate_environment_pairs(env.iter()),
+            Ok(MAXIMUM_PROCESS_ENVIRONMENT_BYTES)
+        );
+        env.get_mut("X").unwrap().push('x');
+        assert_eq!(
+            validate_environment_pairs(env.iter()),
+            Err(ProcessError::Capacity)
+        );
+        env.insert("X".into(), "short".into());
+        env.insert("x".into(), "second".into());
+        assert_eq!(
+            validate_environment_pairs(env.iter()).is_err(),
+            cfg!(windows)
+        );
+        env.clear();
+        env.insert("bad=name".into(), String::new());
+        assert!(matches!(
+            validate_environment_pairs(env.iter()),
+            Err(ProcessError::InvalidInput(_))
+        ));
     }
 
     #[test]

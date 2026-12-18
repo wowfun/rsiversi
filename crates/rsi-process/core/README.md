@@ -25,6 +25,9 @@ request contract before any provider admission.
 Each environment has one name identity rule. Windows uses the process API's
 ordinal case-insensitive comparison, including native Unicode names. POSIX
 names remain case-sensitive. Pipe, duplex and PTY requests share this rule.
+Process checks borrowed name and value pairs before native conversion and at
+spawn admission. The same pass measures the encoded bytes, including two
+framing bytes per entry, for callers with an aggregate command limit.
 
 This is a trusted in-process Local capability. A `ConfinedProcess` is a typed
 plan, not an unforgeable authorization token: its holder must forward the exact

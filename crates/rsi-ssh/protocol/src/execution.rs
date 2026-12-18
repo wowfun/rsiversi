@@ -258,33 +258,12 @@ pub fn validate_selector(selector: &str) -> Result<()> {
     Ok(())
 }
 fn validate_environment(environment: &[(String, String)]) -> Result<()> {
-    if environment.len() > rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_ENTRIES {
-        return Err(FrameError::Capacity);
-    }
-    let mut bytes = 0usize;
-    for (key, value) in environment {
-        bytes = bytes
-            .checked_add(key.len())
-            .and_then(|bytes| bytes.checked_add(value.len()))
-            .and_then(|bytes| bytes.checked_add(2))
-            .ok_or(FrameError::Capacity)?;
-        if bytes > rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES {
-            return Err(FrameError::Capacity);
-        }
-        if key == "NOTIFY_SOCKET"
-            || key.starts_with("LD_")
-            || key.starts_with("WATCHDOG_")
-            || key.starts_with("DBUS_")
-            || matches!(key.as_str(), "SSH_AUTH_SOCK" | "SSH_AGENT_PID")
-        {
-            return Err(FrameError::Invalid);
-        }
-    }
-    let native = environment
-        .iter()
-        .map(|(key, value)| (OsString::from(key), OsString::from(value)))
-        .collect::<Vec<_>>();
-    rsi_process::validate_environment(&native).map_err(|_| FrameError::Invalid)
+    rsi_execution::validate_target_environment(environment)
+        .map(|_| ())
+        .map_err(|error| match error {
+            rsi_process::ProcessError::Capacity => FrameError::Capacity,
+            _ => FrameError::Invalid,
+        })
 }
 fn captures(stdout: usize, stderr: usize) -> Result<()> {
     if [stdout, stderr]
@@ -355,6 +334,12 @@ mod tests {
             bad.environment.push((key.into(), "value".into()));
             assert!(bad.validate().is_err());
         }
+        let mut oversized = request.clone();
+        oversized.environment = vec![(
+            "X".into(),
+            "x".repeat(rsi_process::MAXIMUM_PROCESS_ENVIRONMENT_BYTES),
+        )];
+        assert_eq!(oversized.validate(), Err(FrameError::Capacity));
         let mut duplicate = request.clone();
         duplicate.environment.push(("HOME".into(), "/other".into()));
         assert!(duplicate.validate().is_err());

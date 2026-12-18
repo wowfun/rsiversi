@@ -29,7 +29,12 @@ Preparing a foreign program fails before backend I/O; equal executable paths do
 not merge different selector environments.
 
 A prepared process retains the exact lease and a move-only backend payload.
-The executing provider owns the selected environment. Native launches expose
+The executing provider owns the selected environment. Target programs and
+complete SSH environments exclude loader, notification, watchdog, DBus and
+SSH-agent controls. Program overrides also exclude the target account's HOME,
+PATH, USER and LOGNAME. The program selection counts the command and the
+environment together against the [Process limit](../../rsi-process/core/README.md).
+Native launches expose
 it by reference, while a remote plan identifies the prepared target handle.
 Spawn accepts only that plan and the I/O
 options. A caller cannot supply or replace its environment after preparation.

@@ -51,6 +51,9 @@ cannot reconstruct an Execution lease. Start options preserve the native 4 MiB
 batch stdin bound; those bytes travel over an already reserved credited stream,
 not inside a 2 MiB ordinary RPC. Output capture retains native byte coordinates so
 a bounded tail that has advanced cannot be presented as complete lossless output.
+Initialization charges each selector together with the combined bytes returned by
+[target program validation](../../rsi-execution/core/README.md). Resolved children
+retain their target-selected account environment.
 Normal helper children reject notify/watchdog, DBus and SSH-agent environment keys;
 the helper lifecycle notifier retains those capabilities separately.
 SSH program environments also reject `LD_*`. These variables act on the native

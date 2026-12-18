@@ -63,14 +63,9 @@ impl Launch {
             ));
         }
         crate::wire::validate_generation(&self.generation).map_err(meta)?;
-        rsi_process::validate_environment(
-            &self
-                .environment
-                .iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect::<Vec<_>>(),
-        )
-        .map_err(meta)
+        rsi_process::validate_environment_pairs(self.environment.iter())
+            .map(|_| ())
+            .map_err(meta)
     }
 }
 fn meta(error: impl std::fmt::Display) -> MetaError {

@@ -11,7 +11,7 @@ mod target_program;
 mod terminal;
 pub use duplex::{ExecutionDuplex, ExecutionDuplexExchange};
 pub use files::ExecutionFiles;
-pub use target_program::TargetProgram;
+pub use target_program::{TargetProgram, validate_target_environment};
 pub use terminal::{ExecutionPty, ExecutionPtyView};
 
 use async_trait::async_trait;
