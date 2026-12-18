@@ -87,16 +87,10 @@ pub async fn connect_local_service(
     };
     #[cfg(windows)]
     let stream = {
-        let current =
-            rsi_process_native::ProcessHandle::open(std::process::id()).map_err(io_error)?;
-        let expected = rsi_process_native::ProcessIdentity {
-            pid: owner.pid,
-            start_token: owner.process_start_token.clone(),
-            user_sid: current.identity().user_sid.clone(),
-        };
         rsi_api_local_transport::connect(
             &rsi_api_local_transport::PipeName::new(&endpoint).map_err(io_error)?,
-            &expected,
+            owner.pid,
+            &owner.process_start_token,
         )
         .await
         .map_err(io_error)?

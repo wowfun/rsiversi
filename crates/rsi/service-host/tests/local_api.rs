@@ -119,18 +119,17 @@ async fn connect(runtime: &Runtime, paths: &ServiceHostPaths) -> UdsClient {
     UdsClient::connect(
         runtime.execution().clone(),
         UdsClientConfig {
+            #[cfg(unix)]
             socket: paths.socket().into(),
+            #[cfg(windows)]
+            socket: rsi_api_local_transport::PipeName::new(paths.socket()).unwrap(),
             endpoint_id: description.endpoint_id.clone(),
             host_epoch: description.host_epoch.clone(),
             compatibility: local_compatibility_key(LAUNCH).unwrap(),
             #[cfg(windows)]
             process_id: std::process::id(),
             #[cfg(windows)]
-            process_start_token: rsi_process_native::ProcessHandle::open(std::process::id())
-                .unwrap()
-                .identity()
-                .start_token
-                .clone(),
+            process_start_token: rsi_process_native::current_process_start_token().unwrap(),
         },
     )
     .await
@@ -145,14 +144,14 @@ async fn connect_stream(paths: &ServiceHostPaths) -> tokio::net::UnixStream {
 }
 #[cfg(windows)]
 async fn connect_stream(paths: &ServiceHostPaths) -> rsi_api_local_transport::LocalClientStream {
-    let expected = rsi_process_native::ProcessHandle::open(std::process::id())
-        .unwrap()
-        .identity()
-        .clone();
     let name = rsi_api_local_transport::PipeName::new(paths.socket()).unwrap();
-    rsi_api_local_transport::connect(&name, &expected)
-        .await
-        .unwrap()
+    rsi_api_local_transport::connect(
+        &name,
+        std::process::id(),
+        &rsi_process_native::current_process_start_token().unwrap(),
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

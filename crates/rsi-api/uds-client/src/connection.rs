@@ -9,13 +9,17 @@ use rsi_api_protocol::{
 use rsi_meta::{
     ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 /// Explicit native endpoint and exact deployment-selection fences.
 #[derive(Clone, Debug)]
 pub struct UdsClientConfig {
     /// Absolute private Unix socket path selected by the product owner.
-    pub socket: PathBuf,
+    #[cfg(unix)]
+    pub socket: std::path::PathBuf,
+    /// Local named pipe admitted when selecting the service.
+    #[cfg(windows)]
+    pub socket: crate::PipeName,
     /// Expected persisted deployment identity.
     pub endpoint_id: EndpointId,
     /// Expected running generation, checked before client publication.
@@ -30,7 +34,7 @@ pub struct UdsClientConfig {
     pub process_start_token: String,
 }
 impl UdsClientConfig {
-    /// Rejects unusable or unbounded local socket addresses before connecting.
+    /// Checks the native Unix address or the Windows process generation before connecting.
     pub fn validate(&self) -> Result<()> {
         #[cfg(unix)]
         {
@@ -55,9 +59,7 @@ impl UdsClientConfig {
             {
                 return Err(ApiError::Invalid("invalid local process identity".into()));
             }
-            rsi_api_local_transport::PipeName::new(&self.socket)
-                .map(|_| ())
-                .map_err(|error| ApiError::Invalid(error.to_string()))
+            Ok(())
         }
     }
 }

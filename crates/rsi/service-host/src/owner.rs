@@ -271,10 +271,9 @@ pub(crate) fn process_generation_is_current(
             Err(error) if error.raw_os_error() == Some(87) => return Ok(false),
             Err(error) => return Err(io_error(error)),
         };
-        let current =
-            rsi_process_native::ProcessHandle::open(std::process::id()).map_err(io_error)?;
         Ok(process.identity().start_token == process_start_token
-            && process.identity().user_sid == current.identity().user_sid
+            && process.identity().user_sid
+                == rsi_process_native::current_user_sid().map_err(io_error)?
             && process.is_running().map_err(io_error)?)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -340,12 +339,10 @@ pub(crate) fn signal_generation(
                 "graceful control requires Lifecycle v1".into(),
             ));
         }
-        let current =
-            rsi_process_native::ProcessHandle::open(std::process::id()).map_err(io_error)?;
         let expected = rsi_process_native::ProcessIdentity {
             pid,
             start_token: process_start_token.to_owned(),
-            user_sid: current.identity().user_sid.clone(),
+            user_sid: rsi_process_native::current_user_sid().map_err(io_error)?,
         };
         let process =
             rsi_process_native::ProcessHandle::for_termination(&expected).map_err(io_error)?;
@@ -905,11 +902,7 @@ pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> 
 
 #[cfg(windows)]
 pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> {
-    Ok(rsi_process_native::ProcessHandle::open(std::process::id())
-        .map_err(io_error)?
-        .identity()
-        .start_token
-        .clone())
+    rsi_process_native::current_process_start_token().map_err(io_error)
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

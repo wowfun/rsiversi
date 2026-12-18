@@ -59,7 +59,9 @@ that would resolve differently (for example a trailing-dot directory) is refused
 This preserves exact selection while supporting Windows PowerShell's .NET startup.
 
 `ProcessIdentity` reads PID, creation time and TokenUser SID from one retained
-process handle. `ProcessHandle` checks liveness and can terminate only the exact
+process handle. When only the current process's creation time or TokenUser
+SID is needed, the corresponding query borrows the Windows current-process
+pseudo-handle and reads just that field. `ProcessHandle` checks liveness and can terminate only the exact
 generation explicitly opened for termination. PID reuse never redirects an
 already retained handle. These are native mechanics; the consuming product
 decides which recorded identity authorizes control.

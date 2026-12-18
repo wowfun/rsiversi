@@ -1,4 +1,4 @@
-use rsi_process_native::{ProcessHandle, ProcessIdentity};
+use rsi_process_native::{ProcessHandle, current_user_sid};
 use std::{
     io,
     path::Path,
@@ -53,10 +53,7 @@ struct Pending {
 impl PipeListener {
     /// Claims a name with its first instance and a protected current-user DACL.
     pub fn bind(name: PipeName) -> io::Result<Self> {
-        let sid = ProcessHandle::open(std::process::id())?
-            .identity()
-            .user_sid
-            .clone();
+        let sid = current_user_sid()?;
         let next = Mutex::new(Pending {
             instance: native::create(&name.0, &sid, true)?,
             stale: false,
@@ -105,14 +102,12 @@ impl PipeListener {
     }
 }
 
-/// Opens and authenticates the expected server generation within a finite retry deadline.
-pub async fn connect(name: &PipeName, expected: &ProcessIdentity) -> io::Result<LocalClientStream> {
-    if ProcessHandle::open(std::process::id())?.identity().user_sid != expected.user_sid {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "foreign expected pipe server",
-        ));
-    }
+/// Authenticates the live server generation against this process's `TokenUser`.
+pub async fn connect(
+    name: &PipeName,
+    pid: u32,
+    start_token: &str,
+) -> io::Result<LocalClientStream> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let pipe = loop {
         match ClientOptions::new().open(&name.0) {
@@ -126,7 +121,12 @@ pub async fn connect(name: &PipeName, expected: &ProcessIdentity) -> io::Result<
         }
     };
     let observed = ProcessHandle::open(native::server_pid(&pipe)?)?;
-    if observed.identity() != expected || !observed.is_running()? {
+    let peer = observed.identity();
+    if peer.pid != pid
+        || peer.start_token != start_token
+        || peer.user_sid != current_user_sid()?
+        || !observed.is_running()?
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "pipe server generation differs",
@@ -192,12 +192,10 @@ mod tests {
         )))
         .unwrap();
         let listener = PipeListener::bind(name.clone()).unwrap();
-        let identity = ProcessHandle::open(std::process::id())
-            .unwrap()
-            .identity()
-            .clone();
+        let pid = std::process::id();
+        let start = rsi_process_native::current_process_start_token().unwrap();
         let (client, failed) = tokio::join!(
-            connect(&name, &identity),
+            connect(&name, pid, &start),
             listener.accept_with(|| Err(io::Error::other("injected allocation failure")))
         );
         drop(client);
@@ -208,7 +206,7 @@ mod tests {
                 .contains("injected allocation")
         );
         assert!(PipeListener::bind(name.clone()).is_err());
-        let (client, server) = tokio::join!(connect(&name, &identity), listener.accept());
+        let (client, server) = tokio::join!(connect(&name, pid, &start), listener.accept());
         let mut client = client.unwrap();
         let mut server = server.unwrap();
         client.write_all(b"next").await.unwrap();
@@ -226,16 +224,15 @@ mod tests {
         .unwrap();
         let listener = PipeListener::bind(name.clone()).unwrap();
         assert!(PipeListener::bind(name.clone()).is_err());
-        let identity = ProcessHandle::open(std::process::id())
-            .unwrap()
-            .identity()
-            .clone();
-        let mut wrong = identity.clone();
-        wrong.start_token.push('0');
-        let (client, server) = tokio::join!(connect(&name, &wrong), listener.accept());
-        assert!(client.is_err());
-        drop(server.unwrap());
-        let (client, server) = tokio::join!(connect(&name, &identity), listener.accept());
+        let pid = std::process::id();
+        let start = rsi_process_native::current_process_start_token().unwrap();
+        let wrong_start = format!("{start}0");
+        for (expected, token) in [(pid, &wrong_start), (pid.wrapping_add(1), &start)] {
+            let (client, server) = tokio::join!(connect(&name, expected, token), listener.accept());
+            assert_eq!(client.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            drop(server.unwrap());
+        }
+        let (client, server) = tokio::join!(connect(&name, pid, &start), listener.accept());
         let mut client = client.unwrap();
         let mut server = server.unwrap();
         client.write_all(b"verified").await.unwrap();

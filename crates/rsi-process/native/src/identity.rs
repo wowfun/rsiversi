@@ -9,8 +9,9 @@ use windows_sys::Win32::{
         TokenUser,
     },
     System::Threading::{
-        GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        TerminateProcess, WaitForSingleObject,
     },
 };
 
@@ -60,27 +61,9 @@ impl ProcessHandle {
         }
         // SAFETY: Successful OpenProcess transferred this valid owned kernel handle.
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-        let mut creation = FILETIME::default();
-        let mut exit = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        // SAFETY: The retained process and all FILETIME output storage remain live.
-        if unsafe {
-            GetProcessTimes(
-                handle.as_raw_handle(),
-                &raw mut creation,
-                &raw mut exit,
-                &raw mut kernel,
-                &raw mut user,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let token = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
         let identity = ProcessIdentity {
             pid,
-            start_token: token.to_string(),
+            start_token: start_token(handle.as_raw_handle())?,
             user_sid: user_sid(handle.as_raw_handle())?,
         };
         Ok(Self { handle, identity })
@@ -117,6 +100,44 @@ impl Drop for LocalString {
         // SAFETY: ConvertSidToStringSidW allocated this non-null buffer with LocalAlloc.
         unsafe { LocalFree(self.0.cast()) };
     }
+}
+
+/// Reads the current process `TokenUser` SID without querying its creation time.
+pub fn current_user_sid() -> io::Result<String> {
+    user_sid(current_process())
+}
+
+/// Reads only the current process creation FILETIME, in decimal.
+pub fn current_process_start_token() -> io::Result<String> {
+    start_token(current_process())
+}
+
+fn current_process() -> HANDLE {
+    // SAFETY: No arguments. The current-process pseudo-handle stays valid
+    // for the caller's process lifetime. It is borrowed and must not be closed.
+    unsafe { GetCurrentProcess() }
+}
+
+fn start_token(process: HANDLE) -> io::Result<String> {
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: The retained process and all FILETIME output storage remain live.
+    if unsafe {
+        GetProcessTimes(
+            process,
+            &raw mut creation,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let token = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+    Ok(token.to_string())
 }
 
 fn user_sid(process: HANDLE) -> io::Result<String> {
@@ -196,6 +217,11 @@ mod tests {
             ProcessHandle::open(std::process::id()).unwrap().identity()
         );
         assert!(current.identity().user_sid.starts_with("S-1-"));
+        assert_eq!(current_user_sid().unwrap(), current.identity().user_sid);
+        assert_eq!(
+            current_process_start_token().unwrap(),
+            current.identity().start_token
+        );
         let mut wrong = current.identity().clone();
         wrong.start_token.push('0');
         assert!(ProcessHandle::for_termination(&wrong).is_err());

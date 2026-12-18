@@ -329,16 +329,9 @@ pub(crate) async fn request_current_daemon(
         };
         #[cfg(windows)]
         let mut stream = {
-            let current = rsi_process_native::ProcessHandle::open(std::process::id())
-                .map_err(crate::owner::io_error)?;
-            let expected = rsi_process_native::ProcessIdentity {
-                pid: owner.pid,
-                start_token: owner.process_start_token.clone(),
-                user_sid: current.identity().user_sid.clone(),
-            };
             let name = rsi_api_local_transport::PipeName::new(&endpoint)
                 .map_err(crate::owner::io_error)?;
-            rsi_api_local_transport::connect(&name, &expected)
+            rsi_api_local_transport::connect(&name, owner.pid, &owner.process_start_token)
                 .await
                 .map_err(crate::owner::io_error)?
         };

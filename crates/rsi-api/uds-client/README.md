@@ -25,7 +25,7 @@ The local listener closes HTTP/1 after one exchange. Pipelined extra requests
 cannot dispatch a second operation and do not roll back an admitted first
 mutation. They are no longer interpreted as private-protocol trailing frames.
 
-On Windows the endpoint is an admitted local named pipe and configuration also
+On Windows the endpoint is a typed pipe name admitted at selection. Configuration also
 requires server PID and process creation time. Every exchange uses the
 [local transport](../local-transport/README.md) to verify actual server identity
 and the current user's SID before transmitting HTTP. Browser closures exclude it.

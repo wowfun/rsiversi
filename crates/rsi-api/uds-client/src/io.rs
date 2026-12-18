@@ -45,21 +45,13 @@ pub(crate) async fn connect(
         return Err(ApiError::Unauthorized);
     }
     #[cfg(windows)]
-    let socket = {
-        use rsi_process_native::{ProcessHandle, ProcessIdentity};
-        let current =
-            ProcessHandle::open(std::process::id()).map_err(|_| ApiError::Unauthorized)?;
-        let expected = ProcessIdentity {
-            pid: config.process_id,
-            start_token: config.process_start_token.clone(),
-            user_sid: current.identity().user_sid.clone(),
-        };
-        let name = rsi_api_local_transport::PipeName::new(&config.socket)
-            .map_err(|_| ApiError::Unauthorized)?;
-        rsi_api_local_transport::connect(&name, &expected)
-            .await
-            .map_err(|_| ApiError::Unauthorized)?
-    };
+    let socket = rsi_api_local_transport::connect(
+        &config.socket,
+        config.process_id,
+        &config.process_start_token,
+    )
+    .await
+    .map_err(|_| ApiError::Unauthorized)?;
     hyper::client::conn::http1::Builder::new()
         .max_buf_size(32 * 1024)
         .writev(true)

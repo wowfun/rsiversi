@@ -6013,7 +6013,6 @@ dependencies = [
  "rsi-api-local-transport",
  "rsi-api-protocol",
  "rsi-meta",
- "rsi-process-native",
  "rustix 1.1.4",
  "serde",
  "serde_json",

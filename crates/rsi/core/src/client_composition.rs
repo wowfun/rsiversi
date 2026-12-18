@@ -18,11 +18,15 @@ pub(crate) fn configuration(owner: &HostOwnerMetadata) -> Result<UdsClientConfig
             "owner does not describe a compatible daemon API".into(),
         ));
     }
+    let socket = owner
+        .socket_path
+        .as_deref()
+        .ok_or_else(|| RsiError::Boot("daemon has no endpoint".into()))?;
     Ok(UdsClientConfig {
-        socket: owner
-            .socket_path
-            .clone()
-            .ok_or_else(|| RsiError::Boot("daemon has no endpoint".into()))?,
+        #[cfg(unix)]
+        socket: socket.to_owned(),
+        #[cfg(windows)]
+        socket: rsi_api_uds_client::PipeName::new(socket).map_err(error)?,
         endpoint_id: owner
             .endpoint_id
             .clone()

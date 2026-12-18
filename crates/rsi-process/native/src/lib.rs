@@ -15,7 +15,7 @@ pub use conpty::{Console, ConsoleChild};
 #[allow(unsafe_code)]
 mod identity;
 #[cfg(windows)]
-pub use identity::{ProcessHandle, ProcessIdentity};
+pub use identity::{ProcessHandle, ProcessIdentity, current_process_start_token, current_user_sid};
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod inheritance;

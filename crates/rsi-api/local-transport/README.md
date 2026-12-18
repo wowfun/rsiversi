@@ -13,10 +13,11 @@ retains the name until a later accept can replace it. A failed instance's cached
 I/O completions are never reused for a different client.
 Every accepted client is checked against its actual process TokenUser.
 
-Clients compare the actual server PID, creation time and SID against the supplied
-expected process identity before sending data. A caller-supplied SID must also
-match the current user's SID. Reconnection repeats these checks. Identity comes
-from retained process handles through Process Native, not pipe payloads.
+The client supplies a validated pipe name and the expected server PID and
+creation time. On every connection the transport compares the actual live
+server's identity against those fields and the current process's TokenUser
+SID before sending data. [Process Native](../../rsi-process/native/README.md)
+reads that SID directly and holds the observed server process through validation.
 HTTP and lifecycle codecs accept only the resulting authenticated stream types.
 
 These checks separate users and fence process generations. They do not isolate

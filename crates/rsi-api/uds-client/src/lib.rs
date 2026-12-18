@@ -11,6 +11,8 @@ mod io;
 mod transport;
 #[cfg(any(unix, windows))]
 pub use connection::{UdsClient, UdsClientConfig, UdsClientFactory};
+#[cfg(windows)]
+pub use rsi_api_local_transport::PipeName;
 
 #[cfg(all(any(unix, windows), feature = "test-support"))]
 mod measurement;
