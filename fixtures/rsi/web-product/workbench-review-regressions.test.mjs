@@ -1439,6 +1439,7 @@ window.__E2E__ = {
     await checkWorkspaceRefresh(context, serverOrigin, locale);
     await checkDirectoryOwner(browser, serverOrigin, locale, webWinUa);
     await checkDrawerLeading(browser, serverOrigin, locale);
+    await checkQuotaNotice(browser, serverOrigin, locale);
     await checkArchiveNotice(context, serverOrigin, locale);
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
@@ -6554,6 +6555,101 @@ async function checkDrawerLeading(browser, origin, locale) {
     assert(await toggle.evaluate(el => el === document.activeElement));
     await toggle.tap();
     await page.keyboard.press("Escape");
+  } finally { await page.close(); }
+}
+
+async function checkQuotaNotice(browser, origin, locale) {
+  const page = await browser.newPage({locale,hasTouch:true,viewport:{width:320,height:568}});
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => [...(window.__E2E__?.streams.values() ?? [])]
+      .some(s => s.path.endsWith('/session/observe/10/stream')));
+    const notice = page.locator('[data-slot="shell.quota-notice"]');
+    const input = page.locator('textarea[name="prompt"]');
+    await input.focus();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/observe/10/stream'));
+      env.failTurn = (seq,code = 'provider.quota',status = 'failed') => {
+        stream.handlers.onItem({target:stream.req.target,body:{kind:'fact',durable_fact_seq:seq,
+          fact:{seq,body:{type:'turn_terminal',turn_id:'failure-'+seq,outcome:{status,code}}}}});
+      };
+      env.failTurn(100,'provider.rate_limited');
+    });
+    assert.equal(await notice.count(),0);
+    await page.evaluate(() => window.__E2E__.failTurn(101));
+    assert(await input.evaluate(el => el === document.activeElement));
+    const en = locale === 'en';
+    const models = notice.getByRole('button',{name:en?'Models':'模型',exact:true});
+    assert(await models.isVisible());
+    assert(await notice.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const panes = document.querySelector('.rsi-workbench-panes').getBoundingClientRect();
+      return rect.top >= panes.bottom && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth &&
+        [...el.querySelectorAll('button')].every(b => b.offsetWidth >= 44 && b.offsetHeight >= 44);
+    }),"the notice fits without covering other controls");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'quota-compact-'+locale+'.png')});
+    const old = await models.elementHandle();
+    await page.evaluate(() => window.__E2E__.controller.setup.store.setState(s => ({...s,allowed:false})));
+    await old.evaluate(el => el.click());
+    await old.dispose();
+    assert.equal(await page.locator('dialog[open]').count(),0);
+    assert.equal(await models.count(),0);
+    await page.evaluate(async () => {
+      const {setLocale,localeStore} = await import('/document/assets/kernel/i18n.js');
+      const original = localeStore.getSnapshot();
+      setLocale(original === 'en' ? 'zh-CN' : 'en');
+    });
+    assert.equal(await notice.getByRole('status').innerText(),en ? '请检查服务商额度' : 'Check your provider quota');
+    await page.evaluate(async code => {
+      const {setLocale} = await import('/document/assets/kernel/i18n.js');
+      setLocale(code);
+      window.__E2E__.controller.setup.store.setState(s => ({...s,allowed:true}));
+    },locale);
+    await models.tap();
+    assert.equal(await notice.count(),0);
+    await page.locator('[data-settings-tab="models"][aria-selected="true"]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.failTurn(101);
+      const plugin = env.slots.forGeneration('credit@1','credit');
+      plugin.register({
+        slot:'shell.quota-notice',id:'notice',order:1,
+        select:ctx => ctx.props.code === 'provider.quota',
+        render(host,ctx) {
+          env.credit = ctx;
+          const close = document.createElement('button');
+          close.textContent = 'Dismiss warning';
+          close.onclick = ctx.props.dismiss;
+          host.append(close);
+        },
+      });
+    });
+    assert.equal(await notice.count(),0,"duplicate facts leave a dismissed notice closed");
+    await page.evaluate(() => window.__E2E__.failTurn(102,'provider.quota','partial_failed'));
+    const replacement = notice.getByRole('button',{name:'Dismiss warning'});
+    const held = await replacement.elementHandle();
+    await page.evaluate(() => window.__E2E__.failTurn(103));
+    await page.locator('[data-action="toggle-navigation"]:visible').tap();
+    assert(await notice.evaluate(el => el.inert));
+    await page.locator('[data-action="open-plugins"]').tap();
+    await page.locator('#rsi-plugins-title').waitFor();
+    await page.evaluate(() => window.__E2E__.controller.selectSession("sess_b"));
+    assert(await held.evaluate(el => el.isConnected && !el.closest('[inert]')));
+    await held.dispose();
+    assert.equal(await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.slots.discardGeneration("credit@1");
+      env.credit.props.dismiss();
+      return env.credit.isActionValid();
+    }),false);
+    const dismiss = notice.locator('[data-action="dismiss-quota"]');
+    await dismiss.press("Enter");
+    assert.equal(await notice.count(),0);
+    assert(await page.locator('#rsi-plugins-title').evaluate(el => el === document.activeElement));
+    assert.equal(await page.evaluate(() =>
+      window.__E2E__.rpcLog.filter(({path}) => path.includes('/providers/quota/')).length),0);
   } finally { await page.close(); }
 }
 

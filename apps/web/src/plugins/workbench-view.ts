@@ -69,6 +69,7 @@ import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-works
 import { createHistorySearch } from "./history-search.ts";
 import { openServiceExtensions } from "./service-extensions.ts";
 import { openRenameSession } from "./rename-session.ts";
+import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
@@ -1123,12 +1124,23 @@ export function mountWorkbenchApp(
     }
   }
   syncPresetSettings();
+  function focusMain() {
+    if (panelArea.hidden) promptInput.focus();
+    else panelArea.querySelector<HTMLElement>("h1")?.focus();
+  }
   const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, composition.handles, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
-    else if (panelArea.hidden) promptInput.focus();
-    else panelArea.querySelector<HTMLElement>("h1")?.focus();
+    else focusMain();
   });
+  const quota = createQuotaNotice(bottom.element, composition.handles["shell.quota-notice"], () => {
+    settingsOpener = "open-settings";
+    settingsDialog.open("models");
+  }, focusMain);
+  controller.onTurnFailure = code => {
+    if (code === "provider.quota") quota.show(controller.setup.store.getSnapshot().allowed);
+  };
+
   const removePluginSettingsLink = registerPluginSettingsLink(slots, () => {
     settingsDialog.close();
     openPanel("plugins");
@@ -1407,7 +1419,7 @@ export function mountWorkbenchApp(
       (dockState.isCompactViewport && panelArea.hidden && dockState.rightOpen);
     if (drawerScrim.hidden === !open) return;
     drawerScrim.hidden = !open;
-    mainArea.inert = panelArea.inert = bottom.element.inert = open;
+    mainArea.inert = panelArea.inert = quota.element.inert = bottom.element.inert = open;
   };
 
   function focusNavigation() {
@@ -3741,6 +3753,7 @@ export function mountWorkbenchApp(
   const unsubSetup = controller.setup.store.subscribe(() => {
     const nextSetup = controller.setup.store.getSnapshot();
     if (nextSetup.allowed !== prevSetup.allowed) {
+      quota.refresh(nextSetup.allowed);
       syncPresetSettings();
       preset.sync();
       sessionSurfacesView.sync();
@@ -3802,6 +3815,7 @@ export function mountWorkbenchApp(
 
   const unsubLocale = localeStore.subscribe(() => {
     desktopMenu?.localize();
+    quota.refresh(controller.setup.store.getSnapshot().allowed);
     for (const button of [sidebarToggle, railToggle, headerNavigation]) {
       if (!button) continue;
       button.title = t("nav.toggle");
@@ -4229,6 +4243,7 @@ export function mountWorkbenchApp(
       unsubComposer();
       unsubDisplay();
       unsubReferences();
+      quota.dismiss();
       activePanel?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();

@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { liveFixture } from './live-fixture.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService } from './service.mjs';
-import { connectWithLocalLaunch, launchBrowserOptions, protocols, rsiApi } from './workbench-browser.mjs';
+import { connectWithLocalLaunch, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const live = process.argv.includes('--live');
@@ -35,7 +35,7 @@ async function initialize() {
     });
     await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
     endpoint = 'http://127.0.0.1:' + server.address().port;
-    service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,deepseekKey:credential});
+    service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,defaultWorkspace:true,deepseekKey:credential});
   }
 }
 function provider(name, family='deepseek') {
@@ -57,6 +57,30 @@ try {
     }
   }));
   await connectWithLocalLaunch(page,service.launchUrl);
+  if (!live) {
+    await fixtureDefaultWorkspace(page,service.home);
+    await page.locator('textarea[name="prompt"]').fill("FIXTURE_QUOTA_FAILURE");
+    await page.locator('[data-action="send-prompt"]').click();
+    const notice = page.locator('[data-slot="shell.quota-notice"]');
+    await notice.waitFor();
+    assert.match(await notice.innerText(),/Check your provider quota/);
+    assert.equal(service.provider.requests.length,1);
+    assert.equal(calls.length,0);
+    await page.screenshot({path:join(report,'quota-notice.png')});
+    await notice.locator('[data-action="dismiss-quota"]').click();
+    await notice.waitFor({state:'detached'});
+    const outcome = page.locator('.rsi-turn-outcome').filter({hasText:'Check your provider quota'});
+    await outcome.waitFor();
+    const session = page.locator('.rsi-session-item').filter({hasText:"FIXTURE_QUOTA_FAILURE"});
+    await session.waitFor();
+    await page.locator('[data-action="new-session"]:visible').click();
+    await outcome.waitFor({state:"detached"});
+    await session.click();
+    await outcome.waitFor();
+    assert.equal(await notice.count(),0);
+    assert.equal(service.provider.requests.length,1);
+    results.push({name:"fixture",kind:"quota-turn",reopened:true,attempts:1});
+  }
   const read = () => rsiApi(page,protocols.configuration,'providers','read',1,'read',{});
   const initial = await read();
   assert.equal(initial.status,200);

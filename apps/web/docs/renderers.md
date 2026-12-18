@@ -547,6 +547,14 @@ The root list slot `shell.overlay` spans the workbench. Its contributions stay
 mounted across Session, panel and viewport changes. Only their rendered
 elements receive pointer input. Contributions own their dialog labels, focus
 and dismissal, and their disposers run when the generation or workbench closes.
+A newly observed failed or partially failed turn with code
+`provider.quota` opens one frame-wide `shell.quota-notice` chain. Its
+props are `code`, the localized `message` and `dismiss()`. It stays
+open across panel and Session changes. A second quota failure while open
+does not interrupt the current control. Dismissal retires its callbacks.
+Changing the locale refreshes the label. Reopening or paging through
+history never raises a notice.
+
 The single root slot `shell.leading` holds the navigation opener in a
 compact drawer layout without a Desktop caption menu. It moves between
 the conversation, Automations and Plugins headers without remounting the

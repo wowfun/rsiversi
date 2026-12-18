@@ -79,6 +79,11 @@ async function startProvider(onRequest, scriptedTurn) {
       const turn = { prompt, completedTool, model: body.model, reasoning_effort: body.reasoning_effort ?? null, images };
       requests.push(turn);
       onRequest?.(body, turn);
+      if (prompt.includes("FIXTURE_QUOTA_FAILURE")) {
+        response.writeHead(402,{"content-type":"application/json"});
+        response.end(JSON.stringify({error:{message:"Synthetic provider quota failure"}}));
+        return;
+      }
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (prompt.includes("SETTLEMENT_OUTPUT_LIMIT") || prompt.includes("UI Goal hold") || (prompt.includes("observe background job") && completedTool)) {
         const truncated = prompt.includes("SETTLEMENT_OUTPUT_LIMIT");

@@ -583,7 +583,7 @@ function projectConversationFact(
   factWrapper: Record<string, unknown>,
   turnUsage: TurnUsageWindow,
   pendingTools: PendingTools,
-): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry } {
+): { sawTurnAccepted: boolean; failureCode?: string; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
@@ -593,7 +593,7 @@ function projectConversationFact(
   let messageId: string | undefined;
   let settledId: string | undefined;
   let sawTurnAccepted = kind === "message_turn_accepted" || kind === "turn_accepted";
-  let sawTurnTerminal = false;
+  let failureCode: string | undefined;
 
   if (sawTurnAccepted) {
     if (turnId) turnUsage.admit(turnId, factWrapper.timestamp_ms as number);
@@ -695,21 +695,22 @@ function projectConversationFact(
       text: "",
       toolResult: rawResult,
     };
-  } else if (kind === "turn_terminal") {
-    sawTurnTerminal = true;
-    if (turnId && factBody.outcome) {
-      pendingTools.delete(turnId);
-      const end = factBody.outcome as TurnEnd;
-      const {status} = end;
-      turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number}
-        : status === "failed" || status === "partial_failed" ? {status, code:end.code} : {status});
+  } else if (kind === "turn_terminal" && turnId && factBody.outcome) {
+    pendingTools.delete(turnId);
+    const end = factBody.outcome as TurnEnd;
+    const {status} = end;
+    if (status === "failed" || status === "partial_failed") {
+      failureCode = end.code;
+      turnUsage.finish(turnId, {status, code:failureCode});
+    } else {
+      turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
     }
   }
 
   if (entry && entry.role !== "tool" && typeof factWrapper.timestamp_ms === "number") {
     entry.timestampMs = factWrapper.timestamp_ms;
   }
-  return { sawTurnAccepted, sawTurnTerminal, kind, turnId, messageId, settledId, entry };
+  return { sawTurnAccepted, failureCode, kind, turnId, messageId, settledId, entry };
 }
 
 export function stripTerminalAnsiChunk(
@@ -1012,6 +1013,7 @@ export class WorkbenchController {
   #directoryRevision?: string | null;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
+  onTurnFailure?: (code: string) => void;
   readonly #turnUsage = new TurnUsageWindow();
   #rootSession = false;
   canOfferAction(turn: string) { return this.#rootSession && this.#turnUsage.answered(turn); }
@@ -2013,15 +2015,16 @@ export class WorkbenchController {
                 const published = this.#observedFactSeq ? undefined : this.#publishedLabels(this.store.getSnapshot().activeSummary);
                 this.#observedFactSeq = fact.seq;
                 const signals = projectConversationFact(fact, this.#turnUsage, this.#pendingTools);
+                const terminal = signals.kind === "turn_terminal";
                 if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
-                    signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
+                    signals.kind === "tool_result" || signals.kind === "tool_rejected" || terminal)) {
                   void this.refreshInteractions(sessionId, seq);
                 }
                 const { entry } = signals;
                 const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
-                if (published || entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
+                if (published || entry || retired || terminal || signals.sawTurnAccepted) {
                   if (retired) this.#cancelLiveFrame();
-                  if (signals.sawTurnTerminal) {
+                  if (terminal) {
                     this.#durableTurnRunning = false;
                   } else if (signals.sawTurnAccepted) {
                     this.#durableTurnRunning = true;
@@ -2040,17 +2043,18 @@ export class WorkbenchController {
                     }
                     return {
                       ...s, ...published, liveEntries, entries,
-                      lastTerminalTurn: signals.sawTurnTerminal ? signals.turnId : s.lastTerminalTurn,
+                      lastTerminalTurn: terminal ? signals.turnId : s.lastTerminalTurn,
                       activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
                     };
                   });
-                  if (entry?.historicalSurface || signals.sawTurnTerminal) {
+                  if (entry?.historicalSurface || terminal) {
                     this.#ensureSurfacesSubscription(sessionId, seq);
                     if (!this.#stopSurfaces) {
                       void this.#refreshSessionSurfaces(sessionId, seq);
                     }
                   }
-                  if (signals.sawTurnTerminal && (this.#recentRead || !this.#touchListedSessionActivity(sessionId))) {
+                  if (signals.failureCode) this.onTurnFailure?.(signals.failureCode);
+                  if (terminal && (this.#recentRead || !this.#touchListedSessionActivity(sessionId))) {
                     void this.refreshRecentSessions();
                   }
                 }
@@ -3926,6 +3930,7 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    this.onTurnFailure = undefined;
     ++this.#selectionSeq;
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#leaveDocument);
     this.#recentRead?.abort();

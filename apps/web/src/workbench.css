@@ -1582,6 +1582,24 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   }
 }
 
+.rsi-quota-notice {
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 12px;
+  border-top: 1px solid var(--rsi-border);
+  background: var(--rsi-surface);
+}
+.rsi-quota-notice > div {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.rsi-quota-notice button { flex: none; white-space: nowrap; }
+@media (pointer: coarse) {
+  .rsi-quota-notice button { min-width: 44px; min-height: 44px; }
+}
+
 .rsi-error-banner {
   display: flex;
   align-items: center;

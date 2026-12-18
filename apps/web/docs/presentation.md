@@ -1619,6 +1619,13 @@ first group. Choosing an existing ID focuses its row without overwriting
 edited limits. New rows use decimal capacity notation just like manual
 entry. A discovery result never becomes a provider setting until saved.
 
+A new provider quota failure announces a non-modal notice without
+taking focus or covering navigation. It sits below the workbench panes
+and becomes inert while a compact drawer is open. A user with provider
+settings access can open Models
+from the notice. Dismissal leaves the turn outcome in the conversation.
+The notice makes no account request.
+
 Check balance in Models requests a one-time account reading for a saved
 provider. Only a reported balance can show a numeric amount. Unsupported
 providers, unavailable results and rejected keys have distinct messages.
