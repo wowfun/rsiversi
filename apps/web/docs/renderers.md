@@ -622,8 +622,10 @@ customizable panel `entries` (`id`, localized `label`, `pinned`) and
 `onOpen(id)`, `onPinnedChange(id, pinned)`, and `onDismiss()`. The scheduled
 reminders panel has ID `tasks`. Opening a panel preserves its pin state.
 A contribution can call `onDismiss()` followed immediately by `onOpen`
-or `onPinnedChange` in the same gesture. A standalone dismissal closes
-at the end of that synchronous action if the mount is still current.
+or `onPinnedChange` in the same gesture. When a focused contribution
+dismisses the menu, focus moves to More immediately so a modal opened
+by the same gesture can return there. The menu closes at the end of
+the synchronous action if the mount is still current.
 Retired actions cannot close a reopened menu or change a launcher.
 
 The root list slot `shell.overlay` spans the workbench. Its contributions stay

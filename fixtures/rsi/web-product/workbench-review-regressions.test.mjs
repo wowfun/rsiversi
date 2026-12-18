@@ -5719,8 +5719,25 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     await retired.dispose();
     assert(await menu.isVisible(), 'a previous opening cannot close this menu');
     await togglePin.focus();
-    await page.evaluate(() => window.__panelAction.ctx.props.onDismiss());
-    assert(await menu.isHidden() && await focused(more));
+    await togglePin.evaluate(button => {
+      const modal = document.createElement("dialog");
+      modal.id = "panel-editor";
+      modal.append(document.createElement("input"));
+      document.body.append(modal);
+      button.onclick = () => {
+        window.__panelAction.ctx.props.onDismiss();
+        modal.dataset.opener = document.activeElement.dataset.action;
+        modal.showModal();
+      };
+    });
+    await page.keyboard.press("Enter");
+    const modal = page.locator("#panel-editor");
+    assert.equal(await modal.getAttribute("data-opener"), "more-panels");
+    assert(await menu.isHidden() && await focused(modal.locator("input")));
+    await page.keyboard.press("Escape");
+    await modal.waitFor({state:"hidden"});
+    assert(await focused(more),"a dialog opened on dismissal returns to More");
+    await modal.evaluate(el=>el.remove());
     await more.click();
     await togglePin.click();
     assert(await schedule.isHidden());

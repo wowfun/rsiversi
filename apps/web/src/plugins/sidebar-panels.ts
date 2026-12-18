@@ -50,6 +50,9 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   reminderRow.append(schedule, pin);
   const divider = doc.createElement("hr");
   const contributions = doc.createElement("div");
+  function restoreMenuFocus() {
+    if (contributions.contains(doc.activeElement)) more.focus();
+  }
   const actions = (isActionValid: () => boolean) => ({
     entries: [{
       id: "tasks",
@@ -66,7 +69,10 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       if (id === "tasks" && isActionValid() && pinned !== (reminderRow.parentElement === root)) setPinned(pinned);
     },
     onDismiss() {
-      // The same gesture can dismiss first, then open or pin before teardown.
+      if (!isActionValid()) return;
+      // A dialog opened by the same gesture captures its return target immediately.
+      restoreMenuFocus();
+      // Opening or pinning can still follow dismissal in this gesture.
       queueMicrotask(() => { if (isActionValid()) choices.hidePopover(); });
     },
   });
@@ -148,7 +154,7 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
         choices.style.setProperty("--panel-left", bounds.left + "px");
       }
     } else {
-      if (contributions.contains(doc.activeElement)) more.focus();
+      restoreMenuFocus();
       if (reminderRow.parentElement !== root) taskMark(undefined);
       showActions(undefined);
     }
