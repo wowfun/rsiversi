@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
+memchr.workspace = true
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-process = { path = "../../rsi-process/core" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }

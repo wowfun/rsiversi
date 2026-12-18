@@ -1,7 +1,7 @@
 use crate::{
-    Error, Frame, MAXIMUM_BODY_TRANSFER_REQUESTS, MAXIMUM_PENDING_REQUESTS, Message,
-    RequestFailure, Response, Result,
-    wire::{Decoder, MAXIMUM_ID, is_body_transfer_method},
+    Error, MAXIMUM_BODY_TRANSFER_REQUESTS, MAXIMUM_PENDING_REQUESTS, Message, RequestFailure,
+    Response, Result,
+    wire::{Decoder, MAXIMUM_ID, is_body_transfer_method, validate_generation, validate_method},
 };
 
 /// Deterministic FIFO writer bound: 3 frames (outbound request + cancel, inbound reply)
@@ -104,8 +104,12 @@ impl Class {
             _ => Self::Business,
         }
     }
-    fn is_caller_callable(self) -> bool {
-        matches!(self, Self::Business | Self::BodyTransfer)
+    fn for_caller(method: &str) -> Result<Self> {
+        validate_method(method)?;
+        match Self::of(method) {
+            class @ (Self::Business | Self::BodyTransfer) => Ok(class),
+            Self::Ping | Self::Close => Err(Error::Protocol),
+        }
     }
     fn capacity(self) -> usize {
         match self {
@@ -178,14 +182,14 @@ impl Shared {
         if state.failure.is_none() {
             state.failure = Some((operation, error));
         }
-        for (_, token) in state.incoming.values() {
-            token.cancel();
-        }
         self.stop.cancel();
         self.process.terminate();
     }
-    fn send(&self, message: Message) -> Result<()> {
-        let completion = match &message {
+    fn send(&self, message: &Message) -> Result<()> {
+        self.enqueue(self.encode(message)?)
+    }
+    fn encode(&self, message: &Message) -> Result<Queued> {
+        let completion = match message {
             Message::Request { id, .. } => Completion::Outbound {
                 id: *id,
                 cancel: false,
@@ -196,17 +200,16 @@ impl Shared {
             },
             Message::Reply { id, .. } => Completion::Inbound(*id),
         };
-        let bytes = Frame {
-            generation: self.generation.clone(),
-            message,
-        }
-        .encode()?;
-        self.writer
-            .try_send(Queued { bytes, completion })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => Error::Capacity,
-                mpsc::error::TrySendError::Closed(_) => Error::Disconnected,
-            })
+        Ok(Queued {
+            bytes: message.encode(&self.generation)?,
+            completion,
+        })
+    }
+    fn enqueue(&self, queued: Queued) -> Result<()> {
+        self.writer.try_send(queued).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Capacity,
+            mpsc::error::TrySendError::Closed(_) => Error::Disconnected,
+        })
     }
     fn cancel(self: &Arc<Self>, id: u64) {
         let sent = {
@@ -221,7 +224,7 @@ impl Shared {
             slot.writes += 1;
             slot.cancelled = true;
             slot.deadline = None;
-            self.send(Message::Cancel { id })
+            self.send(&Message::Cancel { id })
         };
         self.deadlines.notify_one();
         if let Err(error) = sent {
@@ -282,18 +285,7 @@ impl Connection {
         method: &str,
         handler: Arc<dyn Handler>,
     ) -> Result<HandlerRegistration> {
-        Frame {
-            generation: self.shared.generation.clone(),
-            message: Message::Request {
-                id: 1,
-                method: method.into(),
-                payload: Value::Null,
-            },
-        }
-        .validate()?;
-        if !Class::of(method).is_caller_callable() {
-            return Err(Error::Protocol);
-        }
+        Class::for_caller(method)?;
         let mut state = self.shared.state.lock().expect("extension state");
         if let Some((_, error)) = &state.failure {
             return Err(error.clone());
@@ -347,7 +339,12 @@ impl Connection {
                     return;
                 }
                 let result = connection
-                    .request_inner("extension.ping", Value::Null, stop.child_token())
+                    .request_inner(
+                        Class::Ping,
+                        "extension.ping",
+                        Value::Null,
+                        stop.child_token(),
+                    )
                     .await;
                 if !matches!(result, Ok(Value::Null)) {
                     if connection
@@ -373,11 +370,7 @@ impl Connection {
         generation: String,
         handler: Arc<dyn Handler>,
     ) -> Result<Self> {
-        Frame {
-            generation: generation.clone(),
-            message: Message::Cancel { id: 1 },
-        }
-        .validate()?;
+        validate_generation(&generation)?;
         // Each direction has 64 business + 16 body-transfer + ping + close = 82 slots.
         // Each outbound slot owns at most request + cancel; each inbound slot one reply:
         // 3 * 82 = 246 frames, preserving single-FIFO ordering with zero priority reordering.
@@ -406,13 +399,13 @@ impl Connection {
         payload: Value,
         cancellation: CancellationToken,
     ) -> std::result::Result<Value, RequestFailure> {
-        if !Class::of(method).is_caller_callable() {
-            return Err(RequestFailure::NotDispatched(Error::Protocol));
-        }
-        self.request_inner(method, payload, cancellation).await
+        let class = Class::for_caller(method).map_err(RequestFailure::NotDispatched)?;
+        self.request_inner(class, method, payload, cancellation)
+            .await
     }
     async fn request_inner(
         &self,
+        class: Class,
         method: &str,
         payload: Value,
         cancellation: CancellationToken,
@@ -426,7 +419,6 @@ impl Connection {
             if let Some((_, error)) = &state.failure {
                 return Err(RequestFailure::NotDispatched(error.clone()));
             }
-            let class = Class::of(method);
             if state.closing && class != Class::Close {
                 return Err(RequestFailure::NotDispatched(Error::Disconnected));
             }
@@ -436,7 +428,7 @@ impl Connection {
             }
             let id = state.next + 1;
             self.shared
-                .send(Message::Request {
+                .send(&Message::Request {
                     id,
                     method: method.into(),
                     payload,
@@ -474,7 +466,12 @@ impl Connection {
         self.shared.state.lock().expect("extension state").closing = true;
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
-            self.request_inner("extension.close", Value::Null, CancellationToken::new()),
+            self.request_inner(
+                Class::Close,
+                "extension.close",
+                Value::Null,
+                CancellationToken::new(),
+            ),
         )
         .await;
         self.shared.fail("shutdown", Error::Disconnected);
@@ -579,7 +576,7 @@ async fn read_loop(shared: Arc<Shared>, handler: Arc<dyn Handler>) {
                 if frame.generation != shared.generation {
                     return Err(Error::Protocol);
                 }
-                dispatch(&shared, handler.clone(), frame.message)?;
+                dispatch(&shared, &handler, frame.message)?;
             }
             if read.eof {
                 return Err::<(), _>(Error::Disconnected);
@@ -591,7 +588,7 @@ async fn read_loop(shared: Arc<Shared>, handler: Arc<dyn Handler>) {
         result = pump => shared.fail("read peer output",result.unwrap_err()),
     }
 }
-fn dispatch(shared: &Arc<Shared>, handler: Arc<dyn Handler>, message: Message) -> Result<()> {
+fn dispatch(shared: &Arc<Shared>, handler: &Arc<dyn Handler>, message: Message) -> Result<()> {
     let mut state = shared.state.lock().expect("extension state");
     match message {
         Message::Reply { id, result } => {
@@ -634,25 +631,19 @@ fn dispatch(shared: &Arc<Shared>, handler: Arc<dyn Handler>, message: Message) -
             if state.incoming_counts[class as usize] >= class.capacity() {
                 return Err(Error::Capacity);
             }
-            let cancellation = shared.stop.child_token();
+            let (handler, cancellation) = match state.handlers.get(&method) {
+                Some((registered, token)) => (registered.clone(), token.child_token()),
+                None => (handler.clone(), shared.stop.child_token()),
+            };
             state.last_incoming = id;
             state.insert_incoming(id, class, cancellation.clone());
             let active = shared.clone();
-            let (handler, registered) = state
-                .handlers
-                .get(&method)
-                .cloned()
-                .unwrap_or_else(|| (handler, shared.stop.child_token()));
             shared.tasks.spawn(async move {
                 let _cancel = cancellation.clone().drop_guard();
                 let work = handler.call(&method, payload, cancellation.clone());
                 tokio::pin!(work);
                 let result = tokio::select! { biased;
-                    () = async { tokio::select! {
-                        () = cancellation.cancelled() => {},
-                        () = registered.cancelled() => {},
-                    }} => {
-                        cancellation.cancel();
+                    () = cancellation.cancelled() => {
                         if handler.drain_on_cancel(&method) { work.await }
                         else { Err(Error::Cancelled) }
                     },
@@ -670,15 +661,12 @@ fn dispatch(shared: &Arc<Shared>, handler: Arc<dyn Handler>, message: Message) -
                         Response::Error(text)
                     }
                 };
-                let state = active.state.lock().expect("extension state");
-                let sent = if state.failure.is_none() {
-                    active.send(Message::Reply { id, result })
-                } else {
-                    Ok(())
-                };
-                drop(state);
-                if let Err(error) = sent {
-                    active.fail("send callback reply", error);
+                let reply = active.encode(&Message::Reply { id, result });
+                let mut state = active.state.lock().expect("extension state");
+                if state.failure.is_none()
+                    && let Err(error) = reply.and_then(|frame| active.enqueue(frame))
+                {
+                    active.fail_locked(&mut state, "send callback reply", error);
                 }
             });
         }

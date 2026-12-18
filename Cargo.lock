@@ -6670,6 +6670,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "memchr",
  "rsi-api-contract-build",
  "rsi-meta",
  "rsi-process",

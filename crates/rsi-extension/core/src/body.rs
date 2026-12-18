@@ -29,7 +29,7 @@ pub enum Body {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fragment {
     offset: usize,
@@ -45,11 +45,13 @@ pub fn fragment(bytes: &[u8], offset: usize) -> Result<Value> {
         return Err(Error::Protocol);
     }
     let end = offset.saturating_add(FRAGMENT_BYTES).min(bytes.len());
-    serde_json::to_value(Fragment {
-        offset,
-        data: STANDARD.encode(&bytes[offset..end]),
-    })
-    .map_err(|_| Error::Protocol)
+    Ok(Value::Object(serde_json::Map::from_iter([
+        ("offset".into(), Value::from(offset)),
+        (
+            "data".into(),
+            Value::String(STANDARD.encode(&bytes[offset..end])),
+        ),
+    ])))
 }
 
 impl Body {

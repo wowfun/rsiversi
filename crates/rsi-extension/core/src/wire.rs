@@ -27,14 +27,17 @@ pub fn is_body_transfer_method(method: &str) -> bool {
     )
 }
 
-/// One exact process-generation frame.
+/// One exact process-generation frame decoded from the peer.
+pub type Frame = Envelope<String, Message>;
+
+/// A single wire shape for borrowed writes and owned reads.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Frame {
+pub struct Envelope<G, M> {
     /// Opaque identity selected by the process owner.
-    pub generation: String,
+    pub generation: G,
     /// Correlation and operation data.
-    pub message: Message,
+    pub message: M,
 }
 /// Direction-local IDs correlate requests and replies independently.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,28 +79,37 @@ pub enum Response {
     /// Bounded peer diagnostic.
     Error(String),
 }
+pub(crate) fn validate_generation(generation: &str) -> Result<()> {
+    if generation.is_empty()
+        || generation.len() > 128
+        || !generation
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_method(method: &str) -> Result<()> {
+    if method.is_empty()
+        || method.len() > 128
+        || !method
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(())
+}
+
 impl Frame {
     /// Checks shape and logical bounds after bounded decoding.
     pub fn validate(&self) -> Result<()> {
-        if self.generation.is_empty()
-            || self.generation.len() > 128
-            || !self
-                .generation
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        {
-            return Err(Error::Protocol);
-        }
+        validate_generation(&self.generation)?;
         let id = match &self.message {
             Message::Request { id, method, .. } => {
-                if method.is_empty()
-                    || method.len() > 128
-                    || !method
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-                {
-                    return Err(Error::Protocol);
-                }
+                validate_method(method)?;
                 *id
             }
             Message::Reply { id, result } => {
@@ -113,9 +125,15 @@ impl Frame {
         }
         Ok(())
     }
-    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
-        self.validate()?;
-        let mut bytes = serde_json::to_vec(self).map_err(|_| Error::Protocol)?;
+}
+
+impl Message {
+    pub(crate) fn encode(&self, generation: &str) -> Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec(&Envelope {
+            generation,
+            message: self,
+        })
+        .map_err(|_| Error::Protocol)?;
         if bytes.len() > MAXIMUM_FRAME_BYTES {
             return Err(Error::Capacity);
         }
@@ -129,25 +147,29 @@ impl Decoder {
     pub fn new() -> Self {
         Self(Vec::new())
     }
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Frame>> {
+    pub fn push(&mut self, mut bytes: &[u8]) -> Result<Vec<Frame>> {
         let mut frames = Vec::new();
-        for part in bytes.split_inclusive(|b| *b == b'\n') {
-            let complete = part.last() == Some(&b'\n');
-            let body = if complete {
-                &part[..part.len() - 1]
-            } else {
-                part
-            };
-            if self.0.len().saturating_add(body.len()) > MAXIMUM_FRAME_BYTES {
+        while !bytes.is_empty() {
+            let end = memchr::memchr(b'\n', bytes).unwrap_or(bytes.len());
+            if end > MAXIMUM_FRAME_BYTES - self.0.len() {
                 return Err(Error::Capacity);
             }
-            self.0.extend_from_slice(body);
-            if complete {
-                let frame: Frame = serde_json::from_slice(&self.0).map_err(|_| Error::Protocol)?;
-                frame.validate()?;
-                frames.push(frame);
-                self.0.clear();
+            let part = &bytes[..end];
+            if end == bytes.len() {
+                self.0.extend_from_slice(part);
+                break;
             }
+            let line = if self.0.is_empty() {
+                part
+            } else {
+                self.0.extend_from_slice(part);
+                &self.0
+            };
+            let frame: Frame = serde_json::from_slice(line).map_err(|_| Error::Protocol)?;
+            frame.validate()?;
+            frames.push(frame);
+            self.0.clear();
+            bytes = &bytes[end + 1..];
         }
         Ok(frames)
     }
@@ -166,13 +188,29 @@ mod tests {
                 payload: serde_json::json!({"text":"审阅"}),
             },
         };
-        let bytes = frame.encode().unwrap();
+        let bytes = frame.message.encode(&frame.generation).unwrap();
         let mut decoder = Decoder::new();
         let mut count = 0;
         for byte in bytes.repeat(2) {
             count += decoder.push(&[byte]).unwrap().len();
         }
         assert_eq!(count, 2);
+    }
+    #[test]
+    fn complete_lines_need_no_reassembly_and_split_lines_keep_the_exact_limit() {
+        let line = b"{\"generation\":\"g\",\"message\":{\"kind\":\"cancel\",\"id\":1}}\n";
+        let mut decoder = Decoder::new();
+        assert_eq!(decoder.push(&line.repeat(2)).unwrap().len(), 2);
+        assert_eq!(decoder.0.capacity(), 0);
+
+        let padding = vec![b' '; MAXIMUM_FRAME_BYTES - line.len() + 1];
+        assert!(decoder.push(&padding).unwrap().is_empty());
+        assert_eq!(decoder.push(&line.repeat(2)).unwrap().len(), 2);
+        assert!(decoder.push(&padding).unwrap().is_empty());
+        assert!(decoder.push(b" ").unwrap().is_empty());
+        assert!(matches!(decoder.push(line), Err(Error::Capacity)));
+        assert_eq!(decoder.0.len(), padding.len() + 1);
+        assert!(matches!(Decoder::new().push(b"\n"), Err(Error::Protocol)));
     }
     #[test]
     fn rejects_oversize_before_parsing_and_ambiguous_replies() {

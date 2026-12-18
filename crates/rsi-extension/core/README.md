@@ -16,7 +16,11 @@ protocol before native termination, including on Windows.
 An extension connection owns one ManagedDuplexProcess. Its independent reader
 and writer allow replies and callbacks while other requests await user input.
 The protocol is newline-delimited UTF-8 JSON, at most 1 MiB before the newline.
-Each frame contains the exact generation and a request, reply or cancellation.
+Complete lines decode directly from the read buffer. Only split lines need
+reassembly, bounded before copying. Each frame contains the exact generation
+and a request, reply or cancellation. The connection validates its generation
+at construction and borrows it for writes. Incoming frames always undergo
+shape, generation and correlation checks.
 Request IDs increase independently in each direction; both sides partition
 per-direction capacity into at most 64 outstanding business requests, 16
 dedicated body-transfer fragment-pull requests (reserved for already-admitted
@@ -28,7 +32,9 @@ IDs; there is no priority reordering. The queue holds at most 246 frames plus
 one active write: one request and at most one cancellation per outbound slot,
 and one reply per inbound slot. Outbound slots remain occupied until both the
 reply and their queued writes settle; inbound slots remain occupied until their
-reply leaves the queue. IDs are safe JSON integers.
+reply leaves the queue. Callback handlers encode replies outside the connection
+state lock while their inbound slots remain occupied. Publication checks for
+connection failure and joins the FIFO under the lock. IDs are safe JSON integers.
 Unknown fields, malformed frames, unknown replies, duplicate incoming IDs,
 overflow and unexpected EOF close the entire connection. Calls are never replayed.
 
@@ -63,7 +69,9 @@ so a peer that stops reading cannot stall the FIFO indefinitely. One
 connection-owned deadline driver tracks ping and cancellation acknowledgements
 and removes deadlines on replies. Shutdown closes
 business and new-ping admission before using its independent close slot.
-Inbound handlers receive a cancellation token. By default cancellation drops
+Each inbound call gets a child of its registration token or, for the default
+handler, of the connection token. Connection shutdown reaches both paths.
+Withdrawing a registration cancels only its own calls. By default cancellation drops
 their future. A handler may opt a method into `drain_on_cancel`: cancellation or
 registration withdrawal signals its token and awaits its cleanup before replying.
 Such handlers must terminate their work cooperatively; the existing peer

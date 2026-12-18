@@ -62,12 +62,7 @@ impl Launch {
                 "extension requires absolute executable and cwd".into(),
             ));
         }
-        crate::Frame {
-            generation: self.generation.clone(),
-            message: crate::Message::Cancel { id: 1 },
-        }
-        .validate()
-        .map_err(meta)?;
+        crate::wire::validate_generation(&self.generation).map_err(meta)?;
         rsi_process::validate_environment(
             &self
                 .environment

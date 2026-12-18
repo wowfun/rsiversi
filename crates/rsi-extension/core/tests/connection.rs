@@ -203,6 +203,23 @@ async fn local_refusals_never_reach_the_peer_or_consume_request_capacity() {
     }
     let count = Arc::new(Count::default());
     let (left, right) = pair(Arc::new(RejectRequests), count.clone());
+    for method in [
+        "",
+        "invalid method",
+        "extension.ping",
+        "extension.close",
+        &"x".repeat(129),
+    ] {
+        assert!(matches!(
+            right.register_handler(method, count.clone()),
+            Err(Error::Protocol)
+        ));
+        assert_eq!(
+            left.request(method, Value::Null, CancellationToken::new())
+                .await,
+            Err(RequestFailure::NotDispatched(Error::Protocol))
+        );
+    }
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     for _ in 0..=rsi_extension::MAXIMUM_PENDING_REQUESTS {
@@ -584,8 +601,16 @@ impl Handler for Draining {
 #[tokio::test]
 async fn withdrawing_a_draining_handler_waits_for_cleanup_before_reply() {
     let handler = Arc::new(Draining::default());
-    let (left, right) = pair(Arc::new(RejectRequests), Arc::new(RejectRequests));
+    let fallback = Arc::new(Echo::default());
+    let (left, right) = pair(Arc::new(RejectRequests), fallback.clone());
     let registration = right.register_handler("cleanup", handler.clone()).unwrap();
+    let reviewer = left.clone();
+    let review = tokio::spawn(async move {
+        reviewer
+            .request("review", json!(42), CancellationToken::new())
+            .await
+    });
+    fallback.review_started.notified().await;
     let client = left.clone();
     let work = tokio::spawn(async move {
         client
@@ -596,6 +621,8 @@ async fn withdrawing_a_draining_handler_waits_for_cleanup_before_reply() {
     drop(registration);
     handler.cancelled.notified().await;
     assert!(!work.is_finished());
+    fallback.answer.notify_one();
+    assert_eq!(review.await.unwrap(), Ok(json!(42)));
     handler.finish.notify_one();
     assert!(work.await.unwrap().is_err());
     left.shutdown().await.unwrap();
