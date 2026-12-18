@@ -373,6 +373,7 @@ export function mountWorkbenchApp(
   const modelEffort = doc.createElement("span");
   modelEffort.className = "rsi-model-effort";
   const modelLabel = doc.createElement("span");
+  modelLabel.className = "rsi-model-label";
   modelLabel.append(modelCaption, modelEffort);
   const teamMode = createTeamMode(doc, modelButton, composition.handles["conversation.input.model.teamIcon"], () => {
     const state = controller.store.getSnapshot();
@@ -649,8 +650,12 @@ export function mountWorkbenchApp(
   const composerSpace = doc.createElement("span");
   composerSpace.className = "rsi-composer-space";
   composerSpace.onclick = () => promptInput.focus({preventScroll:true});
-  rightComposerActions.append(composerSpace, controls("conversation.input.right", promptInput),
-    modelHost, stopBtn, sendBtn, alternateSend);
+  const standardActions = doc.createElement("div");
+  standardActions.className = "rsi-composer-standard";
+  standardActions.append(composerSpace, controls("conversation.input.right", promptInput), modelHost);
+  const activityHost = doc.createElement("div");
+  activityHost.className = "rsi-contributed-controls";
+  rightComposerActions.append(standardActions, activityHost, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerCard.addEventListener("click", event => {
     if (event.target === composerCard || event.target === composerControls) {
@@ -685,7 +690,7 @@ export function mountWorkbenchApp(
     onRemoveStagedReference: ref => controller.removeStagedReference(ref),
     canOpenPicker(name) {
       const button = name === "model" ? modelButton : permissionPresets.button;
-      return button.isConnected && !button.hidden && !button.disabled;
+      return !standardActions.hidden && button.isConnected && !button.hidden && !button.disabled;
     },
     onExecuteBuiltinCommand: builtin => {
       if (builtin === "file") {
@@ -3543,6 +3548,33 @@ export function mountWorkbenchApp(
     readPane?.layout?.(dockState.isCompactViewport && !dockState.secondaryTab);
   }
 
+  function setActivityExpanded(active: boolean) {
+    if (standardActions.hidden === active) return;
+    const restore = active && (standardActions.contains(doc.activeElement) ||
+      leftComposerActions.contains(doc.activeElement) || doc.activeElement === sessionPanel.contextMeterPill);
+    // Focus or popover callbacks can synchronously unload the active control.
+    leftComposerActions.hidden = standardActions.hidden = active;
+    if (!active) return;
+    suggestions.close();
+    if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
+    if (permissionPresets.menu.matches(":popover-open")) permissionPresets.menu.hidePopover();
+    if (restore) promptInput.focus();
+  }
+  const activity = composition.handles["conversation.input.activity"]?.mountOutlet(activityHost, {
+    focusOnRemoval: () => promptInput.focus(),
+    props(valid) {
+      setActivityExpanded(false);
+      return {
+        locked: !controller.store.getSnapshot().connected,
+        onActiveChange(active: boolean) { if (valid()) setActivityExpanded(active); },
+      };
+    },
+    mountFallback(host) {
+      setActivityExpanded(false);
+      if (host.firstChild) host.replaceChildren();
+      return undefined;
+    },
+  });
   const syncPermissionLock = mountPicker("conversation.input.permission");
   const syncModelLock = mountPicker("conversation.input.model");
 
@@ -3637,6 +3669,10 @@ export function mountWorkbenchApp(
     } else if (next.connected !== prevModel.connected) {
       syncPermissionLock();
       syncModelLock();
+      if (!activityHost.hidden) {
+        if (activityHost.contains(doc.activeElement)) promptInput.focus();
+        activity?.update();
+      }
     }
     if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) showConnection();
     if (

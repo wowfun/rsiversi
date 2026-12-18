@@ -157,7 +157,7 @@ try {
     assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Workspace Write');
     assert.ok((await model.getAttribute('aria-label')).includes(await model.textContent()));
     await trigger.locator('[data-icon=shield]').waitFor();
-    const caption = model.locator('span > span').first();
+    const caption = model.locator('.rsi-model-label > :first-child');
     assert.equal(await caption.isVisible(), true, 'Keep the model visible beside the permission icon at ' + width);
     assert.equal(await model.locator('[data-icon=models]').isVisible(), false);
     assert.equal(await caption.evaluate(el => el.scrollWidth <= el.clientWidth), true);

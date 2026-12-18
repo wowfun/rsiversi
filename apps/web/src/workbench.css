@@ -2396,7 +2396,11 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   column-gap: 0;
   justify-content: flex-end;
 }
-.rsi-composer-picker:not([hidden]) { display: contents; }
+.rsi-composer-standard:not([hidden]), .rsi-composer-picker:not([hidden]) { display: contents; }
+.rsi-composer-standard[hidden] + .rsi-contributed-controls { flex: 1; }
+.rsi-composer:has(.rsi-composer-standard[hidden]) + .rsi-stat-dock > [data-composer-stat="context"] {
+  display: none;
+}
 .rsi-composer-picker > div:not([popover]) { min-width: 0; overflow-x: auto; }
 .rsi-composer-bar > .rsi-composer-group:last-child > button {
   margin-inline-start: 6px;
@@ -2668,13 +2672,13 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 
 /* Keep only the first line when the whole effort would wrap. */
-.rsi-model-trigger > span:not(.rsi-team-indicator) {
+.rsi-model-trigger > .rsi-model-label {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   max-height: 1lh;
 }
-.rsi-model-trigger > span:not(.rsi-team-indicator) > :first-child {
+.rsi-model-trigger > .rsi-model-label > :first-child {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2690,7 +2694,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 
 @container model-control (width < 86px) {
   .rsi-model-trigger:not(:has(.rsi-team-indicator:not([hidden]))) > svg:first-child { display: block; }
-  .rsi-composer-bar .rsi-model-trigger > span:not(.rsi-team-indicator) { display: none; }
+  .rsi-composer-bar .rsi-model-trigger > .rsi-model-label { display: none; }
 }
 @media (pointer: coarse) {
   .rsi-composer-picker > div:not([popover]) button,

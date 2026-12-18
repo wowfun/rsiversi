@@ -1459,6 +1459,7 @@ window.__E2E__ = {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkInputActivity(touch, serverOrigin, locale);
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
@@ -4200,7 +4201,7 @@ window.__E2E__ = {
     await modelSearch.press('Enter');
     assert.equal(await candidates.first().getAttribute('aria-selected'), 'true');
     const modelButton = page.locator('[data-action="model-options"]');
-    assert.equal(await modelButton.locator('span > span').first().textContent(), 'vendor/chat:v1');
+    assert.equal(await modelButton.locator('.rsi-model-label > :first-child').textContent(), 'vendor/chat:v1');
     assert.equal(await page.locator('.rsi-model-menu [role=status]').isHidden(), true);
     const effort = page.locator('select[data-action="select-effort"]');
     await effort.waitFor({state:'visible'});
@@ -11232,6 +11233,112 @@ async function checkClosedReview(page, locale) {
   }, original);
 }
 
+async function checkInputActivity(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:320,height:640});
+    await page.goto(origin + '/workbench');
+    const prompt = page.locator('textarea[name=prompt]');
+    await prompt.fill('Draft');
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.controller.store.setState(s => ({...s,activeSessionRunning:true}));
+      env.actions = [];
+      env.attach = () => env.slots.forGeneration('test@1','test').register({
+        id:"voice", slot:"conversation.input.activity", order:1, render(host, ctx) {
+          const {locked,onActiveChange} = ctx.props;
+          env.actions.push(ctx);
+          const toggle = document.createElement("button");
+          toggle.className = "rsi-btn-ghost";
+          toggle.textContent = "Mic";
+          toggle.disabled = locked;
+          toggle.setAttribute('aria-expanded','false');
+          toggle.onclick = () => {
+            const active = toggle.getAttribute('aria-expanded') !== 'true';
+            toggle.setAttribute('aria-expanded',String(active));
+            toggle.textContent = active ? "Close mic" : "Mic";
+            onActiveChange(active);
+          };
+          host.append(toggle);
+        },
+      });
+      env.attach();
+    });
+    const bar = page.locator('.rsi-composer-bar');
+    const mic = bar.getByRole("button",{name:"Mic",exact:true});
+    const collapse = bar.getByRole("button",{name:"Close mic",exact:true});
+    const model = bar.locator('.rsi-model-trigger');
+    const launcher = bar.locator('[data-action=composer-actions]');
+    const send = bar.locator('[data-action=send-prompt]');
+    const stop = bar.locator('[data-action=stop-turn]');
+    const fits = async () => {
+      assert(await bar.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'activity overflows the composer');
+      await send.click({trial:true});
+      await stop.click({trial:true});
+    };
+    await mic.waitFor();
+    if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+      const {width,height} = await mic.boundingBox();
+      assert(width >= 44 && height >= 44);
+    }
+    await fits();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'input-compact-'+locale+'.png')});
+    await mic.click();
+    assert(await model.isHidden() && await launcher.isHidden());
+    assert(await prompt.isEditable());
+    await prompt.press("End");
+    await page.keyboard.type(" more");
+    await fits();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'input-activity-'+locale+'.png')});
+    await collapse.focus();
+    await page.keyboard.press("Space");
+    assert(await model.isVisible() && await launcher.isVisible());
+    await launcher.click();
+    await page.locator('.rsi-autocomplete').waitFor();
+    await page.evaluate(() => window.__E2E__.actions.at(-1).props.onActiveChange(true));
+    assert(await page.locator('.rsi-autocomplete').isHidden());
+    await mic.focus();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const previous = env.actions.at(-1);
+      env.attach();
+      previous.props.onActiveChange(true);
+    });
+    assert(await prompt.evaluate(el => document.activeElement === el));
+    assert(await launcher.isVisible());
+    await mic.click();
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,connected:false})));
+    assert(await mic.isDisabled() && await model.isVisible());
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,connected:true})));
+    await mic.click();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.controller.selectWorkspace(env.wsA,'blank');
+      env.actions.at(-1).props.onActiveChange(true);
+    });
+    assert(await mic.isHidden() && await launcher.isVisible());
+    await page.evaluate(async () => { await window.__E2E__.controller.selectSession('sess_a'); });
+    await mic.click();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.slots.discardGeneration('test@1');
+      env.actions.at(-1).props.onActiveChange(true);
+    });
+    assert(await prompt.evaluate(el => el === document.activeElement));
+    assert.equal(await prompt.inputValue(),'Draft more');
+    assert(await launcher.isVisible() && await model.isVisible());
+    await page.evaluate(() => { window.__E2E__.attach(); });
+    await launcher.focus();
+    await prompt.evaluate(el => {
+      const env = window.__E2E__;
+      el.addEventListener('focus',() => env.slots.discardGeneration('test@1'),{once:true});
+      env.actions.at(-1).props.onActiveChange(true);
+    });
+    assert(await mic.isHidden());
+    assert(await launcher.isVisible(), 'a control retired during focus cannot keep the toolbar hidden');
+  } finally { await page.close(); }
+}
+
 async function checkPickerSeats(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -11483,7 +11590,7 @@ async function checkModelExtensions(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
       ...s, turnModelOverride:null, sessionModelUnavailableReason:'offline',
     })));
-    assert(await trigger.locator('span > span').first().isVisible(), 'the unavailable caption remains visible');
+    assert(await trigger.locator('.rsi-model-label > :first-child').isVisible(), 'the unavailable caption remains visible');
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_b'));
     assert(!(await menu.isVisible()));
     assert(await page.evaluate(() => !window.__modelOption.isActionValid()));

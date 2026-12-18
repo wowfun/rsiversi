@@ -146,7 +146,10 @@ itself negotiates the service connection.
   an isolated Host. It checks stale edits, keyboard focus, narrow touch
   layout, pause, fresh-page recovery, settled Turn outcomes and actual
   provider delivery order. Narrow hit tests require the navigation to
-  report its collapsed state after the viewport changes.
+  report its collapsed state after the viewport changes. In this solo
+  Session the model selector displays either its model caption or the
+  compact icon at each width. Measure the caption separately from any
+  teamwork indicator.
 - `composer-modes-verify.mjs` exercises the owner composer against an isolated
   native Host. It enters and leaves Plan mode in a draft, then checks the
   published mode across reload and exits at the observed revision. Reopening

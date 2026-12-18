@@ -115,7 +115,9 @@ try {
     const model = page.locator('[data-action=model-options]');
     assert.ok((await model.getAttribute('aria-label')).includes('fixture-model'));
     const icon = await model.locator('[data-icon=models]').isVisible();
-    assert.notEqual(icon, await model.locator('span').first().isVisible());
+    const label = model.locator('.rsi-model-label > :first-child');
+    assert.equal(await label.textContent(), 'fixture-model');
+    assert.notEqual(icon, await label.isVisible());
     const effort = model.locator('.rsi-model-effort');
     if (await effort.isVisible()) {
       assert.ok(await effort.evaluate(el => {
