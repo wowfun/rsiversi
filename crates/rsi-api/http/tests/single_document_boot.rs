@@ -46,9 +46,11 @@ struct FakeTickets {
     consumed: AtomicBool,
 }
 impl BrowserBootstrap for FakeTickets {
-    fn redeem(&self, ticket: &SecretValue) -> Result<SecretValue> {
-        if ticket.expose_secret() == TICKET_OK && !self.consumed.swap(true, Ordering::AcqRel) {
-            return SecretValue::new(TOKEN_A).map_err(|_| ApiError::Unauthorized);
+    fn redeem(&self, ticket: &str) -> Result<Arc<SecretValue>> {
+        if ticket == TICKET_OK && !self.consumed.swap(true, Ordering::AcqRel) {
+            return SecretValue::new(TOKEN_A)
+                .map(Arc::new)
+                .map_err(|_| ApiError::Unauthorized);
         }
         Err(ApiError::Unauthorized)
     }

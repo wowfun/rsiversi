@@ -279,15 +279,16 @@ impl PluginFactory for ServeFactory {
                 .launch()
                 .await
                 .map_err(|error| self.failure(error))?;
-            let (ticket, secret) =
-                local_web::Ticket::new(context.runtime().execution(), device.token)
-                    .map_err(|error| self.failure(error))?;
-            let cleanup = ticket.clone();
+            let tickets = Arc::new(tickets::Tickets::new(context.runtime().execution().clone()));
+            let secret = tickets
+                .mint(device.token)
+                .map_err(|error| self.failure(error))?;
+            let cleanup = tickets.clone();
             plan.defer(
                 "retire Web launch ticket",
                 Box::new(move || {
                     Box::pin(async move {
-                        cleanup.close();
+                        cleanup.clear();
                         Ok(())
                     })
                 }),
@@ -296,7 +297,7 @@ impl PluginFactory for ServeFactory {
             if options.open {
                 opener = web.environment.opener.clone();
             }
-            let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(ticket);
+            let mut factory = rsi_api_http::LocalBrowserHttpFactory::new(tickets);
             if let Some(upstream) = &upstream {
                 factory = factory.with_application_upstream(upstream.clone());
             }

@@ -1,5 +1,5 @@
 use super::ConnectionFactory;
-use crate::application_services::{ServingService, ServingServiceContract};
+use crate::application_services::{LocalBrowserCredential, ServingService, ServingServiceContract};
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiDispatch, ApiError, ApiInvocation, AuthenticatedDevice, CallOrigin, DeviceAdministration,
@@ -142,8 +142,7 @@ impl PluginFactory for ServiceFactory {
             running: Arc::downgrade(&running),
             stopped,
             execution: context.runtime().execution().clone(),
-            launches: tokio_util::task::TaskTracker::new(),
-            launch_closed: Mutex::new(false),
+            launches: Mutex::new(tokio_util::task::TaskTracker::new()),
             launch_device: Arc::default(),
         });
         let mut supplies = vec![
@@ -215,9 +214,8 @@ struct Service {
     running: Weak<crate::RunningRsi>,
     stopped: watch::Receiver<Option<Result<(), String>>>,
     execution: rsi_meta::Execution,
-    launches: tokio_util::task::TaskTracker,
-    launch_closed: Mutex<bool>,
-    launch_device: Arc<tokio::sync::OnceCell<RegisteredDevice>>,
+    launches: Mutex<tokio_util::task::TaskTracker>,
+    launch_device: Arc<tokio::sync::OnceCell<LocalBrowserCredential>>,
 }
 
 #[cfg(test)]
@@ -231,8 +229,7 @@ mod tests {
             running: Weak::new(),
             stopped: watch::channel(None).1,
             execution: rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-            launches: tokio_util::task::TaskTracker::new(),
-            launch_closed: Mutex::new(false),
+            launches: Mutex::new(tokio_util::task::TaskTracker::new()),
             launch_device: Arc::default(),
         };
         assert!(matches!(service.operations(), Err(ApiError::Unavailable)));
@@ -247,12 +244,12 @@ mod tests {
 }
 impl Service {
     async fn close_launches(&self) {
-        {
-            let mut closed = self.launch_closed.lock().expect("browser launch poisoned");
-            *closed = true;
-            self.launches.close();
-        }
-        self.launches.wait().await;
+        let launches = {
+            let launches = self.launches.lock().expect("browser launch poisoned");
+            launches.close();
+            launches.clone()
+        };
+        launches.wait().await;
     }
     fn current<C: rsi_meta::LocalContract>(&self) -> rsi_api_protocol::Result<Arc<C::Service>> {
         self.running
@@ -372,22 +369,24 @@ impl ServingService for Service {
 
 #[async_trait]
 impl crate::application_services::LocalBrowserAdministration for Service {
-    async fn launch(&self) -> rsi_api_protocol::Result<RegisteredDevice> {
+    async fn launch(&self) -> rsi_api_protocol::Result<LocalBrowserCredential> {
         let running = self.running.upgrade().ok_or(ApiError::ShuttingDown)?;
-        let administration = running
-            .lookup_addon::<rsi_api_protocol::DeviceAdministrationContract>()
-            .ok_or(ApiError::Unavailable)?;
-        let configuration = running
-            .lookup_addon::<rsi_configuration_access::ConfigurationAccessContract>()
-            .ok_or(ApiError::Unavailable)?;
         let task = {
-            let closed = self.launch_closed.lock().expect("browser launch poisoned");
-            if *closed {
+            let launches = self.launches.lock().expect("browser launch poisoned");
+            if launches.is_closed() {
                 return Err(ApiError::ShuttingDown);
             }
+            if let Some(device) = self.launch_device.get() {
+                return Ok(device.clone());
+            }
             let device = self.launch_device.clone();
-            self.execution.spawn(self.launches.track_future(async move {
-                let _running = running;
+            self.execution.spawn(launches.track_future(async move {
+                let administration = running
+                    .lookup_addon::<rsi_api_protocol::DeviceAdministrationContract>()
+                    .ok_or(ApiError::Unavailable)?;
+                let configuration = running
+                    .lookup_addon::<rsi_configuration_access::ConfigurationAccessContract>()
+                    .ok_or(ApiError::Unavailable)?;
                 launch_browser(&device, administration.as_ref(), &configuration).await
             }))
         };
@@ -396,10 +395,10 @@ impl crate::application_services::LocalBrowserAdministration for Service {
 }
 
 async fn launch_browser(
-    cell: &tokio::sync::OnceCell<RegisteredDevice>,
+    cell: &tokio::sync::OnceCell<LocalBrowserCredential>,
     administration: &dyn DeviceAdministration,
     configuration: &Arc<rsi_configuration_access::ConfigurationAccess>,
-) -> rsi_api_protocol::Result<RegisteredDevice> {
+) -> rsi_api_protocol::Result<LocalBrowserCredential> {
     launch_once(cell, async {
         let revision = configuration.grant_revision()?;
         authorize_browser(administration, |id| {
@@ -411,14 +410,18 @@ async fn launch_browser(
 }
 
 async fn launch_once(
-    cell: &tokio::sync::OnceCell<RegisteredDevice>,
+    cell: &tokio::sync::OnceCell<LocalBrowserCredential>,
     create: impl std::future::Future<Output = rsi_api_protocol::Result<RegisteredDevice>>,
-) -> rsi_api_protocol::Result<RegisteredDevice> {
-    let device = cell.get_or_try_init(|| create).await?;
-    Ok(RegisteredDevice {
-        record: device.record.clone(),
-        token: device.token.clone(),
+) -> rsi_api_protocol::Result<LocalBrowserCredential> {
+    cell.get_or_try_init(|| async {
+        let device = create.await?;
+        Ok(LocalBrowserCredential {
+            id: device.record.id,
+            token: Arc::new(device.token),
+        })
     })
+    .await
+    .cloned()
 }
 
 async fn authorize_browser<F: std::future::Future<Output = rsi_api_protocol::Result<()>>>(
@@ -463,7 +466,7 @@ impl rsi_api_http::BrowserOwner for BrowserOwner {
                 {
                     return Ok(owner);
                 }
-                Ok(self.launcher.launch().await?.record.id)
+                Ok(self.launcher.launch().await?.id)
             })
             .await
             .cloned()
@@ -471,13 +474,13 @@ impl rsi_api_http::BrowserOwner for BrowserOwner {
 }
 #[derive(Debug)]
 struct BrowserAuthority {
-    device: tokio::sync::OnceCell<RegisteredDevice>,
+    device: tokio::sync::OnceCell<LocalBrowserCredential>,
     administration: Arc<dyn DeviceAdministration>,
     configuration: Arc<rsi_configuration_access::ConfigurationAccess>,
 }
 #[async_trait]
 impl crate::application_services::LocalBrowserAdministration for BrowserAuthority {
-    async fn launch(&self) -> rsi_api_protocol::Result<RegisteredDevice> {
+    async fn launch(&self) -> rsi_api_protocol::Result<LocalBrowserCredential> {
         launch_browser(
             &self.device,
             self.administration.as_ref(),
@@ -552,13 +555,14 @@ mod launch_tests {
         let (one, two) = tokio::join!(launch_once(&cell, create()), launch_once(&cell, create()));
         let one = one.unwrap();
         let two = two.unwrap();
-        assert_eq!(one.record.id, two.record.id);
-        assert_eq!(one.token.expose_secret(), two.token.expose_secret());
-        launch_once(&cell, async {
+        assert_eq!(one.id, two.id);
+        assert!(Arc::ptr_eq(&one.token, &two.token));
+        let cached = launch_once(&cell, async {
             panic!("completed launch must not rotate again")
         })
         .await
         .unwrap();
+        assert!(Arc::ptr_eq(&cached.token, &one.token));
         assert_eq!(creates.load(Ordering::SeqCst), 1);
     }
 

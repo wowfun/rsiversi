@@ -1911,13 +1911,11 @@ async fn listener_recovers_from_descriptor_pressure_and_can_stop_during_backoff(
 #[derive(Debug)]
 struct Bootstrap(std::sync::atomic::AtomicBool);
 impl rsi_api_http::BrowserBootstrap for Bootstrap {
-    fn redeem(&self, ticket: &SecretValue) -> rsi_api_protocol::Result<SecretValue> {
-        if ticket.expose_secret() != "b".repeat(64)
-            || self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+    fn redeem(&self, ticket: &str) -> rsi_api_protocol::Result<Arc<SecretValue>> {
+        if ticket != "b".repeat(64) || self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err(ApiError::Unauthorized);
         }
-        Ok(SecretValue::new("a".repeat(64)).unwrap())
+        Ok(Arc::new(SecretValue::new("a".repeat(64)).unwrap()))
     }
 }
 
@@ -1926,9 +1924,9 @@ async fn browser_bootstrap_rejects_noncanonical_tickets_before_redemption() {
     #[derive(Debug, Default)]
     struct Observe(std::sync::atomic::AtomicUsize);
     impl rsi_api_http::BrowserBootstrap for Observe {
-        fn redeem(&self, _: &SecretValue) -> rsi_api_protocol::Result<SecretValue> {
+        fn redeem(&self, _: &str) -> rsi_api_protocol::Result<Arc<SecretValue>> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(SecretValue::new("a".repeat(64)).unwrap())
+            Ok(Arc::new(SecretValue::new("a".repeat(64)).unwrap()))
         }
     }
     let observer = Arc::new(Observe::default());

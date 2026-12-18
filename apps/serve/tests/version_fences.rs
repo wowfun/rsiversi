@@ -8,14 +8,15 @@
 use async_trait::async_trait;
 use rsi::{
     AddonScope,
-    application_services::{LocalBrowserAdministration, LocalBrowserAdministrationContract},
+    application_services::{
+        LocalBrowserAdministration, LocalBrowserAdministrationContract, LocalBrowserCredential,
+    },
 };
 use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
     API_WIRE_VERSION, ApiDispatchContract, AuthenticatedDevice, ConnectionDescription,
     ConnectionDescriptionContract, DeviceAuthentication, DeviceAuthenticationContract, DeviceId,
-    DeviceRecord, EndpointId, HostEpoch, HostGenerationContract, ProtocolDescriptor,
-    RegisteredDevice,
+    EndpointId, HostEpoch, HostGenerationContract, ProtocolDescriptor,
 };
 use rsi_credentials_protocol::SecretValue;
 use rsi_host::{HostBuilder, HostPaths, Profile, ProfileEntry};
@@ -55,13 +56,10 @@ struct StubBrowserAdmin {
 
 #[async_trait]
 impl LocalBrowserAdministration for StubBrowserAdmin {
-    async fn launch(&self) -> rsi_api_protocol::Result<RegisteredDevice> {
-        Ok(RegisteredDevice {
-            record: DeviceRecord {
-                id: self.device.clone(),
-                label: "local-browser".into(),
-            },
-            token: SecretValue::new("a".repeat(64)).unwrap(),
+    async fn launch(&self) -> rsi_api_protocol::Result<LocalBrowserCredential> {
+        Ok(LocalBrowserCredential {
+            id: self.device.clone(),
+            token: Arc::new(SecretValue::new("a".repeat(64)).unwrap()),
         })
     }
 }

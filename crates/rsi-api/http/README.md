@@ -342,8 +342,9 @@ An explicitly injected BrowserBootstrap capability enables the loopback-only
 `POST /api/v2/browser-bootstrap` route. It requires an empty body, exact Host and
 Origin, and `X-Rsi-Csrf: 1`. A single bounded `X-Rsi-Launch-Ticket` header exchanges
 a one-use application ticket for a device cookie. Tickets are exactly 64 lowercase
-ASCII hexadecimal characters; malformed tickets are unauthorized before invoking
-the redemption capability. Without that header
+ASCII hexadecimal characters. HTTP rejects malformed tickets before invoking
+the redemption capability. It borrows the validated header for that call and
+authenticates the shared credential before issuing a cookie. Without that header
 a valid cookie returns the same non-secret connection bootstrap identity
 (`endpoint_id`, `device_id`, `host_epoch`, plus optional application-supplied
 `profile_preferences` and `boot_manifest` when `BrowserSessionBootstrap` is

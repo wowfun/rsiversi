@@ -1,6 +1,5 @@
 //! Local Web invocation, asset selection and browser handoff.
 use async_trait::async_trait;
-use rsi_credentials_protocol::SecretValue;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use std::{
     collections::BTreeMap,
@@ -211,31 +210,10 @@ impl PluginFactory for LocalWebAssetsFactory {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct Ticket(crate::tickets::Tickets);
-impl Ticket {
-    pub fn new(
-        execution: &rsi_meta::Execution,
-        token: SecretValue,
-    ) -> rsi_api_protocol::Result<(Arc<Self>, SecretValue)> {
-        let tickets = crate::tickets::Tickets::new(execution.clone());
-        let secret = tickets.mint(token)?;
-        Ok((Arc::new(Self(tickets)), secret))
-    }
-    pub fn close(&self) {
-        self.0.clear();
-    }
-}
-impl rsi_api_http::BrowserBootstrap for Ticket {
-    fn redeem(&self, ticket: &SecretValue) -> rsi_api_protocol::Result<SecretValue> {
-        self.0.redeem(ticket)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_api_http::BrowserBootstrap;
+    use rsi_credentials_protocol::SecretValue;
     use std::path::Path;
 
     fn assets(name: &str) -> PathBuf {
@@ -356,62 +334,5 @@ mod tests {
         *runner.launch_link.lock().unwrap() = Some(SecretValue::new("fixture").unwrap());
         assert_eq!(runner.serve().await, 0);
         assert!(runner.launch_link.lock().unwrap().is_some());
-    }
-    #[tokio::test(start_paused = true)]
-    async fn tickets_are_instance_bound_one_use_expiring_and_retired() {
-        let token = || SecretValue::new("a".repeat(64)).unwrap();
-        let (ticket, secret) = Ticket::new(
-            &rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-            token(),
-        )
-        .unwrap();
-        let (other, _) = Ticket::new(
-            &rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-            token(),
-        )
-        .unwrap();
-        assert!(other.redeem(&secret).is_err());
-        assert_eq!(
-            ticket.redeem(&secret).unwrap().expose_secret(),
-            "a".repeat(64)
-        );
-        assert!(ticket.redeem(&secret).is_err());
-        let (ticket, secret) = Ticket::new(
-            &rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-            token(),
-        )
-        .unwrap();
-        tokio::time::advance(Duration::from_mins(10)).await;
-        assert!(ticket.redeem(&secret).is_err());
-        let (ticket, secret) = Ticket::new(
-            &rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-            token(),
-        )
-        .unwrap();
-        ticket.close();
-        assert!(ticket.redeem(&secret).is_err());
-    }
-    #[tokio::test]
-    async fn simultaneous_redemptions_have_exactly_one_winner() {
-        let (ticket, secret) = Ticket::new(
-            &rsi_meta::Execution::native(tokio::runtime::Handle::current()),
-            SecretValue::new("a".repeat(64)).unwrap(),
-        )
-        .unwrap();
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let ticket = ticket.clone();
-                let secret = secret.clone();
-                std::thread::spawn(move || ticket.redeem(&secret).is_ok())
-            })
-            .collect();
-        assert_eq!(
-            handles
-                .into_iter()
-                .filter_map(|handle| handle.join().ok())
-                .filter(|success| *success)
-                .count(),
-            1
-        );
     }
 }

@@ -43,6 +43,8 @@ impl rsi_meta::LocalContract for BrowserOwnerContract {
 /// Application-owned one-use launch authority, never device administration.
 /// The returned device credential is consumed only by the HTTP cookie adapter.
 pub trait BrowserBootstrap: std::fmt::Debug + Send + Sync + 'static {
-    /// Atomically consumes a bounded ticket or rejects expired/retired authority.
-    fn redeem(&self, ticket: &SecretValue) -> Result<SecretValue>;
+    /// Atomically consumes a ticket or rejects expired or retired authority.
+    /// HTTP lends the validated 64-character lowercase hex header for this call.
+    /// Treat it as secret and never log it.
+    fn redeem(&self, ticket: &str) -> Result<std::sync::Arc<SecretValue>>;
 }

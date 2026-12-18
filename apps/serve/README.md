@@ -124,10 +124,12 @@ authentication and its requested binding; only local Web/Desktop listeners issue
 browser launch tickets. There are at most 32 control connections, of which at
 most 16 can retain connection-owned listeners. Long-lived attachments leave 16
 slots for commands. Excess connections or attachments receive a bounded capacity
-error. There are at most 64 pending ten-minute tickets per listener. Repeated
-tickets share one Host-owned managed device credential. Revocation prevents new
-tickets and successful redemption until an explicit Host restart reauthorizes
-the managed device.
+error. Each listener holds at most 64 independent ten-minute tickets. Issuance
+reclaims expired entries before rejecting a full listener. Redemption consumes
+only the matching digest and checks its own deadline. Retirement clears all
+pending entries. Tickets share the [Host's managed browser credential](../../crates/rsi/README.md#applications).
+Revocation prevents new tickets and successful redemption until an explicit Host
+restart reauthorizes the managed device.
 
 The default Web source is the installed `web` package's `web` export. An explicit
 absolute `--assets` directory is local operator authority. Both sources verify

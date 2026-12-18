@@ -265,8 +265,7 @@ impl Access {
             {
                 return Err(ApiError::Unauthorized);
             }
-            let ticket = SecretValue::new(ticket).map_err(|_| ApiError::Unauthorized)?;
-            let token = bootstrap.redeem(&ticket)?;
+            let token = bootstrap.redeem(ticket)?;
             let device = authentication.authenticate(&token)?;
             if device.revoked.is_cancelled() {
                 return Err(ApiError::Unauthorized);

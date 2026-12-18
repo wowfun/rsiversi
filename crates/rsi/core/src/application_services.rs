@@ -46,13 +46,22 @@ impl LocalContract for ServingServiceContract {
     type Service = dyn ServingService;
 }
 
+/// Managed browser identity and its shared credential for one Service owner.
+#[derive(Clone, Debug)]
+pub struct LocalBrowserCredential {
+    /// Device identity for browser ownership.
+    pub id: rsi_api_protocol::DeviceId,
+    /// The listener must authenticate this token before granting access.
+    pub token: std::sync::Arc<rsi_credentials_protocol::SecretValue>,
+}
+
 /// Product-owned Local authority that rotates a managed device and grants configuration.
 #[async_trait]
 pub trait LocalBrowserAdministration: std::fmt::Debug + Send + Sync {
     /// Completes durable credential rotation and configuration authorization once per
     /// Service owner. Repeated or concurrent launches return that same credential;
     /// revocation requires restarting the owner before a new launch can authorize.
-    async fn launch(&self) -> rsi_api_protocol::Result<rsi_api_protocol::RegisteredDevice>;
+    async fn launch(&self) -> rsi_api_protocol::Result<LocalBrowserCredential>;
 }
 /// Local-only product launch authority, never exported to HTTP callers.
 #[derive(Debug)]

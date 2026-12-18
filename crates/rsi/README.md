@@ -30,6 +30,14 @@ private parent directories, including pre-existing ones. See the owning
 
 ## Applications
 
+The local browser launch authority completes the first device rotation and
+configuration grant once per Service owner. Subsequent launches reuse the
+device ID and a shared zeroizing credential without another initialization
+task. Closing the Service stops admission and drains accepted initialization
+work even if the original caller disconnected. [Serve](../../apps/serve/README.md#local-web-launch)
+owns ticket issuance and the [HTTP adapter](../rsi-api/http/README.md) checks
+the current device authority at exchange.
+
 `rsi tui` selects the fullscreen text application. A custom Application Profile
 uses `rsi run NAME`. Global home, watch and reset options precede the application;
 the [launch contract](core/docs/launch.md) defines their shared behavior.

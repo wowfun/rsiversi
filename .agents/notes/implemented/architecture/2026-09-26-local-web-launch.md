@@ -13,7 +13,7 @@ receipt makes local Web startup harder than launching the terminal application.
 ## Decision
 
 The product supplies an ordinary Web Profile with loopback defaults and bundled
-assets. A local operator launch rotates one managed device credential without
+assets. The first launch for a Service owner rotates one managed device credential without
 changing its principal and grants configuration authority through the existing
 grant owner. An existing principal receives its grant before conditional token
 rotation, preserving its old working credential if authorization fails. The
@@ -22,6 +22,13 @@ recreation cannot swap in an ungranted device. A first creation has no existing
 credential and retires its exact issued token on failed authorization. A ten-minute one-use fragment ticket transfers that authority to
 the browser cookie. The HTTP adapter consumes a narrow injected exchange
 capability and never decides product identity or grants.
+
+The owner shares a zeroizing token across launches, pending tickets and the
+exchange. Caching an authenticated actor would bypass a later revocation.
+Each ticket therefore refers to the credential whose authority the adapter
+checks again. A lookup consumes its own entry under the listener lock. Expired
+entries can occupy bounded slots until a matching request, capacity pressure
+or listener teardown. This avoids scanning unrelated tickets on every exchange.
 
 The automatic configuration grant does not include target Use, target management
 or SSH stdio management. The [SSH decision](../feature/2026-09-29-ssh-execution-and-helper-lifecycle.md)
