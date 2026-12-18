@@ -1585,7 +1585,7 @@ window.__E2E__ = {
       const schedules = touchPage.locator('.rsi-schedule-column');
       const options = schedules.locator('[data-action=reminder-options]');
       await options.waitFor();
-      await touchTargets(schedules.locator('header > button, .rsi-schedule-new > button'), 4);
+      await touchTargets(schedules.locator('header').getByRole('button'), 4);
       await touchTargets(schedules.locator('.rsi-schedule-filters button, .rsi-list-search'), 5);
       const menuBox = await options.boundingBox();
       await touchPage.touchscreen.tap(menuBox.x + 2, menuBox.y + menuBox.height / 2);
@@ -10645,7 +10645,7 @@ async function checkPlugins(page, locale, compact) {
         assert(await main.getByRole('tablist').evaluate(list => list.scrollWidth <= list.clientWidth + 1));
       }
       await page.setViewportSize({width:768,height:844});
-      assert(await toggle.isHidden());
+      await toggle.waitFor({state:'hidden'});
       await page.setViewportSize(original);
       await toggle.tap();
       const drawer = page.locator('#rsi-navigation');
