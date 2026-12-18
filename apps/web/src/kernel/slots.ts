@@ -108,10 +108,10 @@ export interface SlotOutletOptions {
   props?: Record<string, unknown> | ((isActionValid: () => boolean) => Record<string, unknown>);
   fallback?: Node | (() => Node | null);
   mountFallback?(host: HTMLElement): (() => void) | undefined;
-  onSelection?(outlet: HTMLElement | null): void;
+  onSelection?(outlet: HTMLElement | null, hadFocus: boolean): void;
   fallbackOnly?: boolean;
   focusOnRemoval?(): void;
-  /** Chain kind only: keep fallback permanently mounted and hidden during election. */
+  /** Keep a single or chain fallback mounted while a contribution covers it. */
   overlay?: boolean;
   /** HOC kind only: innermost content wrapped by live layers. */
   children?: Node | ((innerHost: HTMLElement) => void | (() => void));
@@ -907,10 +907,11 @@ export class SlotRegistry {
     const refresh = createSlotRefresh(pending => {
       const scope = effectiveScope();
       const noSession = scope === "session" && this.#activeSessionId === null;
-      if (disposed || !opts.visible || (noSession && !opts.mountFallback)) {
+      const overlay = opts.overlay && (spec.kind === "chain" || spec.kind === "single");
+      if (disposed || !opts.visible || (noSession && !opts.mountFallback && !overlay)) {
         clearAll();
         element.hidden = true;
-        opts.onSelection?.(null);
+        opts.onSelection?.(null, false);
         return;
       }
 
@@ -932,12 +933,13 @@ export class SlotRegistry {
       if (spec.kind !== "hoc") {
         let index = choose(entries, scope, 0);
         if (winner === (entries[index] ?? null)) return;
+        const hadFocus = !!(overlay && opts.onSelection && element.contains(doc.activeElement));
         singleCleanup?.();
         singleCleanup = undefined;
         winner = undefined;
         if (pending()) return;
 
-        if (spec.kind === "chain" && opts.overlay) {
+        if (overlay) {
           if (!overlayFallbackHost) {
             overlayFallbackHost = doc.createElement(tag);
             overlayFallbackHost.dataset.slotRole = "fallback";
@@ -966,15 +968,17 @@ export class SlotRegistry {
           index = choose(entries, scope, index + 1);
         }
         if (!singleCleanup) winner = null;
-        if (overlayFallbackHost) overlayFallbackHost.hidden = Boolean(singleCleanup);
-        else if (!singleCleanup) {
+        if (overlayFallbackHost) {
+          if (overlayFallbackHost.hidden !== !!winner) overlayFallbackHost.hidden = !!winner;
+        } else if (!singleCleanup) {
           if (opts.mountFallback) {
             element.hidden = false;
             singleCleanup = opts.mountFallback(element);
           } else renderFallback(element);
         }
-        element.hidden = element.childNodes.length === 0;
-        opts.onSelection?.(winner ? element : null);
+        const empty = element.childNodes.length === 0;
+        if (element.hidden !== empty) element.hidden = empty;
+        opts.onSelection?.(winner ? element : null, hadFocus);
         return;
       }
 
@@ -1071,7 +1075,7 @@ export class SlotRegistry {
         const {props, instanceId, scope} = opts;
         Object.assign(opts, next);
         if (props !== opts.props || instanceId !== opts.instanceId || scope !== opts.scope) listEpoch = undefined;
-        element.dataset.slotScope = effectiveScope();
+        if (scope !== opts.scope) element.dataset.slotScope = effectiveScope();
         sync();
       },
       show(nextVisible, nextProps) {

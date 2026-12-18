@@ -841,6 +841,81 @@ test("a renderer can retire a sibling without clearing its recycled host", () =>
   assert.equal(other.textContent, "reused");
 });
 
+test("composer overlays retain live native controls through Session changes", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  for (const slot of ["conversation.composer", "conversation.composer.bar"]) {
+    const owner = slots.declareSlot(slot);
+    const host = doc.createElement("div");
+    const draft = doc.createElement("textarea");
+    let focused = true;
+    host.contains = () => focused;
+    const changes = [];
+    const outlet = owner.mountOutlet(host, {
+      fallback: draft,
+      overlay: true,
+      onSelection(selected, hadFocus) { changes.push([!!selected, hadFocus]); },
+    });
+    const retained = draft.parentNode;
+    assert.equal(host.find(el => el === draft), draft, slot);
+    let current;
+    let retired = 0;
+    const release = slots.register({
+      slot, pluginId: "editor", id: "edit", order: 0,
+      render(el, ctx) {
+        current = ctx;
+        el.textContent = "Resume";
+        return () => { retired++; };
+      },
+    });
+    assert.equal(retained.hidden, slot.endsWith(".bar"));
+    focused = false;
+    slots.setActiveSession("a");
+    assert.equal(current.sessionId, "a");
+    assert.equal(retained.hidden, true);
+    assert.equal(host.firstChild, retained);
+    assert.deepEqual(changes.at(-1), [true, false]);
+    const previous = current;
+    focused = true;
+    slots.setActiveSession(null);
+    assert.equal(previous.isActionValid(), false);
+    assert.equal(retained.hidden, slot.endsWith(".bar"));
+    release();
+    assert.equal(retired, slot.endsWith(".bar") ? 3 : 1);
+    assert.deepEqual(changes.at(-1), [false, true]);
+    assert.equal(retained.hidden, false);
+    assert.equal(host.firstChild, retained);
+    assert.equal(draft.parentNode, retained);
+    outlet.dispose();
+    assert.equal(host.firstChild, null);
+    owner.dispose();
+  }
+});
+
+test("stable overlay visibility and scope do not repeat attribute writes", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  slots.setActiveSession("a");
+  const host = doc.createElement("div");
+  const outlet = slots.mountSlotOutlet(host, "conversation.composer", {
+    fallback: doc.createElement("textarea"), overlay:true,
+  });
+  let writes = 0;
+  host.dataset = new Proxy(host.dataset, { set(target, prop, value) {
+    writes++;
+    return Reflect.set(target, prop, value);
+  }});
+  for (const el of [host, host.firstChild]) {
+    let hidden = el.hidden;
+    Object.defineProperty(el, "hidden", {get: () => hidden, set(v) { writes++; hidden = v; }});
+  }
+  for (let i = 0; i < 100; i++) outlet.update({props: {status:i}});
+  assert.equal(writes, 0);
+  outlet.update({scope:"root"});
+  assert.equal(host.dataset.slotScope, "root");
+  outlet.dispose();
+});
+
 test("focus recovery can give a replaced control to its new owner", () => {
   const slots = new SlotRegistry();
   slots.setActiveSession("a");

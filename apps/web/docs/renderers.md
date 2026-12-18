@@ -279,11 +279,11 @@ and enforce the complete client composition contract:
     `pluginGenerationId`). A renderer receives its host inside the outlet.
     If it throws, the next candidate gets a fresh host. If none succeeds,
     the owner supplies the fallback. Root outlets use the same election.
-    For `single`, `keyed` or a non-overlay `chain`, an owner that needs
+    For a non-overlay `single`, `keyed` or `chain`, an owner that needs
     resources only while its fallback is visible can supply
     `mountFallback(host)` in place of a fallback node. It owns the host
     contents and returns cleanup for replacement, hiding and disposal.
-    The same outlet kinds can project a selection into a native control
+    These outlet kinds can project a selection into a native control
     with `onSelection`. It receives the outlet after a successful mount,
     or `null` for a fallback or cleared outlet. The callback is synchronous.
     A retained winner does not republish its content when peers change.
@@ -317,9 +317,13 @@ and enforce the complete client composition contract:
     An accepted entry keeps its selection for the current owner props and
     scope. Owners publish changes to routing data with `update` or new props.
     The first accepting renderer that succeeds wins. If none succeed,
-    the outlet shows `fallback`. With `overlay: true` (used by
-    `conversation.composer`), the fallback stays mounted and hidden (`hidden`)
-    during election so draft text and focus survive takeover.
+    the outlet shows `fallback`.
+    A `single` or `chain` with `overlay: true` keeps its fallback node
+    mounted for the lifetime of the visible outlet, including Session
+    switches and private drafts. A successful contribution hides the
+    fallback until release. The second argument to `onSelection` tells
+    the overlay owner whether the previous content held focus, so it can
+    transfer focus to the newly visible control.
   - `hoc`: composes wrapper layers around owner `children`, merging wildcard
     layers (no `key`) with exact-`entryKey` layers (exact `key` overrides
     wildcard within the same contribution `id`) and rendering `children`
@@ -333,8 +337,8 @@ and enforce the complete client composition contract:
   - `root`: receives `sessionId: null` and survives Session switches.
   - `session`: mounts only while `activeSessionId !== null`, remounts on
     Session switch, and immediately invalidates prior `isActionValid()` tokens.
-    A visible owner may supply `mountFallback` to keep its native
-    controls available even without a Session. No Session contribution
+    A visible owner may use `mountFallback` or an overlay to keep its
+    native controls available even without a Session. No Session contribution
     mounts or takes focus then.
   - `session-maybe`: mounts with `sessionId: string | null`, updates across
     Session transitions, and invalidates prior epoch action tokens.
