@@ -1057,13 +1057,6 @@ impl rsi_session_protocol::SessionIngress for LocalIngress {
         assert!(matches!(origin, rsi_api_protocol::CallOrigin::Local));
         self.0.clone()
     }
-    async fn create_from(
-        &self,
-        request: CreateSession,
-        origin: rsi_api_protocol::CallOrigin,
-    ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-        self.scoped(origin).create(request).await
-    }
 }
 
 #[tokio::test]

@@ -161,6 +161,11 @@ Session ID. `DraftOwner::is_active` is an advisory lifetime check, not authority
 This Local-only capability is not serialized by Session API, like native terminal
 attachment ownership. Ordinary observation remains non-owning.
 
+The trusted ingress binds the authenticated `CallOrigin` to the Session
+service with `SessionIngress::scoped`. Creation and reconciliation use
+`SessionService::create` on that same caller-bound service. Origin stays
+outside the creation request and its receipt.
+
 `CreateSession.fork` optionally selects an authorized durable source and an exact
 `ForkPoint`: before an accepted local Turn, or through a completed local Turn.
 Both cuts contain only completed history; a before point excludes the selected

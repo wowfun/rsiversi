@@ -247,6 +247,38 @@ async fn detached_agent_and_fork_survive_restart_without_registering_their_direc
     provider.abort();
 }
 
+async fn assert_fork_pages(
+    running: &RunningRsi,
+    fork: &Arc<dyn rsi_session_protocol::SessionHandle>,
+) {
+    use rsi_session_api::Operation;
+
+    let header = fork.header().await.unwrap();
+    let target = json!(header.session_id());
+    for operation in [Operation::History, Operation::ConversationHistory] {
+        let page = |limit, include, coords| {
+            session_wire(
+                running,
+                CallOrigin::Local,
+                operation,
+                &target,
+                json!({"limit":limit,"before":null,"include_inherited":include,"include_coordinates":coords}),
+            )
+        };
+        let recent = page(1, true, false).await.unwrap();
+        assert_eq!(recent["target"], target);
+        assert!(recent.get("has_inherited").is_none());
+        assert!(recent.get("coordinates").is_none());
+        let all = page(128, true, true).await.unwrap();
+        assert_eq!(all["has_inherited"], true);
+        assert_eq!(all["coordinates"], json!(header.coordinates()));
+        let base = page(128, false, false).await.unwrap();
+        assert!(base.get("has_inherited").is_none());
+        assert!(base.get("coordinates").is_none());
+        assert_eq!(base["body"], all["body"]);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn archive_blocks_model_requests_from_other_handles_until_restored() {
     use rsi_agent_session_protocol::{ForkPoint, ForkTurnSelection, TurnOutcome};
@@ -330,6 +362,7 @@ async fn archive_blocks_model_requests_from_other_handles_until_restored() {
             .any(|fact| matches!(fact.body(), SessionFactBody::ModelIntent { .. }))
     );
     run_message_to_terminal(&fork, "send-in-independent-fork").await;
+    assert_fork_pages(&running, &fork).await;
     assert_eq!(requests.lock().unwrap().len(), admitted + 1);
     let members = query(&running, CallOrigin::Local, false).await;
     assert!(

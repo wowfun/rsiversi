@@ -16,7 +16,8 @@ async fn directory_watch_observes_device_drafts_and_external_publication() {
     let request = Fixture::request("observed-draft");
     let _draft = fixture
         .service
-        .create_from(request.clone(), CallOrigin::Device(device.clone()))
+        .scoped(CallOrigin::Device(device.clone()))
+        .create(request.clone())
         .await
         .unwrap();
     assert!(matches!(
@@ -45,10 +46,8 @@ async fn directory_watch_observes_device_drafts_and_external_publication() {
     );
     fixture
         .service
-        .create_from(
-            Fixture::request("expiring-device-draft"),
-            CallOrigin::Device(device.clone()),
-        )
+        .scoped(CallOrigin::Device(device.clone()))
+        .create(Fixture::request("expiring-device-draft"))
         .await
         .unwrap();
     assert!(matches!(

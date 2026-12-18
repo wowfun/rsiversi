@@ -25,13 +25,6 @@ impl SessionIngress for Sources {
         self.2.lock().unwrap().push(origin);
         Arc::new(self.clone())
     }
-    async fn create_from(
-        &self,
-        _: CreateSession,
-        _: CallOrigin,
-    ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-        unreachable!()
-    }
 }
 #[async_trait]
 impl SessionService for Sources {

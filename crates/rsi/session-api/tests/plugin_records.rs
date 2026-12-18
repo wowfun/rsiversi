@@ -350,23 +350,24 @@ impl Stack {
         let execution = rsi_meta::Execution::native(tokio::runtime::Handle::current());
         let ws_canon =
             rsi_workspace_protocol::canonical_native_path(ws_dir.canonicalize().unwrap());
-        let service = Arc::new(LocalSessionService::new(
-            execution.clone(),
-            kernel.clone(),
-            kernel.clone(),
-            kernel.clone(),
-            store.clone(),
-            rsi_agent_context::ContextBudget::default(),
-            composition,
-            Arc::new(TestWorkspace(ws_canon)),
-            Arc::new(TestSettings),
-            Arc::new(TestLanguage),
-            Arc::new(NoImage),
-            Arc::new(NoMedia),
-            Arc::new(NoApprovalControl),
-        ));
+        let service: Arc<dyn rsi_session_protocol::SessionIngress> =
+            Arc::new(LocalSessionService::new(
+                execution.clone(),
+                kernel.clone(),
+                kernel.clone(),
+                kernel.clone(),
+                store.clone(),
+                rsi_agent_context::ContextBudget::default(),
+                composition,
+                Arc::new(TestWorkspace(ws_canon)),
+                Arc::new(TestSettings),
+                Arc::new(TestLanguage),
+                Arc::new(NoImage),
+                Arc::new(NoMedia),
+                Arc::new(NoApprovalControl),
+            ));
         let registry = Arc::new(ApiRegistry::new(execution));
-        let api = SessionApi::register(registry.as_ref(), service).unwrap();
+        let api = SessionApi::register(registry.as_ref(), &service).unwrap();
         let desc = ConnectionDescription {
             wire_version: rsi_api_protocol::API_WIRE_VERSION,
             endpoint_id: EndpointId::from_bytes([7; 16]),

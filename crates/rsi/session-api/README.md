@@ -197,10 +197,10 @@ include reasoning. A subset is available only if every attempt reported it.
 Clients combine adjacent parts and live Facts at the existing observation
 cursor. A complete total requires both Turn boundaries and one exact report
 for every started attempt.
-Both pages return the
-durable Fact and control watermarks together so observation can resume directly
-after that snapshot, and skip Header decoding when neither workspace coordinates
-nor fork inheritance inspection is required. The child-targeted
+Both page types carry the durable Fact and control watermarks together
+so observation can resume directly after that snapshot. Their common envelope
+reads the Header once when coordinates are requested or the client requests
+inheritance at the start of local history. Other pages skip that Header read. The child-targeted
 `inherited-history` v2 operation returns a bounded page of display messages and its
 earlier cursor. Each cursor addresses an interval selected by the child Header.
 Both forms use the caller's Session authority. The optional `imported`
@@ -241,9 +241,9 @@ tail bytes against the envelope digest independently of that service. Pages
 carry neither the full envelope nor a cryptographic range proof.
 
 Ordinary endpoint and client plugins expose the Session domain through registered
-versioned operations. The server consumes the shared Session service and its
-trusted ingress; it owns no draft table, execution pin, provider or durable log.
-Creation passes the authenticated origin to the existing draft owner. The client
+versioned operations. The server uses the [caller-bound Session
+service](../session-protocol/README.md) for creation and subsequent reads.
+It owns no draft table, execution pin, provider or durable log. The client
 publishes only the application-facing Session capability.
 
 `SessionTargetClient` narrows an existing client or an explicitly supplied local

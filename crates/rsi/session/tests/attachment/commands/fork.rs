@@ -29,10 +29,10 @@ async fn revoking_a_device_releases_a_fork_waiting_for_its_preset() {
         id: rsi_api_protocol::DeviceId::from_bytes([9; 16]),
         revoked: CancellationToken::new(),
     };
-    let creating = fixture.service.create_from(
-        request,
-        rsi_api_protocol::CallOrigin::Device(device.clone()),
-    );
+    let caller = fixture
+        .service
+        .scoped(rsi_api_protocol::CallOrigin::Device(device.clone()));
+    let creating = caller.create(request);
     let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         tokio::join!(creating, async {
             fixture
@@ -221,10 +221,8 @@ async fn create_enumerated_fork(
     };
     let draft = fixture
         .service
-        .create_from(
-            request.clone(),
-            rsi_api_protocol::CallOrigin::Device(owner.clone()),
-        )
+        .scoped(rsi_api_protocol::CallOrigin::Device(owner.clone()))
+        .create(request.clone())
         .await
         .unwrap();
     let drafts = fixture.service.device_drafts(&owner, None).await.unwrap();
@@ -236,10 +234,8 @@ async fn create_enumerated_fork(
     empty.fork.as_mut().unwrap().turns = rsi_agent_session_protocol::ForkTurnSelection::None;
     let empty_handle = fixture
         .service
-        .create_from(
-            empty.clone(),
-            rsi_api_protocol::CallOrigin::Device(owner.clone()),
-        )
+        .scoped(rsi_api_protocol::CallOrigin::Device(owner.clone()))
+        .create(empty.clone())
         .await
         .unwrap();
     let drafts = fixture.service.device_drafts(&owner, None).await.unwrap();

@@ -224,29 +224,6 @@ async fn maintenance_rejects_malformed_or_uncorrelated_purge_evidence() {
 }
 
 #[derive(Debug)]
-struct Ingress(Arc<SessionClient>);
-#[async_trait]
-impl SessionIngress for Ingress {
-    async fn device_drafts(
-        &self,
-        _: &rsi_api_protocol::AuthenticatedDevice,
-        _: Option<&rsi_workspace_protocol::WorkspaceId>,
-    ) -> rsi_session_protocol::Result<Vec<rsi_session_protocol::DeviceDraft>> {
-        panic!("local-only fixture cannot enumerate device drafts")
-    }
-    fn scoped(&self, origin: rsi_api_protocol::CallOrigin) -> Arc<dyn SessionService> {
-        assert!(matches!(origin, rsi_api_protocol::CallOrigin::Local));
-        self.0.clone()
-    }
-    async fn create_from(
-        &self,
-        request: CreateSession,
-        origin: rsi_api_protocol::CallOrigin,
-    ) -> rsi_session_protocol::Result<Arc<dyn SessionHandle>> {
-        self.scoped(origin).create(request).await
-    }
-}
-#[derive(Debug)]
 struct Dispatch {
     registry: Arc<rsi_api::ApiRegistry>,
     description: ConnectionDescription,
@@ -281,8 +258,8 @@ async fn maintenance_and_reference_release_cross_actual_client_server_dispatch()
     let registry = Arc::new(rsi_api::ApiRegistry::new(runtime.execution().clone()));
     let remote = Remote::new();
     let service = Arc::new(SessionClient::new(remote.clone()));
-    let server =
-        crate::SessionApi::register(registry.as_ref(), Arc::new(Ingress(service))).unwrap();
+    let ingress: Arc<dyn SessionIngress> = Arc::new(LocalIngress(service));
+    let server = crate::SessionApi::register(registry.as_ref(), &ingress).unwrap();
     let client = SessionClient::new(Arc::new(Dispatch {
         registry,
         description: remote.description.clone(),

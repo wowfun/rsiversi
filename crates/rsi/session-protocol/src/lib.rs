@@ -1539,12 +1539,6 @@ pub trait SessionIngress: fmt::Debug + Send + Sync + 'static {
     ) -> Result<Vec<DeviceDraft>>;
     /// Binds every service operation and returned handle to this authenticated caller.
     fn scoped(&self, origin: rsi_api_protocol::CallOrigin) -> Arc<dyn SessionService>;
-    /// Creates or reconciles a live draft with an authenticated, non-serialized origin.
-    async fn create_from(
-        &self,
-        request: CreateSession,
-        origin: rsi_api_protocol::CallOrigin,
-    ) -> Result<Arc<dyn SessionHandle>>;
 }
 
 /// A directory or live shared preparation needs another authorized read.

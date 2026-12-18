@@ -38,10 +38,10 @@ impl SessionApi {
     /// Registers operations against the same service and trusted draft ingress generation.
     pub fn register(
         registrar: &dyn ApiRegistrar,
-        service: Arc<dyn SessionIngress>,
+        service: &Arc<dyn SessionIngress>,
     ) -> rsi_api_protocol::Result<Self> {
-        let mut registrations = Vec::new();
-        for (operation, handler) in handle_operations(&service) {
+        let mut registrations = Vec::with_capacity(Operation::ALL.len());
+        for (operation, handler) in handle_operations(service) {
             registrations.push(registrar.register(operation.spec(), handler)?);
         }
         for operation in [
@@ -76,7 +76,7 @@ impl SessionApi {
 }
 fn register_root_operations(
     registrar: &dyn ApiRegistrar,
-    service: Arc<dyn SessionIngress>,
+    service: &Arc<dyn SessionIngress>,
     registrations: &mut Vec<ApiRegistration>,
 ) -> rsi_api_protocol::Result<()> {
     use rsi_agent_store_protocol::{CasGcRequest, PurgeRequest};
@@ -125,6 +125,14 @@ fn register_root_operations(
                 owner.open_workspace(request).await?.header().await
             }
         ),
+        root!(Create, |owner, creation: CreateSession| {
+            let draft = owner
+                .create(creation.clone())
+                .await?
+                .draft_snapshot()
+                .await?;
+            Ok(wire::Created { creation, draft })
+        }),
         root!(Attach, |owner, request: wire::Attach| {
             owner.attach(&request.session_id).await?.header().await
         }),
@@ -165,38 +173,18 @@ fn register_root_operations(
             }
         }),
     ]);
-    registrations.push(registrar.register(
-        Operation::Create.spec(),
-        json_handler(move |context, request: CreateSession| {
-            let ingress = service.clone();
-            async move {
-                let result = async {
-                    let draft = ingress
-                        .create_from(request.clone(), context.origin)
-                        .await?
-                        .draft_snapshot()
-                        .await?;
-                    Ok(wire::Created {
-                        creation: request,
-                        draft,
-                    })
-                }
-                .await;
-                domain(result)
-            }
-        }),
-    )?);
-
     Ok(())
 }
 #[allow(clippy::too_many_lines)] // Keep the closed operation-to-handler mapping reviewable in one place.
-fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<dyn ApiHandler>)> {
+fn handle_operations(
+    service: &Arc<dyn SessionIngress>,
+) -> impl IntoIterator<Item = (Operation, Arc<dyn ApiHandler>)> {
     macro_rules! add {
         ($operation:ident, $call:expr) => {
             (Operation::$operation, finite(service.clone(), $call))
         };
     }
-    vec![
+    [
         add!(
             ReleaseReference,
             |owner, snapshot: rsi_agent_session_protocol::ReferenceSnapshotRef| async move {
@@ -502,15 +490,42 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
 async fn read_history(
     owner: &dyn SessionService,
     request: wire::HistoryRequest,
-) -> rsi_session_protocol::Result<wire::HistoryReply> {
-    let target = request.target;
-    let session = owner.attach(&target).await?;
+) -> rsi_session_protocol::Result<wire::HistoryReply<rsi_session_protocol::SessionHistoryPage>> {
+    let session = owner.attach(&request.target).await?;
     let body = bound_history(
         session
             .history_before(request.input.before, request.input.limit)
             .await?,
     );
-    let inspect_origin = request.input.include_inherited && !body.has_more;
+    history_reply(session.as_ref(), request, !body.has_more, body).await
+}
+
+async fn read_conversation_history(
+    owner: &dyn SessionService,
+    request: wire::HistoryRequest,
+) -> rsi_session_protocol::Result<
+    wire::HistoryReply<Arc<rsi_session_protocol::ConversationHistoryPage>>,
+> {
+    let session = owner.attach(&request.target).await?;
+    let body = session
+        .conversation_history_before(request.input.before, request.input.limit)
+        .await?;
+    history_reply(
+        session.as_ref(),
+        request,
+        body.next_before_seq.is_none(),
+        body,
+    )
+    .await
+}
+
+async fn history_reply<T>(
+    session: &dyn SessionHandle,
+    request: wire::HistoryRequest,
+    at_start: bool,
+    body: T,
+) -> rsi_session_protocol::Result<wire::HistoryReply<T>> {
+    let inspect_origin = request.input.include_inherited && at_start;
     let (coordinates, has_inherited) = if request.input.include_coordinates || inspect_origin {
         let header = session.header().await?;
         let inherited = inspect_origin
@@ -533,45 +548,7 @@ async fn read_history(
     };
     Ok(wire::HistoryReply {
         has_inherited,
-        target,
-        body,
-        coordinates,
-    })
-}
-
-async fn read_conversation_history(
-    owner: &dyn SessionService,
-    request: wire::HistoryRequest,
-) -> rsi_session_protocol::Result<wire::ConversationHistoryReply> {
-    let target = request.target;
-    let session = owner.attach(&target).await?;
-    let body = session
-        .conversation_history_before(request.input.before, request.input.limit)
-        .await?;
-    let inspect_origin = request.input.include_inherited && body.next_before_seq.is_none();
-    let (coordinates, has_inherited) = if request.input.include_coordinates || inspect_origin {
-        let header = session.header().await?;
-        let inherited = inspect_origin
-            && header.history_origin().is_some_and(|origin| {
-                origin.effective_turns > 0
-                    || matches!(
-                        origin.requested_turns,
-                        rsi_agent_session_protocol::ForkTurnSelection::All
-                    )
-            });
-        (
-            request
-                .input
-                .include_coordinates
-                .then(|| header.coordinates().clone()),
-            inherited,
-        )
-    } else {
-        (None, false)
-    };
-    Ok(wire::ConversationHistoryReply {
-        has_inherited,
-        target,
+        target: request.target,
         body,
         coordinates,
     })

@@ -19,13 +19,11 @@ async fn a_paired_creator_can_choose_the_initial_preset_but_only_the_host_can_ch
     let id = request.session_id.clone();
     let guest = fixture
         .service
-        .create_from(
-            request,
-            CallOrigin::Device(AuthenticatedDevice {
-                id: DeviceId::from_bytes([7; 16]),
-                revoked: CancellationToken::new(),
-            }),
-        )
+        .scoped(CallOrigin::Device(AuthenticatedDevice {
+            id: DeviceId::from_bytes([7; 16]),
+            revoked: CancellationToken::new(),
+        }))
+        .create(request)
         .await
         .unwrap();
     let initial = guest.draft_snapshot().await.unwrap();

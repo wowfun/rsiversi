@@ -1031,18 +1031,6 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
             ..self.clone()
         })
     }
-    async fn create_from(
-        &self,
-        request: CreateSession,
-        origin: rsi_api_protocol::CallOrigin,
-    ) -> Result<Arc<dyn SessionHandle>> {
-        Self {
-            origin,
-            ..self.clone()
-        }
-        .create(request)
-        .await
-    }
 }
 
 enum HandleState {

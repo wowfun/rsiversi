@@ -59,13 +59,6 @@ mod sessions {
         fn scoped(&self, origin: rsi_api_protocol::CallOrigin) -> Arc<dyn SessionService> {
             panic!("unused history fixture facet")
         }
-        async fn create_from(
-            &self,
-            request: CreateSession,
-            origin: rsi_api_protocol::CallOrigin,
-        ) -> Result<Arc<dyn SessionHandle>> {
-            panic!("unused history fixture facet")
-        }
     }
 }
 mod external {

@@ -48,13 +48,16 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
         let input = request(&format!("device-draft-{index}"));
         let service = service.clone();
         waiters.push(tokio::spawn(async move {
-            service.create_from(input, device(1)).await
+            service.scoped(device(1)).create(input).await
         }));
         preparation.entered.acquire().await.unwrap().forget();
     }
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 64);
     assert!(matches!(
-        service.create_from(request("over-device"), device(1)).await,
+        service
+            .scoped(device(1))
+            .create(request("over-device"))
+            .await,
         Err(SessionError::Capacity)
     ));
     for waiter in waiters {
@@ -62,19 +65,22 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
         assert!(waiter.await.unwrap_err().is_cancelled());
     }
     assert!(matches!(
-        service.create_from(request("still-full"), device(1)).await,
+        service
+            .scoped(device(1))
+            .create(request("still-full"))
+            .await,
         Err(SessionError::Capacity)
     ));
     let first = request("device-draft-0");
     let peer = tokio::spawn({
         let service = service.clone();
         let first = first.clone();
-        async move { service.create_from(first, device(2)).await }
+        async move { service.scoped(device(2)).create(first).await }
     });
     let separate = tokio::spawn({
         let service = service.clone();
         let input = request("other-device");
-        async move { service.create_from(input, device(2)).await }
+        async move { service.scoped(device(2)).create(input).await }
     });
     preparation.entered.acquire().await.unwrap().forget();
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 65);
@@ -84,7 +90,8 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     assert_eq!(
         shared.header().await.unwrap(),
         service
-            .create_from(first.clone(), device(1))
+            .scoped(device(1))
+            .create(first.clone())
             .await
             .unwrap()
             .header()
@@ -110,11 +117,14 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     conflict.agent_preset_id =
         Some(rsi_agent_session_protocol::AgentPresetId::new("other-agent").unwrap());
     assert!(matches!(
-        service.create_from(conflict, device(2)).await,
+        service.scoped(device(2)).create(conflict).await,
         Err(SessionError::DraftConflict { .. })
     ));
     assert!(matches!(
-        service.create_from(request("ready-full"), device(1)).await,
+        service
+            .scoped(device(1))
+            .create(request("ready-full"))
+            .await,
         Err(SessionError::Capacity)
     ));
     tokio::time::advance(std::time::Duration::from_mins(61)).await;
@@ -126,7 +136,8 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     ));
     preparation.release.as_ref().unwrap().add_permits(1);
     service
-        .create_from(request("after-device-expiry"), device(1))
+        .scoped(device(1))
+        .create(request("after-device-expiry"))
         .await
         .unwrap();
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 66);
@@ -224,7 +235,11 @@ async fn shared_blank_restores_its_selected_preset_for_another_authorized_device
         .await
         .unwrap();
     let private = request("private");
-    first.create_from(private.clone(), device(1)).await.unwrap();
+    first
+        .scoped(device(1))
+        .create(private.clone())
+        .await
+        .unwrap();
     first.stop().await.unwrap();
     let cold = start();
     let reader = cold.scoped(device(2));
@@ -321,7 +336,8 @@ async fn full_device_reclaims_only_unused_shared_preparations() {
     };
     let private = request("private");
     service
-        .create_from(private.clone(), device(1))
+        .scoped(device(1))
+        .create(private.clone())
         .await
         .unwrap();
     let live = create("live").await.unwrap();
@@ -571,12 +587,12 @@ async fn hung_preparation_expires_its_waiters_and_releases_device_capacity() {
         let service = service.clone();
         let input = request(&format!("hung-{index}"));
         waiters.push(tokio::spawn(async move {
-            service.create_from(input, device(1)).await
+            service.scoped(device(1)).create(input).await
         }));
         preparation.entered.acquire().await.unwrap().forget();
     }
     assert!(matches!(
-        service.create_from(request("full"), device(1)).await,
+        service.scoped(device(1)).create(request("full")).await,
         Err(SessionError::Capacity)
     ));
     tokio::time::advance(std::time::Duration::from_mins(61)).await;
@@ -589,7 +605,8 @@ async fn hung_preparation_expires_its_waiters_and_releases_device_capacity() {
     }
     preparation.release.as_ref().unwrap().add_permits(1);
     service
-        .create_from(request("hung-0"), device(1))
+        .scoped(device(1))
+        .create(request("hung-0"))
         .await
         .unwrap();
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 65);
@@ -923,8 +940,12 @@ async fn shared_draft_state_does_not_share_the_first_callers_authority() {
         unreachable!()
     };
     let revoked = first_device.revoked.clone();
-    let first = service.create_from(input.clone(), origin).await.unwrap();
-    let second = service.create_from(input.clone(), device(2)).await.unwrap();
+    let first = service.scoped(origin).create(input.clone()).await.unwrap();
+    let second = service
+        .scoped(device(2))
+        .create(input.clone())
+        .await
+        .unwrap();
     let header = first.header().await.unwrap();
     revoked.cancel();
     assert!(matches!(
@@ -1043,7 +1064,7 @@ async fn enumerating_device_drafts_is_private_and_does_not_renew_the_idle_lease(
     let workspace = source.workspace_id.clone();
     let creating = tokio::spawn({
         let service = service.clone();
-        async move { service.create_from(source, origin).await }
+        async move { service.scoped(origin).create(source).await }
     });
     preparation.entered.acquire().await.unwrap().forget();
     assert!(
