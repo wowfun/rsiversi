@@ -144,7 +144,9 @@ reference lookup needs an index key.
   lookups of the same root share one traversal and rank their own queries.
   Failed or cancelled scans publish no results. A waiting caller can retry
   with its own lease. The cache holds at most `16` roots and reuses a snapshot
-  for `2s` after completion.
+  for `2s` after completion. A snapshot retains one exact relative path and
+  the entry kind per candidate. Matching and display use the lossy UTF-8
+  spelling. Distinct byte paths remain distinct even when their labels match.
   Rank case-insensitive basename equality, prefix, substring, full-path
   substring and ordered character subsequence matches in that order. Shorter
   gaps improve subsequence scores. Prefer directories on ties, then shorter

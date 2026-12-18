@@ -10,6 +10,7 @@ use rsi_files_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     collections::{BTreeSet, BinaryHeap, VecDeque},
     sync::{Arc, Mutex},
@@ -285,32 +286,13 @@ impl ReferenceCompletionPage {
 #[derive(Debug)]
 struct IndexedCandidate {
     path: RelativePath,
-    display_path: String,
     kind: FileKind,
-    has_hidden_segment: bool,
-}
-
-impl IndexedCandidate {
-    fn from_entry(child: DirectoryEntry, kind: FileKind, root: bool) -> Self {
-        let display_path = if root {
-            child.name
-        } else {
-            String::from_utf8_lossy(child.path.as_bytes()).into_owned()
-        };
-        let has_hidden_segment = display_path.starts_with('.') || display_path.contains("/.");
-        Self {
-            path: child.path,
-            display_path,
-            kind,
-            has_hidden_segment,
-        }
-    }
 }
 
 #[derive(Debug)]
 struct CachedSnapshot {
     built_at: Instant,
-    entries: Vec<IndexedCandidate>,
+    entries: Box<[IndexedCandidate]>,
     incomplete: bool,
 }
 
@@ -633,11 +615,10 @@ async fn walk_workspace(
                     if kind == FileKind::Directory {
                         pending.push_back((child.path.clone(), rules.clone()));
                     }
-                    entries.push(IndexedCandidate::from_entry(
-                        child,
+                    entries.push(IndexedCandidate {
+                        path: child.path,
                         kind,
-                        dir.as_bytes().is_empty(),
-                    ));
+                    });
                     if entries.len() >= MAX_INDEXED_CANDIDATES {
                         return Ok(true);
                     }
@@ -1005,7 +986,10 @@ async fn reference_directory(
             let kind = entry.kind?;
             Visibility::REFERENCES
                 .visible(&entry.name, &entry.path, kind, &rules)
-                .then(|| IndexedCandidate::from_entry(entry, kind, dir.as_bytes().is_empty()))
+                .then_some(IndexedCandidate {
+                    path: entry.path,
+                    kind,
+                })
         })
         .collect();
     Ok(ReferenceCompletionPage {
@@ -1031,16 +1015,16 @@ async fn scan_workspace_candidates(
     .await?;
     Ok(CachedSnapshot {
         built_at: Instant::now(),
-        entries,
+        entries: entries.into_boxed_slice(),
         incomplete,
     })
 }
 
-#[derive(Clone, Copy)]
 struct RankedRef<'a> {
     score: i32,
     non_empty_query: bool,
     candidate: &'a IndexedCandidate,
+    display_path: Cow<'a, str>,
 }
 
 impl PartialEq for RankedRef<'_> {
@@ -1062,10 +1046,7 @@ impl Ord for RankedRef<'_> {
             .then_with(|| kind_rank(self.candidate.kind).cmp(&kind_rank(other.candidate.kind)))
             .then_with(|| {
                 if self.non_empty_query {
-                    self.candidate
-                        .display_path
-                        .len()
-                        .cmp(&other.candidate.display_path.len())
+                    self.display_path.len().cmp(&other.display_path.len())
                 } else {
                     Ordering::Equal
                 }
@@ -1086,24 +1067,32 @@ fn rank_candidates(
     query: &str,
     limit: usize,
 ) -> Vec<ReferenceCompletion> {
-    let trimmed = query.trim_start_matches("./");
-    let explicit_hidden = trimmed.starts_with('.') || trimmed.contains("/.");
-    let needle_lower = trimmed.to_lowercase();
+    let explicit_hidden = query.starts_with('.');
+    let needle_lower = query.to_lowercase();
     let mut ascii = String::new();
+    let ascii_query = needle_lower.is_ascii();
     let non_empty_query = !needle_lower.is_empty();
 
     let mut heap: BinaryHeap<RankedRef<'_>> = BinaryHeap::with_capacity(limit);
     for candidate in indexed {
-        let Some(mut score) = score_candidate(candidate, &needle_lower, &mut ascii) else {
+        let display_path = String::from_utf8_lossy(candidate.path.as_bytes());
+        let Some(mut score) = score_candidate(
+            &display_path,
+            candidate.kind,
+            &needle_lower,
+            ascii_query,
+            &mut ascii,
+        ) else {
             continue;
         };
-        if candidate.has_hidden_segment && !explicit_hidden {
+        if !explicit_hidden && (display_path.starts_with('.') || display_path.contains("/.")) {
             score -= 450;
         }
         let entry = RankedRef {
             score,
             non_empty_query,
             candidate,
+            display_path,
         };
         if heap.len() < limit {
             heap.push(entry);
@@ -1118,25 +1107,26 @@ fn rank_candidates(
         .into_iter()
         .map(|r| ReferenceCompletion {
             path: r.candidate.path.clone(),
-            display_path: r.candidate.display_path.clone(),
+            display_path: r.display_path.into_owned(),
             kind: r.candidate.kind,
         })
         .collect()
 }
 
-fn score_candidate(candidate: &IndexedCandidate, needle: &str, ascii: &mut String) -> Option<i32> {
-    let bonus = if candidate.kind == FileKind::Directory {
-        25
-    } else {
-        0
-    };
+fn score_candidate(
+    raw: &str,
+    kind: FileKind,
+    needle: &str,
+    ascii_query: bool,
+    ascii: &mut String,
+) -> Option<i32> {
+    let bonus = if kind == FileKind::Directory { 25 } else { 0 };
     if needle.is_empty() {
         return Some(bonus);
     }
-    let raw = &candidate.display_path;
     let unicode;
     let path = if raw.is_ascii() {
-        if !needle.is_ascii() {
+        if !ascii_query {
             return None;
         }
         ascii.clear();
@@ -1152,11 +1142,7 @@ fn score_candidate(candidate: &IndexedCandidate, needle: &str, ascii: &mut Strin
         Some(0) if name.len() == needle.len() => 1000,
         Some(0) => 900,
         Some(_) => 700,
-        None if !parent.is_empty()
-            && (if needle.contains('/') { path } else { parent }).contains(needle) =>
-        {
-            500
-        }
+        None if parent.contains(needle) => 500,
         None if needle.len() == 1 => return None,
         None => 300 + subsequence_score(path, needle)?,
     };
@@ -1191,8 +1177,6 @@ mod tests {
         let entries = ["x/a_b", "aB/foo", "abc", "p/aB", ".x/aB", "zab", "ab", "aB"].map(|name| {
             IndexedCandidate {
                 path: RelativePath::new(name.as_bytes()).unwrap(),
-                display_path: name.into(),
-                has_hidden_segment: name.starts_with('.'),
                 kind: if name == "aB" {
                     FileKind::Directory
                 } else {
@@ -1208,6 +1192,45 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["aB", "ab", "p/aB", "abc", "zab"]
         );
+    }
+
+    #[test]
+    fn lossy_labels_keep_the_exact_path_and_rank_by_display_length_then_bytes() {
+        let entries = [
+            b"\xff/ab".as_slice(),
+            b"abc/ab",
+            b"\xfe/ab",
+            b"zy/ab",
+            b"something/ab",
+            b"a/.x/ab",
+        ]
+        .map(|bytes| IndexedCandidate {
+            path: RelativePath::new(bytes).unwrap(),
+            kind: FileKind::File,
+        });
+        let items = rank_candidates(&entries, "AB", 6);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.path.as_bytes())
+                .collect::<Vec<_>>(),
+            [
+                b"zy/ab".as_slice(),
+                b"abc/ab",
+                b"\xfe/ab",
+                b"\xff/ab",
+                b"something/ab",
+                b"a/.x/ab"
+            ],
+        );
+        assert_eq!(items[2].display_path, "�/ab");
+        assert_eq!(items[3].display_path, "�/ab");
+        ReferenceCompletionPage {
+            items,
+            incomplete: false,
+        }
+        .validate()
+        .unwrap();
     }
 
     #[tokio::test]
@@ -1475,11 +1498,18 @@ mod tests {
         assert!(!partial);
         let visible = entries
             .iter()
-            .filter(|e| !e.has_hidden_segment && e.kind == FileKind::File)
+            .filter(|e| {
+                e.kind == FileKind::File
+                    && !e
+                        .path
+                        .as_bytes()
+                        .split(|b| *b == b'/')
+                        .any(|part| part.starts_with(b"."))
+            })
             .collect::<Vec<_>>();
         assert_eq!(visible.len(), page.total);
-        assert_eq!(visible.last().unwrap().display_path, "src/open.tmp");
-        assert!(!entries.iter().any(|e| e.display_path == "src/001.txt"));
+        assert_eq!(visible.last().unwrap().path.as_bytes(), b"src/open.tmp");
+        assert!(!entries.iter().any(|e| e.path.as_bytes() == b"src/001.txt"));
         files.close().await;
     }
 
@@ -1514,7 +1544,7 @@ mod tests {
             .snapshot
             .set(CachedSnapshot {
                 built_at: Instant::now().checked_sub(REFERENCE_CACHE_TTL).unwrap(),
-                entries: Vec::new(),
+                entries: Box::default(),
                 incomplete: false,
             })
             .unwrap();
@@ -1667,17 +1697,17 @@ mod tests {
         assert!(
             candidates
                 .iter()
-                .any(|item| item.display_path == expected_last)
+                .any(|item| item.path.as_bytes() == expected_last.as_bytes())
         );
         assert!(
             candidates
                 .iter()
-                .any(|item| item.display_path == "src/keep.log")
+                .any(|item| item.path.as_bytes() == b"src/keep.log")
         );
         assert!(
             !candidates
                 .iter()
-                .any(|item| item.display_path == "src/skip.log")
+                .any(|item| item.path.as_bytes() == b"src/skip.log")
         );
         files.close().await;
     }
