@@ -38,7 +38,8 @@ syntax token bindings. Elevation presets inherit from the workbench body.
 The composer and open navigation menu resolve them again with their own
 stroke color. Arbitrary descendants inherit the resolved elevations.
 Dark mode uses separate colors for danger labels and
-filled destructive actions. Disabled action buttons appear muted. Standard
+filled destructive actions. Disabled action buttons appear muted. Placeholder
+text uses the muted text color at full opacity across the workbench. Standard
 workbench chrome renders inline dual-weight
 (`regular` / `medium`) SVG icons without an external sprite round trip; file
 rows and cards render the 48 embedded `CodeFileType` glyphs plus 11 traditional
@@ -1782,6 +1783,9 @@ its draft and open inspector. The sidebar Settings action and keyboard shortcut 
 (language, appearance, font size), Chat experience (default session permission,
 work details, collapse timing, folded replies, and performance/usage detail),
 and Interaction and shortcuts (composer submission keys and device shortcuts).
+In both built-in themes, font size descriptions and font field hints have at
+least 4.5 to 1 contrast against their backgrounds. Select arrows have at
+least 3 to 1 contrast against the control.
 Default permission edits the versioned `rsi.agent.permission_default`
 setting for future Sessions. A Full access confirmation explicitly names
 that scope. An existing draft or conversation retains its own policy.

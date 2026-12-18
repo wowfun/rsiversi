@@ -1493,6 +1493,22 @@ window.__E2E__ = {
       const fontToggle = touchPage.locator('.rsi-font-toggle');
       await fontToggle.tap();
       await touchTargets(touchPage.locator('#rsi-setting-fontSize, .rsi-font-toggle'), 2);
+      for (const scheme of ['dark', 'light']) {
+        await emulateTheme(touchPage, scheme);
+        const colors = await fontToggle.evaluate(button => {
+          const dialog = button.closest('dialog');
+          const select = dialog.querySelector('#rsi-setting-lang');
+          const family = dialog.querySelector('#rsi-setting-textFontFamily');
+          const surface = getComputedStyle(dialog).backgroundColor;
+          return [
+            [getComputedStyle(select.nextElementSibling).color, getComputedStyle(select).backgroundColor, 3],
+            [getComputedStyle(family, '::placeholder').color, getComputedStyle(family).backgroundColor, 4.5],
+            ...['fontSize', 'codeFontSize', 'terminalFontSize'].map(key =>
+              [getComputedStyle(dialog.querySelector('#rsi-setting-' + key + '-help')).color, surface, 4.5]),
+          ];
+        });
+        for (const [ink, fill, minimum] of colors) assert(colorContrast(ink, fill) >= minimum, ink + ' on ' + fill);
+      }
       const size = touchPage.locator('#rsi-setting-fontSize');
       const draftSize = () => touchPage.locator('.rsi-composer-input').evaluate(input => getComputedStyle(input).fontSize);
       for (const [selected, expected] of [[22, '22px'], [10, '16px'], [14, '16px']]) {
