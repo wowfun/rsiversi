@@ -9,8 +9,8 @@ use rsi_agent_schedule::{
     mutation_id, owner, request_id,
 };
 use rsi_agent_session_protocol::{
-    CommandArguments, CommandRevision, ContinuationInput, ContributionId, DomainIdentity,
-    DomainMutationSource, DomainStateView, MessageId, SessionCommandInvocation, SessionId,
+    CommandArguments, CommandRevision, ContinuationInput, ContributionId, DomainMutationSource,
+    DomainStateView, MessageId, SessionCommandInvocation, SessionId,
 };
 use rsi_agent_store_protocol::{SessionStore, SessionStoreContract, StoreError};
 use rsi_agent_turn_protocol::{
@@ -140,7 +140,7 @@ impl ScheduleService {
                 {
                     return;
                 }
-                dispatcher.dispatch(&dispatcher.inner.context).await;
+                dispatcher.dispatch().await;
             };
             tokio::select! { biased; () = dispatcher.inner.stop.cancelled() => {}, () = run => {} }
         });
@@ -258,37 +258,35 @@ impl ScheduleService {
         live: &Live,
         mut state: ScheduleState,
         mut control_seq: u64,
-        context: &rsi_meta::Context,
     ) -> Result<Option<u64>, String> {
         loop {
             if live.stop.is_cancelled() {
                 return Ok(None);
             }
-            if let Some(reservation) = state.reservation.as_ref().filter(|r| !r.settled) {
-                self.wait_terminal(live, &reservation.input.message_id, live.stop.clone())
+            if let Some(input) = state
+                .reservation
+                .take()
+                .filter(|r| !r.settled)
+                .map(|r| r.input)
+            {
+                drop(state);
+                self.wait_terminal(live, &input.message_id, live.stop.clone())
                     .await?;
                 tokio::select! {
                     () = live.stop.cancelled() => return Err("Schedule wait cancelled".into()),
                     result = self.inner.turns.wait_idle(live.lease.session_id()) => result.map_err(display)?,
                 }
-                self.command(live, &reservation.input, None)
-                    .await
-                    .map_err(display)?;
+                self.command(live, &input, None).await.map_err(display)?;
             } else {
                 let Some(due) = state.next_due() else {
                     return Ok(None);
                 };
                 let now = self.inner.clock.now_ms();
-                if now < due
-                    || context
-                        .lookup_local::<rsi_navigation::NavigationContract>()
-                        .is_some_and(|owner| {
-                            owner.archived_sessions().contains(live.lease.session_id())
-                        })
-                {
+                if now < due || self.archived(live.lease.session_id()) {
                     return Ok(Some(due));
                 }
-                let input = state.reserve(now)?;
+                let input = state.due_input(now)?;
+                drop(state);
                 match self.command(live, &input, Some((now, control_seq))).await {
                     Ok(()) => {}
                     Err(TurnError::SessionBusy) => self
@@ -439,12 +437,7 @@ impl ScheduleController for ScheduleService {
         if self.inner.stop.is_cancelled() {
             return Err("Schedule runtime is stopping".into());
         }
-        if self
-            .inner
-            .context
-            .lookup_local::<rsi_navigation::NavigationContract>()
-            .is_some_and(|nav| nav.archived_sessions().contains(session))
-        {
+        if self.archived(session) {
             return Err("The linked session is archived".into());
         }
         if self
@@ -590,7 +583,6 @@ impl ScheduleController for ScheduleService {
         &self,
         epoch: &ScheduleEpoch,
         caller: &AgentCallerAuthority,
-        domain: &DomainIdentity,
         receipt: &DomainMutationReceipt,
         cancellation: CancellationToken,
     ) -> Result<bool, String> {
@@ -617,7 +609,7 @@ impl ScheduleController for ScheduleService {
             () = cancellation.cancelled() => Ok(false),
             result = async {
                 let _session = gate.lock().await;
-                self.arm(caller, domain, receipt, epoch, &cancellation).await
+                self.arm(caller, receipt, epoch, &cancellation).await
             } => result,
         }
     }
@@ -626,7 +618,6 @@ impl ScheduleService {
     async fn arm(
         &self,
         caller: &AgentCallerAuthority,
-        domain: &DomainIdentity,
         receipt: &DomainMutationReceipt,
         epoch: &ScheduleEpoch,
         cancellation: &CancellationToken,
@@ -634,7 +625,6 @@ impl ScheduleService {
         self.validate_receipt(caller, receipt).await?;
         let (view, state, _) = self.snapshot(caller.session_id()).await.map_err(display)?;
         if receipt.commit().updates().len() != 1
-            || view.snapshot.identity() != domain
             || receipt.commit().updates()[0].revision() != view.revision
             || receipt.commit().updates()[0].snapshot() != &view.snapshot
         {
@@ -676,14 +666,24 @@ impl ScheduleService {
         at.is_some()
     }
 
-    async fn dispatch(&self, context: &rsi_meta::Context) {
+    fn archived(&self, session: &SessionId) -> bool {
+        self.inner
+            .context
+            .lookup_local::<rsi_navigation::NavigationContract>()
+            .is_some_and(|owner| owner.archived_sessions().contains(session))
+    }
+
+    async fn dispatch(&self) {
         loop {
             if self.inner.calendar.lock().unwrap().pending.is_empty() {
                 self.inner.changed.notified().await;
                 continue;
             }
             let (next, mut archives_changed) = {
-                let navigation = context.lookup_local::<rsi_navigation::NavigationContract>();
+                let navigation = self
+                    .inner
+                    .context
+                    .lookup_local::<rsi_navigation::NavigationContract>();
                 let changes = navigation.as_ref().map(|owner| owner.archive_changes());
                 let archived = navigation.as_ref().map(|owner| owner.archived_sessions());
                 let calendar = self.inner.calendar.lock().unwrap();
@@ -713,7 +713,7 @@ impl ScheduleService {
             if self.inner.calendar.lock().unwrap().pending.get(&session) != Some(&at) {
                 continue;
             }
-            if let Err(problem) = self.start_due(&session, permit, context).await {
+            if let Err(problem) = self.start_due(&session, permit).await {
                 self.inner.calendar.lock().unwrap().pending.remove(&session);
                 self.record_failure(&session, &problem);
             }
@@ -724,18 +724,15 @@ impl ScheduleService {
         &self,
         session: &SessionId,
         permit: tokio::sync::OwnedSemaphorePermit,
-        context: &rsi_meta::Context,
     ) -> Result<(), String> {
-        if context
-            .lookup_local::<rsi_navigation::NavigationContract>()
-            .is_some_and(|owner| owner.archived_sessions().contains(session))
-        {
+        if self.archived(session) {
             return Ok(());
         }
         let (view, state, control_seq) = retry_contention(|| self.snapshot(session))
             .await
             .map_err(display)?;
-        if state.reservation.as_ref().is_none_or(|r| r.settled)
+        let recovery = state.reservation.as_ref().is_some_and(|r| !r.settled);
+        if !recovery
             && state
                 .next_due()
                 .is_none_or(|at| at > self.inner.clock.now_ms())
@@ -749,7 +746,7 @@ impl ScheduleService {
             revision: view.revision,
             snapshot_sha256: view.snapshot.sha256().map_err(display)?,
         };
-        let recovery = state.reservation.as_ref().is_some_and(|r| !r.settled);
+        drop(view);
         let lease = retry_contention(|| async {
             let prepared = SubmitSession::Resume(self.inner.turns.prepare_resume(session).await?);
             if recovery {
@@ -771,7 +768,7 @@ impl ScheduleService {
                 let (current, state, _) = retry_contention(|| self.snapshot(session))
                     .await
                     .map_err(display)?;
-                if current.revision == view.revision {
+                if current.revision == binding.revision {
                     return Err(display(TurnError::ContinuationDisarmed));
                 }
                 self.schedule(session, &state);
@@ -801,38 +798,45 @@ impl ScheduleService {
                 },
             );
         }
-        let service = self.clone();
-        let context = context.clone();
-        self.inner.tasks.spawn(async move {
-            let result = tokio::select! { biased;
-                () = live.stop.cancelled() => Ok(None),
-                result = std::panic::AssertUnwindSafe(service.drive(&live, state, control_seq, &context)).catch_unwind() =>
-                    result.unwrap_or_else(|_| Err("Schedule driver panicked".into())),
-            };
-            let cleanup = if result.is_err() || live.stop.is_cancelled() {
-                tokio::time::timeout(Duration::from_secs(20), service.finish(&live))
-                    .await
-                    .unwrap_or_else(|_| Err("Schedule reservation cleanup timed out".into()))
-            } else {
-                live.lease.revoke();
-                Ok(())
-            };
-            let session = live.lease.session_id();
-            let mut calendar = service.inner.calendar.lock().unwrap();
-            let running = calendar.running.remove(session).expect("driver owns its calendar entry");
-            // A change can commit between the final snapshot and this handoff.
-            // Reuse the dispatcher to read the current deadline after release.
-            match result.and_then(|next| cleanup.map(|()| if running.edited { Some(0) } else { next })) {
-                Ok(Some(at)) if !live.stop.is_cancelled() => {
-                    calendar.pending.insert(session.clone(), at);
-                }
-                Err(problem) => service.record_failure(session, &problem),
-                _ => {}
-            }
-            live.done.cancel();
-            service.inner.changed.notify_one();
-        });
+        self.inner
+            .tasks
+            .spawn(self.clone().run_due(live, state, control_seq));
         Ok(())
+    }
+
+    async fn run_due(self, live: Arc<Live>, state: ScheduleState, control_seq: u64) {
+        let result = tokio::select! { biased;
+            () = live.stop.cancelled() => Ok(None),
+            result = std::panic::AssertUnwindSafe(self.drive(&live, state, control_seq)).catch_unwind() =>
+                result.unwrap_or_else(|_| Err("Schedule driver panicked".into())),
+        };
+        let cleanup = if result.is_err() || live.stop.is_cancelled() {
+            tokio::time::timeout(Duration::from_secs(20), self.finish(&live))
+                .await
+                .unwrap_or_else(|_| Err("Schedule reservation cleanup timed out".into()))
+        } else {
+            live.lease.revoke();
+            Ok(())
+        };
+        let session = live.lease.session_id();
+        let mut calendar = self.inner.calendar.lock().unwrap();
+        let running = calendar
+            .running
+            .remove(session)
+            .expect("driver owns its calendar entry");
+        // A change can commit between the final snapshot and this handoff.
+        // Reuse the dispatcher to read the current deadline after release.
+        match result.and_then(|next| cleanup.map(|()| if running.edited { Some(0) } else { next }))
+        {
+            Ok(Some(at)) if !live.stop.is_cancelled() => {
+                calendar.pending.insert(session.clone(), at);
+            }
+            Err(problem) => self.record_failure(session, &problem),
+            _ => {}
+        }
+        drop(calendar);
+        live.done.cancel();
+        self.inner.changed.notify_one();
     }
 
     async fn restore(&self) -> Result<(), String> {
@@ -856,10 +860,10 @@ impl ScheduleService {
                     Ok(Some(state)) => {
                         for reminder in &state.reminders {
                             if let Some(last) = &reminder.last_delivery
-                                && !state
+                                && state
                                     .reservation
                                     .as_ref()
-                                    .is_some_and(|r| r.input.message_id == last.message_id)
+                                    .is_none_or(|r| r.input.message_id != last.message_id)
                             {
                                 match self.delivery_active(&session, &last.message_id).await {
                                     Ok(true) => self.hold_delivery(&session, &reminder.id),

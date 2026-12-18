@@ -41,7 +41,11 @@ contention. Schedule retries with fresh state and bounded exponential pacing;
 unknown Store outcomes remain non-replayable. Initial acceptance classification
 is shared with workflow admission, follows exact accepted message identities
 across pages, and excludes later steering. Root and allowed-domain policy remain
-with the calling adapter. Schedule reads plan-policy again after disarming its
+with the calling adapter. Schedule previews an input without advancing the
+controller's local copy. The reserve command owns the successor, and the
+controller resumes from committed state. Arming reconciles a canonical
+receipt with the current typed Schedule snapshot. The caller supplies no
+separate domain identity. Schedule reads plan-policy again after disarming its
 prior driver and guards that revision under Kernel commit admission. A second
 preflight read alone would still leave a check-to-commit race; a read-only guard
 avoids manufacturing a policy write that would revoke unrelated Programs.

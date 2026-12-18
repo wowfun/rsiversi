@@ -3,6 +3,7 @@ use rsi_agent_session_protocol::{ContinuationInput, DomainRequestId, MessageId};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MIN_INTERVAL_MS: u64 = 60_000;
+const MAXIMUM_REMINDERS: usize = 16;
 
 /// Relative, absolute or calendar-based timer requested by the caller.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -133,13 +134,14 @@ pub struct ScheduleState {
 pub fn validate_reminders<'a>(
     reminders: impl ExactSizeIterator<Item = &'a Reminder>,
 ) -> Result<(), String> {
-    if reminders.len() > 16 {
+    if reminders.len() > MAXIMUM_REMINDERS {
         return Err("invalid Schedule capacity".into());
     }
-    let mut ids = std::collections::BTreeSet::new();
-    for reminder in reminders {
+    let mut ids = [None; MAXIMUM_REMINDERS];
+    for (index, reminder) in reminders.enumerate() {
         prompt(&reminder.prompt)?;
-        if !ids.insert(&reminder.id)
+        let id = Some(&reminder.id);
+        if ids[..index].contains(&id)
             || reminder.anchor_ms == 0
             || reminder.due_ms < reminder.anchor_ms
             || match &reminder.recurrence {
@@ -162,6 +164,7 @@ pub fn validate_reminders<'a>(
         {
             return Err("invalid reminder identity or anchored time".into());
         }
+        ids[index] = id;
     }
     Ok(())
 }
@@ -231,7 +234,7 @@ impl ScheduleState {
     ) -> Result<(), String> {
         prompt(&text)?;
         if self.exhausted()
-            || self.reminders.len() >= 16
+            || self.reminders.len() >= MAXIMUM_REMINDERS
             || self.reminders.iter().any(|r| r.id == id)
         {
             return Err("Schedule allowance, reminder capacity or identity is unavailable".into());
@@ -297,19 +300,18 @@ impl ScheduleState {
     /// Rejects empty, duplicate or unknown selections; consumed or exhausted
     /// selections are accepted only to clean up their unsettled reservation.
     pub fn resume(&mut self, ids: &[DomainRequestId]) -> Result<(), String> {
-        let unique = ids.iter().collect::<std::collections::BTreeSet<_>>();
         let available = !self.exhausted();
         let cleanup = self.reservation.as_ref().filter(|r| !r.settled);
         if ids.is_empty()
-            || ids.len() > 16
-            || unique.len() != ids.len()
-            || ids.iter().any(|id| {
+            || ids.len() > MAXIMUM_REMINDERS
+            || ids.iter().enumerate().any(|(index, id)| {
                 let pending = cleanup.is_some_and(|r| &r.reminder_id == id);
-                !pending
-                    && !self
-                        .reminders
-                        .iter()
-                        .any(|r| &r.id == id && !r.consumed && available)
+                ids[..index].contains(id)
+                    || !pending
+                        && !self
+                            .reminders
+                            .iter()
+                            .any(|r| &r.id == id && !r.consumed && available)
             })
         {
             return Err(
@@ -318,7 +320,7 @@ impl ScheduleState {
             );
         }
         for reminder in &mut self.reminders {
-            reminder.active = unique.contains(&reminder.id) && !reminder.consumed && available;
+            reminder.active = ids.contains(&reminder.id) && !reminder.consumed && available;
         }
         Ok(())
     }
@@ -389,11 +391,14 @@ impl ScheduleState {
             .map(Reminder::eligible_at)
             .min()
     }
-    /// Proposes one due input for atomic idle admission. Failure preserves state.
+    /// Previews the input for the first due reminder without advancing its rule.
     ///
     /// # Errors
-    /// Rejects an unsettled round, absent due work or overflowing anchored arithmetic.
-    pub fn reserve(&mut self, now_ms: u64) -> Result<ContinuationInput, String> {
+    /// Rejects an unsettled round or absent due work.
+    pub fn due_input(&self, now_ms: u64) -> Result<ContinuationInput, String> {
+        self.due(now_ms).map(|(_, _, input)| input)
+    }
+    fn due(&self, now_ms: u64) -> Result<(usize, u64, ContinuationInput), String> {
         if !self.can_reserve() {
             return Err("no due Schedule round".into());
         }
@@ -404,39 +409,38 @@ impl ScheduleState {
             .filter(|(_, r)| r.active && r.eligible_at() <= now_ms)
             .min_by_key(|(_, r)| (r.due_ms, &r.id))
             .ok_or("no due Schedule round")?;
-        let (occurrence_ms, next) = match &reminder.recurrence {
-            Recurrence::Once => (reminder.due_ms, None),
+        let occurrence_ms = match &reminder.recurrence {
+            Recurrence::Once => reminder.due_ms,
             Recurrence::Every { interval_ms } => {
-                let occurrence = now_ms - (now_ms - reminder.anchor_ms) % interval_ms;
-                let next = occurrence
-                    .checked_add(*interval_ms)
-                    .ok_or("Schedule time overflow")?;
-                (occurrence, Some(next))
+                now_ms - (now_ms - reminder.anchor_ms) % interval_ms
             }
-            Recurrence::Cron(cron) => (
-                cron.latest_due(now_ms, reminder.due_ms),
-                cron.next_after(now_ms),
-            ),
+            Recurrence::Cron(cron) => cron.latest_due(now_ms, reminder.due_ms),
         };
-        let round = self
-            .allocated_rounds
-            .checked_add(1)
-            .ok_or("Schedule round overflow")?;
+        let round = self.allocated_rounds + 1;
         let input = ContinuationInput {
             owner: owner(),
             round,
             message_id: message_id(round)?,
             text: render_input(&reminder.id, &reminder.prompt, occurrence_ms, round),
         };
-        input.validate().map_err(|e| e.to_string())?;
-        let reservation = ScheduleReservation {
-            reminder_id: reminder.id.clone(),
-            prompt: reminder.prompt.clone(),
-            input: input.clone(),
-            occurrence_ms,
-            settled: false,
-        };
+        Ok((index, occurrence_ms, input))
+    }
+    /// Proposes one due input for atomic idle admission. Failure preserves state.
+    ///
+    /// # Errors
+    /// Rejects an unsettled round, absent due work or overflowing anchored arithmetic.
+    pub fn reserve(&mut self, now_ms: u64) -> Result<&ContinuationInput, String> {
+        let (index, occurrence_ms, input) = self.due(now_ms)?;
         let reminder = &mut self.reminders[index];
+        let next = match &reminder.recurrence {
+            Recurrence::Once => None,
+            Recurrence::Every { interval_ms } => Some(
+                occurrence_ms
+                    .checked_add(*interval_ms)
+                    .ok_or("Schedule time overflow")?,
+            ),
+            Recurrence::Cron(cron) => cron.next_after(now_ms),
+        };
         reminder.last_delivery = Some(ReminderDelivery {
             message_id: input.message_id.clone(),
             available_ms: if next.is_some() {
@@ -452,9 +456,15 @@ impl ScheduleState {
             reminder.active = false;
             reminder.consumed = true;
         }
-        self.allocated_rounds = round;
-        self.reservation = Some(reservation);
-        Ok(input)
+        self.allocated_rounds = input.round;
+        let reservation = self.reservation.insert(ScheduleReservation {
+            reminder_id: reminder.id.clone(),
+            prompt: reminder.prompt.clone(),
+            input,
+            occurrence_ms,
+            settled: false,
+        });
+        Ok(&reservation.input)
     }
     /// Settles only the exact allocated input; accepted rounds are never refunded.
     ///

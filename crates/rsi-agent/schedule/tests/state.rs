@@ -4,6 +4,54 @@ fn id(value: &str) -> DomainRequestId {
     DomainRequestId::new(value).unwrap()
 }
 #[test]
+fn preview_does_not_spend_or_advance_a_reminder_and_reserve_retains_the_exact_input() {
+    for rule in [
+        ScheduleRule::At { at_ms: 2 },
+        ScheduleRule::Every {
+            interval_ms: 60_000,
+        },
+        cron_rule("*/5 * * * *", "UTC").unwrap(),
+    ] {
+        let mut state = ScheduleState::default();
+        state.create(id("first"), "hello".into(), rule, 1).unwrap();
+        let before = state.clone();
+        assert!(state.due_input(1).is_err());
+        let input = state.due_input(2_000_000).unwrap();
+        assert_eq!(state, before);
+        assert_eq!(state.reserve(2_000_000).unwrap(), &input);
+        assert_eq!(state.reservation.as_ref().unwrap().input, input);
+        assert!(state.due_input(2_000_000).is_err());
+        state.validate().unwrap();
+    }
+}
+
+#[test]
+fn resume_refuses_the_whole_invalid_selection() {
+    let mut state = ScheduleState::default();
+    for i in 0..16 {
+        state
+            .create(
+                id(&format!("r{i}")),
+                "one".into(),
+                ScheduleRule::After { delay_ms: 20 },
+                1,
+            )
+            .unwrap();
+    }
+    state.resume(&[id("r0")]).unwrap();
+    let before = state.clone();
+    let mut ids: Vec<_> = state.reminders.iter().map(|r| r.id.clone()).collect();
+    ids.push(id("extra"));
+    assert!(state.resume(&ids).is_err());
+    ids.pop();
+    ids[15] = ids[0].clone();
+    assert!(state.resume(&ids).is_err());
+    assert_eq!(state, before);
+    state.reminders[15].id = state.reminders[0].id.clone();
+    assert!(state.validate().is_err());
+}
+
+#[test]
 fn equal_deadlines_keep_the_same_order_across_reservation_and_settlement() {
     let mut state = ScheduleState::default();
     for name in ["second", "first"] {
@@ -13,11 +61,11 @@ fn equal_deadlines_keep_the_same_order_across_reservation_and_settlement() {
     }
     assert_eq!(state.next_due(), Some(5));
     assert!(state.reserve(4).is_err());
-    let first = state.reserve(5).unwrap();
+    let message = state.reserve(5).unwrap().message_id.clone();
     assert_eq!(state.reservation.as_ref().unwrap().reminder_id, id("first"));
     assert_eq!(state.next_due(), None);
     assert!(state.reserve(5).is_err());
-    state.settle(&first.message_id).unwrap();
+    state.settle(&message).unwrap();
     assert_eq!(state.next_due(), Some(5));
     state.reserve(5).unwrap();
     assert_eq!(
@@ -48,16 +96,16 @@ fn manual_and_timed_deliveries_share_a_floor_but_keep_the_original_occurrence() 
     assert!(state.run_now(&task, message("too-soon"), 63999).is_err());
     assert!(state.reserve(63999).is_err());
     assert_eq!(state, held);
-    let automatic = state.reserve(64000).unwrap();
+    let automatic_id = state.reserve(64000).unwrap().message_id.clone();
     assert!(
         state
-            .run_now(&task, message("still-running"), 124000)
+            .run_now(&task, message("still-running"), 124_000)
             .is_err()
     );
-    state.settle(&automatic.message_id).unwrap();
+    state.settle(&automatic_id).unwrap();
     assert!(state.next_due().is_none());
-    assert!(state.run_now(&task, message("too-soon"), 123999).is_err());
-    state.run_now(&task, message("ended"), 124000).unwrap();
+    assert!(state.run_now(&task, message("too-soon"), 123_999).is_err());
+    state.run_now(&task, message("ended"), 124_000).unwrap();
     assert!(state.reminders[0].consumed);
     assert_eq!(state.reminders[0].due_ms, 5000);
     assert_eq!(state.allocated_rounds, 1);
@@ -99,7 +147,7 @@ fn delayed_fixed_rate_work_coalesces_and_keeps_its_original_anchor() {
         .unwrap();
     assert_eq!(state.allocated_rounds, 0);
     assert!(state.reserve(300_999).is_err());
-    let first = state.reserve(1_000_000).unwrap();
+    let message = state.reserve(1_000_000).unwrap().message_id.clone();
     assert_eq!(state.reservation.as_ref().unwrap().occurrence_ms, 901_000);
     assert_eq!(state.reminders[0].due_ms, 1_201_000);
     assert_eq!(
@@ -112,7 +160,7 @@ fn delayed_fixed_rate_work_coalesces_and_keeps_its_original_anchor() {
     );
     assert_eq!(state.allocated_rounds, 1);
     assert!(state.reserve(2_000_000).is_err());
-    state.settle(&first.message_id).unwrap();
+    state.settle(&message).unwrap();
     assert_eq!(state.next_due(), Some(1_201_000));
     state.validate().unwrap();
 }
@@ -127,7 +175,7 @@ fn one_shot_is_charged_once_and_selected_resume_cannot_replenish_it() {
             1000,
         )
         .unwrap();
-    let input = state.reserve(9000).unwrap();
+    let message = state.reserve(9000).unwrap().message_id.clone();
     assert_eq!(
         state.reminders[0]
             .last_delivery
@@ -136,7 +184,7 @@ fn one_shot_is_charged_once_and_selected_resume_cannot_replenish_it() {
             .available_ms,
         69_000
     );
-    state.settle(&input.message_id).unwrap();
+    state.settle(&message).unwrap();
     assert!(state.next_due().is_none());
     assert!(state.resume(&[id("once")]).is_err());
     state.delete(&id("once")).unwrap();
@@ -177,7 +225,8 @@ fn lifetime_allowance_survives_deletion_recreation_and_serialization() {
             .unwrap();
         let input = state.reserve(2000).unwrap();
         assert_eq!(input.round, round);
-        state.settle(&input.message_id).unwrap();
+        let message = input.message_id.clone();
+        state.settle(&message).unwrap();
         state.delete(&reminder).unwrap();
         state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
         state.validate().unwrap();
@@ -289,12 +338,12 @@ fn resume_can_reconcile_the_last_accepted_round_without_replenishing_it() {
                 1000,
             )
             .unwrap();
-        let input = state.reserve(2000).unwrap();
+        let message = state.reserve(2000).unwrap().message_id.clone();
         state.resume(std::slice::from_ref(&reminder)).unwrap();
         assert!(!state.reminders[0].active);
         assert!(state.next_due().is_none());
         state.validate().unwrap();
-        state.settle(&input.message_id).unwrap();
+        state.settle(&message).unwrap();
         assert!(state.resume(std::slice::from_ref(&reminder)).is_err());
         if round == 100 {
             let msg =
@@ -351,13 +400,13 @@ fn cron_skips_the_gap_and_runs_only_the_earlier_fold_after_reopen() {
         let mut reopened: ScheduleState =
             serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
         reopened.validate().unwrap();
-        let input = reopened.reserve(utc(expected)).unwrap();
+        let message = reopened.reserve(utc(expected)).unwrap().message_id.clone();
         assert_eq!(
             reopened.reservation.as_ref().unwrap().occurrence_ms,
             utc(expected)
         );
         assert_eq!(reopened.allocated_rounds, 1);
-        reopened.settle(&input.message_id).unwrap();
+        reopened.settle(&message).unwrap();
         assert_eq!(reopened.next_due(), Some(utc(next)));
         assert!(reopened.reserve(utc(expected) + 3_600_000).is_err());
     }
@@ -376,7 +425,11 @@ fn overdue_cron_coalesces_to_the_latest_occurrence_and_keeps_its_accepted_messag
         .unwrap();
     state.resume(&[id("morning")]).unwrap();
     // 01:30 EST is the second pass. Today's 01:45 EDT has already occurred.
-    let msg = state.reserve(utc("2026-11-01T06:30Z")).unwrap().message_id;
+    let msg = state
+        .reserve(utc("2026-11-01T06:30Z"))
+        .unwrap()
+        .message_id
+        .clone();
     assert_eq!(msg.as_str(), "schedule-round-1");
     assert_eq!(
         state.reservation.as_ref().unwrap().occurrence_ms,
@@ -496,7 +549,7 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
             .unwrap();
     }
     let before_delivery = state.reminders[0].clone();
-    let input = state.reserve(60_001).unwrap();
+    let message = state.reserve(60_001).unwrap().message_id.clone();
     let admitted = state.clone();
     assert!(
         state
@@ -534,7 +587,7 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
     );
     assert!(!state.reminders[0].active);
     state.validate().unwrap();
-    state.settle(&input.message_id).unwrap();
+    state.settle(&message).unwrap();
 
     let paused = state.reminders[0].clone();
     state
@@ -552,8 +605,8 @@ fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
     assert_eq!(state.allocated_rounds, 1);
     state.delete(&id("other")).unwrap();
     assert_eq!(state.next_due(), Some(120_001));
-    let delivered = state.reserve(120_001).unwrap();
-    state.settle(&delivered.message_id).unwrap();
+    let message = state.reserve(120_001).unwrap().message_id.clone();
+    state.settle(&message).unwrap();
     let ended = state.reminders[0].clone();
     assert!(state.edit(&ended, None, None, Some(true), 120_002).is_err());
     assert_eq!(state.next_due(), None);

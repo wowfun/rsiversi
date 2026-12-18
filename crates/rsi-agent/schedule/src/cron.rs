@@ -129,10 +129,10 @@ fn values(mut bits: u64, forward: bool) -> impl Iterator<Item = i8> {
         let value = if forward {
             bits.trailing_zeros()
         } else {
-            63 - bits.leading_zeros()
+            bits.ilog2()
         };
         bits &= !(1 << value);
-        Some(value as i8)
+        Some(i8::try_from(value).expect("a u64 bit index is at most 63"))
     })
 }
 

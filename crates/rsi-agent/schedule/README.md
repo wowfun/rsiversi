@@ -53,6 +53,9 @@ persistence never arms work. Creation fixes the deadline at the first validated 
 mutation revokes its previous timer owner and awaits reservation cleanup before
 committing. The current Plan policy still governs admission. If cleanup changed
 the Schedule revision, the same edit is applied to the updated state.
+The Tool retains the selected Schedule state and exact revision while awaiting
+cleanup. The commit captures a fresh policy guard. Neither wait for commit
+nor arming needs the full set of other domains.
 If persistence rejects the mutation, existing intent remains disarmed for explicit
 resume. A known committed mutation whose arming fails returns created_disarmed,
 including its receipt identity, rather than presenting it as a rejected create.
@@ -76,7 +79,11 @@ or calendar occurrence. The reservation identifies the latest due occurrence
 even after a long pause. Its mailbox identity is `schedule-round-<round>` in
 the owning Session, whose lifetime allocation never reuses a round.
 The earliest active deadline runs first, with reminder ID breaking ties.
-Arithmetic is checked. One due reminder reserves through the shared idle
+The controller can preview the next due input without constructing a successor
+state. The command recomputes the same input at the frozen time, advances the
+rule and retains that input in the reservation. A mismatch rejects publication.
+Only the command computes the following calendar occurrence. Arithmetic is
+checked. One due reminder reserves through the shared idle
 continuation admission; Busy neither spends budget nor revokes the owner.
 Ordinary Tool execution remains available during the resulting finite Turn.
 
@@ -93,7 +100,8 @@ target through its activity. The one-minute interval starts at the scheduled
 occurrence for a recurring automatic delivery and at admission for a one-shot
 or operator delivery. The catalog and Session projection share that deadline.
 
-Resume selects explicit reminder identities without resetting the lifetime
+Resume accepts one to sixteen distinct reminder identities. It validates the
+entire selection before changing any rule and keeps the lifetime
 budget. Selecting the reminder of an unsettled accepted reservation also permits
 cleanup after restart, including a consumed one-shot or exhausted allowance; it
 never reactivates a consumed reminder or refunds an accepted round. An overdue one-shot fires at most once. A completed/failed/cancelled

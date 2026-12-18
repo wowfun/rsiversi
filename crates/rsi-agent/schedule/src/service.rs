@@ -1,6 +1,6 @@
 //! Host-generation capability. A durable domain is never itself live authority.
 use async_trait::async_trait;
-use rsi_agent_session_protocol::{DomainIdentity, DomainRequestId, MessageId, SessionId};
+use rsi_agent_session_protocol::{DomainRequestId, MessageId, SessionId};
 use rsi_agent_turn_protocol::{AgentCallerAuthority, DomainMutationReceipt};
 use rsi_meta::LocalContract;
 use std::{fmt, sync::Arc};
@@ -77,12 +77,12 @@ pub trait ScheduleController: fmt::Debug + Send + Sync + 'static {
         epoch: &ScheduleEpoch,
         session: &SessionId,
     ) -> Result<bool, String>;
-    /// Reconciles an exact Tool mutation before replacing its live timer owner.
+    /// Reconciles a canonical Tool mutation against the current Schedule state
+    /// and revision before replacing its live timer owner.
     async fn arm_after_commit(
         &self,
         epoch: &ScheduleEpoch,
         caller: &AgentCallerAuthority,
-        domain: &DomainIdentity,
         receipt: &DomainMutationReceipt,
         cancellation: CancellationToken,
     ) -> Result<bool, String>;

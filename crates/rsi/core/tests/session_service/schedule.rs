@@ -1005,7 +1005,6 @@ impl rsi_agent_schedule::ScheduleController for GatedController {
         &self,
         epoch: &rsi_agent_schedule::ScheduleEpoch,
         caller: &rsi_agent_turn_protocol::AgentCallerAuthority,
-        domain: &rsi_agent_session_protocol::DomainIdentity,
         receipt: &rsi_agent_turn_protocol::DomainMutationReceipt,
         cancellation: CancellationToken,
     ) -> Result<bool, String> {
@@ -1014,7 +1013,7 @@ impl rsi_agent_schedule::ScheduleController for GatedController {
         self.gate.release.notified().await;
         let armed = self
             .service
-            .arm_after_commit(epoch, caller, domain, receipt, cancellation)
+            .arm_after_commit(epoch, caller, receipt, cancellation)
             .await?;
         *self.gate.armed.lock().unwrap() = Some(armed);
         Ok(armed)
