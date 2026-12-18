@@ -455,6 +455,7 @@ function createFakeDoc() {
   const docListeners = new Map();
   const doc = {
     defaultView: win,
+    getSelection() { return null; },
     activeElement: null,
     createElement(tag) {
       return new FakeElement(tag, doc);

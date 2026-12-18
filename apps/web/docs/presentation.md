@@ -635,8 +635,10 @@ whether to follow even if the scroll event has not arrived.
 When switching views or loading earlier history in the middle, keep the
 first visible row and its offset from the viewport top if the row is shared
 and the new scroll range permits it. This applies to inherited and local
-history, including lists short enough to fit entirely in the DOM. A keyed
-jump aligns its row to the viewport start when there is enough content below
+history, including lists short enough to fit entirely in the DOM. Locate
+that row by its position in the ordered column. The number of row rectangles
+read grows at most logarithmically with the mounted list length. Spacers have
+no record identity. A keyed jump aligns its row to the viewport start when there is enough content below
 it. Changes to estimated heights above the anchor move the render window and
 scroll position together so the destination stays mounted. Pointer hover, keyboard focus, or primary-button
 `pointerdown` on an unselected sidebar conversation may warm a single bounded

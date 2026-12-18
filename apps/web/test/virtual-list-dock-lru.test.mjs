@@ -43,25 +43,27 @@ class FakeNode {
     }
     return false;
   }
-  get scrollHeight() {
-    let sum = 0;
-    let visible = 0;
-    for (const child of this.children) {
-      if (child.hidden) continue;
-      if (child.className === "rsi-transcript-rows") {
-        for (const inner of child.children) {
-          if (inner.hidden) continue;
-          const h = inner.style.height ? Number.parseFloat(inner.style.height) : inner._measuredHeight || 100;
-          sum += h;
-          visible++;
-        }
-      } else {
-        const h = child.style.height ? Number.parseFloat(child.style.height) : child._measuredHeight || 100;
-        sum += h;
-        visible++;
-      }
+  get rowHeight() {
+    return this.style.height ? Number.parseFloat(this.style.height) : this._measuredHeight || 100;
+  }
+  getBoundingClientRect() {
+    if (this.className === "rsi-transcript-rows") return { top:0, bottom:0, height:0, width:0 };
+    const host = this.parentNode;
+    if (host?.className !== "rsi-transcript-rows") {
+      return { top:0, bottom:this.clientHeight, height:this.clientHeight, width:800 };
     }
-    return sum + Math.max(0, visible - 1) * (this._gap ?? 0);
+    const port = host.parentNode;
+    let top = -port.scrollTop;
+    for (const sibling of host.children) {
+      if (sibling === this) break;
+      top += sibling.rowHeight + (port._gap ?? 0);
+    }
+    return { top, bottom:top+this.rowHeight, height:this.rowHeight, width:800 };
+  }
+  get scrollHeight() {
+    const rows = this.children.flatMap(el => el.className === "rsi-transcript-rows" ? el.children : el);
+    const visible = rows.filter(row => !row.hidden);
+    return visible.reduce((sum,row) => sum + row.rowHeight, 0) + Math.max(0, visible.length - 1) * (this._gap ?? 0);
   }
   setAttribute(k, v) {
     this.attrs.set(k, String(v));
@@ -117,6 +119,7 @@ class FakeNode {
 
 function makeFakeDoc() {
   const doc = {
+    defaultView: {ResizeObserver: globalThis.ResizeObserver ?? class { observe() {} unobserve() {} disconnect() {} }},
     activeElement: null,
     selection: null,
     listeners: new Map(),
@@ -336,6 +339,32 @@ test("scroll and measurement reuse mounted bindings until the list updates", t =
     assert.equal(retained.textContent, "b1");
     list.dispose();
   }
+});
+
+test("capturing the first visible row reads logarithmically many mounted boxes", () => {
+  const doc = makeFakeDoc();
+  const port = doc.createElement("section");
+  const host = doc.createElement("div");
+  host.className = "rsi-transcript-rows";
+  port.append(host);
+  let reads = 0;
+  const list = createVirtualList({
+    doc, host, scrollPort:port, fixedHeight:() => 100, getKey:String,
+    renderItem() {
+      const row = doc.createElement("article");
+      const rect = row.getBoundingClientRect.bind(row);
+      row.getBoundingClientRect = () => { reads++; return rect(); };
+      return row;
+    },
+  });
+  list.update(Array.from({length:160}, (_, i) => i), "chat");
+  port.scrollTop = 14608;
+  reads = 0;
+  assert.deepEqual(list.captureAnchor(), {key:"146", offsetFromViewportTop:-8});
+  assert(reads <= 9, "row boxes read: " + reads);
+  port.scrollTop = 14700;
+  assert.equal(list.captureAnchor().key, "147");
+  list.dispose();
 });
 
 test("a taller view mounts the saved reading position before the browser clamps its offset", () => {

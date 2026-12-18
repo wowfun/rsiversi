@@ -420,7 +420,7 @@ function createFakeEnv() {
     },
   };
   const win = {
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     localStorage,
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
@@ -432,6 +432,7 @@ function createFakeEnv() {
   };
   const doc = {
     defaultView: win,
+    getSelection() { return null; },
     activeElement: null,
     createElement(tag) {
       return new FakeElement(tag, doc);

@@ -159,26 +159,14 @@ export function createVirtualList<T, M extends string = string>(
 
   const getHostTopOffset = (): number => {
     if (!hostTopDirty) return cachedHostTopOffset;
-    if (typeof scrollPort.getBoundingClientRect === "function") {
-      let targetRect: DOMRect | null = null;
-      if (typeof host.getBoundingClientRect === "function") {
-        const rect = host.getBoundingClientRect();
-        if (rect.width > 0 || rect.height > 0) targetRect = rect;
-      }
-      if (!targetRect) {
-        const firstChild = host.firstElementChild as HTMLElement | null;
-        if (firstChild && typeof firstChild.getBoundingClientRect === "function") {
-          const rect = firstChild.getBoundingClientRect();
-          if (rect.width > 0 || rect.height > 0) targetRect = rect;
-        }
-      }
-      if (targetRect) {
-        const portRect = scrollPort.getBoundingClientRect();
-        if (portRect.width > 0 || portRect.height > 0) {
-          cachedHostTopOffset = Math.max(0, targetRect.top - portRect.top + scrollPort.scrollTop);
-          hostTopDirty = false;
-          return cachedHostTopOffset;
-        }
+    const rect = host.getBoundingClientRect();
+    // A display:contents host has no box of its own.
+    const target = rect.width || rect.height ? rect : host.firstElementChild?.getBoundingClientRect();
+    if (target && (target.width || target.height)) {
+      const port = scrollPort.getBoundingClientRect();
+      if (port.width || port.height) {
+        cachedHostTopOffset = Math.max(0, target.top - port.top + scrollPort.scrollTop);
+        hostTopDirty = false;
       }
     }
     return cachedHostTopOffset;
@@ -209,7 +197,7 @@ export function createVirtualList<T, M extends string = string>(
     if (doc.activeElement && host.contains(doc.activeElement)) {
       pinKey(findContainingKey(doc.activeElement));
     }
-    const sel = typeof doc.getSelection === "function" ? doc.getSelection() : null;
+    const sel = doc.getSelection();
     if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
       const range = sel.getRangeAt(0);
       pinKey(findContainingKey(range.startContainer));
@@ -219,8 +207,8 @@ export function createVirtualList<T, M extends string = string>(
   };
 
   let resizeObserver: ResizeObserver | undefined;
-  if (!fixedHeight && typeof ResizeObserver !== "undefined") {
-    resizeObserver = new ResizeObserver(entries => {
+  if (!fixedHeight) {
+    resizeObserver = new doc.defaultView!.ResizeObserver(entries => {
       if (disposed) return;
       const modeHeights = ensureModeHeights(mode);
       const nearBottom = virtualized && (pinnedToEnd || nearListEnd(scrollPort));
@@ -233,14 +221,8 @@ export function createVirtualList<T, M extends string = string>(
       for (const entry of entries) {
         const key = elementToKey.get(entry.target);
         if (!key) continue;
-        const box = Array.isArray(entry.borderBoxSize)
-          ? entry.borderBoxSize[0]
-          : (entry.borderBoxSize as unknown as ResizeObserverSize | undefined);
-        const measured =
-          box && typeof box.blockSize === "number" && box.blockSize > 0
-            ? box.blockSize
-            : entry.contentRect.height;
-        if (!Number.isFinite(measured) || measured <= 0) continue;
+        const measured = entry.borderBoxSize[0]!.blockSize;
+        if (measured <= 0) continue;
         const idx = keyToIndex.get(key);
         if (idx === undefined) continue;
         const prev = heights[idx]!;
@@ -609,26 +591,26 @@ export function createVirtualList<T, M extends string = string>(
     },
 
     captureAnchor() {
-      if (items.length === 0 || mounted.size === 0) return null;
-      const hasRects = typeof scrollPort.getBoundingClientRect === "function";
-      const portTop = hasRects ? scrollPort.getBoundingClientRect().top : 0;
-      let bestIdx = Number.POSITIVE_INFINITY;
-      let best: VirtualListAnchor | null = null;
-      for (const [key, el] of mounted) {
-        const idx = keyToIndex.get(key);
-        if (idx === undefined || idx >= bestIdx) continue;
-        if (hasRects && typeof el.getBoundingClientRect === "function") {
-          const rect = el.getBoundingClientRect();
-          if (rect.height > 0 && rect.bottom <= portTop) continue;
-          bestIdx = idx;
-          best = { key, offsetFromViewportTop: rect.top - portTop };
-        } else {
-          if (rowBottom(idx) <= scrollPort.scrollTop) continue;
-          bestIdx = idx;
-          best = { key, offsetFromViewportTop: rowTop(idx) - scrollPort.scrollTop };
-        }
+      const rows = host.children;
+      if (!rows.length) return null;
+      const port = scrollPort.getBoundingClientRect();
+      let low = 0;
+      let high = rows.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (rows[mid]!.getBoundingClientRect().bottom > port.top) high = mid;
+        else low = mid + 1;
       }
-      return best;
+      // A spacer can precede the next mounted row.
+      for (let i = low; i < rows.length; i++) {
+        const row = rows[i]!;
+        const key = elementToKey.get(row);
+        if (key === undefined) continue;
+        const rect = row.getBoundingClientRect();
+        if (rect.top >= port.bottom) return null;
+        return { key, offsetFromViewportTop: rect.top - port.top };
+      }
+      return null;
     },
 
     scrollToIndex,
