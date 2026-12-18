@@ -1011,6 +1011,8 @@ async fn lost_commit_acknowledgements_reconcile_or_remain_queryable_without_call
         let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
         let fixture = Fixture::start(store.clone(), false).await;
         let input = fixture.invocation("lost-ack", true).await;
+        let mut observed =
+            observe_current(&fixture.kernel, store.as_ref(), &fixture.session_id).await;
         store.fail_domain_after_apply.store(true, Ordering::Release);
         store
             .fail_domain_lookup_after_apply
@@ -1043,8 +1045,13 @@ async fn lost_commit_acknowledgements_reconcile_or_remain_queryable_without_call
             );
             store.domain_lookup_fails.store(false, Ordering::Release);
         } else {
-            assert!(result.is_ok());
+            let accepted = result.unwrap();
             assert_eq!(fixture.kernel.activity_revision(), Some(before + 1));
+            assert!(matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(1), observed.next()).await,
+                Ok(Some(Ok(SessionObservation::Control { record, .. })))
+                    if record.seq() == accepted.control_seq()
+            ));
         }
         let receipt = fixture
             .kernel

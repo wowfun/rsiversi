@@ -158,7 +158,10 @@ impl PreparedGeneration {
         if let Err(error) = &result {
             lease.fail_session(error);
         } else {
-            kernel.inner.session_changes.committed(caller.session_id());
+            kernel
+                .inner
+                .session_changes
+                .runtime_changed(caller.session_id());
         }
         result
     }
@@ -274,7 +277,9 @@ impl AgentKernel {
         session.generation_attempt = None;
         drop(state);
         if cleared {
-            self.inner.session_changes.committed(claim.session_id());
+            self.inner
+                .session_changes
+                .runtime_changed(claim.session_id());
         }
         Ok(true)
     }

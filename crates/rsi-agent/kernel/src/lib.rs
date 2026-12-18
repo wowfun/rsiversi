@@ -41,7 +41,7 @@ use rsi_agent_turn_protocol::{
     TurnObservation, TurnService, TurnServiceContract, TurnUpdate,
 };
 use rsi_agent_turn_protocol::{
-    DEFAULT_MAXIMUM_RETAINED_OBSERVATION_BYTES, ObservationRetention, ObservedControl, ObservedFact,
+    DEFAULT_MAXIMUM_RETAINED_OBSERVATION_BYTES, ObservationRetention, ObservedFact,
 };
 use rsi_agent_turn_protocol::{SettlementHealth, SettlementSessionError};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -1106,6 +1106,7 @@ struct DurableObservationState {
     watch: SessionWatch,
     next_page: ObservationPageKind,
     read_controls: bool,
+    recheck_at: Instant,
     read_facts: bool,
     stopped: bool,
     _observer_lease: ObserverLease,

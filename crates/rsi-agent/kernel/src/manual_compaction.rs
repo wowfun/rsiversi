@@ -331,7 +331,10 @@ impl Idle {
                         publish_live_watermarks(session);
                     }
                 }
-                kernel.inner.session_changes.committed(&id);
+                kernel
+                    .inner
+                    .session_changes
+                    .advanced(&id, receipt.durable_seq, 0);
                 Ok(facts)
             })
             .await?;

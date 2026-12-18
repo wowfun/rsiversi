@@ -670,17 +670,33 @@ async fn lost_domain_acknowledgements_reconcile_exact_receipts_without_reapplyin
     let memory = Arc::new(MemoryStore::new());
     let store = Arc::new(FactReadRaceStore::new(memory.clone()));
     let run = DomainRun::start(store.clone()).await;
+    let mut observed = observe_current(&run.kernel, store.as_ref(), run.claim.session_id()).await;
     let payload_reads = store.projection_reads.load(Ordering::SeqCst);
     let metadata_reads = store.domain_admission_reads.load(Ordering::SeqCst);
     store.fail_domain_after_apply.store(true, Ordering::Release);
     let first = run
         .kernel
-        .commit_domains(&run.claim, run.mutation("lost", 1, true, vec![]))
+        .commit_domains(
+            &run.claim,
+            run.mutation("lost", 1, true, vec![run.step("initial")]),
+        )
         .await
         .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), observed.next()).await,
+        Ok(Some(Ok(SessionObservation::Control { record, .. })))
+            if record.seq() == first.receipt.control_seq()
+    ));
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), observed.next()).await,
+        Ok(Some(Ok(SessionObservation::Fact { fact, .. }))) if fact.seq() == first.facts[0].seq()
+    ));
     assert_eq!(
         run.kernel
-            .commit_domains(&run.claim, run.mutation("lost", 1, true, vec![]))
+            .commit_domains(
+                &run.claim,
+                run.mutation("lost", 1, true, vec![run.step("initial")])
+            )
             .await
             .unwrap(),
         first

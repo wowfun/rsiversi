@@ -1960,6 +1960,24 @@ fn model_finished_fact(seq: u64, turn_id: &TurnId, effect_id: &EffectId) -> Sess
     SessionFact::new(seq, seq, text_attempt(turn_id, effect_id, "done".into())).unwrap()
 }
 
+async fn observe_current(
+    kernel: &AgentKernel,
+    store: &dyn SessionStore,
+    id: &SessionId,
+) -> rsi_agent_turn_protocol::SessionObservationStream {
+    let head = store.read_watermarks(id).await.unwrap();
+    kernel
+        .observe_session(
+            id,
+            ObservationCursor {
+                fact_seq: head.durable_fact_seq,
+                control_seq: head.durable_control_seq,
+            },
+        )
+        .await
+        .unwrap()
+}
+
 async fn kernel(store: Arc<MemoryStore>) -> AgentKernel {
     let store: Arc<dyn SessionStore> = store;
     AgentKernel::recover_with_clock(store, composition(), Arc::new(FixedClock))

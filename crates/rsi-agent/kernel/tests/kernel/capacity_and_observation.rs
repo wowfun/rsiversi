@@ -1912,6 +1912,60 @@ async fn retained_observation_capacity_follows_the_last_item_clone_and_resumes_e
 }
 
 #[tokio::test(start_paused = true)]
+async fn control_only_commits_do_not_reload_an_observed_fact_page() {
+    use rsi_agent_session_protocol::MessageDelivery;
+    let memory = Arc::new(MemoryStore::new());
+    let session = SessionId::new("control-only").unwrap();
+    append_terminal_history(&memory, session.as_str(), 1).await;
+    let kernel = kernel(memory.clone()).await;
+    memory.take_fact_read_cursors();
+    let mut stream = observe_current(&kernel, memory.as_ref(), &session).await;
+    assert!(memory.take_fact_read_cursors().is_empty());
+    // Activity on one stream must not postpone recovery of the other.
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    for id in ["one", "two"] {
+        kernel
+            .submit_message(SubmitMessage {
+                session: resume(&kernel, session.clone()).await,
+                message: mailbox_message(id),
+                delivery: MessageDelivery::NextTurn,
+            })
+            .await
+            .unwrap();
+    }
+    memory.take_fact_read_cursors();
+    for seq in [3, 4] {
+        let SessionObservation::Control { record, .. } = stream.next().await.unwrap().unwrap()
+        else {
+            panic!("expected a control");
+        };
+        assert_eq!(record.seq(), seq);
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(1), stream.next())
+            .await
+            .is_err()
+    );
+    assert!(memory.take_fact_read_cursors().is_empty());
+
+    // Bypass the process-local notifier. The next fallback must find this Fact.
+    memory
+        .append(AppendBatch {
+            session_id: session,
+            expected_seq: 2,
+            header: None,
+            facts: vec![accepted_fact(3, &TurnId::new("external").unwrap()).into()],
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream.next()).await,
+        Ok(Some(Ok(SessionObservation::Fact { fact, .. }))) if fact.seq() == 3
+    ));
+    assert_eq!(memory.take_fact_read_cursors(), [2]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn unrelated_executor_changes_do_not_reread_idle_durable_observers() {
     use rsi_agent_turn_protocol::ObservationCursor;
     let memory = Arc::new(MemoryStore::new());

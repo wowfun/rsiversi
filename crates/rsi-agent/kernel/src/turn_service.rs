@@ -273,7 +273,10 @@ impl TurnService for AgentKernel {
                 .save_blank(child.clone(), None)
                 .await
                 .map_err(turn_store_error)?;
-            kernel.inner.session_changes.committed(child.session_id());
+            kernel
+                .inner
+                .session_changes
+                .runtime_changed(child.session_id());
             Ok(child)
         })
         .await
@@ -869,18 +872,17 @@ impl TurnService for AgentKernel {
         cursor: ObservationCursor,
     ) -> TurnResult<SessionObservationStream> {
         let observer_lease = ObserverLease::acquire(&self.inner, ObserverKind::Session)?;
-        let mut watch = self.inner.session_changes.session(session_id);
-        watch.mark_seen();
         let mut state = DurableObservationState {
             inner: Arc::downgrade(&self.inner),
             session_id: session_id.clone(),
             control_seq: cursor.control_seq,
             fact_seq: cursor.fact_seq,
             pending: VecDeque::new(),
-            watch,
+            watch: self.inner.session_changes.session(session_id),
+            recheck_at: Instant::now() + DURABLE_OBSERVER_FALLBACK_INTERVAL,
             next_page: ObservationPageKind::Control,
             read_controls: true,
-            read_facts: true,
+            read_facts: false,
             stopped: false,
             _observer_lease: observer_lease,
         };

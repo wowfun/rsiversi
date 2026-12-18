@@ -538,10 +538,17 @@ of a new immutable Header also notifies that root's tree-membership watch.
 One atomic commit retires the execution leases of its claimed, discarded
 and replaced inputs together before notifying Session observers.
 Only Domain changes can revoke a running Program's Domain guard.
-Watch entries exist only while subscribed, coalesce revisions without payload
-queues, and are independent of the scheduler's global claim notification.
-Observers mark a revision before collecting a page and keep a five-second
-fallback for changes recovered outside their process-local notification path.
+Watch entries exist only while subscribed and keep the highest committed Fact
+and control positions for that Session. A Fact-only flush advances only the
+Fact position. A receipt recovered by request identity publishes its positions
+just like an acknowledged write. Late receipts cannot lower either position.
+Durable observers subscribe before opening with a control page. That page
+also gives the Fact tail at the same snapshot, so a caught-up Fact cursor
+needs no extra read. Later receipts wake observers for work beyond their own
+cursors. Retirement forces a Store read even if a receipt arrives late. Other
+subscribers still receive runtime changes without new log records. Observers
+recheck both positions every five seconds for writes recovered outside the
+local notification path, even when one stream stays active.
 
 Observer retention has its own default 64 MiB canonical-payload budget, separate
 from read materialization.

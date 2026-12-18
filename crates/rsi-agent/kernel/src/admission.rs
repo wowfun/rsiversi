@@ -310,9 +310,12 @@ impl AgentKernel {
                 }
             };
             kernel.install_committed_terminal(&claim, expected_fact_seq, terminal.seq())?;
-            kernel.inner.session_changes.committed(claim.session_id());
+            kernel
+                .inner
+                .session_changes
+                .runtime_changed(claim.session_id());
             if settled && let Some(parent) = &parent_session_id {
-                kernel.inner.session_changes.committed(parent);
+                kernel.inner.session_changes.runtime_changed(parent);
             }
             drop(admissions);
             kernel.request_ready_scan();

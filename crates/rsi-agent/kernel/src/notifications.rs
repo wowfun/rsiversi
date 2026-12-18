@@ -1,10 +1,10 @@
 use super::*;
 
+// A retired Session stays terminal even if an earlier receipt reaches the hub late.
+type Watchers = BTreeMap<WatchKey, watch::Sender<Option<ObservationCursor>>>;
+
 #[derive(Clone, Default)]
-pub(super) struct SessionWatchHub(
-    Arc<Mutex<BTreeMap<WatchKey, watch::Sender<u64>>>>,
-    Arc<std::sync::atomic::AtomicU64>,
-);
+pub(super) struct SessionWatchHub(Arc<Mutex<Watchers>>, Arc<std::sync::atomic::AtomicU64>);
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 enum WatchKey {
@@ -17,7 +17,7 @@ enum WatchKey {
 pub(super) struct SessionWatch {
     hub: SessionWatchHub,
     key: WatchKey,
-    receiver: Option<watch::Receiver<u64>>,
+    receiver: Option<watch::Receiver<Option<ObservationCursor>>>,
 }
 
 impl SessionWatchHub {
@@ -35,7 +35,7 @@ impl SessionWatchHub {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(key.clone())
-            .or_insert_with(|| watch::channel(0).0)
+            .or_insert_with(|| watch::channel(Some(ObservationCursor::default())).0)
             .subscribe();
         SessionWatch {
             hub: self.clone(),
@@ -66,7 +66,7 @@ impl SessionWatchHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for domain in domains {
             if let Some(sender) = watchers.get(&domain) {
-                sender.send_modify(|revision| *revision = revision.wrapping_add(1));
+                sender.send_modify(|_| {});
             }
         }
     }
@@ -78,12 +78,12 @@ impl SessionWatchHub {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (key, sender) in watchers.iter() {
             if matches!(key, WatchKey::EditedDomain(_)) {
-                sender.send_modify(|revision| *revision = revision.wrapping_add(1));
+                sender.send_modify(|_| {});
             }
         }
     }
 
-    fn notify(&self, key: &WatchKey) {
+    fn notify(&self, key: &WatchKey, update: impl FnOnce(&mut Option<ObservationCursor>)) {
         let _exhausted = self
             .1
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
@@ -94,19 +94,33 @@ impl SessionWatchHub {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for key in [key, &WatchKey::Directory] {
-            if let Some(sender) = watchers.get(key) {
-                sender.send_modify(|revision| *revision = revision.wrapping_add(1));
-            }
+        if let Some(sender) = watchers.get(key) {
+            sender.send_modify(update);
+        }
+        if let Some(directory) = watchers.get(&WatchKey::Directory) {
+            directory.send_modify(|_| {});
         }
     }
 
-    pub(super) fn committed(&self, id: &SessionId) {
-        self.notify(&WatchKey::Session(id.clone()));
+    pub(super) fn advanced(&self, id: &SessionId, fact_seq: u64, control_seq: u64) {
+        self.notify(&WatchKey::Session(id.clone()), |head| {
+            if let Some(head) = head {
+                head.fact_seq = head.fact_seq.max(fact_seq);
+                head.control_seq = head.control_seq.max(control_seq);
+            }
+        });
+    }
+
+    pub(super) fn runtime_changed(&self, id: &SessionId) {
+        self.notify(&WatchKey::Session(id.clone()), |_| {});
+    }
+
+    pub(super) fn retired(&self, id: &SessionId) {
+        self.notify(&WatchKey::Session(id.clone()), |head| *head = None);
     }
 
     pub(super) fn created_in_tree(&self, root: &SessionId) {
-        self.notify(&WatchKey::TreeMembership(root.clone()));
+        self.notify(&WatchKey::TreeMembership(root.clone()), |_| {});
     }
 }
 
@@ -119,11 +133,12 @@ impl SessionWatch {
             .unwrap_or(false)
     }
 
-    pub(super) fn mark_seen(&mut self) {
-        self.receiver
+    pub(super) fn mark_seen(&mut self) -> Option<ObservationCursor> {
+        *self
+            .receiver
             .as_mut()
             .expect("active watch")
-            .borrow_and_update();
+            .borrow_and_update()
     }
 
     pub(super) async fn changed(&mut self) {
@@ -193,7 +208,11 @@ impl KernelInner {
         committed: &rsi_agent_store_protocol::AtomicAgentCommitResult,
     ) {
         for watermark in &committed.sessions {
-            self.session_changes.committed(&watermark.session_id);
+            self.session_changes.advanced(
+                &watermark.session_id,
+                watermark.durable_fact_seq,
+                watermark.durable_control_seq,
+            );
         }
     }
 
@@ -379,13 +398,13 @@ mod tests {
     fn activity_revision_needs_no_observers_and_exhaustion_disables_caching() {
         let hub = SessionWatchHub::default();
         assert_eq!(hub.revision(), Some(0));
-        hub.committed(&SessionId::new("activity").unwrap());
+        hub.runtime_changed(&SessionId::new("activity").unwrap());
         assert_eq!(hub.revision(), Some(1));
         assert!(hub.0.lock().unwrap().is_empty());
         hub.1.store(u64::MAX - 1, Ordering::Release);
-        hub.committed(&SessionId::new("activity").unwrap());
+        hub.runtime_changed(&SessionId::new("activity").unwrap());
         assert_eq!(hub.revision(), None);
-        hub.committed(&SessionId::new("activity").unwrap());
+        hub.runtime_changed(&SessionId::new("activity").unwrap());
         assert_eq!(hub.revision(), None);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -419,10 +438,10 @@ mod tests {
         let mut tree = hub.tree(&first);
         let duplicate = hub.session(&first);
         assert_eq!(hub.0.lock().unwrap().len(), 2);
-        hub.committed(&other);
+        hub.runtime_changed(&other);
         assert!(!session.receiver.as_ref().unwrap().has_changed().unwrap());
-        hub.committed(&first);
-        hub.committed(&first);
+        hub.runtime_changed(&first);
+        hub.runtime_changed(&first);
         assert!(session.receiver.as_ref().unwrap().has_changed().unwrap());
         assert!(!tree.receiver.as_ref().unwrap().has_changed().unwrap());
         session.changed().await;
@@ -440,11 +459,32 @@ mod tests {
     }
 
     #[test]
+    fn session_receipts_coalesce_independent_positions_until_retirement() {
+        let hub = SessionWatchHub::default();
+        let id = SessionId::new("observed").unwrap();
+        let mut watch = hub.session(&id);
+        hub.advanced(&id, 3, 2);
+        hub.advanced(&id, 5, 0);
+        hub.advanced(&id, 2, 1);
+        hub.runtime_changed(&id);
+        assert_eq!(
+            watch.mark_seen(),
+            Some(ObservationCursor {
+                fact_seq: 5,
+                control_seq: 2
+            })
+        );
+        hub.retired(&id);
+        hub.advanced(&id, 6, 3);
+        assert_eq!(watch.mark_seen(), None);
+    }
+
+    #[test]
     fn domain_observations_ignore_unrelated_commits_and_wake_on_retirement() {
         let hub = SessionWatchHub::default();
         let mut tasks = hub.edited_domain("tasks");
         let notes = hub.edited_domain("notes");
-        hub.committed(&SessionId::new("chat").unwrap());
+        hub.runtime_changed(&SessionId::new("chat").unwrap());
         assert!(!tasks.has_changed());
         hub.domains_changed(BTreeSet::from([WatchKey::EditedDomain("tasks".into())]));
         assert!(tasks.has_changed());

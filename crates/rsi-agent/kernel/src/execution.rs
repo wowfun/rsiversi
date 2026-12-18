@@ -506,7 +506,9 @@ impl TurnExecution for AgentKernel {
         }
         session.generation_rebuilding = rebuilding;
         drop(state);
-        self.inner.session_changes.committed(claim.session_id());
+        self.inner
+            .session_changes
+            .runtime_changed(claim.session_id());
         Ok(())
     }
     fn reject_composition(&self, claim: &TurnClaim, reason: &str) -> TurnResult<()> {
@@ -528,7 +530,9 @@ impl TurnExecution for AgentKernel {
         }
         *rejection = Some(reason);
         drop(state);
-        self.inner.session_changes.committed(claim.session_id());
+        self.inner
+            .session_changes
+            .runtime_changed(claim.session_id());
         Ok(())
     }
 

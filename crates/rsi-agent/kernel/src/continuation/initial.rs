@@ -142,7 +142,9 @@ impl AgentKernel {
             )
             .await?;
         reservation.committed(receipt.accepted_control_seq);
-        self.inner.session_changes.committed(lease.session_id());
+        self.inner
+            .session_changes
+            .runtime_changed(lease.session_id());
         Ok(receipt)
     }
 }

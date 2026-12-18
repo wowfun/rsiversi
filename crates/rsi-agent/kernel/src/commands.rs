@@ -872,6 +872,7 @@ impl AgentKernel {
             _ => None,
         };
         let reserves_round = continuation.is_some();
+        let control_seq = append.controls.last().expect("command control").seq();
         outcome.begin_publication();
         let result = self
             .commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
@@ -921,7 +922,10 @@ impl AgentKernel {
             self.request_ready_scan();
         }
         if notify_after_publication {
-            self.inner.session_changes.committed(&session_id);
+            // A recovered command may include follow-up controls in the same write.
+            self.inner
+                .session_changes
+                .advanced(&session_id, 0, control_seq);
         }
         Ok(receipt)
     }

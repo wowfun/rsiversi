@@ -136,7 +136,10 @@ impl AgentKernel {
                     .await?;
             }
             kernel.install_committed_terminal(&claim, live, terminal.seq())?;
-            kernel.inner.session_changes.committed(claim.session_id());
+            kernel
+                .inner
+                .session_changes
+                .runtime_changed(claim.session_id());
             Ok(terminal)
         })
         .await

@@ -371,9 +371,13 @@ impl AgentKernel {
             permanent_error: session.permanent_flush_error.clone(),
         });
         publish_live_watermarks(session);
-        self.inner
-            .session_changes
-            .committed(candidate.caller.session_id());
+        let fact_seq = session.durable_seq;
+        drop(state);
+        self.inner.session_changes.advanced(
+            candidate.caller.session_id(),
+            fact_seq,
+            candidate.original_control_seq + 1,
+        );
         Ok(candidate.facts)
     }
 }

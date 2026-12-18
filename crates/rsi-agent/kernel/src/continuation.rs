@@ -703,7 +703,6 @@ impl AgentKernel {
         })
         .await?
         .map_err(turn_store_error)?;
-        self.inner.session_changes.committed(session);
         Ok(MessageReceipt {
             session_id: session.clone(),
             message_id: entry.message.message_id.clone(),

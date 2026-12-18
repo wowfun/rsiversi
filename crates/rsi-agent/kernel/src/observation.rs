@@ -543,13 +543,13 @@ pub(super) async fn read_observed_facts(
 
 async fn read_observed_controls(
     inner: &Arc<KernelInner>,
-    session: &SessionId,
-    cursor: u64,
-) -> TurnResult<(Vec<ObservedControl>, Vec<u64>, u64)> {
+    state: &mut DurableObservationState,
+) -> TurnResult<()> {
+    let cursor = state.control_seq;
     let limit = MAXIMUM_FACTS_PER_READ;
     let ((page, limit), _read, _lease) = store_reads::page(
         inner,
-        session,
+        &state.session_id,
         limit,
         move |store, id, limit, bytes| async move {
             store.read_controls(&id, cursor, limit, bytes).await
@@ -572,7 +572,26 @@ async fn read_observed_controls(
     let retained = inner
         .observation_retention
         .retain_controls(page.records.into_iter().map(Arc::new).collect())?;
-    Ok((retained, page.fact_cursors, page.durable_seq))
+    if let Some(last) = retained.last() {
+        state.control_seq = last.seq();
+    }
+    state.read_controls = state.control_seq < page.durable_seq;
+    // This snapshot also covers Facts. A cursor ahead of the tail still goes
+    // through the Store's normal invalid-cursor handling.
+    state.read_facts = state.fact_seq != page.durable_fact_seq;
+    state
+        .pending
+        .extend(
+            retained
+                .into_iter()
+                .zip(page.fact_cursors)
+                .map(|(record, fact_cursor)| SessionObservation::Control {
+                    record,
+                    fact_cursor,
+                    durable_control_seq: page.durable_seq,
+                }),
+        );
+    Ok(())
 }
 
 pub(super) async fn fill_observation_page(
@@ -586,24 +605,7 @@ pub(super) async fn fill_observation_page(
             !state.read_facts
         };
         if controls {
-            let (records, fact_cursors, durable_control_seq) =
-                read_observed_controls(inner, &state.session_id, state.control_seq).await?;
-            if let Some(last) = records.last() {
-                state.control_seq = last.seq();
-            }
-            state.read_controls = state.control_seq < durable_control_seq;
-            state
-                .pending
-                .extend(
-                    records
-                        .into_iter()
-                        .zip(fact_cursors)
-                        .map(|(record, fact_cursor)| SessionObservation::Control {
-                            record,
-                            fact_cursor,
-                            durable_control_seq,
-                        }),
-                );
+            read_observed_controls(inner, state).await?;
         } else {
             let (facts, durable_fact_seq) =
                 read_observed_facts(inner, &state.session_id, state.fact_seq).await?;
@@ -618,13 +620,21 @@ pub(super) async fn fill_observation_page(
                     durable_fact_seq,
                 }));
         }
-        state.next_page = if controls {
+        state.next_page = if controls && !state.pending.is_empty() {
             ObservationPageKind::Fact
         } else {
             ObservationPageKind::Control
         };
     }
     Ok(())
+}
+
+impl DurableObservationState {
+    fn observe_changes(&mut self) {
+        let head = self.watch.mark_seen();
+        self.read_controls |= head.is_none_or(|cursor| cursor.control_seq > self.control_seq);
+        self.read_facts |= head.is_some_and(|cursor| cursor.fact_seq > self.fact_seq);
+    }
 }
 
 pub(super) async fn durable_observation_next(
@@ -639,19 +649,20 @@ pub(super) async fn durable_observation_next(
         }
         let inner = state.inner.upgrade()?;
         if state.watch.has_changed() {
-            state.watch.mark_seen();
-            state.read_controls = true;
-            state.read_facts = true;
+            state.observe_changes();
         }
         if !state.read_controls && !state.read_facts {
             tokio::select! {
                 () = inner.stop_worker.cancelled() => return None,
-                () = state.watch.changed() => {}
-                () = tokio::time::sleep(DURABLE_OBSERVER_FALLBACK_INTERVAL) => {}
+                () = state.watch.changed() => state.observe_changes(),
+                () = tokio::time::sleep_until(state.recheck_at) => {}
             }
-            state.watch.mark_seen();
+        }
+        // A busy stream cannot defer recovery of a missed write on the other.
+        let now = Instant::now();
+        if now >= state.recheck_at {
+            state.recheck_at = now + DURABLE_OBSERVER_FALLBACK_INTERVAL;
             state.read_controls = true;
-            state.read_facts = true;
         }
         if let Err(error) = fill_observation_page(&inner, &mut state).await {
             state.stopped = true;

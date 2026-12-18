@@ -383,23 +383,27 @@ impl AgentKernel {
     async fn flush_prepared(&self, prepared: PreparedFlushBatch) -> SessionId {
         let session_id = prepared.session_id.clone();
         let (batch, baseline) = prepared.into_store_batch();
-        let created_root = batch
-            .header
-            .as_ref()
-            .map(|header| header.agent_root_id().clone());
         let result =
             if !baseline.is_empty() || batch.facts.iter().any(|fact| is_terminal_fact(fact)) {
+                // The atomic writer publishes both stream positions and tree membership.
                 self.flush_control_batch(batch, baseline).await
             } else {
-                self.inner.store.append(batch).await
+                let created_root = batch
+                    .header
+                    .as_ref()
+                    .map(|header| header.agent_root_id().clone());
+                let result = self.inner.store.append(batch).await;
+                if let Ok(receipt) = &result {
+                    self.inner
+                        .session_changes
+                        .advanced(&session_id, receipt.durable_seq, 0);
+                }
+                // Creation may have committed before its acknowledgement was lost.
+                if let Some(root) = created_root {
+                    self.inner.session_changes.created_in_tree(&root);
+                }
+                result
             };
-        if result.is_ok() {
-            self.inner.session_changes.committed(&session_id);
-        }
-        // Creation may have committed before its acknowledgement was lost.
-        if let Some(root) = created_root {
-            self.inner.session_changes.created_in_tree(&root);
-        }
         self.complete_flush(&session_id, result);
         session_id
     }
