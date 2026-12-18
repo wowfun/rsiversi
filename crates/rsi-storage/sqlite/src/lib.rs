@@ -1632,6 +1632,37 @@ mod portable_sql_tests {
     }
 
     #[test]
+    fn activation_finds_orphans_at_every_position_in_the_child_index() {
+        for orphan in ["", "a", "c", "e"] {
+            let connection = Connection::open_in_memory().unwrap();
+            initialize_or_validate_schema(&connection).unwrap();
+            connection
+                .execute_batch(
+                    "PRAGMA foreign_keys=OFF;
+                 INSERT INTO rsi_storage_domains VALUES ('b',1,2,18), ('d',1,1,9);
+                 INSERT INTO rsi_storage_records VALUES
+                    ('b','rows','1',X'6e756c6c'), ('b','rows','2',X'6e756c6c'),
+                    ('d','rows','1',X'6e756c6c');",
+                )
+                .unwrap();
+            unit::validate_accounting(&connection).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO rsi_storage_records VALUES (?1,'rows','1',X'6e756c6c')",
+                    [orphan],
+                )
+                .unwrap();
+            assert!(
+                matches!(
+                    unit::validate_accounting(&connection),
+                    Err(StorageError::Corrupt(_))
+                ),
+                "orphan {orphan:?}"
+            );
+        }
+    }
+
+    #[test]
     fn orphan_domains_are_refused_before_empty_reads_or_first_writes() {
         for mixed in [false, true] {
             let mut connection = Connection::open_in_memory().unwrap();

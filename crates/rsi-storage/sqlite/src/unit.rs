@@ -149,30 +149,34 @@ pub(super) fn validate_accounting(connection: &Connection) -> Result<(), Storage
             MAXIMUM_SQLITE_DOMAINS + 1
         ])
         .map_err(|error| sqlite_io(&error))?;
-    let mut headers = Vec::new();
-    while let Some(row) = rows.next().map_err(|error| sqlite_io(&error))? {
-        if headers.len() as i64 == MAXIMUM_SQLITE_DOMAINS {
+    // Report the namespace bound first, even if an earlier header is corrupt.
+    let mut result = Ok(());
+    for index in 0..=MAXIMUM_SQLITE_DOMAINS {
+        let Some(row) = rows.next().map_err(|error| sqlite_io(&error))? else {
+            break;
+        };
+        if index == MAXIMUM_SQLITE_DOMAINS {
             return Err(StorageError::Corrupt(format!(
                 "SQLite domain count exceeds {MAXIMUM_SQLITE_DOMAINS}"
             )));
         }
-        headers.push((
-            row.get::<_, Option<String>>(0)
-                .map_err(|error| sqlite_io(&error))?,
-            row.get::<_, i64>(1).map_err(|error| sqlite_io(&error))?,
-            row.get::<_, i64>(2).map_err(|error| sqlite_io(&error))?,
-            row.get::<_, i64>(3).map_err(|error| sqlite_io(&error))?,
-        ));
+        result = result.and_then(|()| validate_header(row));
     }
-    drop(rows);
-    drop(domains);
-    validate_child_domains(&snapshot)?;
-    for (domain_opt, version_raw, count_raw, bytes_raw) in headers {
-        let domain = domain_opt.ok_or_else(|| corrupt("oversized stored domain"))?;
-        validate_identifier("domain", &domain).map_err(corrupt)?;
-        stored_version(version_raw)?;
-        checked_stored_size(&domain, count_raw, bytes_raw)?;
-    }
+    result?;
+    validate_child_domains(&snapshot)
+}
+
+fn validate_header(row: &rusqlite::Row<'_>) -> Result<(), StorageError> {
+    let domain = row
+        .get_ref(0)
+        .map_err(|error| sqlite_io(&error))?
+        .as_str_or_null()
+        .map_err(corrupt)?
+        .ok_or_else(|| corrupt("oversized stored domain"))?;
+    validate_identifier("domain", domain).map_err(corrupt)?;
+    let integer = |index| row.get::<_, i64>(index).map_err(|error| sqlite_io(&error));
+    stored_version(integer(1)?)?;
+    checked_stored_size(domain, integer(2)?, integer(3)?)?;
     Ok(())
 }
 
@@ -216,46 +220,42 @@ fn header(
 }
 
 fn validate_child_domains(connection: &Connection) -> Result<(), StorageError> {
-    let mut parent = connection
-        .prepare("SELECT EXISTS(SELECT 1 FROM rsi_storage_domains WHERE domain=?1)")
+    // Read the already validated parent name. A missing parent yields NULL.
+    // Seek past all rows of that domain, including any unopened payloads.
+    let mut first = connection
+        .prepare(
+            "SELECT d.domain FROM rsi_storage_records r
+         LEFT JOIN rsi_storage_domains d ON d.domain = r.domain
+         ORDER BY r.domain LIMIT 1",
+        )
         .map_err(|error| sqlite_io(&error))?;
-    let mut after: Option<String> = None;
-    for _ in 0..=MAXIMUM_SQLITE_DOMAINS {
-        // Separate first/next queries let SQLite seek past a whole domain in the
-        // primary-key index instead of scanning its records to find an orphan.
-        let sql = if after.is_some() {
-            "SELECT CASE WHEN length(CAST(domain AS BLOB)) <= ?1 THEN domain END
-             FROM rsi_storage_records WHERE domain > ?2 ORDER BY domain LIMIT 1"
+    let mut next = connection
+        .prepare(
+            "SELECT d.domain FROM rsi_storage_records r
+         LEFT JOIN rsi_storage_domains d ON d.domain = r.domain
+         WHERE r.domain > ?1 ORDER BY r.domain LIMIT 1",
+        )
+        .map_err(|error| sqlite_io(&error))?;
+    let mut after = String::new();
+    loop {
+        let mut rows = if after.is_empty() {
+            first.query([])
         } else {
-            "SELECT CASE WHEN length(CAST(domain AS BLOB)) <= ?1 THEN domain END
-             FROM rsi_storage_records ORDER BY domain LIMIT 1"
+            next.query([&after])
+        }
+        .map_err(|error| sqlite_io(&error))?;
+        let Some(row) = rows.next().map_err(|error| sqlite_io(&error))? else {
+            return Ok(());
         };
-        let mut statement = connection
-            .prepare_cached(sql)
-            .map_err(|error| sqlite_io(&error))?;
-        let bound = i64::try_from(MAXIMUM_STORAGE_IDENTIFIER_BYTES).expect("identifier bound");
-        let next = if let Some(previous) = &after {
-            statement.query_row(params![bound, previous], |row| {
-                row.get::<_, Option<String>>(0)
-            })
-        } else {
-            statement.query_row([bound], |row| row.get::<_, Option<String>>(0))
-        }
-        .optional()
-        .map_err(|error| sqlite_io(&error))?;
-        let Some(domain) = next else { return Ok(()) };
-        let domain = domain.ok_or_else(|| corrupt("oversized stored domain"))?;
-        validate_identifier("domain", &domain).map_err(corrupt)?;
-        // The parent scan validates accounting once; this walk only checks membership.
-        if !parent
-            .query_row([&domain], |row| row.get::<_, bool>(0))
+        let parent = row
+            .get_ref(0)
             .map_err(|error| sqlite_io(&error))?
-        {
-            return Err(corrupt("stored records have no domain header"));
-        }
-        after = Some(domain);
+            .as_str_or_null()
+            .map_err(corrupt)?
+            .ok_or_else(|| corrupt("stored records have no domain header"))?;
+        after.clear();
+        after.push_str(parent);
     }
-    Err(corrupt("stored child domains exceed the domain bound"))
 }
 
 fn address(row: &rusqlite::Row<'_>) -> Result<Address, StorageError> {

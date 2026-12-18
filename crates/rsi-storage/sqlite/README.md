@@ -71,14 +71,15 @@ through Settings, `rsi-automation` owns its dedicated ledger/policy store,
 `rsi-installation` `reset-state` / `purge` archive or unlink whole state files
 without opening `SqliteBackend`).
 
-Backend activation (`SqliteBackend::open`) runs an indexed child-domain walk to
-reject orphan rows in `rsi_storage_records` lacking a header in
-`rsi_storage_domains`, and scans at most 1,025 ordered rows in
-`rsi_storage_domains` in one validation transaction—rejecting any 1,025th domain
-as `Corrupt` without rewriting the database or scanning records, and validating
-all `<= 1,024` domain headers (`domain` identifier, nonzero `u32` `version`,
-`0 <= record_count <= 65,536`, `0 <= record_bytes <= 256 MiB`, and
-`record_count > 0 || record_bytes == 0`).
+Backend activation (`SqliteBackend::open`) validates headers and child-domain
+membership in one read transaction. It reads ordered `rsi_storage_domains`
+headers one at a time and keeps only the first error. A 1,025th header takes
+precedence and returns `Corrupt` without rewriting the database or reading
+records. Each header requires a valid `domain` identifier, nonzero `u32`
+`version`, `0 <= record_count <= 65,536`, `0 <= record_bytes <= 256 MiB` and
+`record_count > 0 || record_bytes == 0`. An indexed walk seeks directly to
+each distinct child domain in `rsi_storage_records` and requires a matching
+validated header in the same query, rejecting orphan rows.
 Activation does not scan `rsi_storage_records` rows up front: per-domain row
 accounting and JSON validation execute lazily on first `KvBackend::open`
 (`unit::load`), isolating row-level corruption of an unopened domain from

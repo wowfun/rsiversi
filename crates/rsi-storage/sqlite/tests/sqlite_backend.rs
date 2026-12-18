@@ -56,7 +56,9 @@ async fn domain_follows_the_named_backend_even_when_it_starts_last() {
         );
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            domain.wait_active(&Default::default()),
+            domain
+                .subscribe()
+                .wait_for(|snapshot| snapshot.state == rsi_meta::FiberState::Active),
         )
         .await
         .unwrap()
@@ -66,6 +68,15 @@ async fn domain_follows_the_named_backend_even_when_it_starts_last() {
         assert!(hub.resolve("other").is_ok());
         assert!(ctx.lookup_local::<DomainFacilityContract>().is_some());
         assert!(plugin.dispose().await.is_clean());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            domain
+                .subscribe()
+                .wait_for(|snapshot| matches!(snapshot.state, rsi_meta::FiberState::Pending(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(base.ensure_available().is_err());
         assert!(hub.resolve("base").is_err());
     }
