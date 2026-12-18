@@ -1941,6 +1941,7 @@ test("command and skill prefixes share one read until the picker closes", async 
     doc, input, list, launcher: doc.createElement("button"), viewport: doc.body,
     getSessionDirectory: () => ({sessions: [], activeSessionId: "active"}),
     getStagedReferences: () => [],
+    canOpenPicker: () => true,
     lookupCommands(signal) {
       requests.push(signal);
       return result;
@@ -2010,6 +2011,7 @@ test("Add keeps the selection and offers files even while command discovery is p
     doc, input, list, launcher, viewport: doc.body,
     getSessionDirectory: () => ({sessions: [], activeSessionId: null}),
     getStagedReferences: () => [],
+    canOpenPicker: () => true,
     lookupCommands: () => catalog.promise,
     onExecuteBuiltinCommand: name => actions.push(name),
     onEdited: () => actions.push("edited"),
@@ -2079,6 +2081,7 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
       sessions: [{ sessionId: "sess_design", title: "Design Review", cwd: "/w", attention: false }],
       activeSessionId: "here",
     }),
+    canOpenPicker: () => true,
     lookupCommands: async () => ({
       revision: { kind: "durable", control_seq: 3 },
       commands: [{ id: "cmd_1", name: "review", description: "Run review", draftSafe: true, inputKind: "text", inputHint: "scope", acceptsAttachments: false }],

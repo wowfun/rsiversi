@@ -107,6 +107,7 @@ export function createTeamMode(
   return {
     element,
     indicator,
+    get confirmation() { return dialog; },
     bind(next: SessionObservations | undefined) {
       if (session !== next) {
         session = next;

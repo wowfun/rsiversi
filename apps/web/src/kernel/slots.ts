@@ -905,13 +905,14 @@ export class SlotRegistry {
 
     const refresh = createSlotRefresh(pending => {
       const scope = effectiveScope();
-      if (disposed || !opts.visible || (scope === "session" && this.#activeSessionId === null)) {
+      const noSession = scope === "session" && this.#activeSessionId === null;
+      if (disposed || !opts.visible || (noSession && !opts.mountFallback)) {
         clearAll();
         element.hidden = true;
         return;
       }
 
-      const entries = this.contributionsFor(name);
+      const entries = noSession ? emptySlot : this.contributionsFor(name);
 
       if (list) {
         const filtered = opts.only ? entries.filter(e => e.id === opts.only) : entries;
@@ -1040,7 +1041,7 @@ export class SlotRegistry {
       refresh();
     };
     const onEntries = () => {
-      if (disposed || !opts.visible) return;
+      if (disposed || !opts.visible || (effectiveScope() === "session" && this.#activeSessionId === null)) return;
       if (winner !== undefined && opts.focusOnRemoval && element.contains(doc.activeElement)) {
         const entries = this.contributionsFor(name);
         if (winner === (entries[choose(entries, effectiveScope(), 0)] ?? null)) return;

@@ -177,7 +177,7 @@ export interface RichComposerOptions {
   getStagedReferences: () => readonly DraftReference[];
   onCaptureSessionReference: (sessionId: string, label: string) => Promise<void>;
   onRemoveStagedReference: (ref: DraftReference) => void;
-  canSelectPermission: () => boolean;
+  canOpenPicker: (name: "permission" | "model") => boolean;
   onExecuteBuiltinCommand: (builtin: Builtin) => void;
   onExecuteBareCommand: (cmd: SessionCommandDescriptor, revision: CommandRevisionWire | null) => void;
   onEdited: () => void;
@@ -405,7 +405,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
 
     if (option.kind !== "command") return;
-    if (option.builtin === "permission" && !options.canSelectPermission()) {
+    if ((option.builtin === "permission" || option.builtin === "model") && !options.canOpenPicker(option.builtin)) {
       close();
       return;
     }
@@ -644,7 +644,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       const seen = new Set<string>();
       for (const cmd of hostResult.commands) {
         const permission = cmd.id === "rsi.permission.select";
-        if (permission && !options.canSelectPermission()) continue;
+        if (permission && !options.canOpenPicker("permission")) continue;
         if (cmd.inputKind === "text" && (!detected.leading || commandClaim)) continue;
         const name = cmd.name.toLowerCase();
         if (detected.launched && name === "file") continue;
@@ -667,6 +667,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       for (const name of ["file", "model", "compact", "clear"] as const) {
         if (seen.has(name) || (name === "file" && detected.launched)) continue;
         if (name === "compact" && !options.getSessionDirectory().activeSessionId) continue;
+        if (name === "model" && !options.canOpenPicker("model")) continue;
         const option = builtin(name);
         if (lowerQuery && !name.includes(lowerQuery) && !option.description.toLowerCase().includes(lowerQuery)) continue;
         activeOptions.push(option);

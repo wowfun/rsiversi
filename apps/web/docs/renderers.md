@@ -164,6 +164,14 @@ and enforce the complete client composition contract:
   Use compact actions with 44 pixel touch targets here and on the input card.
   On narrow surfaces these actions may wrap to keep the Session title visible.
   On removal, focused actions return focus to More conversation actions.
+- `conversation.input.model` and `conversation.input.permission` replace
+  the corresponding Session picker. Both receive `locked` while the Host
+  is disconnected. A missing model leaves the model selector available.
+  The extension supplies its own action. Rendering a control grants no
+  authority to change models or permissions. During replacement the
+  original popover, nested contributions, confirmation and built-in
+  launcher entry retire together. A pending permission save still settles.
+  Returning to a private draft restores the built-in pickers.
 - `conversation.input.attachments` owns the attachment row for a draft
   with or without a Session. Its read-only `attachments` are ordered
   upload receipts with `id`, `name` and `bytes`. Call
@@ -305,6 +313,9 @@ and enforce the complete client composition contract:
   - `root`: receives `sessionId: null` and survives Session switches.
   - `session`: mounts only while `activeSessionId !== null`, remounts on
     Session switch, and immediately invalidates prior `isActionValid()` tokens.
+    A visible owner may supply `mountFallback` to keep its native
+    controls available even without a Session. No Session contribution
+    mounts or takes focus then.
   - `session-maybe`: mounts with `sessionId: string | null`, updates across
     Session transitions, and invalidates prior epoch action tokens.
 - **`children` ownership and `slots.inject`**: declaring child slots claims

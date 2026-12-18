@@ -2396,7 +2396,9 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   column-gap: 0;
   justify-content: flex-end;
 }
-.rsi-composer-bar > .rsi-composer-group:last-child > button:not(:first-of-type) {
+.rsi-composer-picker:not([hidden]) { display: contents; }
+.rsi-composer-picker > div:not([popover]) { min-width: 0; overflow-x: auto; }
+.rsi-composer-bar > .rsi-composer-group:last-child > button {
   margin-inline-start: 6px;
   flex: none;
 }
@@ -2691,6 +2693,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   .rsi-composer-bar .rsi-model-trigger > span:not(.rsi-team-indicator) { display: none; }
 }
 @media (pointer: coarse) {
+  .rsi-composer-picker > div:not([popover]) button,
   .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger, .rsi-composer-icon, .rsi-btn) {
     min-width: 44px;
     min-height: 44px;

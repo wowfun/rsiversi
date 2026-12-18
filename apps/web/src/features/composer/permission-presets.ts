@@ -54,10 +54,8 @@ export function createPermissionPresets(
     updateSend();
     await save(mode, "revision" in current ? current.revision : null);
     draft.selectingPermission = false;
-    if (draft === composer) {
-      render();
-      updateSend();
-    }
+    if (draft === composer) render();
+    updateSend();
   }
 
   function dismiss() {
@@ -170,6 +168,7 @@ export function createPermissionPresets(
 
   return {
     button, menu, refreshLabels,
+    get confirmation() { return confirming?.dialog; },
     bind(next: SessionObservations | undefined, draft?: Composer) {
       const current = next ? next.permission.getSnapshot() : draft;
       const changed = next !== session || (!next && draft !== composer);

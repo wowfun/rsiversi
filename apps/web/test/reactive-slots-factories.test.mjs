@@ -1443,3 +1443,31 @@ test("CredentialScanner preserves arbitrary offsets across cache admission and e
     }
   }
 });
+
+test("a Session picker keeps the owner's native controls on a private draft", () => {
+  const slots = new SlotRegistry();
+  const host = createMiniDocument().createElement("div");
+  const events = [];
+  const slot = "conversation.input.model";
+  const outlet = slots.mountSlotOutlet(host, slot, {
+    mountFallback(element) {
+      element.textContent = "Native";
+      events.push("native");
+      return () => events.push("closed");
+    },
+  });
+  assert.equal(host.textContent, "Native");
+  const release = slots.register({slot, id:"m", pluginId:"p", order:1, render(el, ctx) {
+    el.textContent = ctx.sessionId;
+    events.push(ctx.sessionId);
+    return () => events.push("released");
+  }});
+  assert.equal(host.textContent, "Native");
+  slots.setActiveSession("A");
+  assert.equal(host.textContent, "A");
+  slots.setActiveSession(null);
+  assert.equal(host.textContent, "Native");
+  release();
+  outlet.dispose();
+  assert.deepEqual(events, ["native","closed","A","released","native","closed"]);
+});

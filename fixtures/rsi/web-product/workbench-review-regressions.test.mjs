@@ -1459,6 +1459,7 @@ window.__E2E__ = {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
@@ -11229,6 +11230,133 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkPickerSeats(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(origin + '/workbench');
+    const prompt = page.locator('textarea[name=prompt]');
+    await prompt.fill('Draft');
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const {controller,slots} = env;
+      const model = {deployment:'alpha',model:'chat'};
+      controller.setup.cachedDescription = () => ({profile:{}});
+      controller.setup.store.setState(s => ({...s, allowed:true, configuredModels:[model]}));
+      controller.setTurnModelOverride({model, reasoning_effort:null});
+      controller.listSessionCommands = async () => ({
+        revision:{kind:"durable",control_seq:5},
+        commands:[{id:"rsi.permission.select",name:"permission",description:"",inputKind:"none"}],
+      });
+      const plugin = slots.forGeneration('selectors@1','selectors');
+      env.labels = [];
+      plugin.register({id:'label', slot:'conversation.input.model.label', order:1, render(host,ctx) {
+        env.labels.push(ctx);
+        host.textContent = "Alpha";
+      }});
+      env.seats = [];
+      env.take = name => plugin.register({
+        slot:'conversation.input.'+name, id:name, order:1,
+        render(host,ctx) {
+          env.seats.push({name,ctx});
+          const button = document.createElement("button");
+          button.className = "rsi-btn-ghost";
+          button.textContent = name === 'model' ? 'Route' : 'Access';
+          button.disabled = ctx.props.locked;
+          host.append(button);
+        },
+      });
+    });
+    const model = page.locator('.rsi-model-trigger');
+    const permission = page.locator('.rsi-permission-trigger');
+    await model.click();
+    await page.locator('.rsi-model-menu:popover-open [data-action=search-models]').first().focus();
+    await page.evaluate(() => { window.__E2E__.take('model'); });
+    assert(await prompt.evaluate(el => document.activeElement === el));
+    assert.equal(await model.count(), 0);
+    assert(await page.evaluate(() => {
+      const {labels} = window.__E2E__;
+      return labels.length > 0 && labels.every(ctx => !ctx.isActionValid());
+    }));
+    const access = page.getByRole('button',{name:'Access',exact:true});
+    const route = page.getByRole('button',{name:'Route',exact:true});
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.controller.hostOwner.setState(true);
+      const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
+      stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
+        cursor:{kind:'durable',control_seq:10,fact_seq:10},entries:[
+          {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox:'read-only',approval:'ask'}}}]}});
+      env.saved = Promise.withResolvers();
+      env.permissions = [];
+      env.controller.executeSessionCommand = (name, mode) => {
+        env.permissions.push([name,mode]);
+        return env.saved.promise;
+      };
+    });
+    await permission.click();
+    await page.locator('[data-permission-preset=danger-full-access]').click();
+    const dialog = page.locator('dialog.rsi-risk-dialog[open]');
+    await dialog.waitFor();
+    await page.evaluate(() => { window.__E2E__.release = window.__E2E__.take('permission'); });
+    assert.equal(await dialog.count(),0);
+    assert(await prompt.evaluate(el => document.activeElement === el), 'restore focus after retiring a confirmation');
+    await page.evaluate(() => window.__E2E__.release());
+    await permission.click();
+    await page.locator('[data-permission-preset=workspace-write]').click();
+    const primary = page.locator('[data-action=send-prompt]');
+    assert(await primary.isDisabled());
+    await page.evaluate(async () => {
+      const env = window.__E2E__;
+      env.take('permission');
+      env.saved.resolve(true);
+      await env.saved.promise;
+    });
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.permissions),[['rsi.permission.select','workspace-write']]);
+    assert(await primary.isEnabled(), 'a pending save must release Send even during a picker takeover');
+    assert.equal(await permission.count(),0);
+    for (const button of [route,access]) {
+      const {width,height} = await button.boundingBox();
+      if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+        assert(width >= 44 && height >= 44);
+      }
+      await button.click();
+      assert(await button.isEnabled());
+    }
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'picker-seats-'+locale+'.png')});
+    const launcher = page.locator('[data-action=composer-actions]');
+    const commands = page.locator('[data-trigger-kind=command]');
+    await launcher.click();
+    await commands.filter({hasText:'/clear'}).waitFor();
+    assert.equal(await commands.filter({hasText:/\/(model|permission)/}).count(),0);
+    await page.keyboard.press("Escape");
+    await route.focus();
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,connected:false})));
+    assert(await route.isDisabled() && await access.isDisabled());
+    assert(await prompt.evaluate(el => document.activeElement === el));
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.controller.store.setState(s => ({...s,connected:true}));
+      env.controller.selectWorkspace(env.wsA,'blank');
+    });
+    assert.equal(await route.count(),0);
+    assert.equal(await access.count(),0);
+    assert(await model.isVisible());
+    assert.equal(await permission.count(),1);
+    assert(await page.evaluate(() => window.__E2E__.seats.every(({ctx}) => ctx.sessionId && !ctx.isActionValid())));
+    await page.evaluate(async () => { await window.__E2E__.controller.selectSession("sess_a"); });
+    await route.focus();
+    await page.evaluate(() => window.__E2E__.slots.discardGeneration("selectors@1"));
+    assert(await prompt.evaluate(el => document.activeElement === el));
+    assert.equal(await prompt.inputValue(),'Draft');
+    assert(await model.isVisible());
+    await launcher.click();
+    await commands.filter({hasText:'/model'}).click();
+    await page.locator('.rsi-model-menu:popover-open').waitFor();
+    assert(await page.evaluate(() => window.__E2E__.seats.every(({ctx}) => !ctx.isActionValid())));
+  } finally { await page.close(); }
 }
 
 async function checkModelExtensions(context, origin, locale) {

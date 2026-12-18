@@ -497,10 +497,11 @@ export function mountWorkbenchApp(
     controller.executeSessionCommand("rsi.permission.select", mode, revision),
     () => updateSendButton());
 
+  const permissionHost = doc.createElement("div");
+  const modelHost = doc.createElement("div");
   leftComposerActions.append(
     addButton,
-    permissionPresets.button,
-    permissionPresets.menu,
+    permissionHost,
     controls("conversation.input.left", promptInput),
     composerPluginOutlet,
   );
@@ -649,7 +650,7 @@ export function mountWorkbenchApp(
   composerSpace.className = "rsi-composer-space";
   composerSpace.onclick = () => promptInput.focus({preventScroll:true});
   rightComposerActions.append(composerSpace, controls("conversation.input.right", promptInput),
-    modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
+    modelHost, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerCard.addEventListener("click", event => {
     if (event.target === composerCard || event.target === composerControls) {
@@ -682,7 +683,10 @@ export function mountWorkbenchApp(
     getStagedReferences: () => controller.store.getSnapshot().draft.references.getSnapshot(),
     onCaptureSessionReference: (sessionId, title) => controller.captureSessionReference(sessionId, title),
     onRemoveStagedReference: ref => controller.removeStagedReference(ref),
-    canSelectPermission: () => !permissionPresets.button.hidden && !permissionPresets.button.disabled,
+    canOpenPicker(name) {
+      const button = name === "model" ? modelButton : permissionPresets.button;
+      return button.isConnected && !button.hidden && !button.disabled;
+    },
     onExecuteBuiltinCommand: builtin => {
       if (builtin === "file") {
         const {draft} = controller.store.getSnapshot();
@@ -1149,7 +1153,7 @@ export function mountWorkbenchApp(
   });
 
   modelButton.addEventListener("click", () => {
-    if (modelButton.popoverTargetElement) return;
+    if (!modelButton.isConnected || modelButton.popoverTargetElement) return;
     settingsOpener = "configure-models";
     settingsDialog.open("models");
   });
@@ -1692,14 +1696,17 @@ export function mountWorkbenchApp(
     slot:"conversation.session.header.actions", id:"agent-preset", pluginId:"workbench", order:-10,
     render: host => mountPresetLabel(host, observations!.fixedPreset),
   });
-  function updatePermission() {
+  function bindPermission() {
     const state = controller.store.getSnapshot();
     const canPrepare = state.activeWorkspaceId && state.connected && controller.hostOwner.getSnapshot();
     permissionPresets.bind(observations, observations || canPrepare ? state.draft : undefined);
+  }
+  function updatePermission() {
+    if (permissionPresets.button.parentNode) bindPermission();
     sessionPanel.setSandbox(observations?.permission.getSnapshot()?.value.sandbox ?? "");
   }
   function updateTeam() {
-    teamMode.bind(observations);
+    if (modelButton.parentNode) teamMode.bind(observations);
     const board = observations?.team.getSnapshot()?.value;
     sessionPanel.setTeam(observations?.target, board);
   }
@@ -2018,6 +2025,7 @@ export function mountWorkbenchApp(
   };
 
   const renderModelOptions = (open = modelMenu.matches(":popover-open")) => {
+    if (!modelButton.parentNode) return;
     const state = controller.store.getSnapshot();
     const setupSnap = controller.setup.store.getSnapshot();
     const configuredModels = setupSnap.configuredModels;
@@ -2128,6 +2136,46 @@ export function mountWorkbenchApp(
   modelMenu.addEventListener("toggle", event => {
     if (event.newState === "open") searchableModelPicker.reveal();
   });
+
+  function mountPicker(name: "conversation.input.model" | "conversation.input.permission") {
+    const model = name === "conversation.input.model";
+    const host = model ? modelHost : permissionHost;
+    const button = model ? modelButton : permissionPresets.button;
+    const menu = model ? modelMenu : permissionPresets.menu;
+    host.className = "rsi-composer-picker";
+    const focusOnRemoval = () => promptInput.focus();
+    function mountFallback() {
+      if (button.parentNode !== host) host.replaceChildren(button, menu);
+      // A Session change will bind its new observations after the slot switch.
+      if (observations?.target === slots.activeSessionId) {
+        if (model) {
+          teamMode.bind(observations);
+          renderModelOptions();
+        } else bindPermission();
+      }
+      return () => {
+        if (menu.matches(":popover-open")) menu.hidePopover();
+        const restore = (model ? teamMode : permissionPresets).confirmation?.contains(doc.activeElement);
+        if (model) {
+          teamMode.bind(undefined);
+          captionSlot?.dispose();
+          captionSlot = undefined;
+          captionRoute = undefined;
+        } else permissionPresets.bind(undefined);
+        if (restore) focusOnRemoval();
+      };
+    }
+    const outlet = composition.handles[name]?.mountOutlet(host, {
+      mountFallback, focusOnRemoval,
+      props: () => ({locked:!controller.store.getSnapshot().connected}),
+    });
+    if (!outlet) mountFallback();
+    return () => {
+      if (button.parentNode) return;
+      if (host.contains(doc.activeElement)) focusOnRemoval();
+      outlet?.update();
+    };
+  }
 
   const renderErrorBanner = () => {
     const {lastError, signInRequired} = controller.store.getSnapshot();
@@ -3495,10 +3543,13 @@ export function mountWorkbenchApp(
     readPane?.layout?.(dockState.isCompactViewport && !dockState.secondaryTab);
   }
 
+  const syncPermissionLock = mountPicker("conversation.input.permission");
+  const syncModelLock = mountPicker("conversation.input.model");
+
   const stopOwner = controller.hostOwner.subscribe(() => {
     preset.sync();
     updatePlanMode();
-    teamMode.bind(observations);
+    if (modelButton.parentNode) teamMode.bind(observations);
     updatePermission();
   });
   let observedModel = controller.store.getSnapshot();
@@ -3581,10 +3632,11 @@ export function mountWorkbenchApp(
       lineage?.show(false);
       conversationHeading.removeAttribute("title");
       showHeaderActions(undefined);
-      teamMode.bind(undefined);
-      showModelLabel("");
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
+    } else if (next.connected !== prevModel.connected) {
+      syncPermissionLock();
+      syncModelLock();
     }
     if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) showConnection();
     if (
