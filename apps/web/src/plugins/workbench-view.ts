@@ -382,7 +382,7 @@ export function mountWorkbenchApp(
   const modelLabel = doc.createElement("span");
   modelLabel.className = "rsi-model-label";
   modelLabel.append(modelCaption, modelEffort);
-  const teamMode = createTeamMode(doc, modelButton, composition.handles["conversation.input.model.teamIcon"], () => {
+  const teamMode = createTeamMode(doc, modelButton, modelMenu, composition.handles["conversation.input.model.teamIcon"], () => {
     const state = controller.store.getSnapshot();
     return state.activeSessionRunning || (activeTelemetry?.sessionId === state.activeSessionId
       ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));

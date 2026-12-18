@@ -1335,8 +1335,9 @@ When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
 model menu shows the saved Agent teamwork mode and an expandable setting.
 Only the owner can change it. A disable action after a model request explains
 the change to available tools and the potential cache cost before confirming.
-The confirmation opens with Cancel focused. Escape cancels and focus returns
-to the model button. Cancelling or switching Sessions preserves the saved mode.
+The model menu closes before the confirmation opens with Cancel focused.
+Escape cancels and returns focus to the model button. Cancelling or switching
+Sessions preserves the saved mode.
 A draft model selection alone needs no confirmation. The switch uses the displayed revision
 and reflects the saved projection. It never clears tasks or interrupts Agents.
 

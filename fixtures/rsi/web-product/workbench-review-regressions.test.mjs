@@ -10589,6 +10589,29 @@ async function checkTeamIndicator(page, locale, compact) {
   if (process.env.RSI_WEB_REPORT) await page.screenshot({
     path:join(process.env.RSI_WEB_REPORT, `team-indicator-${locale}-${compact ? "touch" : "desktop"}.png`),
   });
+  const previouslyRunning = await page.evaluate(() => {
+    const {store} = window.__E2E__.controller;
+    const {activeSessionRunning} = store.getSnapshot();
+    store.setState(s=>({...s,activeSessionRunning:true}));
+    return activeSessionRunning;
+  });
+  await button.click();
+  const menu = page.locator(".rsi-model-menu");
+  await menu.locator("#rsi-team-summary").click();
+  const change = menu.locator("[data-action=toggle-agent-team]");
+  await menu.locator("[data-action=toggle-agent-team]:enabled").waitFor();
+  await change.press("Space");
+  const confirm = page.locator("dialog[open]").filter({has:page.locator("[data-action=confirm-disable-team]")});
+  await confirm.waitFor({timeout:3000});
+  assert(await menu.isHidden());
+  assert(await confirm.locator('button[value="cancel"]').evaluate(el=>el===document.activeElement));
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({state:"detached"});
+  await page.waitForFunction(()=>document.activeElement?.dataset.action==="model-options");
+  assert(await change.isChecked());
+  await page.evaluate(activeSessionRunning=>{
+    window.__E2E__.controller.store.setState(s=>({...s,activeSessionRunning}));
+  },previouslyRunning);
   await button.focus();
   await page.evaluate(() => {
     const {slots} = window.__E2E__.app;

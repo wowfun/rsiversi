@@ -8,6 +8,7 @@ import type { CommandRevisionWire } from "../../models/session-store.ts";
 export function createTeamMode(
   doc: Document,
   selector: HTMLButtonElement,
+  menu: HTMLElement,
   teamIcon: SlotAuthorityHandle | undefined,
   hasRequests: () => boolean,
   save: (enabled: boolean, revision: CommandRevisionWire) => Promise<boolean>,
@@ -76,7 +77,7 @@ export function createTeamMode(
   }
 
   function confirmDisable(team: ProjectedTeam) {
-    element.parentElement?.hidePopover();
+    menu.hidePopover();
     const origin = session;
     dialog = showConfirmation(doc, {
       action: "confirm-disable-team",
