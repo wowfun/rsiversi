@@ -287,6 +287,38 @@ fn namespace_pin_guards_root_reparse_and_rename_while_allowing_child_publication
 }
 
 #[test]
+fn private_lock_pins_its_parent_and_repairs_only_a_single_link() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("locks");
+    let directory = create_absolute_directory_no_follow(&path).unwrap();
+    let name = Path::new("writer.lock");
+    let file_path = path.join(name);
+    let (file, pin) = directory.open_pinned_private_lock_file(name).unwrap();
+    verify_private_file(&file).unwrap();
+    file.try_lock().unwrap();
+    let (second, second_pin) = directory.open_pinned_private_lock_file(name).unwrap();
+    assert!(matches!(
+        second.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    file.unlock().unwrap();
+    second.try_lock().unwrap();
+    assert!(fs::remove_file(&file_path).is_err());
+    assert!(fs::rename(&path, temporary.path().join("renamed")).is_err());
+    drop((file, pin, second, second_pin));
+    fs::remove_file(&file_path).unwrap();
+    fs::write(&file_path, b"keep").unwrap();
+    let alias = temporary.path().join("alias");
+    fs::hard_link(&file_path, &alias).unwrap();
+    assert!(directory.open_pinned_private_lock_file(name).is_err());
+    assert!(verify_private_file(&File::open(&alias).unwrap()).is_err());
+    fs::remove_file(&alias).unwrap();
+    let (repaired, _) = directory.open_pinned_private_lock_file(name).unwrap();
+    verify_private_file(&repaired).unwrap();
+    assert_eq!(fs::read(&file_path).unwrap(), b"keep");
+}
+
+#[test]
 fn namespace_pin_uses_an_existing_child_without_creating_a_guard() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("private");

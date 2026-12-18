@@ -246,8 +246,8 @@ fn acquire_with_access(
     // SAFETY: All input records, the counted UTF-16 slice (possibly empty for an
     // internal directory reopen), output records and parent handle remain live.
     // SYNCHRONOUS_IO_NONALERT avoids pending I/O; OBJ_INHERIT is absent. The optional
-    // owned descriptor stays live and is supplied only for FILE_CREATE. FILE_OPEN_IF
-    // opens an existing child without truncation or creates a missing one.
+    // owned descriptor stays live for FILE_CREATE or FILE_OPEN_IF. FILE_OPEN_IF
+    // uses it only when creating a missing child and preserves existing data.
     // OBJ_DONT_REPARSE rejects reparses during name parsing;
     // FILE_OPEN_REPARSE_POINT bypasses final-component reparse processing. The
     // owning README links both NT contracts. Payload callers use check_opened
@@ -287,10 +287,42 @@ pub(super) fn writable_relative(parent: &File, name: &[u16], directory: bool) ->
 }
 
 pub(super) fn open_lock_file(parent: &File, name: &[u16]) -> io::Result<File> {
-    let (file, _) = acquire_with_access(parent, name, false, None, 0x0012_019f, FILE_OPEN_IF, 3)?;
+    lock_file(parent, name, None)
+}
+
+pub(super) fn private_lock_file(parent: &Directory, name: &[u16]) -> io::Result<File> {
+    let parent = parent.private_handle()?;
+    lock_file(
+        parent,
+        name,
+        Some(&security::PrivateDescriptor::new(false)?),
+    )
+}
+
+fn lock_file(
+    parent: &File,
+    name: &[u16],
+    private: Option<&security::PrivateDescriptor>,
+) -> io::Result<File> {
+    let access = if private.is_some() {
+        FILE_READ | 0x40000 // WRITE_DAC, no content writes
+    } else {
+        0x0012_019f
+    };
+    let (file, receipt) =
+        acquire_with_access(parent, name, false, private, access, FILE_OPEN_IF, 3)?;
     check_opened(&file, name, false)?;
     if length_and_links(&file)?.1 != 1 {
         return Err(names::invalid("expected a singly linked lock file"));
+    }
+    if let Some(private) = private {
+        match private.verify(&file) {
+            // FILE_OPENED. Only an existing object can need DACL repair.
+            Err(e) if receipt == 1 && e.kind() == io::ErrorKind::PermissionDenied => {
+                private.apply(&file)?;
+            }
+            result => result?,
+        }
     }
     Ok(file)
 }

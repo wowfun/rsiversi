@@ -41,8 +41,11 @@ asynchronous publication. Retirement checks the current file's Host epoch before
 removal.
 
 Windows ownership creates a TokenUser-owned protected private directory
-through Native Files, opens its owner lock without following reparse points, and
-retains a namespace pin and exclusive file lease through provider cleanup.
+through Native Files. The singly linked owner or startup lock also keeps
+the directory nonempty. Both the lock and directory exclude delete sharing
+through cleanup. Neither acquisition nor metadata publication needs a separate
+guard file. A missing lock is created private. An existing lock can have
+its DACL repaired only for the same owner.
 Contention refuses another owner; compatible clients attach to its endpoint.
 Deleting its lock is never a recovery action. Published metadata records the
 canonical config/data/state authority set. A reader selecting a different set

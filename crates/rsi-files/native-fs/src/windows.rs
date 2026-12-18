@@ -146,6 +146,15 @@ impl Directory {
         native::open_lock_file(&self.0, &single_name(name)?)
     }
 
+    /// Open or create a singly linked private lock and pin its parent without a guard file.
+    /// Keep both handles alive. The file grants read and lock access, with permission
+    /// to repair the current user's DACL. The directory handle excludes renames.
+    pub fn open_pinned_private_lock_file(&self, name: &Path) -> io::Result<(File, Self)> {
+        let file = native::private_lock_file(self, &single_name(name)?)?;
+        let pinned = self.same_volume(native::pin_namespace(self)?);
+        Ok((file, pinned))
+    }
+
     /// Hard-link a private child through retained parents without replacement.
     pub fn link_child(
         &self,

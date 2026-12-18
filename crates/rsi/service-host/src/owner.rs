@@ -3,7 +3,9 @@ use rsi_api_protocol::{EndpointId, HostEpoch};
 use rsi_host::HostPaths;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::fs::{self, File, OpenOptions};
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -683,6 +685,7 @@ impl HostOwnerLease {
             .published_epoch
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(not(windows))]
         create_private_directories(self.paths.owner_directory())?;
         let bytes = serde_json::to_vec(metadata)
             .map_err(|error| ServiceHostError::Invalid(error.to_string()))?;
@@ -711,7 +714,7 @@ impl HostStartupLease {
 struct HomeLock {
     file: File,
     #[cfg(windows)]
-    _namespace: rsi_files_native_fs::NamespaceLease,
+    _namespace: rsi_files_native_fs::Directory,
 }
 
 impl Drop for HomeLock {
@@ -732,28 +735,30 @@ fn acquire_home_locks(
         &paths.data_owner_directory,
         &paths.owner_directory,
     ] {
-        create_private_directories(directory)?;
+        let root = create_private_directories(directory)?;
         // Canonical identity orders aliases consistently; acquisition still uses the
         // admitted original spelling, including Windows long-name validation.
         let identity = fs::canonicalize(directory).map_err(io_error)?;
-        ordered.entry(identity).or_insert(directory);
+        ordered.entry(identity).or_insert(root);
     }
     ordered
-        .into_values()
+        .values()
         .map(|directory| HomeLock::acquire(directory, name))
         .collect()
 }
 
 impl HomeLock {
-    fn acquire(root: &Path, name: &str) -> Result<Self, ServiceHostError> {
+    fn acquire(
+        #[cfg(windows)] root: &rsi_files_native_fs::Directory,
+        #[cfg(not(windows))] root: &Path,
+        name: &str,
+    ) -> Result<Self, ServiceHostError> {
+        #[cfg(windows)]
+        let (file, namespace) = root
+            .open_pinned_private_lock_file(Path::new(name))
+            .map_err(io_error)?;
+        #[cfg(not(windows))]
         let path = root.join(name);
-        #[cfg(windows)]
-        let directory =
-            rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
-        #[cfg(windows)]
-        let namespace = directory.pin_namespace().map_err(io_error)?;
-        #[cfg(not(unix))]
-        reject_symlink(&path, "home lease")?;
         #[cfg(not(windows))]
         let file = {
             let mut options = OpenOptions::new();
@@ -775,30 +780,6 @@ impl HomeLock {
                 io_error(error)
             })?
         };
-        #[cfg(windows)]
-        let file = {
-            match rsi_files_native_fs::create_relative_private_file_no_follow(
-                &directory,
-                Path::new(name),
-            ) {
-                Ok(file) => file,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    rsi_files_native_fs::set_relative_private_file_permissions_no_follow(
-                        &directory,
-                        Path::new(name),
-                    )
-                    .map_err(io_error)?;
-                    rsi_files_native_fs::open_relative_private_file_no_follow(
-                        &directory,
-                        Path::new(name),
-                    )
-                    .map_err(io_error)?
-                }
-                Err(e) => return Err(io_error(e)),
-            }
-        };
-        #[cfg(not(unix))]
-        validate_lease_file(&path, &file)?;
         match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(ServiceHostError::OwnerActive),
@@ -809,6 +790,7 @@ impl HomeLock {
             #[cfg(windows)]
             _namespace: namespace,
         };
+        #[cfg(not(windows))]
         validate_lease_file(&path, &lease.file)?;
         Ok(lease)
     }
@@ -943,40 +925,45 @@ pub(crate) fn validate_socket_path(path: &Path) -> Result<(), ServiceHostError> 
     }
 }
 
-fn create_private_directories(path: &Path) -> Result<(), ServiceHostError> {
-    #[cfg(windows)]
-    {
-        let _directory = rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(path)
-            .map_err(io_error)?;
-        rsi_files_native_fs::set_private_directory_permissions_no_follow(path)
-            .map(|_| ())
-            .map_err(io_error)
-    }
-    #[cfg(not(windows))]
-    {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir_all(path).map_err(io_error)?;
-                fs::symlink_metadata(path).map_err(io_error)?
-            }
-            Err(error) => return Err(io_error(error)),
-        };
-        if !metadata.is_dir() {
-            return Err(ServiceHostError::Invalid(format!(
-                "private path is not a directory: {}",
-                path.display()
-            )));
+#[cfg(windows)]
+fn create_private_directories(
+    path: &Path,
+) -> Result<rsi_files_native_fs::Directory, ServiceHostError> {
+    let directory = rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(path)
+        .map_err(io_error)?;
+    match directory.verify_private() {
+        Ok(()) => Ok(directory),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            rsi_files_native_fs::set_private_directory_permissions_no_follow(path).map_err(io_error)
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if metadata.permissions().mode() & 0o7777 != 0o700 {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
-            }
-        }
-        Ok(())
+        Err(error) => Err(io_error(error)),
     }
+}
+
+#[cfg(not(windows))]
+fn create_private_directories(path: &Path) -> Result<&Path, ServiceHostError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(path).map_err(io_error)?;
+            fs::symlink_metadata(path).map_err(io_error)?
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    if !metadata.is_dir() {
+        return Err(ServiceHostError::Invalid(format!(
+            "private path is not a directory: {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o7777 != 0o700 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+        }
+    }
+    Ok(path)
 }
 
 #[cfg(windows)]
@@ -989,7 +976,9 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), ServiceHostErro
         .ok_or_else(|| ServiceHostError::Invalid("metadata has no name".into()))?;
     let directory =
         rsi_files_native_fs::open_absolute_directory_no_follow(parent).map_err(io_error)?;
-    let namespace = directory.pin_namespace().map_err(io_error)?;
+    let namespace = directory
+        .pin_namespace_with_existing_child(Path::new(OWNER_LOCK_FILE))
+        .map_err(io_error)?;
     let mut entropy = [0_u8; 16];
     fill(&mut entropy).map_err(|error| ServiceHostError::Io(error.to_string()))?;
     let temporary = format!(".metadata-{}", hex::encode(entropy));
@@ -1056,18 +1045,7 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), ServiceHostErro
     result
 }
 
-#[cfg(not(unix))]
-fn reject_symlink(path: &Path, label: &str) -> Result<(), ServiceHostError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(ServiceHostError::Invalid(
-            format!("{label} must not be a symbolic link"),
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(error)),
-    }
-}
-
+#[cfg(not(windows))]
 fn validate_lease_file(path: &Path, file: &File) -> Result<(), ServiceHostError> {
     let path_metadata = fs::symlink_metadata(path).map_err(io_error)?;
     let file_metadata = file.metadata().map_err(io_error)?;
