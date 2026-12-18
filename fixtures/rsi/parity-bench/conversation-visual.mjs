@@ -187,7 +187,11 @@ export async function startConversation(options) {
           await page.locator(native ? delivery : delivery + ' > button:first-child').click();
           await verifyPreview(page, native);
         }
-        if (native && surface === 'terminal') await page.locator('[data-action="close-terminal"]').click();
+        if (surface === 'terminal') {
+          const closeTab = page.locator(native ? '[data-action="close-terminal"]' : '[data-dockkit-tab-close]');
+          await closeTab.click();
+          await closeTab.waitFor({state:'detached'});
+        }
       },
       close,
     };

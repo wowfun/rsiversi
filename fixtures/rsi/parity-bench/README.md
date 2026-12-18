@@ -57,6 +57,9 @@ shell prompt before sending the command. Set a temporary prompt and clear
 the screen in the shell before printing the marker. Verify the two
 visible lines so a local username, machine or workspace path in a startup
 banner cannot enter a capture. Keep the entire terminal in the pixel comparison.
+After capturing both themes, close the terminal tab through the product UI and
+wait for the tab to detach before leaving the context. The next view must be
+able to open a fresh shell in that same session.
 Preview captures require the exact text
 of the shared workspace fixture. A missing action or a different saved reply
 fails the measurement. These are product UI checks against isolated local
