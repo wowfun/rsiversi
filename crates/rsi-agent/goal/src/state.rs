@@ -353,10 +353,10 @@ impl GoalState {
         Ok(())
     }
 
-    /// Pure explicit action. Creation never allocates an automatic round.
+    /// Applies one explicit action to validated state. Creation never allocates a round.
     ///
     /// # Errors
-    /// Rejects stale identities, invalid creation, completed resume or exhausted allocation.
+    /// Rejects a stale identity, invalid fields or a forbidden transition before mutation.
     pub fn apply(
         &mut self,
         action: GoalAction,
@@ -395,7 +395,6 @@ impl GoalState {
                 };
                 goal.validate()?;
                 self.goal = Some(goal);
-                return Ok(());
             }
             GoalAction::Clear { id } => {
                 self.current_mut(&id)?;
@@ -405,43 +404,7 @@ impl GoalState {
                 id,
                 objective,
                 max_rounds,
-            } => {
-                let goal = self.current_mut(&id)?;
-                if objective.is_none() && max_rounds.is_none() {
-                    return Err("Goal edit requires an objective or maximum rounds".into());
-                }
-                let previous_limit =
-                    max_rounds.map(|value| std::mem::replace(&mut goal.max_rounds, value));
-                let previous_objective =
-                    objective.map(|value| std::mem::replace(&mut goal.objective, value));
-                let previous_report = if goal.unsettled() {
-                    goal.report.take()
-                } else {
-                    None
-                };
-                let previous_edit = goal
-                    .reservation
-                    .as_mut()
-                    .map(|r| std::mem::replace(&mut r.edited, true));
-                if let Err(error) = goal.validate() {
-                    if let Some(value) = previous_limit {
-                        goal.max_rounds = value;
-                    }
-                    if let Some(value) = previous_objective {
-                        goal.objective = value;
-                    }
-                    if let Some(value) = previous_report {
-                        goal.report = Some(value);
-                    }
-                    if let Some((reservation, edited)) =
-                        goal.reservation.as_mut().zip(previous_edit)
-                    {
-                        reservation.edited = edited;
-                    }
-                    return Err(error);
-                }
-                return Ok(());
-            }
+            } => self.current_mut(&id)?.edit(objective, max_rounds)?,
             GoalAction::Resume { id } => {
                 let goal = self.current_mut(&id)?;
                 if goal.phase == GoalPhase::Completed {
@@ -459,12 +422,12 @@ impl GoalState {
                 if goal.phase != GoalPhase::Active {
                     return Err("only an active Goal can be blocked".into());
                 }
-                goal.validate()?;
-                goal.validate_block(&code, &message)?;
-                goal.phase = GoalPhase::Blocked;
-                goal.reason = Some(message);
-                goal.block_code = Some(code);
-                return Ok(());
+                Goal::validate_block(&code, &message)?;
+                goal.with_block(code.len(), |candidate| {
+                    candidate.phase = GoalPhase::Blocked;
+                    candidate.reason = Some(message);
+                    candidate.block_code = Some(code);
+                })?;
             }
             GoalAction::Complete { id, source } => {
                 source.validate()?;
@@ -495,7 +458,7 @@ impl GoalState {
                 }
             }
         }
-        self.validate()
+        Ok(())
     }
 
     /// Resolves exact Goal identity, rejecting stale controller commands.
@@ -522,7 +485,34 @@ impl Goal {
         )
     }
 
-    fn validate_block(&self, code: &str, message: &str) -> Result<(), String> {
+    fn edit(&mut self, objective: Option<String>, max_rounds: Option<u64>) -> Result<(), String> {
+        if objective.is_none() && max_rounds.is_none() {
+            return Err("Goal edit requires an objective or maximum rounds".into());
+        }
+        if let Some(text) = &objective {
+            safe_text(text, 8192, false)?;
+        }
+        if let Some(rounds) = max_rounds {
+            validate_max_rounds(rounds)?;
+        }
+
+        self.with_block(self.block_code.as_ref().map_or(0, String::len), |goal| {
+            if let Some(text) = objective {
+                goal.objective = text;
+            }
+            if let Some(rounds) = max_rounds {
+                goal.max_rounds = rounds;
+            }
+            if let Some(reservation) = &mut goal.reservation {
+                reservation.edited = true;
+                if reservation.settlement.is_none() {
+                    goal.report = None;
+                }
+            }
+        })
+    }
+
+    fn validate_block(code: &str, message: &str) -> Result<(), String> {
         if !code.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             || !code.split('-').all(|part| {
                 !part.is_empty()
@@ -537,26 +527,44 @@ impl Goal {
         if message.trim() != message {
             return Err("Goal block message must be trimmed".into());
         }
-        // The other bounded fields use under 48 KiB even with maximal JSON escaping.
-        // Test exceptionally long policy codes against the actual view envelope.
-        if code.len() > rsi_agent_session_protocol::MAXIMUM_PROJECTION_VALUE_BYTES / 4 {
-            let mut value = serde_json::json!({"goal":self});
-            let goal = &mut value["goal"];
-            goal["phase"] = "blocked".into();
-            goal["reason"] = message.into();
-            goal["block_code"] = code.into();
-            if self.unsettled() {
-                // Space for a later model claim and settlement of the already admitted round.
-                let turn = "t".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES);
+        Ok(())
+    }
+
+    // All fields other than the policy code use under 48 KiB at maximum JSON escaping.
+    const INLINE_BLOCK_BYTES: usize =
+        rsi_agent_session_protocol::MAXIMUM_PROJECTION_VALUE_BYTES / 4;
+
+    fn with_block(
+        &mut self,
+        code_bytes: usize,
+        change: impl FnOnce(&mut Self),
+    ) -> Result<(), String> {
+        if code_bytes <= Self::INLINE_BLOCK_BYTES {
+            change(self);
+        } else {
+            let mut candidate = self.clone();
+            change(&mut candidate);
+            candidate.check_block_projection()?;
+            *self = candidate;
+        }
+        Ok(())
+    }
+
+    fn check_block_projection(&self) -> Result<(), String> {
+        let mut value = serde_json::json!({"goal":self});
+        let goal = &mut value["goal"];
+        if let Some(reservation) = self.reservation.as_ref().filter(|r| r.settlement.is_none()) {
+            let turn = "t".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES);
+            if !reservation.edited {
                 goal["report"] = serde_json::json!({
                     "kind":"complete", "evidence":"\\".repeat(4096), "source_turn":turn
                 });
-                goal["reservation"]["settlement"] = serde_json::json!({
-                    "type":"turn", "outcome":"partial_failed", "turn_id":turn
-                });
             }
-            rsi_agent_session_protocol::ProjectionValue::new(value).map_err(|e| e.to_string())?;
+            goal["reservation"]["settlement"] = serde_json::json!({
+                "type":"turn", "outcome":"partial_failed", "turn_id":turn
+            });
         }
+        rsi_agent_session_protocol::ProjectionValue::new(value).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -609,7 +617,10 @@ impl Goal {
                 .as_deref()
                 .filter(|_| self.phase == GoalPhase::Blocked)
                 .ok_or("an explicit blocker requires a blocked Goal with a reason")?;
-            self.validate_block(code, message)?;
+            Self::validate_block(code, message)?;
+            if code.len() > Self::INLINE_BLOCK_BYTES {
+                self.check_block_projection()?;
+            }
         } else if let Some(reason) = &self.reason {
             safe_text(reason, 4096, false)?;
         }
@@ -742,10 +753,10 @@ impl Goal {
         Ok(())
     }
 
-    /// Settles one exact reservation; failure classes always override model reports.
+    /// Settles one validated reservation. Failure classes always override model reports.
     ///
     /// # Errors
-    /// Rejects a different reservation, conflicting settlement or invalid resulting state.
+    /// Rejects a different reservation, conflicting settlement or invalid reissue.
     pub fn settle(
         &mut self,
         message: &MessageId,
@@ -776,7 +787,7 @@ impl Goal {
                 && matches!(settlement, RoundSettlement::Turn { .. })
                 && !self.verified_completion())
         {
-            return self.validate();
+            return Ok(());
         }
         match settlement {
             RoundSettlement::ContinuationDisarmed => {}
@@ -827,7 +838,7 @@ impl Goal {
                 ));
             }
         }
-        self.validate()
+        Ok(())
     }
 
     /// Returns the model report only after its exact source Turn canonically completed.
@@ -849,6 +860,10 @@ impl Goal {
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes fields by reference to skip_serializing_if"
+)]
 fn initial_attempt(attempt: &u64) -> bool {
     *attempt == 0
 }

@@ -20,8 +20,9 @@ A Goal has a positive safe-integer round maximum (at most
 256 unless configured otherwise. There is no aggregate Turn allowance. Round
 reservation and input acceptance commit together, without refunds after acceptance.
 Busy admission changes neither the allocated count nor the live lease. Resume
-preserves that count. Editing the objective or maximum preserves the phase,
-existing allocations and current scheduling authority. A lower cap can fall
+preserves that count. Edits check the supplied fields against the validated
+Goal before changing it. Editing the objective or maximum preserves the phase,
+blocker, existing allocations and current scheduling authority. A lower cap can fall
 below the number of rounds already started. An armed Goal that has exhausted
 its current allowance becomes blocked with the policy code `round-limit`.
 If an edit invalidates an armed Goal input before its Turn is claimed, the
@@ -45,7 +46,11 @@ prevents that round from reporting completion for an edited objective.
 A trusted application can block an active Goal with a lower-kebab-case code
 and a normalized stopping explanation. The code and explanation survive
 settlement of an earlier round and cold recovery. Resume or completion clears
-the blocker. The existing command and projection byte limits apply.
+the blocker. A blocker or edit must leave room in the projection for an
+outstanding settlement and any report the round can still make. An edit
+withdraws the unsettled report and closes that round to new reports. Invalid
+edits leave the previous report and reservation intact. The domain codec
+validates the complete state at decode and proposal.
 Explicit completion records its source, disarms future rounds and preserves any
 already claimed round for settlement. Its subsequent outcome cannot reopen the
 Goal. Model reports and their verification remain independent of this decision.

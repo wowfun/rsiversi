@@ -211,6 +211,59 @@ fn a_paused_goal_must_be_cleared_before_replacement() {
 }
 
 #[test]
+fn editing_a_blocked_goal_keeps_space_only_for_outcomes_still_possible() {
+    let mut state = reserved(2);
+    report(&mut state, GoalReportKind::Complete);
+    state
+        .apply(
+            GoalAction::Block {
+                id: id("task"),
+                code: "a".repeat(50 * 1024),
+                message: "reason".into(),
+            },
+            2,
+            false,
+        )
+        .unwrap();
+    let edit = |objective: Option<&str>| GoalAction::Edit {
+        id: id("task"),
+        objective: objective.map(str::to_owned),
+        max_rounds: None,
+    };
+    let before = state.clone();
+    for action in [edit(None), edit(Some(" ")), edit(Some(&"\\".repeat(8192)))] {
+        assert!(state.apply(action, 2, false).is_err());
+        assert_eq!(state, before);
+    }
+    state
+        .apply(edit(Some(&"\\".repeat(6000))), 2, false)
+        .unwrap();
+    state.validate().unwrap();
+    let goal = state.goal.as_mut().unwrap();
+    assert_eq!(goal.phase, GoalPhase::Blocked);
+    assert_eq!(goal.block_code.as_ref().unwrap().len(), 50 * 1024);
+    assert_eq!(goal.reason.as_deref(), Some("reason"));
+    assert!(goal.report.is_none());
+    assert!(
+        goal.record_report(before.goal.unwrap().report.unwrap())
+            .is_err()
+    );
+    let message = goal.reservation.as_ref().unwrap().message_id.clone();
+    let turn = TurnId::new("t".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES))
+        .unwrap();
+    goal.settle(
+        &message,
+        RoundSettlement::Turn {
+            turn_id: turn,
+            outcome: RoundOutcome::PartialFailed,
+        },
+    )
+    .unwrap();
+    state.validate().unwrap();
+    rsi_agent_session_protocol::ProjectionValue::encode(&state).unwrap();
+}
+
+#[test]
 fn edits_preserve_charged_inputs_and_use_the_new_objective_and_budget_for_later_rounds() {
     let mut state = reserved(2);
     report(&mut state, GoalReportKind::Complete);
