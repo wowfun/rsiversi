@@ -1459,6 +1459,7 @@ window.__E2E__ = {
     try {
       await checkSidebarPanels(touch, serverOrigin, locale, true);
       await checkComposerControls(touch, serverOrigin, locale);
+      await checkReadingArea(touch, serverOrigin, locale);
       await checkHeaderSelection(touch, serverOrigin, locale);
       await checkDecisionControls(touch, serverOrigin, locale);
       await checkComposerReplacement(touch, serverOrigin, locale);
@@ -11275,6 +11276,119 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkReadingArea(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:780});
+    await page.goto(origin+"/workbench");
+    const prompt = page.locator("textarea[name=prompt]");
+    await prompt.fill("Notes to keep");
+    const transcript = page.locator("#rsi-conversation-transcript");
+    const session = page.locator('[data-slot="conversation.session"] button');
+    const shared = page.locator('[data-slot="main.conversation"] button');
+    const focused = element => element.evaluate(el=>document.activeElement===el);
+    const setEntries = () => page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      for (let i=0;i<40;i++) controller.store.setState(s=>({...s,
+        entries:[{id:"question-"+i,role:"user",text:"Question "+i}],
+      }));
+    });
+    await transcript.focus();
+    await page.evaluate(locale => {
+      const env = window.__E2E__;
+      const plugin = env.slots.forGeneration("reading@1","reading");
+      env.readers = [];
+      env.reader = (slot, id, text) => plugin.register({
+        slot,id,order:0,render(host,ctx) {
+          const button = document.createElement("button");
+          button.className = "rsi-btn";
+          button.textContent = text;
+          host.append(button);
+          env.readers.push([id, ctx.sessionId]);
+          env[id] = ctx;
+          return () => env.readers.push([id,"retired"]);
+        },
+      });
+      env.installSession = () => env.reader("conversation.session","section",locale==="en"?"Session notes":"会话笔记");
+      env.installMain = () => env.reader("main.conversation","primary",locale==="en"?"Workspace overview":"工作区概览");
+      env.removeSession = env.installSession();
+    },locale);
+    assert(await session.isVisible(),"Session renderer takes the reading area");
+    assert(await focused(session));
+    const touchSize = await session.evaluate(el=>el.getBoundingClientRect().height);
+    console.info("reading target",touchSize);
+    if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) assert(touchSize>=44);
+    assert(await transcript.isHidden());
+    assert(await page.locator("#rsi-tab-chat").isHidden());
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.flowWrites = 0;
+      env.observer = new MutationObserver(records=>env.flowWrites+=records.length);
+      env.observer.observe(document.querySelector(".rsi-transcript-rows"),{childList:true,subtree:true,characterData:true});
+    });
+    await setEntries();
+    const writes = await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.observer.disconnect();
+      return env.flowWrites;
+    });
+    assert.equal(writes,0);
+    assert.equal(await prompt.inputValue(),"Notes to keep");
+    assert(await page.locator('[data-action="conversation-actions"]').isVisible());
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"reading-"+locale+".png")});
+    await page.evaluate(()=>{ const env=window.__E2E__;env.removeMain=env.installMain(); });
+    assert(await focused(shared));
+    assert.equal(await page.evaluate(()=>window.__E2E__.section.isActionValid()),false);
+    assert.equal(await session.count(),0);
+    await page.evaluate(()=>window.__E2E__.removeMain());
+    assert(await focused(session));
+    await page.evaluate(()=>window.__E2E__.removeSession());
+    assert(await focused(transcript));
+    await transcript.getByText("Question 39",{exact:true}).waitFor();
+    assert.equal(await prompt.inputValue(),"Notes to keep");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.controller.store.setState(s=>({...s,
+        entries:Array.from({length:240},(_,i)=>({id:"m"+i,role:"user",text:"Question "+i})),
+      }));
+    });
+    const position = () => transcript.evaluate(async el=>{
+      for (let i=0;i<3;i++) await new Promise(requestAnimationFrame);
+      return el.scrollTop;
+    });
+    await position();
+    await transcript.evaluate(el=>el.scrollTop=Math.floor(el.scrollHeight*0.35));
+    await position();
+    const offset = await position();
+    assert(offset>0);
+    await page.evaluate(()=>{ const env=window.__E2E__;env.removeSession=env.installSession(); });
+    await session.waitFor();
+    await page.evaluate(()=>window.__E2E__.removeSession());
+    assert.equal(await position(),offset,"resume the same reading position");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.installMain();
+      env.installSession();
+    });
+    await page.evaluate(()=>window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA,"blank"));
+    assert.equal(await page.evaluate(()=>window.__E2E__.primary.sessionId),null);
+    assert(await shared.isVisible());
+    assert(await transcript.isHidden(), "shared reading remains exclusive in a private draft");
+    assert(await page.locator(".rsi-empty-state").isHidden());
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    await shared.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("reading@1"));
+    assert(await transcript.isVisible());
+    assert(await page.locator("#rsi-tab-chat").isVisible());
+    const log = await page.evaluate(()=>window.__E2E__.readers);
+    console.info("reading lifecycle",JSON.stringify({writes,log}));
+    for (const id of ["primary","section"]) {
+      const rows = log.filter(row=>row[0]===id);
+      assert(rows.length>1 && rows.length%2===0 && rows.every((row,i)=>(row[1]==="retired")===!!(i%2)));
+    }
+  } finally { await page.close(); }
 }
 
 async function checkHeaderSelection(context, origin, locale) {

@@ -815,7 +815,10 @@ export function mountWorkbenchApp(
     promptInput,
     composerControls,
   );
-  transcriptArea.append(transcript, sessionPanel.panel);
+  const sharedReading = doc.createElement("section");
+  const sessionReading = doc.createElement("section");
+  sharedReading.hidden = sessionReading.hidden = true;
+  transcriptArea.append(sharedReading, sessionReading, transcript, sessionPanel.panel);
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
     interactionZone);
   function syncStatistics() {
@@ -1216,8 +1219,7 @@ export function mountWorkbenchApp(
     opener.removeAttribute("aria-current");
     panelArea.hidden = true;
     mainArea.hidden = false;
-    views?.syncVisibility();
-    showHome();
+    syncReadingVisibility();
     panels.syncMarks();
     workspaceBrowser.updateSelection();
     renderRightDock();
@@ -1235,8 +1237,7 @@ export function mountWorkbenchApp(
     activePanel?.dispose();
     activePanel?.opener.removeAttribute("aria-current");
     mainArea.hidden = true;
-    views?.syncVisibility();
-    showHome();
+    syncReadingVisibility();
     panelArea.className = "rsi-pane-main rsi-" + kind;
     panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
     panelArea.hidden = false;
@@ -1962,10 +1963,8 @@ export function mountWorkbenchApp(
       else views = createConversationViews({
         controller, slots, mainArea, transcript, unpinned:unpinnedViews,
         actions:composition.handles["conversation.session.header.views.actions"],
-        onVisibilityChange() {
-          syncHistoryControls(controller.store.getSnapshot());
-          showHome();
-        },
+        covered: () => !!reading,
+        onVisibilityChange: syncNativeReading,
       });
       sessionOpenInApp.refresh();
       topbar.append(views.element, sessionOpenInApp.element);
@@ -1977,6 +1976,7 @@ export function mountWorkbenchApp(
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
       transcript.tabIndex = -1;
+      syncNativeVisibility();
     }
 
     topbar.append(dockToggles);
@@ -2948,6 +2948,15 @@ export function mountWorkbenchApp(
         virtualList.update(items, mode, layoutOpts);
         return items.length;
       },
+      releaseSession() {
+        if (!previous) return;
+        virtualList.update([], "chat");
+        virtualList.clearMeasurements();
+        clearRows();
+        previous = liveSource = undefined;
+        historyItems = replies = [];
+        lastTurns = [];
+      },
       getTurns: () => lastTurns,
       scrollToKey: virtualList.scrollToKey,
       itemAtViewportOffset: virtualList.itemAtViewportOffset,
@@ -3000,7 +3009,13 @@ export function mountWorkbenchApp(
     if (sessionChanged) {
       previousTranscriptSessionId = state.activeSessionId;
       pendingSessionOpenAnchor = true;
+      if (transcript.hidden) {
+        durableRows.releaseSession();
+        clearInherited();
+        emptyPlaceholderEl.remove();
+      }
     }
+    if (transcript.hidden) return;
     const modeChanged = previousTranscriptMode !== state.viewMode;
     const localeChanged = previousTranscriptLocale !== locale;
     const anchorToEnd = !prepended && !trajectoryQuery && (
@@ -3010,10 +3025,8 @@ export function mountWorkbenchApp(
     const keepRow = !anchorToEnd && (prepended || modeChanged);
     const inheritedAnchor = keepRow ? inheritedHistory?.rows.captureAnchor() : null;
     const anchor = keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null;
-    if (modeChanged && !sessionChanged) views?.selectNative();
-    if (modeChanged || sessionChanged) syncStagePanels();
     const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
-    if (transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
+    if (state.activeSessionId && transcript.getAttribute("aria-labelledby") !== targetLabelledBy) {
       transcript.setAttribute("aria-labelledby", targetLabelledBy);
     }
     if (controlsChanged) syncHistoryControls(state);
@@ -3058,12 +3071,7 @@ export function mountWorkbenchApp(
         {anchor:inheritedAnchor, resetMeasurements:sessionChanged},
       );
       if (mounted.divider.hidden !== (inherited === 0)) mounted.divider.hidden = inherited === 0;
-    } else if (inheritedHistory) {
-      inheritedHistory.rows.dispose();
-      inheritedHistory.rows.root.remove();
-      inheritedHistory.divider.remove();
-      inheritedHistory = undefined;
-    }
+    } else clearInherited();
     const durable = durableRows.render(
       state.entries,
       state.viewMode,
@@ -3085,6 +3093,70 @@ export function mountWorkbenchApp(
       if (entering || changed) scheduleActiveTurn();
     }
   };
+  function clearInherited() {
+    if (!inheritedHistory) return;
+    inheritedHistory.rows.dispose();
+    inheritedHistory.rows.root.remove();
+    inheritedHistory.divider.remove();
+    inheritedHistory = undefined;
+  }
+
+  function syncNativeReading() {
+    if (!transcript.hidden) return renderTranscript(false, true);
+    trajectoryTools.hidden = true;
+    if (displayedChat !== null) {
+      displayedChat = null;
+      readingWidth.setActive(false);
+      syncStatistics();
+    }
+    lastDurableTurns = [];
+    turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
+    showHome();
+  }
+
+  let reading: HTMLElement | undefined;
+  function selectReading(_host: HTMLElement | null, restore: boolean) {
+    const selected = !sharedReading.hidden ? sharedReading : !sessionReading.hidden ? sessionReading : undefined;
+    if (reading !== selected) {
+      restore ||= transcript.contains(doc.activeElement) || !!views?.element.contains(doc.activeElement) ||
+        !!views?.panel?.contains(doc.activeElement);
+      reading = selected;
+      syncNativeVisibility();
+    }
+    if (restore && !mainArea.hidden) {
+      const target = selected?.querySelector<HTMLElement>('button:enabled, a[href], input:enabled, [tabindex="0"]') ??
+        selected ?? views?.panel ?? transcript;
+      target.focus({preventScroll:true});
+    }
+  }
+
+  function syncNativeVisibility() {
+    if (views) views.syncVisibility();
+    else {
+      const hidden = !!reading || mainArea.hidden;
+      if (transcript.hidden === hidden) return;
+      transcript.hidden = hidden;
+      syncNativeReading();
+    }
+  }
+
+  function syncReadingVisibility() {
+    if (mainReading) mainReading.show(!mainArea.hidden);
+    else scopedReading?.show(!mainArea.hidden);
+    syncNativeVisibility();
+  }
+
+  sharedReading.tabIndex = sessionReading.tabIndex = -1;
+  const scopedReading = composition.handles["conversation.session"]?.mountOutlet(sessionReading, {
+    visible:false, onSelection:selectReading,
+  });
+  const mainReading = composition.handles["main.conversation"]?.mountOutlet(sharedReading, {
+    visible:false,
+    onSelection(host, restore) {
+      scopedReading?.show(!mainArea.hidden && !host);
+      selectReading(host, restore);
+    },
+  });
   trajectoryFilter.addEventListener("input", () => {
     const text = trajectoryFilter.value.trim();
     trajectoryQuery = text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : undefined;
@@ -3855,6 +3927,7 @@ export function mountWorkbenchApp(
     if (next.lastError !== prevModel.lastError || next.signInRequired !== prevModel.signInRequired) {
       renderErrorBanner();
     }
+    if (!sessionChanged && next.viewMode !== prevModel.viewMode) views?.selectNative();
     const historyControlsChanged = sessionChanged || next.viewMode !== prevModel.viewMode ||
       next.loadingEarlierHistory !== prevModel.loadingEarlierHistory || next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
     if (
@@ -3935,12 +4008,12 @@ export function mountWorkbenchApp(
         readPane?.sync?.();
       }
     }
-    if (!sessionChanged && next.viewMode === prevModel.viewMode && (
+    if (sessionChanged || next.viewMode !== prevModel.viewMode ||
       next.activeWorkspace !== prevModel.activeWorkspace ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
       next.activeSummary?.cwd !== prevModel.activeSummary?.cwd ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins
-    )) {
+    ) {
       syncStagePanels();
     }
   });
@@ -4387,12 +4460,14 @@ export function mountWorkbenchApp(
 
   renderLeftSidebar();
   setDraft(controller.store.getSnapshot().draft.text);
+  syncReadingVisibility();
   renderTopbar();
   renderComposerLabels();
   renderModelOptions();
   syncUploadControls();
   showComposerSlots(slots.activeSessionId);
   renderErrorBanner();
+  syncStagePanels();
   renderTranscript(false, true);
   sessionSurfacesView.sync();
   renderRightDock();

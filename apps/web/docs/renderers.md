@@ -245,6 +245,17 @@ and enforce the complete client composition contract:
   current Session title. It receives `lineageSessionId` and `displayTitle`.
   Keep the title available for rename. There is no ancestor callback
   for the current Session. An updated title retires the old rendering.
+- `main.conversation` owns the reading area even for a private draft.
+  Its fallback offers `conversation.session` to the active Session, with
+  no forced view in the main pane. Both precede the Session view tabs.
+  The workbench keeps navigation, errors, pending decisions and the
+  current input available outside that area. Only the selected extension
+  mounts. The native list keeps the visible rows and scroll position for
+  the same Session and skips hidden updates. On return it reconciles the
+  current history. Switching panels, changing Sessions and
+  retiring a generation release the affected renderers. When a focused
+  surface retires, move focus into its replacement. Use 44 pixel touch
+  targets for its buttons.
 - `conversation.view` contributes a Session tab using the registration
   ID and title. The first registration for an ID supplies that view.
   `chat` and `trajectory` have native fallbacks. Only the selected view

@@ -24,10 +24,11 @@ interface ViewOptions {
   mainArea: HTMLElement;
   transcript: HTMLElement;
   unpinned: Set<string>;
+  covered(): boolean;
   onVisibilityChange(): void;
 }
 
-export function createConversationViews({controller, slots, actions, mainArea, transcript, unpinned, onVisibilityChange}: ViewOptions) {
+export function createConversationViews({controller, slots, actions, mainArea, transcript, unpinned, covered, onVisibilityChange}: ViewOptions) {
   const doc = transcript.ownerDocument;
   const row = doc.createElement("div");
   row.className = "rsi-view-navigation";
@@ -60,6 +61,9 @@ export function createConversationViews({controller, slots, actions, mainArea, t
   function select() {
     const id = selected();
     const current = views.get(id)!;
+    const replaced = covered();
+    if (row.hidden !== replaced) row.hidden = replaced;
+    const shown = !mainArea.hidden && !replaced;
     const visible = current.button.parentElement === tabs;
     for (const {button, renderer} of views.values()) {
       const chosen = button === current.button;
@@ -67,7 +71,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
       const tabIndex = tabbable ? 0 : -1;
       if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex;
       if (button.getAttribute("aria-selected") !== String(chosen)) button.setAttribute("aria-selected", String(chosen));
-      const panel = renderer ? (chosen && !mainArea.hidden ? "rsi-session-view" : null) : transcript.id;
+      const panel = renderer ? (chosen && shown ? "rsi-session-view" : null) : transcript.id;
       if (button.getAttribute("aria-controls") !== panel) {
         if (panel) button.setAttribute("aria-controls", panel);
         else button.removeAttribute("aria-controls");
@@ -80,11 +84,12 @@ export function createConversationViews({controller, slots, actions, mainArea, t
       menu.button.setAttribute("aria-label", menu.button.title);
     }
 
-    const entry = mainArea.hidden ? undefined : current.renderer;
-    if (active?.entry === entry) return;
+    const entry = shown ? current.renderer : undefined;
+    const hideTranscript = !shown || !!entry;
+    if (active?.entry === entry && transcript.hidden === hideTranscript) return;
     const restore = active?.panel.contains(doc.activeElement);
     closeView();
-    transcript.hidden = !!entry;
+    transcript.hidden = hideTranscript;
     if (entry) {
       const panel = doc.createElement("section");
       panel.id = "rsi-session-view";
@@ -103,7 +108,7 @@ export function createConversationViews({controller, slots, actions, mainArea, t
       view.release = release;
     }
     onVisibilityChange();
-    if (restore) (visible ? current.button : menu?.button)?.focus();
+    if (restore && shown) (visible ? current.button : menu?.button)?.focus();
   }
 
   function closeView() {
@@ -243,8 +248,9 @@ export function createConversationViews({controller, slots, actions, mainArea, t
   refresh();
   return {
     element:row, refresh,
+    get panel() { return active?.panel; },
     syncVisibility() {
-      if (mainArea.hidden && menu?.panel.matches(":popover-open")) menu.panel.hidePopover();
+      if ((mainArea.hidden || covered()) && menu?.panel.matches(":popover-open")) menu.panel.hidePopover();
       select();
     },
     selectNative() { extra = undefined; select(); },
@@ -253,7 +259,6 @@ export function createConversationViews({controller, slots, actions, mainArea, t
       releaseMenu?.();
       menu?.dispose();
       closeView();
-      transcript.hidden = false;
       tabs.replaceChildren();
     },
   };

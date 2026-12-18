@@ -1461,8 +1461,14 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 [data-action="more-views"][data-current] { color: var(--rsi-accent); }
 @media (pointer: coarse) {
   [data-action="more-views"], [data-slot="conversation.session.header.views.actions"] button { min-height: 44px; }
+  :is([data-slot="main.conversation"], [data-slot="conversation.session"]) button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
-#rsi-session-view { min-height: 0; flex: 1; overflow: auto; padding: 12px; }
+#rsi-session-view,
+[data-slot="main.conversation"],
+[data-slot="conversation.session"] { min-height: 0; flex: 1; overflow: auto; padding: 12px; }
 
 .rsi-topbar:has([data-action="workspace-tools"]) {
   display: flex;
