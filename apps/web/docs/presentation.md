@@ -988,7 +988,9 @@ the next segment when needed. The resulting folder trail sits outside the
 listbox. Its ancestor buttons return to a parent or the workspace, including
 from an empty listing. Folder rows show their local names beneath the
 trail and retain their full path as the accessible name. A typed query
-needs no trail. Touch targets for rows and folder navigation are at least
+needs no trail. The composer offers only paths its text mentions can
+represent exactly. Files can still open a non-UTF-8 path by its original
+bytes. Touch targets for rows and folder navigation are at least
 44 px high. Enter or clicking the path inserts the full workspace-relative
 path and closes the quote. A file also accepts Tab. A path replaces the trigger through the caret and an
 immediately adjacent closing quote. Punctuation, closing brackets and the

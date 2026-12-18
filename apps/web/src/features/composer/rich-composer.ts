@@ -1,5 +1,6 @@
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
+import { workspacePathHex } from "../files/file-path.ts";
 import {
   MAXIMUM_MESSAGE_REFERENCES,
   type CommandRevisionWire,
@@ -607,6 +608,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       const files = await options.lookupFiles(detected.query, startLookup());
       if (activeTrigger !== detected) return;
       for (const item of files) {
+        // Only labels with a replacement character might have lost filename bytes.
+        if (item.display_path.includes("\uFFFD") && workspacePathHex(item.display_path) !== item.path) continue;
         const dir = item.kind === "directory";
         const displayPath = dir ? item.display_path + "/" : item.display_path;
         const mention = formatMention(displayPath, detected.quoted);

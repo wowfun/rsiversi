@@ -136,7 +136,8 @@ reference lookup needs an index key.
   completions with hidden paths down-ranked, propagating root enumeration errors and
   reporting `incomplete` when descendant directories exceed enumeration limits.
   An empty query lists the root. A slash or backslash walks visible directory
-  components and ranks only immediate children against the last fragment.
+  components by exact filename bytes and ranks only immediate children
+  against the last fragment. A lossy label cannot select another directory.
   Missing, non-directory or excluded components yield no candidates. These
   listings neither consult nor populate the global index. A bare keyword uses
   an index keyed by `(ExecutionLocation, provider_generation, canonical_cwd)`.

@@ -1902,14 +1902,19 @@ test("file suggestions only insert paths that round-trip through the mention gra
     launcher: doc.createElement("button"), viewport: doc.body,
     doc, input, list, getStagedReferences: () => [], onEdited() {},
     getSessionDirectory: () => ({sessions: []}),
-    lookupFiles: async () => ['a"b.txt', "a\nb.txt", "a]b.txt", "a.ts.", "README"].map(display_path => ({kind:"file", display_path})),
+    lookupFiles: async () => [
+      ...['a"b.txt', "a\nb.txt", "a]b.txt", "a.ts.", "README"].map(display_path => ({kind:"file", display_path})),
+      {kind:"file", display_path:"a�", path:"6180"},
+      {kind:"file", display_path:"a�", path:"61efbfbd"},
+    ],
   });
-  for (const [index, path] of ["a]b.txt", "a.ts.", "README"].entries()) {
+  const paths = ["a]b.txt", "a.ts.", "README", "a�"];
+  for (const [index, path] of paths.entries()) {
     input.value = '@a';
     input.selectionStart = input.selectionEnd = 2;
     await composer.refresh();
     const options = list.querySelectorAll('[role="option"]');
-    assert.equal(options.length, 3);
+    assert.equal(options.length, paths.length);
     assert.equal(options[index].firstChild.textContent, "@" + path);
     for (let i = 0; i < index; i++) composer.keyDown({key:"ArrowDown", target:input, preventDefault() {}});
     composer.keyDown({key:"Enter", target:input, preventDefault() {}});

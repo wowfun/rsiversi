@@ -934,6 +934,28 @@ pub(crate) async fn execute_complete_reference(
     })
 }
 
+fn reference_child_directory(
+    mut entries: Vec<DirectoryEntry>,
+    name: &str,
+    rules: &IgnoreStack,
+) -> Option<RelativePath> {
+    // Directory pages are ordered by native name bytes. Labels can coincide.
+    let index = entries
+        .binary_search_by(|entry| {
+            let bytes = entry.path.as_bytes();
+            bytes
+                .rsplit(|&b| b == b'/')
+                .next()
+                .unwrap()
+                .cmp(name.as_bytes())
+        })
+        .ok()?;
+    let entry = entries.swap_remove(index);
+    (entry.kind == Some(FileKind::Directory)
+        && Visibility::REFERENCES.visible(name, &entry.path, FileKind::Directory, rules))
+    .then_some(entry.path)
+}
+
 async fn reference_directory(
     files: &dyn Files,
     binding: &FilesBinding,
@@ -950,22 +972,13 @@ async fn reference_directory(
         if component == "." {
             continue;
         }
-        let Some(next) = entries.into_iter().find(|entry| {
-            entry.kind == Some(FileKind::Directory)
-                && entry.name == component
-                && Visibility::REFERENCES.visible(
-                    &entry.name,
-                    &entry.path,
-                    FileKind::Directory,
-                    &rules,
-                )
-        }) else {
+        let Some(next) = reference_child_directory(entries, component, &rules) else {
             return Ok(ReferenceCompletionPage {
                 items: Vec::new(),
                 incomplete: false,
             });
         };
-        dir = next.path;
+        dir = next;
         (entries, rules) = match Visibility::REFERENCES
             .directory(files, binding, &dir, rules, cancellation)
             .await
@@ -1587,6 +1600,20 @@ mod tests {
         };
         assert!(list("").await.iter().all(|p| !p.contains('/')));
         assert_eq!(list("my docs/main").await, ["my docs/main.md"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw = root
+                .join("other")
+                .join(std::ffi::OsStr::from_bytes(b"\x80"));
+            std::fs::create_dir(&raw).unwrap();
+            std::fs::write(raw.join("other.md"), "").unwrap();
+            assert!(list("other/�/").await.is_empty());
+            let literal = root.join("other/�");
+            std::fs::create_dir(&literal).unwrap();
+            std::fs::write(literal.join("right.md"), "").unwrap();
+            assert_eq!(list("other/�/").await, ["other/�/right.md"]);
+        }
         assert_eq!(
             list("./my docs/").await,
             ["my docs/deeper", "my docs/main.md", "my docs/.ignore"]
