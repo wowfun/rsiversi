@@ -301,7 +301,6 @@ export function mountWorkbenchApp(
   uploadStatus.setAttribute("role", "status");
   const autocompleteBox = doc.createElement("div");
   autocompleteBox.className = "rsi-autocomplete";
-  autocompleteBox.hidden = true;
 
   const promptInput = doc.createElement("textarea");
   promptInput.className = "rsi-composer-input";
@@ -888,11 +887,17 @@ export function mountWorkbenchApp(
   });
   promptInput.addEventListener("input", event => {
     edited();
-    if (replacingPrompt) {
+    const {inputType, isComposing, data} = event as InputEvent;
+    if (isComposing || (inputType === "insertCompositionText" && data === "")) return;
+    if (replacingPrompt || inputType === "historyUndo" || inputType === "historyRedo") {
       suggestions.close();
       suggestions.syncTokens();
-    } else if ((event as InputEvent).isComposing) suggestions.close();
-    else void suggestions.refresh();
+    } else {
+      void suggestions.refresh();
+    }
+  });
+  promptInput.addEventListener("compositionend", event => {
+    if (event.data && doc.activeElement === promptInput) void suggestions.refresh();
   });
   function recallPrompt(older: boolean): boolean {
     const {activeSessionId, draft, entries} = controller.store.getSnapshot();

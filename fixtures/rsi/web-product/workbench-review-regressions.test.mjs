@@ -628,6 +628,7 @@ const mockMux = {
       }};
     }
     if (path.includes("/files/complete-reference/")) {
+      rpcLog.push({ path, req });
       if (req.input.query === "pending") await new Promise(resolve => { window.__E2E__.finishFileLookup = resolve; });
       if (req.input.query === "my docs/") return {body:{items:[
         {display_path:"my docs/a.md",path:"6d7920646f63732f612e6d64",kind:"file"},
@@ -2211,13 +2212,30 @@ window.__E2E__ = {
     assert.deepEqual(writes,{writes:4,local:null,pixels:['14px','20px','14px','20px','15px','15px','15px','19px'],theme:'dark'});
 
     const prompt = page.locator('.rsi-composer-input');
-    await prompt.evaluate(el => {
-      el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+    const queries = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.includes('/files/complete-reference/')).map(call => call.req.input.query));
+    const firstLookup = (await queries()).length;
+    await prompt.focus();
+    const composeMention = (data, trailing) => prompt.evaluate((el, {data, trailing}) => {
+      const input = (text, isComposing) => el.dispatchEvent(new InputEvent('input', {
+        bubbles:true, data:text, isComposing, inputType:'insertCompositionText',
+      }));
+      el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+      el.value = 'Review @m';
+      input('m', true);
       el.value = 'Review @my';
-      el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
-      el.dispatchEvent(new InputEvent('input',{bubbles:true, inputType:'insertCompositionText'}));
-    });
-    await page.getByRole('option', {name:'@my docs/',selected:true}).waitFor();
+      input(data, true);
+      el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data}));
+      if (trailing) input(data, false);
+    }, {data, trailing});
+    const folder = page.getByRole('option', {name:'@my docs/',selected:true});
+    await composeMention('my', false);
+    await folder.waitFor();
+    await composeMention('', true);
+    assert(await folder.isHidden());
+    await composeMention('my', true);
+    await folder.waitFor();
+    assert.deepEqual((await queries()).slice(firstLookup), ['my', 'my']);
     await prompt.press('Tab');
     await page.getByRole('option', {name:'@my docs/a.md',selected:true}).waitFor();
     assert.equal(await prompt.inputValue(), 'Review @"my docs/');

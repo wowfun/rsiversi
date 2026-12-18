@@ -33,6 +33,11 @@ export interface CommandClaim {
 type Builtin = "file" | "model" | "permission" | "compact" | "clear";
 type ActiveTrigger = DetectedTrigger & { launched?: true };
 
+function sameTrigger(a: DetectedTrigger, b: DetectedTrigger) {
+  return a.trigger === b.trigger && a.query === b.query && a.quoted === b.quoted &&
+    a.start === b.start && a.end === b.end && a.leading === b.leading;
+}
+
 export type TriggerOption =
   | {
       kind: "command";
@@ -184,6 +189,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   const list = doc.createElement("div");
   list.className = "rsi-trigger-options";
   results.append(list);
+  menu.hidden = true;
   menu.append(results);
   list.id = "rsi-file-suggestions";
   list.setAttribute("role", "listbox");
@@ -236,12 +242,13 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   function close(): void {
+    if (!activeTrigger) return;
     pending?.abort();
     pending = undefined;
     commands = undefined;
     skills = undefined;
     caretAtOpen = -1;
-    if (activeTrigger?.launched) launcher.setAttribute("aria-expanded", "false");
+    if (activeTrigger.launched) launcher.setAttribute("aria-expanded", "false");
     activeTrigger = null;
     clearOptions();
     hideMenu();
@@ -556,26 +563,19 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     const detected = detectComposerTrigger(input.value, pos, {
       hasCommandClaim: commandClaim !== null,
     });
-    if (detected && detected.trigger !== "@" && activeTrigger?.trigger === detected.trigger
+    if (!detected) {
+      dismissedHit = null;
+      return close();
+    }
+    if (dismissedHit && sameTrigger(dismissedHit, detected)) return;
+    dismissedHit = null;
+    if (pending && activeTrigger && !activeTrigger.launched && sameTrigger(activeTrigger, detected)) return;
+    if (detected.trigger !== "@" && activeTrigger?.trigger === detected.trigger
       && activeTrigger.start === detected.start && !activeTrigger.launched) {
       clearOptions();
     } else {
       close();
     }
-    if (!detected) {
-      dismissedHit = null;
-      return;
-    }
-    if (
-      dismissedHit
-      && dismissedHit.trigger === detected.trigger
-      && dismissedHit.query === detected.query
-      && dismissedHit.start === detected.start
-      && dismissedHit.quoted === detected.quoted
-    ) {
-      return;
-    }
-    dismissedHit = null;
     await show(detected, drilled);
   }
 

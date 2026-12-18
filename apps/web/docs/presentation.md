@@ -994,7 +994,12 @@ path and closes the quote. A file also accepts Tab. A path replaces the trigger 
 immediately adjacent closing quote. Punctuation, closing brackets and the
 rest of the draft stay intact, including after entering a quoted directory.
 Escape dismisses even a pending lookup. Composition start closes pending
-and visible suggestions. A late closing key still belongs to the IME.
+and visible suggestions. Preedit text and cancellation leave the menu
+closed without a lookup. Committing in the focused editor refreshes
+suggestions for the final text and caret,
+even when the browser sends no further input event. Repeated input for
+the same trigger shares its pending lookup. A late closing key still
+belongs to the IME.
 Committed input after composition ends releases the shortcut guard across
 the workbench, even if no key release was delivered.
 Only a current menu choice at the same caret can edit the draft.
@@ -1024,7 +1029,8 @@ loaded conversation. At the end of a recalled prompt, Up moves older and
 Down moves newer, returning to the empty draft after the newest prompt.
 Recall joins the original text blocks, skips attachment-only and blank
 messages, and folds consecutive identical prompts. Undo and Redo use the
-composer's native editing history for each step.
+composer's native editing history. Recall, Undo and Redo restore the
+text and its mention labels locally, without requesting completions.
 Editing the recalled text ends browsing. File suggestions take precedence.
 
 File suggestions and upload receipts update their own composer controls.
