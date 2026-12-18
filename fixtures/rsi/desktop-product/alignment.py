@@ -1,7 +1,35 @@
-"""Native clipboard, directory browsing and compact workbench layout on Xvfb."""
+"""Native composition, clipboard, directory browsing and workbench layout on Xvfb."""
+from contextlib import closing
 import json
-from native_window import require_private_xvfb
+from native_window import XDisplay, require_private_xvfb
 from presentation import appearance
+
+
+def verify_pinyin(script, until, screenshot, report):
+    with closing(XDisplay()) as keys:
+        until(lambda: keys.focus(b'RSIversi'))
+        script("""
+          const input = document.activeElement;
+          const ime = window.ime = {updates: 0, ends: [], submitted: false};
+          input.addEventListener('compositionupdate', e => {
+            if (e.isTrusted && e.data) ime.updates++;
+          });
+          input.addEventListener('compositionend', e => {
+            if (e.isTrusted) ime.ends.push(e.data);
+          });
+          document.addEventListener('submit', () => { ime.submitted = true }, true);
+        """)
+        keys.type('ni')
+        until(lambda: script("return ime.updates && !ime.ends.length && !!document.activeElement.value"))
+        screenshot('preedit.png')
+        keys.chord('Escape')
+        until(lambda: script("return ime.ends.length && document.activeElement.value === ''"))
+        keys.type('nihao')
+        keys.chord('space')
+        until(lambda: script("return ime.ends.length === 2 && document.activeElement.value === '你好'"))
+        result = script("return ime")
+        assert result['ends'] == ['', '你好'] and not result['submitted'], result
+        (report / 'pinyin.json').write_text(json.dumps(result, ensure_ascii=False))
 
 
 def verify(script, click, enter, chord, until, screenshot, report, workspace, resize):

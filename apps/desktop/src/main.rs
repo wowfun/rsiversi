@@ -3,7 +3,7 @@ mod native_bridge;
 mod options;
 mod save;
 #[cfg(target_os = "linux")]
-mod webkit_storage;
+mod webkit;
 
 use native_bridge::Bridge;
 use std::{
@@ -242,10 +242,7 @@ fn create_window(
             #[cfg(target_os = "linux")]
             {
                 let nav_origin = setup_owner.origin.clone();
-                builder.build()?.with_webview(move |view| {
-                    webkit_storage::install_navigation_policy(&view.inner(), nav_origin);
-                    webkit_storage::enable(&view.inner());
-                })?;
+                builder.build()?.with_webview(move |view| webkit::configure(&view.inner(), nav_origin))?;
             }
             Ok(())
         }).build(tauri::generate_context!()).map_err(error)

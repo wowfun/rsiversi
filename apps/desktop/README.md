@@ -36,7 +36,9 @@ Windows requires the Microsoft Edge WebView2 Runtime. Linux uses WebKitGTK 4.1
 (2.42 or later) and enables origin-private file storage and writable streams on
 the workbench WebView. WebKit uses its document viewer cache model for
 the local workbench while retaining origin-private files in the WebView
-profile.
+profile. The Linux workbench enables inline preedit in WebKit's input
+method context. The input method owns candidate selection and cancellation.
+The focused editor displays the pending text without submitting a turn.
 The headless core does not depend on either runtime.
 
 The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) is independent of

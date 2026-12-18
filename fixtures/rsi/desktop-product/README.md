@@ -386,6 +386,14 @@ edits one pending slot, withdraws a separate one and rereads the remaining
 message after document refresh before waking it. No unclaimed message can
 appear as a submitted transcript row.
 
+On Linux, `--ibus-pinyin` exercises [inline composition](../../../apps/desktop/README.md)
+in the blank workbench before opening a workspace or sending any message.
+Start a private IBus daemon on the fixture's Xvfb
+display with a fresh profile, select `libpinyin` and export its `IBUS_ADDRESS`.
+The driver uses the existing engine and never changes it. Native keystrokes
+must produce trusted preedit updates in the composer, Escape must clear
+the pending text and Space must commit 你好 without submitting the draft.
+
 `--ui-alignment` waits for the code block's copy confirmation before
 pasting its text into the composer on a private Xvfb display. It also
 opens a child of the isolated workspace in the

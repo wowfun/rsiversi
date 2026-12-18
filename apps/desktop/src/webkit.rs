@@ -1,11 +1,12 @@
-//! `WebKitGTK` 2.42's feature API is newer than the GTK3 Rust bindings.
+//! Linux workbench `WebKit` configuration.
 #![allow(unsafe_code)]
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use webkit2gtk::{
-    CacheModel, NavigationPolicyDecision, NavigationPolicyDecisionExt as _, PolicyDecisionExt as _,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _,
-    WebContextExt as _, WebView, WebViewExt as _,
+    CacheModel, InputMethodContextExt as _, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt as _, PolicyDecisionExt as _, PolicyDecisionType,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _, WebContextExt as _,
+    WebView, WebViewExt as _,
     ffi::WebKitSettings,
     glib::{Cast as _, object::ObjectType as _},
 };
@@ -28,7 +29,7 @@ unsafe extern "C" {
     fn webkit_feature_list_unref(list: *mut c_void);
 }
 
-pub fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
+fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
     view.connect_decide_policy(move |_view, decision, kind| match kind {
         PolicyDecisionType::NavigationAction => {
             let Some(policy) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
@@ -86,7 +87,12 @@ pub fn install_navigation_policy(view: &WebView, expected_origin: tauri::Url) {
     });
 }
 
-pub fn enable(view: &WebView) {
+pub fn configure(view: &WebView, expected_origin: tauri::Url) {
+    install_navigation_policy(view, expected_origin);
+    // Wry disables inline preedit, which leaves the editor blank while IBus composes.
+    if let Some(input) = view.input_method_context() {
+        input.set_enable_preedit(true);
+    }
     if let Some(context) = view.context() {
         context.set_cache_model(CacheModel::DocumentViewer);
     }

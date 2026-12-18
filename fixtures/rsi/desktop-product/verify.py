@@ -51,6 +51,7 @@ parser.add_argument('--terminals', action='store_true')
 parser.add_argument('--dock', action='store_true')
 parser.add_argument('--presentation', action='store_true')
 parser.add_argument('--ui-alignment', action='store_true')
+scenario.add_argument('--ibus-pinyin', action='store_true')
 scenario.add_argument('--queue', action='store_true')
 parser.add_argument('--system-theme', choices=('light', 'dark'))
 scenario.add_argument('--external', action='store_true')
@@ -74,7 +75,7 @@ if args.profiles and not args.profile_probe:
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
 if args.live_env_file and any((args.cold_workflow, args.active_memory, args.queue, args.plan_review, args.typed_results, args.attention,
-                               args.workflows, args.tasks, args.external, args.workspace_review, args.language)):
+                               args.workflows, args.tasks, args.external, args.workspace_review, args.language, args.ibus_pinyin)):
     parser.error('live mode has its own prompt and cannot run a scripted scenario')
 if args.dock and not args.terminals:
     parser.error('dock gestures require the real terminal scenario')
@@ -165,6 +166,8 @@ class Provider(BaseHTTPRequestHandler):
 
 env = {key: value for key, value in os.environ.items() if key in ('PATH', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'XAUTHORITY', 'FONTCONFIG_FILE')}
 env['TAURI_WEBVIEW_AUTOMATION'] = 'true'
+if args.ibus_pinyin:
+    env.update(GTK_IM_MODULE='ibus', IBUS_ADDRESS=os.environ['IBUS_ADDRESS'])
 if args.system_theme:
     env['GTK_THEME'] = 'Adwaita:dark' if args.system_theme == 'dark' else 'Adwaita'
 product_home, product_root = create_product_home(args.report.parent)
@@ -399,6 +402,15 @@ try:
         raise SystemExit(0)
 
     wait_workbench()
+    if args.ibus_pinyin:
+        phase = 'ibus-pinyin'
+        from alignment import verify_pinyin
+        click('textarea[name="prompt"]')
+        verify_pinyin(script, until, screenshot, args.report)
+        request_document_close()
+        until(lambda: 'desktop: cleanup completed with status 0' in (args.report / 'webdriver.log').read_text(), 45)
+        assert not requests
+        raise SystemExit(0)
     if args.idle_memory or active_workspace:
         from process_memory import find_child, sample_family
         selected = until(lambda: script("""
