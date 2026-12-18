@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::io::AsyncReadExt;
 
+const MAX_CA_BYTES: usize = 1024 * 1024;
+
 /// Explicit native connection configuration; credential contents never enter this value.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,30 +22,40 @@ pub struct HttpClientConfig {
     #[serde(default)]
     pub allow_loopback_http: bool,
 }
-impl HttpClientConfig {
-    /// Performs pure configuration validation before credentials or network access.
-    pub fn validate(&self) -> Result<()> {
-        if self.origin.len() > 2048 {
+/// One native HTTP connection selection, validated before credential resolution.
+#[derive(Debug)]
+pub struct HttpClientFactory {
+    pub(crate) origin: reqwest::Url,
+    pub(crate) endpoint_id: EndpointId,
+    pub(crate) credential: CredentialRef,
+    pub(crate) tls_ca: Option<PathBuf>,
+}
+
+impl TryFrom<HttpClientConfig> for HttpClientFactory {
+    type Error = ApiError;
+
+    fn try_from(config: HttpClientConfig) -> Result<Self> {
+        if config.origin.len() > 2048 {
             return Err(ApiError::Invalid("origin exceeds bound".into()));
         }
-        let url = reqwest::Url::parse(&self.origin)
+        let url = reqwest::Url::parse(&config.origin)
             .map_err(|_| ApiError::Invalid("invalid API origin".into()))?;
         if !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
             || url.path() != "/"
-            || url.origin().ascii_serialization() != self.origin
+            || url.as_str().strip_suffix('/') != Some(config.origin.as_str())
         {
             return Err(ApiError::Invalid(
                 "API origin must be a canonical scheme and authority".into(),
             ));
         }
         match url.scheme() {
-            "https" if !self.allow_loopback_http => {}
+            "https" if !config.allow_loopback_http => {}
             "http"
-                if self.allow_loopback_http
-                    && self.tls_ca.is_none()
+                if config.allow_loopback_http
+                    && config.tls_ca.is_none()
                     && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")) => {}
             _ => {
                 return Err(ApiError::Invalid(
@@ -51,10 +63,16 @@ impl HttpClientConfig {
                 ));
             }
         }
-        Ok(())
+        Ok(Self {
+            origin: url,
+            endpoint_id: config.endpoint_id,
+            credential: config.credential,
+            tls_ca: config.tls_ca,
+        })
     }
+}
+impl HttpClientFactory {
     pub(crate) async fn transport(&self) -> Result<reqwest::Client> {
-        self.validate()?;
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -78,17 +96,20 @@ impl HttpClientConfig {
                 .metadata()
                 .await
                 .map_err(|_| ApiError::Invalid("cannot inspect API CA file".into()))?;
-            if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-                return Err(ApiError::Invalid(
-                    "API CA must be a regular file of at most 1 MiB".into(),
-                ));
-            }
-            let mut bytes = Vec::with_capacity(1024 * 1024 + 1);
-            file.take(1024 * 1024 + 1)
+            let length = match usize::try_from(metadata.len()) {
+                Ok(n) if metadata.is_file() && n <= MAX_CA_BYTES => n,
+                _ => {
+                    return Err(ApiError::Invalid(
+                        "API CA must be a regular file of at most 1 MiB".into(),
+                    ));
+                }
+            };
+            let mut bytes = Vec::with_capacity(length + 1);
+            file.take(MAX_CA_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)
                 .await
                 .map_err(|_| ApiError::Invalid("cannot read API CA file".into()))?;
-            if bytes.len() > 1024 * 1024 {
+            if bytes.len() > MAX_CA_BYTES {
                 return Err(ApiError::Invalid("API CA grew beyond bound".into()));
             }
             let certificates = reqwest::Certificate::from_pem_bundle(&bytes)
@@ -100,7 +121,7 @@ impl HttpClientConfig {
                 builder = builder.add_root_certificate(certificate);
             }
         }
-        let url = reqwest::Url::parse(&self.origin).expect("validated origin");
+        let url = &self.origin;
         if url.scheme() == "http" && url.host_str() == Some("localhost") {
             builder = builder.resolve(
                 "localhost",

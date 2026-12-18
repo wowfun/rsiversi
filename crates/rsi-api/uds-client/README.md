@@ -1,14 +1,17 @@
 # rsi-api-uds-client
 
 This ordinary native connection plugin supplies ApiClient over a same-user local
-transport. Configuration selects an endpoint path, EndpointId, HostEpoch and
-opaque LocalCompatibilityKey. Socket paths must also pass the host standard
+transport. The factory binds a typed endpoint path, EndpointId, HostEpoch and
+opaque LocalCompatibilityKey. The Profile entry accepts only null configuration.
+A native Unix path retains its original bytes, including non-UTF-8 names.
+Socket paths must also pass the host standard
 library Unix address constructor, including its native length and NUL checks. The product owns their selection and build/launch
 policy. This package imports no Service Host process owner or domain implementation.
 
 Each exchange verifies the actual peer UID before HTTP transmission and sends
 one HTTP/1 request with the local compatibility fence. It reuses shared connection
-negotiation, admission, finite/binary/SSE decoding and uncertain mutation semantics.
+[negotiation and admission](../client/README.md), finite/binary/SSE decoding and
+uncertain mutation semantics. The shared connection owns the negotiation deadline.
 The response source directly owns and polls the Hyper connection; there is no
 detached socket driver. Dropping a read or retiring the connection releases that
 socket, while a mutation already admitted at the server retains its server owner.

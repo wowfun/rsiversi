@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt};
 use rsi_api::ApiRegistry;
 use rsi_api_http::{HttpConfig, HttpServer, HttpServices, TlsFiles};
-use rsi_api_http_client::{HttpClient, HttpClientConfig};
+use rsi_api_http_client::{HttpClient, HttpClientConfig, HttpClientFactory};
 use rsi_api_protocol::*;
 use rsi_credentials_protocol::{CredentialRef, SecretValue};
 use rsi_meta::Execution;
@@ -569,13 +569,21 @@ async fn ordinary_client_plugin_withdraws_and_fences_escaped_capability_without_
         .unwrap();
     let config = serde_json::to_value(&harness.config).unwrap();
     assert!(!config.to_string().contains(TOKEN));
+    let prepared = HttpClientFactory::prepare_profile(&config).unwrap();
+    assert_eq!(prepared.config(), &config);
+    let client_factory = HttpClientFactory::try_from(harness.config.clone()).unwrap();
+    assert!(rsi_meta::PluginFactory::prepare(&client_factory, &config).is_err());
     let factory = rsi_meta::ResolvedFactory::linked(
         "api-client",
         "test",
         rsi_meta::UpdateMode::Replayable,
-        Arc::new(rsi_api_http_client::HttpClientFactory),
+        Arc::new(client_factory),
     );
-    let fiber = runtime.root().apply(factory, config).await.unwrap();
+    let fiber = runtime
+        .root()
+        .apply(factory, serde_json::Value::Null)
+        .await
+        .unwrap();
     let client = runtime.root().lookup_local::<ApiClientContract>().unwrap();
     assert!(!format!("{client:?}").contains(TOKEN));
     let operation = describe_operation();
@@ -613,7 +621,11 @@ async fn client_configuration_rejects_implicit_http_foreign_origins_and_empty_ex
     ] {
         let mut config = harness.config.clone();
         config.origin = origin.into();
-        assert!(config.validate().is_err(), "accepted {origin}");
+        let value = serde_json::to_value(config).unwrap();
+        assert!(
+            HttpClientFactory::prepare_profile(&value).is_err(),
+            "accepted {origin}"
+        );
     }
     let empty = tempfile::NamedTempFile::new().unwrap();
     let mut config = harness.config.clone();

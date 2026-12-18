@@ -16,7 +16,6 @@ rsi-api-protocol = { path = "../protocol" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 serde.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "net", "time", "rt-multi-thread"] }
 tokio-util.workspace = true
 zeroize.workspace = true
@@ -25,6 +24,7 @@ zeroize.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 async-stream.workspace = true
 rsi-api = { path = "../core" }
 rsi-api-http = { path = "../http" }

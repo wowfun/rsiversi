@@ -7,6 +7,7 @@ use rsi_api_http::LocalHttpService;
 use rsi_api_protocol::*;
 use rsi_api_uds_client::{UdsClient, UdsClientConfig, UdsClientFactory};
 use rsi_meta::{Execution, ResolvedFactory, Runtime, UpdateMode};
+use std::os::unix::ffi::OsStrExt;
 use std::{
     sync::{
         Arc,
@@ -130,7 +131,9 @@ impl Harness {
     fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let config = UdsClientConfig {
-            socket: directory.path().join("api.sock"),
+            socket: directory
+                .path()
+                .join(std::ffi::OsStr::from_bytes(b"api-\xff.sock")),
             endpoint_id: EndpointId::from_bytes([2; 16]),
             host_epoch: HostEpoch::from_bytes([3; 16]),
             compatibility: LocalCompatibilityKey::from_bytes([4; 32]),
@@ -237,16 +240,15 @@ fn input(client: &dyn ApiClient, operation: &OperationSpec) -> RetainedBytes {
 async fn shared_negotiation_binary_stream_and_plugin_retirement_over_actual_unix_sockets() {
     let harness = Harness::start();
     let runtime = Runtime::default();
+    let factory = UdsClientFactory::try_from(harness.config.clone()).unwrap();
+    assert!(
+        rsi_meta::PluginFactory::prepare(&factory, &serde_json::json!({"socket":"other"})).is_err()
+    );
     let plugin = runtime
         .root()
         .apply(
-            ResolvedFactory::linked(
-                "local",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(UdsClientFactory),
-            ),
-            serde_json::to_value(&harness.config).unwrap(),
+            ResolvedFactory::linked("local", "test", UpdateMode::Replayable, Arc::new(factory)),
+            serde_json::Value::Null,
         )
         .await
         .unwrap();

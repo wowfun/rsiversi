@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [features]
-test-support = []
+test-support = ["dep:serde"]
 
 [target.'cfg(any(unix, windows))'.dependencies]
 async-stream.workspace = true
@@ -21,8 +21,7 @@ hyper-util.workspace = true
 rsi-api-protocol = { path = "../protocol" }
 rsi-api-client = { path = "../client" }
 rsi-meta = { path = "../../rsi-meta/core" }
-serde.workspace = true
-serde_json.workspace = true
+serde = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["net", "rt"] }
 tokio-util.workspace = true
 
@@ -34,6 +33,7 @@ rsi-api-local-transport = { path = "../local-transport" }
 rsi-process-native = { path = "../../rsi-process/native" }
 
 [dev-dependencies]
+serde_json.workspace = true
 rsi-api = { path = "../core" }
 rsi-api-http = { path = "../http" }
 tempfile.workspace = true

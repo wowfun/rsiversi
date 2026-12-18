@@ -9,6 +9,5 @@ mod connection;
 mod plugin;
 mod response;
 mod transport;
-pub use config::HttpClientConfig;
+pub use config::{HttpClientConfig, HttpClientFactory};
 pub use connection::HttpClient;
-pub use plugin::HttpClientFactory;

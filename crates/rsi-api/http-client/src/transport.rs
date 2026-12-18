@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct NativeTransport {
     pub transport: reqwest::Client,
     pub execution: Execution,
-    pub origin: String,
+    pub origin: reqwest::Url,
     pub authorization: http::HeaderValue,
 }
 #[async_trait]
@@ -38,7 +38,8 @@ impl ConnectionTransport for NativeTransport {
             ApiResponseCapacity::Finite(capacity) => (Some(capacity), None),
             ApiResponseCapacity::Subscription { budget, .. } => (None, Some(budget)),
         };
-        let url = format!("{}{}", self.origin, operation.to_path());
+        let mut url = self.origin.clone();
+        url.set_path(&operation.to_path());
         let mut request = self
             .transport
             .post(url)

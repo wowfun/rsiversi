@@ -9,12 +9,10 @@ use rsi_api_protocol::{
 use rsi_meta::{
     ActivationPlan, ConfigValue, Execution, MetaError, PluginFactory, PreparedActivation,
 };
-use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 /// Explicit native endpoint and exact deployment-selection fences.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct UdsClientConfig {
     /// Absolute private Unix socket path selected by the product owner.
     pub socket: PathBuf,
@@ -73,8 +71,12 @@ pub struct UdsClient(
 impl UdsClient {
     /// Negotiates the selected deployment before any domain call can be issued.
     pub async fn connect(execution: Execution, config: UdsClientConfig) -> Result<Self> {
-        config.validate()?;
-        let deadline = execution.deadline_after(Duration::from_secs(15));
+        Self::open(execution, UdsClientFactory::try_from(config)?).await
+    }
+    async fn open(
+        execution: Execution,
+        UdsClientFactory(config): UdsClientFactory,
+    ) -> Result<Self> {
         let expected = config.host_epoch.clone();
         let endpoint = config.endpoint_id.clone();
         #[cfg(feature = "test-support")]
@@ -85,10 +87,7 @@ impl UdsClient {
             config,
             execution: execution.clone(),
         });
-        let connection = deadline
-            .timeout(ClientConnection::connect(execution, endpoint, transport))
-            .await
-            .map_err(|_| ApiError::Backend("local API negotiation deadline elapsed".into()))??;
+        let connection = ClientConnection::connect(execution, endpoint, transport).await?;
         if connection.description().host_epoch != expected {
             connection.close().await;
             return Err(ApiError::ShuttingDown);
@@ -132,31 +131,41 @@ impl ApiClient for UdsClient {
     }
 }
 
-/// Ordinary native owner of the selected local API connection.
-#[derive(Clone, Debug, Default)]
-pub struct UdsClientFactory;
+/// Local API endpoint bound to one native client Profile.
+#[derive(Clone, Debug)]
+pub struct UdsClientFactory(UdsClientConfig);
+
+impl TryFrom<UdsClientConfig> for UdsClientFactory {
+    type Error = ApiError;
+
+    fn try_from(config: UdsClientConfig) -> Result<Self> {
+        config.validate()?;
+        Ok(Self(config))
+    }
+}
+
 #[async_trait]
 impl PluginFactory for UdsClientFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: UdsClientConfig = serde_json::from_value(desired.clone())
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        config
-            .validate()
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let bytes = std::mem::size_of::<UdsClientConfig>() + config.socket.as_os_str().len() + 128;
-        Ok(PreparedActivation::with_state(
-            desired.clone(),
-            config,
-            bytes,
-        ))
+        if !desired.is_null() {
+            return Err(MetaError::InvalidInput(
+                "bound local connection requires null configuration".into(),
+            ));
+        }
+        Ok(PreparedActivation::new(ConfigValue::Null))
     }
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let config = plan.take_state::<UdsClientConfig>()?;
-        let client = Arc::new(
-            UdsClient::connect(plan.context().runtime().execution().clone(), config)
-                .await
-                .map_err(|error| MetaError::Activation(error.to_string()))?,
-        );
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        UdsClient::open(plan.context().runtime().execution().clone(), self.clone())
+            .await
+            .map_err(|error| MetaError::Activation(error.to_string()))?
+            .publish(&plan)
+    }
+}
+
+impl UdsClient {
+    /// Supplies a negotiated client until this activation withdraws and drains it.
+    pub fn publish(self, plan: &ActivationPlan) -> rsi_meta::Result<()> {
+        let client = Arc::new(self);
         let cleanup = client.clone();
         plan.defer(
             "drain local API client",

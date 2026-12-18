@@ -1,23 +1,20 @@
-use crate::{HttpClient, HttpClientConfig};
+use crate::{HttpClient, HttpClientConfig, HttpClientFactory};
 use async_trait::async_trait;
 use rsi_api_protocol::ApiClientContract;
 use rsi_credentials_protocol::CredentialsResolveContract;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use serde::Deserialize;
 use std::sync::Arc;
 
-/// Ordinary Meta owner of one authenticated native API connection generation.
-#[derive(Clone, Debug, Default)]
-pub struct HttpClientFactory;
-#[async_trait]
-impl PluginFactory for HttpClientFactory {
-    fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: HttpClientConfig = serde_json::from_value(desired.clone())
+impl HttpClientFactory {
+    /// Validates an application Profile selection before any secret lookup or I/O.
+    pub fn prepare_profile(desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        let config = HttpClientConfig::deserialize(desired)
             .map_err(|_| MetaError::InvalidInput("invalid API client configuration".into()))?;
-        config
-            .validate()
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-        let bytes = std::mem::size_of::<HttpClientConfig>()
-            + config.origin.len()
+        let config =
+            Self::try_from(config).map_err(|error| MetaError::InvalidInput(error.to_string()))?;
+        let bytes = std::mem::size_of::<Self>()
+            + config.origin.as_str().len()
             + config.credential.owner().as_str().len()
             + config.credential.slot().len()
             + config
@@ -29,16 +26,28 @@ impl PluginFactory for HttpClientFactory {
                 .requiring_local::<CredentialsResolveContract>(),
         )
     }
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let config = plan.take_state::<HttpClientConfig>()?;
+}
+#[async_trait]
+impl PluginFactory for HttpClientFactory {
+    fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        if !desired.is_null() {
+            return Err(MetaError::InvalidInput(
+                "bound HTTP connection requires null configuration".into(),
+            ));
+        }
+        Ok(PreparedActivation::new(ConfigValue::Null)
+            .requiring_local::<CredentialsResolveContract>())
+    }
+
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let credentials = plan.local::<CredentialsResolveContract>()?;
-        let token = credentials.resolve(&config.credential).await.map_err(|_| {
+        let token = credentials.resolve(&self.credential).await.map_err(|_| {
             MetaError::Activation("API device credential could not be resolved".into())
         })?;
         let client = Arc::new(
-            HttpClient::connect(
+            HttpClient::open(
                 plan.context().runtime().execution().clone(),
-                config,
+                self,
                 token.secret,
             )
             .await

@@ -1,4 +1,4 @@
-use crate::{HttpClientConfig, transport::NativeTransport};
+use crate::{HttpClientConfig, HttpClientFactory, transport::NativeTransport};
 use async_trait::async_trait;
 use rsi_api_client::ClientConnection;
 use rsi_api_protocol::{
@@ -21,7 +21,13 @@ impl HttpClient {
         config: HttpClientConfig,
         token: SecretValue,
     ) -> Result<Self> {
-        config.validate()?;
+        Self::open(execution, &HttpClientFactory::try_from(config)?, token).await
+    }
+    pub(crate) async fn open(
+        execution: Execution,
+        config: &HttpClientFactory,
+        token: SecretValue,
+    ) -> Result<Self> {
         if token.expose_secret().len() != 64
             || !token
                 .expose_secret()
@@ -43,11 +49,12 @@ impl HttpClient {
                 let transport = Arc::new(NativeTransport {
                     transport: config.transport().await?,
                     execution: execution.clone(),
-                    origin: config.origin,
+                    origin: config.origin.clone(),
                     authorization,
                 });
                 let connection =
-                    ClientConnection::connect(execution, config.endpoint_id, transport).await?;
+                    ClientConnection::connect(execution, config.endpoint_id.clone(), transport)
+                        .await?;
                 Ok(Self { connection })
             })
             .await

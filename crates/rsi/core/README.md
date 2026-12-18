@@ -361,9 +361,12 @@ publishes metadata after the complete Profile is active. Native publication is a
 process role excluded from the shared service launch key, so embedded and daemon
 owners select the same desired service composition. The listener's factory is
 always in the frozen native catalog; its launch-key configuration is supplied by
-startup after pure service preview. Remote connections use the independent UDS
-connection plugin and the domain client plugins. Detaching retires only those
-client capabilities and their local transport work.
+startup after pure service preview. Native domain clients share one child
+Profile layout. Its connection entry binds either a [local endpoint](../../rsi-api/uds-client/README.md)
+or a [remote HTTP factory](../../rsi-api/http-client/README.md). Catalog refreshes
+retain that selection. Detaching retires only the client capabilities and their
+local transport work. Linux operator commands need only the local API. The
+operator plugin owns its connection directly and withdraws it before draining it.
 
 `RunningRsi::boot_host_profile_in` mounts the same standard service composition
 below a caller-owned application Context. It uses that Runtime's Execution and

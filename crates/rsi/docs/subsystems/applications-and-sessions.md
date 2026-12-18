@@ -44,9 +44,11 @@ explicit origin, expected EndpointId, credential reference and optional CA file.
 It negotiates wire and domain operations without the local executable hash gate.
 Credentials configuration holds references and environment names only; the
 launcher captures `RSI_API_DEVICE_TOKEN` alongside the standard provider variables.
-The connection plugin prepares transport policy before activation, composes HTTP
-and independent domain clients in a child Profile of the same Runtime, and
-publishes their capabilities with remote-detach lifetime. It never creates local
+The application plugin prepares the HTTP connection factory once, before
+credential resolution or network access. A child Profile of the same Runtime
+uses that factory and the independent domain clients. Its connection entry
+takes null configuration. The application publishes those capabilities with
+remote-detach lifetime. It never creates local
 backend state or signals the remote service on exit.
 
 The Session service creates drafts from registered Workspace identities, attaches,
