@@ -40,12 +40,39 @@ impl Messages {
         let Some(execution) = execution else {
             return Ok(None);
         };
-        let key = (session.clone(), message.clone());
         let entries = self.entries.lock().expect("execution messages");
-        let slot = match entries
+        let previous = entries
             .get(session)
-            .and_then(|messages| messages.get(message))
-        {
+            .and_then(|messages| messages.get(message));
+        self.reserve_input(session, message, execution, previous)
+            .map(Some)
+    }
+    pub(super) fn reserve_batch<'a>(
+        &self,
+        session: &SessionId,
+        messages: impl ExactSizeIterator<Item = &'a MessageId>,
+        execution: Option<&ExecutionLease>,
+    ) -> TurnResult<Vec<Reservation>> {
+        let Some(execution) = execution else {
+            return Ok(Vec::new());
+        };
+        let entries = self.entries.lock().expect("execution messages");
+        let existing = entries.get(session);
+        let mut reserved = Vec::with_capacity(messages.len());
+        for id in messages {
+            let previous = existing.and_then(|messages| messages.get(id));
+            reserved.push(self.reserve_input(session, id, execution, previous)?);
+        }
+        Ok(reserved)
+    }
+    fn reserve_input(
+        &self,
+        session: &SessionId,
+        message: &MessageId,
+        execution: &ExecutionLease,
+        previous: Option<&Arc<Pending>>,
+    ) -> TurnResult<Reservation> {
+        let slot = match previous {
             Some(pending) => pending.slot.clone(),
             None => Arc::new(
                 self.slots
@@ -54,19 +81,22 @@ impl Messages {
                     .map_err(|_| TurnError::Capacity)?,
             ),
         };
-        Ok(Some(Reservation {
-            key,
+        Ok(Reservation {
+            key: (session.clone(), message.clone()),
             pending: Pending {
                 execution: execution.clone(),
                 slot,
             },
-        }))
+        })
     }
-    pub(super) fn publish(&self, reservation: Option<Reservation>) {
-        if let Some(reservation) = reservation {
-            self.entries
-                .lock()
-                .expect("execution messages")
+    pub(super) fn publish(&self, reservations: impl IntoIterator<Item = Reservation>) {
+        let mut reservations = reservations.into_iter().peekable();
+        if reservations.peek().is_none() {
+            return;
+        }
+        let mut entries = self.entries.lock().expect("execution messages");
+        for reservation in reservations {
+            entries
                 .entry(reservation.key.0)
                 .or_default()
                 .insert(reservation.key.1, Arc::new(reservation.pending));
@@ -233,6 +263,46 @@ mod tests {
             admission_error(ProcessError::ShuttingDown),
             TurnError::ExecutionUnavailable
         ));
+    }
+    #[test]
+    fn a_partial_batch_returns_capacity_and_keeps_the_old_binding_until_publication() {
+        let owner = Messages {
+            slots: Arc::new(Semaphore::new(2)),
+            ..Messages::default()
+        };
+        let session = SessionId::new("batch").unwrap();
+        let old = MessageId::new("old").unwrap();
+        let added = MessageId::new("added").unwrap();
+        let extra = MessageId::new("extra").unwrap();
+        let lease = |generation| {
+            crate::execution_fixture::lease(
+                ExecutionLocation::Local,
+                Arc::new(crate::execution_fixture::Gate::default()),
+                generation,
+            )
+        };
+        let original = lease(1);
+        let next = lease(2);
+        owner.publish(owner.reserve(&session, &old, Some(&original)).unwrap());
+        let batch = [&old, &added, &extra];
+        assert!(matches!(
+            owner.reserve_batch(&session, batch.into_iter(), Some(&next)),
+            Err(TurnError::Capacity)
+        ));
+        assert_eq!(owner.slots.available_permits(), 1);
+        assert!(owner.get(&session, &added).is_none());
+        let reserved = owner
+            .reserve_batch(&session, [&old, &added].into_iter(), Some(&next))
+            .unwrap();
+        assert_eq!(owner.slots.available_permits(), 0);
+        assert_eq!(owner.get(&session, &old), Some(original));
+        assert!(owner.get(&session, &added).is_none());
+        owner.publish(reserved);
+        for id in [&old, &added] {
+            assert_eq!(owner.get(&session, id), Some(next.clone()));
+            owner.retire([(&session, id)]);
+        }
+        assert_eq!(owner.slots.available_permits(), 2);
     }
     #[test]
     fn pending_capacity_reuses_exact_keys_and_releases_cancelled_or_unpublished_reservations() {

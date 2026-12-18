@@ -254,8 +254,10 @@ Execution admission belongs to the exact pending message or accepted Turn, not a
 mutable Session-wide caller slot. A bounded live registry retains up to 4,096
 pending-message leases, grouped by Session so pending-input reconciliation visits
 only that Session's entries. Capacity remains shared across Sessions and retained
-unpublished reservations. Successful mailbox publication transfers its reservation
-to that registry. Promotion keeps the input Pending and retains its lease; only
+unpublished reservations. A command reserves its complete input batch before
+writing. A failed reservation releases its new slots. Successful publication
+installs the complete batch under one registry lock. Replacing a pending
+binding reuses its slot. Promotion keeps the input Pending and retains its lease; only
 claim, discard or successor retirement releases that entry. Claiming transfers the exact lease into Turn control. A retry
 of an already claimed message cannot replace that Turn's authority. SSH ready
 messages without a current live lease remain waiting after restart. Explicit

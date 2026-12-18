@@ -692,6 +692,11 @@ impl AgentKernel {
             {
                 return Err(TurnError::Capacity);
             }
+            command_execution = self.inner.execution_messages.reserve_batch(
+                &session_id,
+                inputs.iter().map(|input| &input.message.message_id),
+                candidate.session.execution(),
+            )?;
             for input in inputs {
                 let bound_turn_id = (input.delivery == MessageDelivery::Steer)
                     .then(|| active.clone())
@@ -702,13 +707,6 @@ impl AgentKernel {
                     } else {
                         MessageTarget::NextTurn
                     };
-                if let Some(execution) = self.inner.execution_messages.reserve(
-                    &session_id,
-                    &input.message.message_id,
-                    candidate.session.execution(),
-                )? {
-                    command_execution.push(execution);
-                }
                 controls.push(
                     AgentControlRecord::new(
                         seq.checked_add(controls.len() as u64)
@@ -915,9 +913,7 @@ impl AgentKernel {
             }
         }
         outcome.committed(&command_publication(&receipt));
-        for reservation in command_execution {
-            self.inner.execution_messages.publish(Some(reservation));
-        }
+        self.inner.execution_messages.publish(command_execution);
         if let Some(reservation) = continuation {
             reservation.committed(receipt.control_seq() + 1);
         }

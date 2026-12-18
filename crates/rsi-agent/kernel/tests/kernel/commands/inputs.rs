@@ -433,6 +433,53 @@ async fn input_only_draft_and_durable_receipts_recover_without_domain_state() {
     }
 }
 
+#[tokio::test]
+async fn a_retried_command_batch_retains_the_original_execution_lease() {
+    use crate::execution_authority::tuple;
+    let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
+    let original = tuple::lease(
+        rsi_execution::ExecutionLocation::Local,
+        Arc::new(tuple::Gate::default()),
+        1,
+    );
+    let replacement = tuple::lease(
+        rsi_execution::ExecutionLocation::Local,
+        Arc::new(tuple::Gate::default()),
+        2,
+    );
+    *fixture.callback.inputs.lock().unwrap() = (0..8)
+        .map(|_| text_input(MessageDelivery::NextTurn, "work"))
+        .collect();
+    let request = fixture.invocation("leased-batch", true).await;
+    for lease in [original.clone(), replacement] {
+        let prepared = fixture
+            .kernel
+            .prepare_resume(&fixture.session_id)
+            .await
+            .unwrap()
+            .with_execution(lease)
+            .unwrap();
+        let receipt = fixture
+            .kernel
+            .execute(prepared, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(receipt.commit().command_inputs().len(), 8);
+    }
+    assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 1);
+    let executor = fixture.kernel.register("leased-batch".into()).unwrap();
+    let claim = fixture
+        .kernel
+        .claim("leased-batch", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.execution(), Some(&original));
+    fixture.kernel.release(&claim).unwrap();
+    drop(executor);
+    fixture.stop().await;
+}
+
 fn inputs(fixture: &Fixture) {
     *fixture.callback.inputs.lock().unwrap() = vec![
         text_input(MessageDelivery::NextStep, "Mode changed"),
