@@ -1,6 +1,6 @@
 use super::*;
 use rsi_agent_session_protocol::{AgentCancelCause, CancelReason, MessageDelivery};
-use rsi_user_questions_protocol::{QuestionAnswer, QuestionRequest};
+use rsi_user_questions_protocol::AnswerDraft;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -414,49 +414,13 @@ async fn attach_snapshot(
     Ok(before)
 }
 
-struct AnswerDraft {
-    request: QuestionRequest,
-    answers: Vec<String>,
-}
-impl AnswerDraft {
-    async fn prompt(&self, renderer: &Renderer) -> Result<()> {
-        let question = self
-            .request
-            .questions()
-            .get(self.answers.len())
-            .ok_or_else(|| session_error("answer draft has no unanswered question"))?;
-        notice(
-            renderer,
-            "answer_prompt",
-            json!({"request_id":self.request.id(),"index":self.answers.len()+1,"question":question,"review":self.request.review()}),
-        )
-        .await
-    }
-    fn push(&mut self, line: String) -> Result<()> {
-        if self.request.review().is_some() {
-            QuestionAnswer::select_review(&self.request, &line).map_err(session_error)?;
-            self.answers.push(line);
-            return Ok(());
-        }
-        let question = self
-            .request
-            .questions()
-            .get(self.answers.len())
-            .ok_or_else(|| session_error("answer draft has no unanswered question"))?;
-        let answer = line
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .and_then(|index| index.checked_sub(1))
-            .and_then(|index| question.options.get(index))
-            .cloned()
-            .unwrap_or(line);
-        if answer.trim().is_empty() {
-            return Err(session_error("answer must be nonempty"));
-        }
-        self.answers.push(answer);
-        Ok(())
-    }
+async fn prompt_answer(draft: &AnswerDraft, renderer: &Renderer) -> Result<()> {
+    let request = draft.request();
+    notice(
+        renderer,
+        "answer_prompt",
+        json!({"request_id":request.id(),"index":draft.answered()+1,"question":request.questions()[draft.answered()],"review":request.review()}),
+    ).await
 }
 
 /// Runs one line-oriented client over the transport-independent Session seam.
@@ -727,7 +691,7 @@ async fn run(
                         "answer" => {
                             let request = handle.pending_questions().await.map_err(session_error)?.into_iter().find(|request| request.id() == arguments)
                                 .ok_or_else(|| session_error("question is unavailable"))?;
-                            let next = AnswerDraft { request, answers: Vec::new() }; next.prompt(renderer).await?; draft = Some(next);
+                            let next = AnswerDraft::new(request); prompt_answer(&next,renderer).await?; draft = Some(next);
                         }
                         "output" => {
                             let mut parts = arguments.split_whitespace();
@@ -745,15 +709,12 @@ async fn run(
                     if name != "steer" { return Ok(false); }
                 }
                 if delivery != MessageDelivery::Steer && let Some(answer) = &mut draft {
-                    answer.push(text)?;
-                    if answer.answers.len() == answer.request.questions().len() {
+                    if let Some(reply) = answer.push(text).map_err(session_error)? {
                         let answer = draft.take().expect("complete answer draft");
-                        let reply = if answer.request.review().is_some() {
-                            QuestionAnswer::select_review(&answer.request, &answer.answers[0]).map_err(session_error)?
-                        } else { QuestionAnswer { review: None, answers: answer.answers } };
-                        let accepted = handle.answer_question(answer.request.id(), reply).await.map_err(session_error)?;
-                        notice(renderer, "question_answer", json!({"id":answer.request.id(),"accepted":accepted,"durability":"live_receipt"})).await?;
-                    } else { answer.prompt(renderer).await?; }
+                        let id = answer.request().id();
+                        let accepted = handle.answer_question(id, reply).await.map_err(session_error)?;
+                        notice(renderer, "question_answer", json!({"id":id,"accepted":accepted,"durability":"live_receipt"})).await?;
+                    } else { prompt_answer(answer,renderer).await?; }
                     return Ok(false);
                 }
                 if !owned.is_empty() { prune_owned(&handle, &mut owned).await?; }
@@ -1218,8 +1179,8 @@ mod tests {
 
     #[tokio::test]
     async fn answer_draft_rejects_empty_input_without_consuming_the_question() {
-        let mut draft = AnswerDraft {
-            request: QuestionRequest::new(
+        let mut draft = AnswerDraft::new(
+            rsi_user_questions_protocol::QuestionRequest::new(
                 "request".into(),
                 "session".into(),
                 "turn".into(),
@@ -1231,14 +1192,12 @@ mod tests {
                 None,
             )
             .unwrap(),
-            answers: Vec::new(),
-        };
-        assert!(draft.push("  ".into()).is_err());
-        assert!(draft.answers.is_empty());
-        draft.push("1".into()).unwrap();
-        assert_eq!(draft.answers, ["one"]);
-        assert!(draft.push("again".into()).is_err());
-        let (renderer, _) = tokio::sync::mpsc::channel(1);
-        assert!(draft.prompt(&renderer).await.is_err());
+        );
+        assert!(draft.push("  ").is_err());
+        assert_eq!(draft.answered(), 0);
+        let (renderer, mut messages) = tokio::sync::mpsc::channel(1);
+        prompt_answer(&draft, &renderer).await.unwrap();
+        assert!(messages.recv().await.is_some());
+        assert_eq!(draft.push("1").unwrap().unwrap().answers(), ["one"]);
     }
 }

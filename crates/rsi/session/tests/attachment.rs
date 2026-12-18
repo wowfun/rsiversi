@@ -2340,13 +2340,7 @@ async fn question_operations_preserve_shutdown_and_capacity_errors() {
         assert_eq!(handle.pending_questions().await, Err(expected.clone()));
         assert_eq!(
             handle
-                .answer_question(
-                    "q",
-                    QuestionAnswer {
-                        review: None,
-                        answers: vec!["answer".into()]
-                    }
-                )
+                .answer_question("q", QuestionAnswer::text(vec!["answer".into()]).unwrap())
                 .await,
             Err(expected)
         );

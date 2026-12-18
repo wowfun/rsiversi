@@ -10,7 +10,7 @@ publish = false
 futures-util.workspace = true
 async-trait.workspace = true
 rsi-meta-contract = { path = "../../rsi-meta/contract" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true

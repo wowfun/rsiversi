@@ -1457,9 +1457,8 @@ async fn stale_question_draft_is_not_dispatched_and_empty_draft_does_not_prefetc
     editor.insert("2").unwrap();
     client.state.answer = Some(state::Answer {
         scroll: 0,
-        request,
+        draft: rsi_user_questions_protocol::AnswerDraft::new(request),
         editor,
-        answers: Vec::new(),
     });
     client.interactions = Some(
         rsi_session_protocol::InteractionRetention::default()
@@ -2177,9 +2176,8 @@ async fn closed_review_renders_actions_and_preserves_invalid_draft_before_typed_
     );
     client.state.answer = Some(state::Answer {
         scroll: 0,
-        request: request.clone(),
+        draft: rsi_user_questions_protocol::AnswerDraft::new(request.clone()),
         editor: editor::Editor::default(),
-        answers: vec![],
     });
     for width in [80, 40] {
         let mut terminal =
@@ -2237,12 +2235,9 @@ async fn closed_review_renders_actions_and_preserves_invalid_draft_before_typed_
     let actual = handle.answers.lock().unwrap().clone();
     assert_eq!(actual.len(), 1);
     actual[0].validate_for(&request).unwrap();
+    assert_eq!(actual[0].review().unwrap().choice_id, "approve_execute");
     assert_eq!(
-        actual[0].review.as_ref().unwrap().choice_id,
-        "approve_execute"
-    );
-    assert_eq!(
-        actual[0].review.as_ref().unwrap().feedback.as_deref(),
+        actual[0].review().unwrap().feedback.as_deref(),
         Some("checked source")
     );
     surface.stop().await;

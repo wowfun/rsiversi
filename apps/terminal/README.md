@@ -625,8 +625,11 @@ Diagnostic delivery failure does not imply that a completed save was rolled back
 file exports use atomic replacement: the last successful replacement at the same
 path determines its contents; each result confirms its own replacement only.
 
-Terminal closed reviews accept a choice number followed by optional feedback
-under the [question protocol](../../crates/rsi-user-questions/protocol/README.md).
+Line and full-screen clients use the same
+[answer draft](../../crates/rsi-user-questions/protocol/README.md).
+They advance only after an accepted line. Full-screen editing keeps rejected
+input available for correction. A closed review accepts a choice number
+followed by optional feedback.
 
 `/history <query>` searches saved text across currently authorized registered
 workspaces. `/history workspace <query>` narrows to the current workspace;

@@ -462,10 +462,10 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
             handle
                 .answer_question(
                     request.id(),
-                    rsi_user_questions_protocol::QuestionAnswer {
-                        review: None,
-                        answers: vec!["approve_execute".into()]
-                    }
+                    rsi_user_questions_protocol::QuestionAnswer::text(vec![
+                        "approve_execute".into()
+                    ])
+                    .unwrap()
                 )
                 .await
                 .is_err()
@@ -508,9 +508,8 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
             plan_command(&handle, "off", "off").await;
             plan_command(&handle, "on-again", "").await;
         }
-        let reply = rsi_user_questions_protocol::QuestionAnswer {
-            answers: vec![],
-            review: Some(rsi_user_questions_protocol::ReviewAnswer {
+        let reply = rsi_user_questions_protocol::QuestionAnswer::closed(
+            rsi_user_questions_protocol::ReviewAnswer {
                 binding: request.review().unwrap().binding.clone(),
                 choice_id: if choice == "stale" {
                     "approve_execute"
@@ -519,8 +518,9 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
                 }
                 .into(),
                 feedback: Some("human feedback".into()),
-            }),
-        };
+            },
+        )
+        .unwrap();
         assert!(handle.answer_question(request.id(), reply).await.unwrap());
         worker.await.unwrap();
         let after = plan_view(&handle).await;

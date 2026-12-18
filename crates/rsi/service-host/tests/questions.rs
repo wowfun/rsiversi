@@ -19,10 +19,7 @@ fn request(id: &str) -> QuestionRequest {
     .unwrap()
 }
 fn answer(text: &str) -> QuestionAnswer {
-    QuestionAnswer {
-        review: None,
-        answers: vec![text.into()],
-    }
+    QuestionAnswer::text(vec![text.into()]).unwrap()
 }
 
 #[tokio::test]
@@ -115,10 +112,7 @@ async fn same_host_reconnect_replays_exact_request_and_receipts_are_idempotent()
             .answer(
                 "root",
                 "question",
-                QuestionAnswer {
-                    review: None,
-                    answers: vec!["a".into(), "b".into()]
-                }
+                QuestionAnswer::text(vec!["a".into(), "b".into()]).unwrap()
             )
             .await
             .is_err()

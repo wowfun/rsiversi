@@ -72,8 +72,8 @@ pub(super) fn input(state: &State) -> rsi_terminal_ui::Input<'_> {
         }),
         answer: state.answer.as_ref().map(|answer| rsi_terminal_ui::Answer {
             scroll: answer.scroll,
-            request: &answer.request,
-            answered: answer.answers.len(),
+            request: answer.draft.request(),
+            answered: answer.draft.answered(),
             editor: &answer.editor,
         }),
         ui_edit: state

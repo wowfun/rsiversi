@@ -1387,9 +1387,6 @@ impl SessionHandle for Handle {
         id: &str,
         answer: rsi_user_questions_protocol::QuestionAnswer,
     ) -> rsi_session_protocol::Result<bool> {
-        answer
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
         rsi_user_questions_protocol::validate_identity(id)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
         self.call(

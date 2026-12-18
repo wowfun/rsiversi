@@ -255,9 +255,8 @@ async fn protected_question_draft_remains_local_without_dispatch() {
     editor.insert("1").unwrap();
     client.state.answer = Some(state::Answer {
         scroll: 0,
-        request,
+        draft: rsi_user_questions_protocol::AnswerDraft::new(request),
         editor,
-        answers: vec![],
     });
     client.answer();
     assert!(client.tasks.is_empty() && handle.answers.lock().unwrap().is_empty());

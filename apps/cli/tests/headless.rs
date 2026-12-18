@@ -2037,10 +2037,9 @@ async fn real_question_tool_and_inspection_have_local_and_uds_parity() {
             attached.pending_questions().await.unwrap().as_slice(),
             std::slice::from_ref(&request)
         );
-        let answer = rsi_user_questions_protocol::QuestionAnswer {
-            review: None,
-            answers: vec!["my free answer".into()],
-        };
+        let answer =
+            rsi_user_questions_protocol::QuestionAnswer::text(vec!["my free answer".into()])
+                .unwrap();
         assert!(
             attached
                 .answer_question(request.id(), answer.clone())
@@ -2052,10 +2051,8 @@ async fn real_question_tool_and_inspection_have_local_and_uds_parity() {
             handle
                 .answer_question(
                     request.id(),
-                    rsi_user_questions_protocol::QuestionAnswer {
-                        review: None,
-                        answers: vec!["conflict".into()]
-                    }
+                    rsi_user_questions_protocol::QuestionAnswer::text(vec!["conflict".into()])
+                        .unwrap()
                 )
                 .await
                 .is_err()

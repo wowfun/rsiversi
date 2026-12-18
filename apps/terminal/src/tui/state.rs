@@ -156,8 +156,7 @@ impl Menu {
 #[derive(Debug)]
 pub(super) struct Answer {
     pub(super) scroll: usize,
-    pub(super) request: rsi_user_questions_protocol::QuestionRequest,
-    pub(super) answers: Vec<String>,
+    pub(super) draft: rsi_user_questions_protocol::AnswerDraft,
     pub(super) editor: Editor,
 }
 

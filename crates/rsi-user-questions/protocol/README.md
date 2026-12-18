@@ -21,12 +21,17 @@ suspended waiter from historical Tool Facts; the Agent Kernel repairs its Turn
 as interrupted. Receipt acceptance is live evidence and does not promise that
 the Agent already persisted its Tool result.
 
-Creating or decoding a request checks its complete wire shape and size once.
-An immutable request shares its body and encoded length across broker,
-observation and presentation handles. Session selection and uniqueness in a
-particular snapshot remain the receiver's responsibility. Answers are checked
-on decoding and admission. The broker checks the answer against the exact
-pending request before accepting it.
+Creation and decoding admit immutable documents. Request handles share their
+contents and encoded length. A receiver still checks Session selection and
+unique identities in its own snapshot. The broker matches answer count or
+closed review binding and choice against the exact pending request. A receipt
+and its waiter share the accepted answer until their independent releases.
+
+An ordinary answer draft admits each line in order, resolving an explicit
+suggestion number to the displayed text. The 64 KiB limit counts escaped
+JSON content, framing and room for a minimal answer to each remaining prompt.
+Invalid input leaves the draft at the same question. Closed review selection
+takes an explicit choice number and optional feedback in one step.
 Prompt, suggestion, and answer content remains verbatim data; terminal consumers
 own control-character filtering. The standard CLI applies its terminal renderer
 to all these fields, while JSONL preserves them as escaped JSON strings.

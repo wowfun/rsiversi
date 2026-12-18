@@ -172,6 +172,8 @@ admits at most 256 live requests and retains a separate FIFO of 256 settled
 answer receipts. Requests and answers follow the
 [User Questions contract](../../rsi-user-questions/protocol/README.md).
 Pending readers share immutable requests, including the prompt and choices.
+Answer matching uses the admitted document. The critical section covers
+matching, delivery and receipt publication without re-encoding the answer.
 Cancellation, waiter drop, and Host shutdown remove pending questions. Restart
 never recreates them. Waiter cleanup removes only its own registration, even
 after receipt eviction allows another request to reuse the identity.

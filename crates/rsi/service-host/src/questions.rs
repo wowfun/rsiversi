@@ -176,7 +176,6 @@ impl UserQuestions for QuestionBroker {
     ) -> Result<bool> {
         validate_identity(session_id)?;
         validate_identity(request_id)?;
-        answer.validate()?;
         let key = (session_id.to_owned(), request_id.to_owned());
         let mut state = self
             .inner
@@ -227,10 +226,9 @@ impl PluginFactory for QuestionBrokerFactory {
                 "question broker configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::with_state(ConfigValue::Null, (), 0))
+        Ok(PreparedActivation::new(ConfigValue::Null))
     }
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let (): () = plan.take_state()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let broker = Arc::new(QuestionBroker::default());
         let cleanup = broker.clone();
         plan.defer(

@@ -169,39 +169,41 @@ fn validate_questions(questions: &[Question]) -> Result<()> {
     Ok(())
 }
 
-/// Ordered free-text answers. Selecting a suggestion sends its exact text.
+/// An admitted answer shared by the waiter and its live receipt.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "QuestionAnswerWire")]
-pub struct QuestionAnswer {
-    /// Closed review answer; ordinary answer strings must be empty in this variant.
-    #[serde(default)]
-    pub review: Option<ReviewAnswer>,
-    /// One nonempty answer for each question, in request order.
-    pub answers: Vec<String>,
-}
+pub struct QuestionAnswer(std::sync::Arc<QuestionAnswerWire>);
 
 impl QuestionAnswer {
-    /// Validates the answer document before request lookup.
-    pub fn validate(&self) -> Result<()> {
-        if let Some(review) = &self.review {
-            review.validate()?;
-            if !self.answers.is_empty() {
-                return Err(invalid("review cannot contain ordinary answers"));
-            }
-            return bounded(self).map(drop);
-        }
-        if !(1..=3).contains(&self.answers.len())
-            || self.answers.iter().any(|answer| answer.trim().is_empty())
-        {
-            return Err(invalid("expected one to three nonempty answers"));
-        }
-        bounded(self).map(drop)
+    /// One nonempty text per question, in request order.
+    pub fn text(answers: Vec<String>) -> Result<Self> {
+        Self::try_from(QuestionAnswerWire {
+            review: None,
+            answers,
+        })
+    }
+
+    /// An explicit action and optional feedback.
+    pub fn closed(review: ReviewAnswer) -> Result<Self> {
+        Self::try_from(QuestionAnswerWire {
+            review: Some(review),
+            answers: vec![],
+        })
+    }
+
+    /// Text answers in request order. Empty for a closed review.
+    pub fn answers(&self) -> &[String] {
+        &self.0.answers
+    }
+
+    /// Explicit choice and feedback for a closed review.
+    pub fn review(&self) -> Option<&ReviewAnswer> {
+        self.0.review.as_ref()
     }
 
     /// Validates correspondence to this exact request.
     pub fn validate_for(&self, request: &QuestionRequest) -> Result<()> {
-        self.validate()?;
-        match (&self.review, request.review()) {
+        match (self.review(), request.review()) {
             (Some(answer), Some(review))
                 if answer.binding == review.binding
                     && review
@@ -214,7 +216,7 @@ impl QuestionAnswer {
             (None, None) => {}
             _ => return Err(invalid("answer does not match the exact closed review")),
         }
-        if self.answers.len() != request.questions().len() {
+        if self.answers().len() != request.questions().len() {
             return Err(invalid("answer count does not match the request"));
         }
         Ok(())
@@ -226,10 +228,8 @@ impl QuestionAnswer {
         let review = request
             .review()
             .ok_or_else(|| invalid("request is not a closed review"))?;
-        let (number, feedback) = input
-            .trim()
-            .split_once(char::is_whitespace)
-            .unwrap_or((input.trim(), ""));
+        let input = input.trim();
+        let (number, feedback) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         let index = number
             .parse::<usize>()
             .ok()
@@ -241,17 +241,100 @@ impl QuestionAnswer {
             .choices
             .get(index)
             .ok_or_else(|| invalid("review choice is out of range"))?;
-        let answer = Self {
-            answers: vec![],
-            review: Some(ReviewAnswer {
-                binding: review.binding.clone(),
-                choice_id: choice.id.clone(),
-                feedback: (!feedback.trim().is_empty()).then(|| feedback.trim().to_owned()),
-            }),
-        };
-        answer.validate_for(request)?;
-        Ok(answer)
+        let feedback = feedback.trim();
+        Self::closed(ReviewAnswer {
+            binding: review.binding.clone(),
+            choice_id: choice.id.clone(),
+            feedback: (!feedback.is_empty()).then(|| feedback.to_owned()),
+        })
     }
+}
+
+/// Ordered terminal answers for a single live question request.
+#[derive(Debug)]
+pub struct AnswerDraft {
+    request: QuestionRequest,
+    answers: Vec<String>,
+    available: usize,
+}
+
+impl AnswerDraft {
+    /// Opens a draft at the first question.
+    pub fn new(request: QuestionRequest) -> Self {
+        let available = text_space(request.questions().len());
+        Self {
+            request,
+            answers: Vec::new(),
+            available,
+        }
+    }
+
+    /// The displayed request, including any closed review.
+    pub const fn request(&self) -> &QuestionRequest {
+        &self.request
+    }
+
+    /// Position of the next question to display.
+    pub fn answered(&self) -> usize {
+        self.answers.len()
+    }
+
+    /// Maximum raw input for the next prompt. Escaping is checked on submission.
+    pub fn input_limit(&self) -> usize {
+        if self.request.review().is_some() {
+            MAXIMUM_QUESTION_BYTES
+        } else {
+            self.available + 1
+        }
+    }
+
+    /// Appends a line or returns the complete answer, draining the draft.
+    /// Rejected input leaves the current prompt and earlier answers intact.
+    pub fn push<'a>(
+        &mut self,
+        input: impl Into<std::borrow::Cow<'a, str>>,
+    ) -> Result<Option<QuestionAnswer>> {
+        let input = input.into();
+        if self.request.review().is_some() {
+            return QuestionAnswer::select_review(&self.request, &input).map(Some);
+        }
+        let questions = self.request.questions();
+        let question = &questions[self.answers.len()];
+        let text = input
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| question.options.get(i))
+            .map_or(input, |text| std::borrow::Cow::Borrowed(text.as_str()));
+        consume_text(&mut self.available, &text)?;
+        self.answers.push(text.into_owned());
+        if self.answers.len() < questions.len() {
+            return Ok(None);
+        }
+        self.available = text_space(questions.len());
+        Ok(Some(QuestionAnswer(std::sync::Arc::new(
+            QuestionAnswerWire {
+                review: None,
+                answers: std::mem::take(&mut self.answers),
+            },
+        ))))
+    }
+}
+
+// Reserve commas and one minimal nonempty JSON string per question.
+fn text_space(count: usize) -> usize {
+    MAXIMUM_QUESTION_BYTES - br#"{"review":null,"answers":[]}"#.len() - (count - 1) - count * 3
+}
+fn consume_text(available: &mut usize, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(invalid("answer must be nonempty"));
+    }
+    let extra = bounded(&text)? - 3;
+    *available = available
+        .checked_sub(extra)
+        .ok_or_else(|| invalid("question document exceeds 64 KiB"))?;
+    Ok(())
 }
 
 /// Validates an opaque routing identity at a control boundary.
@@ -373,7 +456,7 @@ impl TryFrom<QuestionRequestWire> for QuestionRequest {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QuestionAnswerWire {
     #[serde(default)]
@@ -384,12 +467,22 @@ struct QuestionAnswerWire {
 impl TryFrom<QuestionAnswerWire> for QuestionAnswer {
     type Error = QuestionError;
     fn try_from(wire: QuestionAnswerWire) -> Result<Self> {
-        let value = Self {
-            review: wire.review,
-            answers: wire.answers,
-        };
-        value.validate()?;
-        Ok(value)
+        if let Some(review) = &wire.review {
+            if !wire.answers.is_empty() {
+                return Err(invalid("review cannot contain ordinary answers"));
+            }
+            // Two 256-byte identities and 4 KiB of feedback fit even with 6x JSON escaping.
+            review.validate()?;
+        } else {
+            if !(1..=3).contains(&wire.answers.len()) {
+                return Err(invalid("expected one to three nonempty answers"));
+            }
+            let mut available = text_space(wire.answers.len());
+            for text in &wire.answers {
+                consume_text(&mut available, text)?;
+            }
+        }
+        Ok(Self(std::sync::Arc::new(wire)))
     }
 }
 
@@ -455,25 +548,33 @@ mod tests {
             assert!(QuestionAnswer::select_review(&request, input).is_err());
         }
         let answer = QuestionAnswer::select_review(&request, "1 please proceed").unwrap();
-        assert_eq!(answer.review.as_ref().unwrap().choice_id, "approve_execute");
+        assert_eq!(answer.review().unwrap().choice_id, "approve_execute");
         assert_eq!(
-            answer.review.as_ref().unwrap().feedback.as_deref(),
+            answer.review().unwrap().feedback.as_deref(),
             Some("please proceed")
         );
         assert!(
-            QuestionAnswer {
-                review: None,
-                answers: vec!["Approve".into()]
-            }
-            .validate_for(&request)
-            .is_err()
+            QuestionAnswer::text(vec!["Approve".into()])
+                .unwrap()
+                .validate_for(&request)
+                .is_err()
         );
-        let mut stale = answer.clone();
-        stale.review.as_mut().unwrap().binding = "old-plan".into();
-        assert!(stale.validate_for(&request).is_err());
-        let mut unknown = answer.clone();
-        unknown.review.as_mut().unwrap().choice_id = "execute_other".into();
-        assert!(unknown.validate_for(&request).is_err());
+        let mut stale = answer.review().unwrap().clone();
+        stale.binding = "old-plan".into();
+        assert!(
+            QuestionAnswer::closed(stale)
+                .unwrap()
+                .validate_for(&request)
+                .is_err()
+        );
+        let mut unknown = answer.review().unwrap().clone();
+        unknown.choice_id = "execute_other".into();
+        assert!(
+            QuestionAnswer::closed(unknown)
+                .unwrap()
+                .validate_for(&request)
+                .is_err()
+        );
         assert!(
             QuestionAnswer::select_review(&request, &format!("1 {}", "x".repeat(4097))).is_err()
         );
@@ -481,6 +582,68 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
         roundtrip.validate_for(&request).unwrap();
     }
+    #[test]
+    fn answer_draft_reserves_escaped_framing_and_accepts_the_exact_limit() {
+        for count in 1..=3 {
+            let questions = (0..count)
+                .map(|i| Question {
+                    id: i.to_string(),
+                    prompt: "下一步？".into(),
+                    options: vec!["x".into()],
+                })
+                .collect();
+            let request = QuestionRequest::new(
+                "id".into(),
+                "session".into(),
+                "turn".into(),
+                questions,
+                None,
+            )
+            .unwrap();
+            let mut draft = AnswerDraft::new(request.clone());
+            let mut answers = vec!["x".to_owned(); count];
+            answers[0] = "问题\n\"\0".into();
+            let wire = serde_json::json!({"review":null,"answers":answers});
+            let padding = MAXIMUM_QUESTION_BYTES - serde_json::to_vec(&wire).unwrap().len();
+            answers[0].push_str(&"x".repeat(padding + 1));
+            assert!(QuestionAnswer::text(answers.clone()).is_err());
+            assert!(draft.push(&answers[0]).is_err());
+            assert_eq!(draft.answered(), 0);
+            answers[0].pop();
+            let mut reply = draft.push(&answers[0]).unwrap();
+            for i in 1..count {
+                assert!(reply.is_none());
+                assert!(draft.push("too long").is_err());
+                assert_eq!(draft.answered(), i);
+                reply = draft.push("1").unwrap();
+            }
+            let reply = reply.unwrap();
+            assert_eq!(reply.answers(), answers);
+            reply.validate_for(&request).unwrap();
+            assert!(std::ptr::eq(reply.answers(), reply.clone().answers()));
+            let bytes = serde_json::to_vec(&reply).unwrap();
+            assert_eq!(bytes.len(), MAXIMUM_QUESTION_BYTES);
+            assert_eq!(
+                serde_json::from_slice::<QuestionAnswer>(&bytes).unwrap(),
+                reply
+            );
+        }
+    }
+
+    #[test]
+    fn largest_review_fits_without_measuring_the_answer_document() {
+        let value = QuestionAnswer::closed(ReviewAnswer {
+            binding: "\\".repeat(256),
+            choice_id: "\"".repeat(256),
+            feedback: Some("\0".repeat(4096)),
+        })
+        .unwrap();
+        assert!(serde_json::to_vec(&value).unwrap().len() < MAXIMUM_QUESTION_BYTES);
+        let mut mixed = serde_json::to_value(value).unwrap();
+        mixed["answers"] = serde_json::json!(["ordinary"]);
+        assert!(serde_json::from_value::<QuestionAnswer>(mixed).is_err());
+    }
+
     #[test]
     fn decoding_rejects_invalid_answer_and_request_documents() {
         for answers in [
@@ -494,10 +657,7 @@ mod tests {
                     .is_err()
             );
         }
-        let valid = QuestionAnswer {
-            review: None,
-            answers: vec!["one".into()],
-        };
+        let valid = QuestionAnswer::text(vec!["one".into()]).unwrap();
         assert_eq!(
             serde_json::from_value::<QuestionAnswer>(serde_json::to_value(&valid).unwrap())
                 .unwrap(),

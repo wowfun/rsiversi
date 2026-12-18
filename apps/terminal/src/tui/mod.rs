@@ -1668,11 +1668,11 @@ impl Client {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.questions().contains(&request))
                 {
+                    let draft = rsi_user_questions_protocol::AnswerDraft::new(request);
                     self.state.answer = Some(state::Answer {
                         scroll: 0,
-                        request,
-                        answers: Vec::new(),
-                        editor: editor::Editor::default(),
+                        editor: editor::Editor::with_text(String::new(), draft.input_limit()),
+                        draft,
                     });
                 } else {
                     self.state.notice("Question is no longer live");
@@ -1812,67 +1812,40 @@ impl Client {
         if !self
             .interactions
             .as_ref()
-            .is_some_and(|snapshot| snapshot.questions().contains(&answer.request))
+            .is_some_and(|snapshot| snapshot.questions().contains(answer.draft.request()))
         {
             self.state.answer = None;
             self.state
                 .notice("Question was settled or withdrawn; answer was not sent");
             return;
         }
-        let raw = answer.editor.text().to_owned();
-        let review_reply = if answer.request.review().is_some() {
-            match rsi_user_questions_protocol::QuestionAnswer::select_review(&answer.request, &raw)
-            {
-                Ok(reply) => Some(reply),
-                Err(problem) => {
-                    self.state.notice(problem.to_string());
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        let question = &answer.request.questions()[answer.answers.len()];
-        let text = raw
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| question.options.get(i))
-            .cloned()
-            .unwrap_or(raw);
-        if text.trim().is_empty() {
-            return;
-        }
-        answer.answers.push(text);
-        answer.scroll = 0;
-        let _ = answer.editor.take();
-        if answer.answers.len() == answer.request.questions().len() {
-            let reply =
-                review_reply.unwrap_or_else(|| rsi_user_questions_protocol::QuestionAnswer {
-                    review: None,
-                    answers: answer.answers.clone(),
-                });
-            if let Err(problem) = reply.validate_for(&answer.request) {
-                answer.answers.pop();
+        let reply = match answer.draft.push(answer.editor.text()) {
+            Err(problem) => {
                 self.state.notice(problem.to_string());
                 return;
             }
-            let request = answer.request.clone();
-            let handle = self.handle.clone();
-            self.state.answer = None;
-            self.spawn(async move {
-                let accepted = handle
-                    .answer_question(request.id(), reply)
-                    .await
-                    .map_err(error)?;
-                Ok(Update::Notice(if accepted {
-                    String::new()
-                } else {
-                    "Question is no longer live; reopen questions".into()
-                }))
-            });
-        }
+            Ok(None) => {
+                answer.scroll = 0;
+                let _ = answer.editor.take();
+                answer.editor.limit = answer.draft.input_limit();
+                return;
+            }
+            Ok(Some(reply)) => reply,
+        };
+        let request = answer.draft.request().clone();
+        let handle = self.handle.clone();
+        self.state.answer = None;
+        self.spawn(async move {
+            let accepted = handle
+                .answer_question(request.id(), reply)
+                .await
+                .map_err(error)?;
+            Ok(Update::Notice(if accepted {
+                String::new()
+            } else {
+                "Question is no longer live; reopen questions".into()
+            }))
+        });
     }
 }
 
@@ -2089,7 +2062,6 @@ async fn run_inner(
             if let Some(selection) = setup.chosen.take() { client.select_model(selection); dirty = true; }
             client.state.busy = client.submission.busy;
             client.state.editor.set_retention_limit((4 * 1024 * 1024usize).saturating_sub(client.draft_reference_retention()));
-            if let Some(answer) = &mut client.state.answer { answer.editor.limit = rsi_user_questions_protocol::MAXIMUM_QUESTION_BYTES.saturating_sub(answer.answers.iter().map(String::len).sum()); }
             tokio::select! {
                 () = application_work.stop.cancelled() => break,
                 Some((session, result)) = exports.next() => {
@@ -2403,7 +2375,7 @@ async fn run_inner(
                         },
                         CliRenderMessage::Event(CliEvent::Interactions { snapshot }) => {
                             client.state.questions = snapshot.questions().len(); client.state.approvals = snapshot.approvals().len();
-                            if client.state.answer.as_ref().is_some_and(|answer| !snapshot.questions().contains(&answer.request)) { client.state.answer = None; client.state.notice("Question settled or withdrawn; answer draft closed"); }
+                            if client.state.answer.as_ref().is_some_and(|answer| !snapshot.questions().contains(answer.draft.request())) { client.state.answer = None; client.state.notice("Question settled or withdrawn; answer draft closed"); }
                             client.interactions = Some(snapshot);
                         },
                         CliRenderMessage::Event(CliEvent::Control { record, .. }) => { client.state.slash.invalidate(); match record.body() {

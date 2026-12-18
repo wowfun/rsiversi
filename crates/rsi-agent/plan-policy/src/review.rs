@@ -311,9 +311,9 @@ impl ToolExecutor for PlanTool {
         if execution.cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
+        let answer = answer.map_err(tool_error)?;
         let answer = answer
-            .map_err(tool_error)?
-            .review
+            .review()
             .ok_or_else(|| tool_error("typed review answer is required"))?;
         let decision = match answer.choice_id.as_str() {
             "approve_execute" => Decision::ApproveExecute,
@@ -326,7 +326,7 @@ impl ToolExecutor for PlanTool {
             mode_revision,
             review_revision,
             decision,
-            feedback: answer.feedback,
+            feedback: answer.feedback.clone(),
         })
     }
 }
