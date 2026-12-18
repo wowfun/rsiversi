@@ -205,21 +205,19 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     labels![index] = mountModelLabel(options.labels!.handle, name, entry, "option", selected);
   }
 
-  // An unextended catalog needs only one listener, regardless of its size.
-  function syncLabels() {
+  // Once installed, the shared outlet notification also restores the fallback.
+  function attachLabels() {
     const {slots, handle} = options.labels!;
-    if (slots.contributionsFor(handle.name).length) {
-      if (labels) return;
-      labels = [];
-      visible.forEach((entry, i) => labelOption(i, entry, matches(selectedRef, entry)));
-    } else if (labels) {
-      labels.forEach((label, i) => {
-        label.dispose();
-        label.element.hidden = false;
-        label.element.textContent = visible[i]!.model;
+    if (!slots.contributionsFor(handle.name).length) {
+      stopWatching ??= slots.subscribe(handle.name, () => {
+        if (stopWatching) attachLabels();
       });
-      labels = undefined;
+      return;
     }
+    stopWatching?.();
+    stopWatching = undefined;
+    labels = [];
+    visible.forEach((entry, i) => labelOption(i, entry, matches(selectedRef, entry)));
   }
 
   function reveal() {
@@ -369,10 +367,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     searchInput,
     listbox,
     update(models, selected, latest) {
-      if (!stopWatching && options.labels?.slots.activeSessionId) {
-        stopWatching = options.labels.slots.subscribe(options.labels.handle.name, syncLabels);
-        syncLabels();
-      }
+      if (!labels && !stopWatching && options.labels?.slots.activeSessionId) attachLabels();
       const language = localeStore.getSnapshot();
       const refresh = language !== locale || models !== allModels;
       if (!refresh && latest === latestDescription && selected === selectedRef) return;

@@ -10063,11 +10063,22 @@ async function checkModelExtensions(context, origin, locale) {
     const trigger = page.locator('[data-action="model-options"]');
     assert.equal(await trigger.textContent(), 'chat:v1');
     const base = await trigger.getAttribute('aria-label');
+    await trigger.evaluate(button => {
+      const {slots} = window.__E2E__.app;
+      const label = 'conversation.input.model.label';
+      const stop = slots.subscribe(label, () => button.popoverTargetElement.hidePopover());
+      button.click();
+      const release = slots.register({slot:label, pluginId:'retired', id:'old', order:0, render() {}});
+      stop();
+      release();
+    });
     await trigger.click();
     const menu = page.locator('.rsi-model-menu:popover-open');
     const search = menu.locator('[data-action="search-models"]');
     await search.focus();
     const option = menu.getByRole('button',{name:'Format'});
+    assert.equal(await menu.locator('[data-slot="conversation.input.model.label"]').count(), 0,
+      'an install racing with close cannot allocate outlets on the next open');
     await page.evaluate(() => {
       const plugin = window.__E2E__.app.slots.forGeneration('format@1', 'format');
       window.__modelLabels = [];
@@ -10140,7 +10151,15 @@ async function checkModelExtensions(context, origin, locale) {
     await option.click();
     await page.evaluate(() => window.__removePane());
     assert(await option.evaluate(el => el === document.activeElement));
-    await page.evaluate(() => window.__removeLabel());
+    const restoredNames = await names.evaluateAll(rows => {
+      const observer = new MutationObserver(() => {});
+      for (const name of rows) observer.observe(name,{childList:true});
+      window.__removeLabel();
+      const added = observer.takeRecords().reduce((count, record) => count + record.addedNodes.length, 0);
+      observer.disconnect();
+      return added;
+    });
+    assert.equal(restoredNames, 2, 'one fallback for each deployment');
     assert.equal(await trigger.textContent(), 'chat:v1');
     assert.deepEqual(await names.allTextContents(), ['chat:v1','chat:v1']);
     assert(await names.evaluateAll(rows => rows.every(name => name.checkVisibility())),

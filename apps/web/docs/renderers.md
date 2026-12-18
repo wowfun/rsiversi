@@ -27,6 +27,12 @@ owns only its registration or mount. Calling it again leaves a replacement
 intact. The registry tracks `activeSessionId` from the workbench store across
 initial load, session creation, workspace switches, forks, and manual selection
 so stale action callbacks become inert immediately on unmount or session change.
+Visible outlets under one declaration share registration notifications and,
+for Session controls, Session changes. Their mounts and actions are distinct.
+Hiding the last outlet releases its subscriptions. Retiring a peer during
+notification cannot clear a host another owner has already reused. A hidden
+control has already released its host. Later disposal leaves that host alone.
+
 Each slot exposes an ordered snapshot and notifies its subscribers when its
 entries change. Moving a contribution publishes both slot snapshots before
 notifying either outlet. A composer contribution keeps its mounted controls,
@@ -130,7 +136,9 @@ and enforce the complete client composition contract:
   `model`. Their IDs and display names use the route's deployment and model.
   Keep the label noninteractive. Selection, effort, accessible name and
   the exact deployment and model pair stay with the owner. Removing the
-  renderer restores visible route names. Option buttons have 44 pixel touch targets.
+  renderer restores visible route names once. An open list installs label
+  outlets on first use and releases them when the rows leave the list or
+  the menu closes. Option buttons have 44 pixel touch targets.
 - `conversation.input.model.teamIcon` supplies the decorative glyph on the
   model button for a Session with teamwork enabled. The owner supplies its
   square size in CSS pixels and the accessible state. The icon has no action.

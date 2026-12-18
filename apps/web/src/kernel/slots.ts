@@ -167,6 +167,47 @@ interface SlotBucket {
   listeners: Set<() => void>;
 }
 
+interface ObservedOutlet extends SlotOutletController {
+  onEntries(): void;
+  onSession(): void;
+}
+
+/** Subscriptions belong to the declaration. A hidden rendering holds no listeners. */
+class SlotOutlets {
+  readonly visible = new Set<ObservedOutlet>();
+  private stopEntries?: () => void;
+  private stopSession?: () => void;
+
+  private readonly registry: SlotRegistry;
+  private readonly name: SlotName;
+
+  constructor(registry: SlotRegistry, name: SlotName) {
+    this.registry = registry;
+    this.name = name;
+  }
+
+  private notify(event: "onEntries" | "onSession") {
+    // A renderer can add or retire a peer synchronously. New peers already read the current snapshot.
+    if (this.visible.size === 1) {
+      for (const outlet of this.visible) return outlet[event]();
+    }
+    for (const outlet of [...this.visible]) outlet[event]();
+  }
+
+  show(outlet: ObservedOutlet, scope: SlotScope) {
+    this.visible.add(outlet);
+    this.stopEntries ??= this.registry.subscribe(this.name, () => this.notify("onEntries"));
+    if (scope !== "root") this.stopSession ??= this.registry.subscribeSession(() => this.notify("onSession"));
+  }
+
+  hide(outlet: ObservedOutlet) {
+    if (!this.visible.delete(outlet) || this.visible.size) return;
+    this.stopEntries?.();
+    this.stopSession?.();
+    this.stopEntries = this.stopSession = undefined;
+  }
+}
+
 interface SlotDeclarationRecord {
   readonly name: SlotName;
   readonly spec: SlotSpec;
@@ -174,7 +215,7 @@ interface SlotDeclarationRecord {
   readonly generationId: string | undefined;
   active: boolean;
   readonly activeInjectCleanups: Set<() => void>;
-  readonly mountedOutlets: Set<SlotOutletController>;
+  outlets?: SlotOutlets;
 }
 
 interface PendingInjectRecord {
@@ -367,7 +408,6 @@ export class SlotRegistry {
       generationId,
       active: true,
       activeInjectCleanups: new Set(),
-      mountedOutlets: new Set(),
     };
     this.#declarations.set(name, record);
 
@@ -397,7 +437,7 @@ export class SlotRegistry {
     if (this.#declarations.get(record.name) === record) {
       this.#declarations.delete(record.name);
     }
-    for (const outlet of record.mountedOutlets) outlet.dispose();
+    if (record.outlets) for (const outlet of record.outlets.visible) outlet.dispose();
     for (const cleanup of [...record.activeInjectCleanups]) {
       try {
         cleanup();
@@ -709,8 +749,7 @@ export class SlotRegistry {
 
     const opts: SlotOutletOptions = { visible: true, ...initialOptions };
     let disposed = false;
-    let unsubSlot: (() => void) | undefined;
-    let unsubSession: (() => void) | undefined;
+    const group = owner ? owner.outlets ??= new SlotOutlets(this, name) : new SlotOutlets(this, name);
 
     const list = spec.kind === "list" ? createSlotListRenderer<SlotScope>(element, tag, (item, host, scope) =>
       this.mountContribution(item, host, opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`, opts.props, scope)) : undefined;
@@ -897,40 +936,33 @@ export class SlotRegistry {
 
     // A notification may have captured this listener just before unsubscribe.
     const onSession = () => {
-      if (!unsubSession) return;
+      if (disposed || !opts.visible || effectiveScope() === "root") return;
       rejected = undefined;
       refresh();
     };
     const onEntries = () => {
-      if (!unsubSlot) return;
+      if (disposed || !opts.visible) return;
       if (spec.kind === "single" || spec.kind === "keyed") {
         const entries = this.contributionsFor(name);
         const head = spec.kind === "single" && !rejected ? entries[0] : entries.find(eligible);
         if (head === winner) return;
-        if (opts.focusOnRemoval && element.contains(doc.activeElement)) opts.focusOnRemoval();
+        if (opts.focusOnRemoval && element.contains(doc.activeElement)) {
+          opts.focusOnRemoval();
+          if (disposed || !opts.visible) return;
+        }
       }
       refresh();
     };
 
     const sync = () => {
       rejected = undefined;
-      if (opts.visible && !disposed) {
-        unsubSlot ??= this.subscribe(name, onEntries);
-      } else {
-        unsubSlot?.();
-        unsubSlot = undefined;
-      }
-      if (opts.visible && !disposed && effectiveScope() !== "root") {
-        unsubSession ??= this.subscribeSession(onSession);
-      } else {
-        unsubSession?.();
-        unsubSession = undefined;
-      }
+      if (opts.visible && !disposed) group.show(outlet, effectiveScope());
+      else group.hide(outlet);
       refresh();
     };
 
-    const outlet: SlotOutletController = {
-      element,
+    const outlet: ObservedOutlet = {
+      element, onEntries, onSession,
       update(next) {
         requireOwner();
         if (disposed) return;
@@ -953,11 +985,9 @@ export class SlotRegistry {
       dispose() {
         if (disposed) return;
         disposed = true;
-        owner?.mountedOutlets.delete(outlet);
-        sync();
+        if (opts.visible) sync();
       },
     };
-    owner?.mountedOutlets.add(outlet);
     sync();
     return outlet;
   }

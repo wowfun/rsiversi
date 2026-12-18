@@ -686,6 +686,104 @@ test("a list renderer that moves to another Session releases the outgoing action
   assert(!renders[1].isActionValid());
 });
 
+test("visible outlets of one owner share registration and Session notifications", () => {
+  const slots = new SlotRegistry();
+  const owner = slots.declareSlot("conversation.input.model.label");
+  slots.setActiveSession("one");
+  let subscribed = 0;
+  const watch = slots.subscribe.bind(slots);
+  const watchSession = slots.subscribeSession.bind(slots);
+  const counted = release => {
+    subscribed++;
+    return () => { subscribed--; release(); };
+  };
+  slots.subscribe = (...args) => counted(watch(...args));
+  slots.subscribeSession = listener => counted(watchSession(listener));
+  const doc = createMiniDocument();
+  const rows = Array.from({length:200}, () => owner.mountOutlet(doc.createElement("span")));
+  assert.equal(subscribed, 2);
+  const calls = [];
+  const release = slots.register({
+    slot:owner.name, pluginId:"test", id:"label", order:0,
+    render(host, ctx) {
+      calls.push(ctx);
+      host.textContent = ctx.sessionId ?? "root";
+    },
+  });
+  assert.equal(calls.length, 200);
+  rows[0].show(false);
+  rows[1].update({scope:"root"});
+  slots.setActiveSession("two");
+  assert.equal(calls.length, 399);
+  assert.equal(rows[1].element.textContent, "root");
+  assert.equal(rows[199].element.textContent, "two");
+  rows.forEach(row => row.show(false));
+  assert.equal(subscribed, 0);
+  assert(calls.every(ctx => !ctx.isActionValid()));
+  rows[1].show(true);
+  assert.equal(subscribed, 1);
+  rows[0].show(true);
+  assert.equal(subscribed, 2);
+  release();
+  assert(calls.every(ctx => !ctx.isActionValid()));
+  owner.dispose();
+  assert.equal(subscribed, 0);
+});
+
+test("a renderer can retire a sibling without clearing its recycled host", () => {
+  const slots = new SlotRegistry();
+  const doc = createMiniDocument();
+  const owner = slots.declareSlot("conversation.input.model.label");
+  slots.setActiveSession("a");
+  owner.mountOutlet(doc.createElement("span"));
+  const other = doc.createElement("span");
+  const peer = owner.mountOutlet(other);
+  slots.register({
+    slot:owner.name, pluginId:"test", id:"transfer", order:0,
+    render() {
+      peer.dispose();
+      other.textContent = "reused";
+    },
+  });
+  assert.equal(other.textContent, "reused");
+  owner.dispose();
+  assert.equal(other.textContent, "reused");
+});
+
+test("focus recovery can give a replaced control to its new owner", () => {
+  const slots = new SlotRegistry();
+  slots.setActiveSession("a");
+  const owner = slots.declareSlot("conversation.session.header.corner");
+  const host = createMiniDocument().createElement("span");
+  host.contains = () => true;
+  const release = slots.register({
+    slot: owner.name, pluginId: "controls", id: "inspect", order: 1,
+    render(target) { target.textContent = "inspect"; },
+  });
+  const outlet = owner.mountOutlet(host, {
+    focusOnRemoval() {
+      outlet.dispose();
+      host.textContent = "new owner";
+    },
+  });
+  release();
+  assert.equal(host.textContent, "new owner");
+  owner.dispose();
+});
+
+test("the last hidden outlet cannot clear a reused host on disposal", () => {
+  const slots = new SlotRegistry();
+  const owner = slots.declareSlot("conversation.input.model.label");
+  slots.setActiveSession("a");
+  const host = createMiniDocument().createElement("span");
+  const outlet = owner.mountOutlet(host);
+  outlet.show(false);
+  owner.dispose();
+  host.textContent = "reused";
+  outlet.dispose();
+  assert.equal(host.textContent, "reused");
+});
+
 test("a pending Session notification cannot clear a reused outlet after disposal", () => {
   const slots = new SlotRegistry();
   slots.setActiveSession("first");
