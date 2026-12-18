@@ -490,8 +490,14 @@ ACP explicitly derives
 an isolated catalog for `acp-internal`, with no user roots or default override.
 On Linux, ACP private input preparation is supplied by the Service's ordinary composition
 source owner. It binds each root Session ID and canonical cwd to a private MCP
-service and generation before draft creation. Environment values resolve through
-ephemeral credential references. Only the manifest snapshot encoded from the
+service and generation before draft creation. It consumes the
+[admitted ACP definitions](../../rsi-acp/protocol/README.md) directly and checks
+the canonical directory against the ACP length limit. The private MCP service
+validates the converted configuration before discovery.
+Resident reuse requires the same canonical cwd and exact typed server inputs,
+including private environment values and metadata. Nonempty server lists are
+compared by a process-local digest. The empty case needs no digest. Environment
+values resolve through ephemeral credential references. Only the manifest snapshot encoded from the
 private service's frozen servers enters Agent durability. Cold restore requires the caller's configuration and secrets again,
 compares the discovered manifest, and rejects missing or changed declarations.
 Output declarations belong to current-plugin admission and do not participate

@@ -19,8 +19,9 @@ The bound covers the compact encoded array, including escaping. External
 setup messages and locally supplied stdio definitions share the same field
 and byte limits. Locally prepared definitions are immutable until consumed
 by a client request. Empty arrays need no size pass.
-Commands and working directories are absolute; server names and environment keys
-are unique. Unsupported transports and malformed entries reject the entire
+Commands and working directories are absolute. The working directory and its
+canonical form are each limited to 4,096 UTF-8 bytes. Server names and environment
+keys are unique. Unsupported transports and malformed entries reject the entire
 request before any session or process exists. This precedes the upstream schema's
 permissive collection deserialization. Missing capability flags mean unsupported.
 Inbound typed messages are checked against schemas generated from the exact pinned

@@ -5,6 +5,26 @@ use rsi_acp_protocol::{
 use serde_json::json;
 
 #[test]
+fn setup_and_list_share_the_utf8_working_directory_limit() {
+    use rsi_acp_protocol::validate_list;
+    let mut cwd = std::env::current_dir()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    cwd.push(std::path::MAIN_SEPARATOR);
+    cwd.push('界');
+    cwd.push_str(&"x".repeat(rsi_acp_protocol::MAX_CWD_BYTES - cwd.len()));
+    let exact = json!({"cwd":cwd,"mcpServers":[]});
+    validate_session_setup(&exact, false).unwrap();
+    validate_list(&exact).unwrap();
+    cwd.push('x');
+    let oversized = json!({"cwd":cwd,"mcpServers":[]});
+    assert!(validate_session_setup(&oversized, false).is_err());
+    assert!(validate_list(&oversized).is_err());
+}
+
+#[test]
 fn new_session_results_use_the_same_identity_bound_as_incoming_messages() {
     for id in [String::new(), "界".repeat(86)] {
         assert!(

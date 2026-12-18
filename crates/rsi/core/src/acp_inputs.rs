@@ -46,7 +46,7 @@ impl std::fmt::Debug for PrivateInputs {
 }
 struct Binding {
     cwd: String,
-    request_sha256: [u8; 32],
+    servers_sha256: Option<[u8; 32]>,
     pin: AgentCompositionPin,
     fiber: FiberHandle,
     mcp: Arc<rsi_mcp::McpService>,
@@ -197,9 +197,10 @@ impl PrivateInputs {
         servers: Vec<schema::McpServer>,
         seed: Option<AgentGenerationSeed>,
     ) -> Result<(), Failure> {
-        let request_sha256: [u8; 32] =
-            Sha256::digest(serde_json::to_vec(&(&cwd, &servers)).map_err(|_| Failure::Parameters)?)
-                .into();
+        if cwd.len() > rsi_acp_protocol::MAX_CWD_BYTES {
+            return Err(Failure::Parameters);
+        }
+        let servers_sha256 = server_digest(&servers)?;
         let (receive, accepted, cancel_on_drop) = {
             let mut state = self.state.lock().expect("private ACP inputs");
             if self.stop.is_cancelled() {
@@ -208,7 +209,7 @@ impl PrivateInputs {
             if let Some(root) = state.roots.get(id) {
                 let binding = root.ready().ok_or(Failure::Busy)?;
                 return if binding.cwd == cwd
-                    && binding.request_sha256 == request_sha256
+                    && binding.servers_sha256 == servers_sha256
                     && matches_seed(binding.pin.domains().baseline(), seed.as_ref())
                 {
                     Ok(())
@@ -245,7 +246,7 @@ impl PrivateInputs {
                         cwd,
                         servers,
                         seed.as_ref(),
-                        request_sha256,
+                        servers_sha256,
                         cancellation.clone(),
                     )
                     .await;
@@ -325,7 +326,7 @@ impl PrivateInputs {
         cwd: String,
         servers: Vec<schema::McpServer>,
         seed: Option<&AgentGenerationSeed>,
-        request_sha256: [u8; 32],
+        servers_sha256: Option<[u8; 32]>,
         cancellation: CancellationToken,
     ) -> Result<Binding, Failure> {
         let (config, credentials) = configuration(id, &cwd, servers)?;
@@ -335,16 +336,21 @@ impl PrivateInputs {
             self.sandbox.clone(),
         ));
         let result = async {
-            let ids = config
-                .servers
-                .iter()
-                .map(|server| server.id.clone())
-                .collect::<Vec<_>>();
-            mcp.configure(config).await.map_err(|_| Failure::Backend)?;
-            for id in ids {
-                mcp.refresh(&id, None, cancellation.clone())
-                    .await
-                    .map_err(|_| Failure::Backend)?;
+            if !config.servers.is_empty() {
+                let ids = config
+                    .servers
+                    .iter()
+                    .map(|server| server.id.clone())
+                    .collect::<Vec<_>>();
+                mcp.configure(config).await.map_err(|error| match error {
+                    rsi_mcp::McpError::Protocol => Failure::Parameters,
+                    _ => Failure::Backend,
+                })?;
+                for id in ids {
+                    mcp.refresh(&id, None, cancellation.clone())
+                        .await
+                        .map_err(|_| Failure::Backend)?;
+                }
             }
             let manifest = mcp.manifest_snapshot().map_err(|_| Failure::Backend)?;
             if let Some(seed) = seed
@@ -358,7 +364,7 @@ impl PrivateInputs {
         match result {
             Ok((pin, fiber)) => Ok(Binding {
                 cwd,
-                request_sha256,
+                servers_sha256,
                 pin,
                 fiber,
                 mcp,
@@ -542,18 +548,24 @@ impl CredentialsResolve for Secrets {
         })
     }
 }
+fn server_digest(servers: &[schema::McpServer]) -> Result<Option<[u8; 32]>, Failure> {
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, servers).map_err(|_| Failure::Parameters)?;
+    Ok(Some(hash.finalize().into()))
+}
+
 fn configuration(
     id: &SessionId,
     cwd: &str,
     servers: Vec<schema::McpServer>,
 ) -> Result<(rsi_mcp::McpConfig, Secrets), Failure> {
-    rsi_acp_protocol::validate_session_setup(
-        &serde_json::json!({"cwd":cwd,"mcpServers":servers}),
-        false,
-    )
-    .map_err(|_| Failure::Parameters)?;
     let mut secrets = BTreeMap::new();
-    let mut config = rsi_mcp::McpConfig::default();
+    let mut config = rsi_mcp::McpConfig {
+        servers: Vec::with_capacity(servers.len()),
+    };
     for server in servers {
         let schema::McpServer::Stdio(server) = server else {
             return Err(Failure::Parameters);
@@ -569,10 +581,14 @@ fn configuration(
                 );
                 continue;
             }
-            let digest = hex::encode(Sha256::digest(
-                format!("{}\0{}\0{}", id.as_str(), server.name, entry.name).as_bytes(),
-            ));
-            let slot = format!("acp-{digest}");
+            let digest = Sha256::new()
+                .chain_update(id.as_str())
+                .chain_update([0])
+                .chain_update(&server.name)
+                .chain_update([0])
+                .chain_update(&entry.name)
+                .finalize();
+            let slot = format!("acp-{digest:x}");
             secrets.insert(
                 slot.clone(),
                 SecretValue::new(entry.value).map_err(|_| Failure::Parameters)?,
@@ -598,7 +614,6 @@ fn configuration(
             },
         });
     }
-    config.validate().map_err(|_| Failure::Parameters)?;
     Ok((config, Secrets(secrets)))
 }
 
@@ -641,6 +656,47 @@ mod claim_tests {
             accepted(worker, &CancellationToken::new()).now_or_never(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn resident_server_identity_covers_private_fields_and_metadata() {
+        let mut server = schema::McpServerStdio::new("fixture", std::env::current_exe().unwrap());
+        server
+            .env
+            .push(schema::EnvVariable::new("SETTING", "first"));
+        let digest = |s: &schema::McpServerStdio| {
+            server_digest(&[schema::McpServer::Stdio(s.clone())]).unwrap()
+        };
+        assert_eq!(server_digest(&[]).unwrap(), None);
+        let first = digest(&server);
+        assert!(first.is_some());
+        assert_eq!(first, digest(&server));
+        server.env[0].value = "next".into();
+        assert_ne!(first, digest(&server));
+        server.env[0].value = "first".into();
+        server.meta = Some(serde_json::Map::from_iter([("flag".into(), true.into())]));
+        assert_ne!(first, digest(&server));
+    }
+
+    #[test]
+    fn credential_slots_keep_the_exact_target_identity_without_exposing_values() {
+        let id = SessionId::new("acp-private").unwrap();
+        let mut server = schema::McpServerStdio::new("fixture", std::env::current_exe().unwrap());
+        server
+            .env
+            .push(schema::EnvVariable::new("SETTING", "private-value"));
+        server.env.push(schema::EnvVariable::new("EMPTY", ""));
+        let (config, secrets) =
+            configuration(&id, "/tmp", vec![schema::McpServer::Stdio(server)]).unwrap();
+        let expected = format!(
+            "acp-{}",
+            hex::encode(Sha256::digest(b"acp-private\0fixture\0SETTING"))
+        );
+        assert_eq!(secrets.0.len(), 1);
+        assert_eq!(secrets.0[&expected].expose_secret(), "private-value");
+        let visible = serde_json::to_string(&config).unwrap();
+        assert!(visible.contains(&expected));
+        assert!(!visible.contains("private-value"));
     }
 
     #[test]

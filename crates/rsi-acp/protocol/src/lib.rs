@@ -22,6 +22,8 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_DIRECTION_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum simultaneously outstanding requests in one connection.
 pub const MAX_PENDING: usize = 32;
+/// UTF-8 byte limit for a session working directory before and after resolution.
+pub const MAX_CWD_BYTES: usize = 4096;
 /// Maximum encoded session MCP configuration.
 pub const MAX_MCP_BYTES: usize = 256 * 1024;
 /// Shared identity of the native delegation Tool and its navigation hints.
@@ -86,7 +88,7 @@ pub fn validate_session_setup(params: &Value, existing: bool) -> Result<(), Erro
     {
         return Err(Error::Parameters);
     }
-    let cwd = text(params.get("cwd"), 4096)?;
+    let cwd = text(params.get("cwd"), MAX_CWD_BYTES)?;
     if !std::path::Path::new(cwd).is_absolute() || cwd.contains('\0') {
         return Err(Error::Parameters);
     }
@@ -283,7 +285,7 @@ pub fn validate_list(params: &Value) -> Result<(), Error> {
         text(Some(cursor), 2048)?;
     }
     if let Some(cwd) = params.get("cwd").filter(|cwd| !cwd.is_null()) {
-        let cwd = text(Some(cwd), 4096)?;
+        let cwd = text(Some(cwd), MAX_CWD_BYTES)?;
         if !std::path::Path::new(cwd).is_absolute() || cwd.contains('\0') {
             return Err(Error::Parameters);
         }
