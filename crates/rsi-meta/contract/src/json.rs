@@ -2,6 +2,41 @@ use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Number, Value};
 use std::fmt;
 
+/// Writes compact JSON and returns its encoded length.
+///
+/// # Errors
+/// Stops on serialization or I/O failure or before exceeding `maximum` bytes.
+/// Discard any prefix written on error.
+pub fn write_bounded_compact_json(
+    output: impl std::io::Write,
+    value: &(impl serde::Serialize + ?Sized),
+    maximum: usize,
+) -> serde_json::Result<usize> {
+    struct Bounded<W> {
+        output: W,
+        remaining: usize,
+    }
+    impl<W: std::io::Write> std::io::Write for Bounded<W> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.remaining {
+                return Err(std::io::Error::other("encoded JSON exceeds its byte limit"));
+            }
+            self.output.write_all(bytes)?;
+            self.remaining -= bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.output.flush()
+        }
+    }
+    let mut writer = Bounded {
+        output,
+        remaining: maximum,
+    };
+    serde_json::to_writer(&mut writer, value)?;
+    Ok(maximum - writer.remaining)
+}
+
 /// Decodes one ordered JSON value and rejects repeated decoded keys.
 /// The caller bounds the input bytes and decides which exact decimal
 /// representations (including integers outside i64/u64) it accepts.
@@ -132,6 +167,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_writer_enforces_wire_bytes_and_propagates_sink_errors() {
+        let value = serde_json::json!({"quoted": ["\u{1}", "\\", "\"", "🌲"]});
+        let encoded = serde_json::to_vec(&value).unwrap();
+        let size = encoded.len();
+        let mut bytes = Vec::new();
+        assert_eq!(
+            write_bounded_compact_json(&mut bytes, &value, size).unwrap(),
+            size
+        );
+        assert_eq!(bytes, encoded);
+        bytes.clear();
+        assert!(write_bounded_compact_json(&mut bytes, &value, size - 1).is_err());
+        assert!(bytes.len() < size && encoded.starts_with(&bytes));
+        let mut short = [0u8; 5];
+        assert!(write_bounded_compact_json(&mut short[..], &value, size).is_err());
+        assert_eq!(short, encoded[..short.len()]);
+    }
+
+    #[test]
     fn values_consume_the_same_limits_across_key_and_number_encodings() {
         let parse = |bytes: &[u8]| decode_unique_json(bytes, 1, 2, |_| Ok(()));
         assert_eq!(
@@ -139,8 +193,8 @@ mod tests {
             r#"{"a":1.50}"#
         );
         assert!(parse(br#"{"a":1,"b":2}"#).is_err());
-        assert!(parse(br#"[[]]"#).is_ok());
-        assert!(parse(br#"[[0]]"#).is_err());
+        assert!(parse(b"[[]]").is_ok());
+        assert!(parse(b"[[0]]").is_err());
         assert!(parse(b"1 true").is_err());
         assert!(decode_unique_json(br#"{"a":1,"\u0061":2}"#, 2, 4, |_| Ok(())).is_err());
         assert!(decode_unique_json(b"1.50", 0, 1, |_| Err("decimal rejected".into())).is_err());

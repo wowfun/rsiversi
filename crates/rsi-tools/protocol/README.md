@@ -48,6 +48,8 @@ calls and execution policies revalidate those invariants during
 deserialization rather than relying on a later runtime consumer.
 The argument decoder supplies its numeric checks and structural limits to the
 [shared JSON decoder](../../rsi-meta/contract/README.md).
+The same package bounds the compact JSON bytes sent to Tool counters and
+digests. An encoding failure publishes neither an identity nor a length.
 The byte limit applies both to the
 input and to its compact encoding, which can grow during exponent normalization.
 Checking an existing JSON value borrows its tree. Traversal space depends on

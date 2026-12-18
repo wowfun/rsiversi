@@ -312,31 +312,6 @@ pub(super) fn write_bounded_json(
     maximum: usize,
     kind: &str,
 ) -> Result<usize> {
-    struct Bounded<W> {
-        writer: W,
-        remaining: usize,
-    }
-
-    impl<W: Write> Write for Bounded<W> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.remaining = self
-                .remaining
-                .checked_sub(bytes.len())
-                .ok_or_else(|| std::io::Error::other("encoded value exceeds byte limit"))?;
-            self.writer.write_all(bytes)?;
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            self.writer.flush()
-        }
-    }
-
-    let mut bounded = Bounded {
-        writer,
-        remaining: maximum,
-    };
-    serde_json::to_writer(&mut bounded, value)
-        .map_err(|_| invalid(&format!("{kind} exceeds its byte bound")))?;
-    Ok(maximum - bounded.remaining)
+    rsi_meta_contract::write_bounded_compact_json(writer, value, maximum)
+        .map_err(|_| invalid(&format!("{kind} exceeds its byte bound")))
 }

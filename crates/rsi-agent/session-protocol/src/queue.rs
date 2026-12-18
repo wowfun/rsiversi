@@ -110,34 +110,12 @@ impl QueueMutationRequest {
     }
     /// Canonical closed-envelope digest without a second retained payload buffer.
     pub fn fingerprint(&self) -> Result<String> {
-        struct HashWriter {
-            hash: Sha256,
-            bytes: usize,
-        }
-        impl std::io::Write for HashWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                if bytes.len() > crate::MAXIMUM_SESSION_FACT_BYTES - self.bytes {
-                    return Err(std::io::Error::other(
-                        "queue request exceeds its encoded byte limit",
-                    ));
-                }
-                self.bytes += bytes.len();
-                self.hash.update(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
         self.validate_shape()?;
-        let mut writer = HashWriter {
-            hash: Sha256::new(),
-            bytes: 0,
-        };
-        writer.hash.update(b"rsi.queue-mutation.v1\0");
-        serde_json::to_writer(&mut writer, self)
+        let mut hash = Sha256::new();
+        hash.update(b"rsi.queue-mutation.v1\0");
+        crate::write_bounded_compact_json(&mut hash, self, crate::MAXIMUM_SESSION_FACT_BYTES)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        Ok(hex::encode(writer.hash.finalize()))
+        Ok(hex::encode(hash.finalize()))
     }
 }
 

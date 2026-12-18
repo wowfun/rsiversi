@@ -4,7 +4,7 @@
 #![warn(missing_docs)]
 
 mod json;
-pub use json::decode_unique_json;
+pub use json::{decode_unique_json, write_bounded_compact_json};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

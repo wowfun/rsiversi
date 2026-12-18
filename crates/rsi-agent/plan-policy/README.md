@@ -47,6 +47,9 @@ commands as read-only.
 The same plugin owns a second version-1 `rsi.plan-review` domain, reset on fork.
 `plan_write` replaces its saved title/body (complete encoded arguments at most
 32 KiB), identified by Session, exact producing Tool effect and SHA-256 digest.
+The size and digest cover the same compact JSON bytes. Publication checks the
+result against its intent, Session and effect. The domain codec checks the
+document and digest at proposal and recovery.
 It is root-only and Exclusive. Saved plans are data; saving grants no execution
 authority. The complete projection includes the current plan and last decision.
 
@@ -55,7 +58,12 @@ It requires enabled plan mode, no initial structured-output contract, and the
 exact current plan reference. Before parking, it freezes both domain revisions
 through the started-Tool settlement seam. The human sees that plan with closed
 choices `approve_execute`, `request_changes`, and `decline`; feedback is limited
-to 4 KiB. Suggested answers and arbitrary prose cannot approve a plan.
+to 4 KiB. The [question broker](../../rsi-user-questions/protocol/README.md)
+checks the request and the answer's binding and choices. The Plan Tool acts
+on that closed choice. It releases captured domain views and the decoded plan
+before waiting. Settlement rechecks both revisions against a fresh capture.
+Suggested answers and arbitrary prose cannot approve
+a plan.
 
 The settlement callback runs on successful saves and review requests.
 For a review it verifies the exact intent, plan reference and both

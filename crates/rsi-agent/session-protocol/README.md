@@ -131,10 +131,9 @@ argument editing. It does not change the command's typed execution arguments or
 grant dispatch authority. Every producer supplies the field; consumers never
 infer it from a name or description.
 
-The compact JSON length helper can stop at a caller-specified byte limit.
-It measures the serializer's UTF-8 output including escapes, without
-allocating the encoded document. A byte length alone establishes no
-schema, nesting or publication authority.
+Session payloads use the [shared byte limit](../../rsi-meta/contract/README.md)
+for compact JSON lengths, buffered Domain state and streamed digests.
+A byte length alone establishes no schema, nesting or publication authority.
 
 Domain control records have a 2 MiB complete encoded bound, including command
 inputs, invocation arguments, removals and the control envelope. SQLite Domain

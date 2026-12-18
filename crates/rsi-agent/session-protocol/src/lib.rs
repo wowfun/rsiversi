@@ -10,6 +10,7 @@ use rsi_ai_protocol::{
 use rsi_approval_protocol::{ApprovalDecision, ApprovalOutcome};
 pub use rsi_execution_protocol::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
 use rsi_media_protocol::MediaRef;
+pub use rsi_meta_contract::write_bounded_compact_json;
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{ToolCall, ToolResult, ToolResultIdentity};
 use serde::{Deserialize, Serialize};
@@ -3470,30 +3471,8 @@ pub fn bounded_compact_json_len(
     value: &(impl Serialize + ?Sized),
     maximum: usize,
 ) -> Result<usize> {
-    struct Counter {
-        bytes: usize,
-        maximum: usize,
-    }
-
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.bytes = self
-                .bytes
-                .checked_add(bytes.len())
-                .filter(|length| *length <= self.maximum)
-                .ok_or_else(|| std::io::Error::other("encoded JSON exceeds its byte limit"))?;
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut counter = Counter { bytes: 0, maximum };
-    serde_json::to_writer(&mut counter, value)
-        .map_err(|error| SessionError::Encoding(error.to_string()))?;
-    Ok(counter.bytes)
+    write_bounded_compact_json(std::io::sink(), value, maximum)
+        .map_err(|error| SessionError::Encoding(error.to_string()))
 }
 
 /// Validates one contiguous Fact sequence after an explicit cursor.

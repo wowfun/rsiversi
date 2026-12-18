@@ -33,29 +33,32 @@ pub(super) struct PlanRef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-struct Document {
-    title: String,
-    body: String,
+struct Document<Text = String> {
+    title: Text,
+    body: Text,
 }
 impl Document {
-    fn validate(&self) -> Result<(), String> {
+    fn digest(&self) -> Result<String, String> {
+        let mut hash = Sha256::new();
         if self.title.trim().is_empty()
             || self.body.trim().is_empty()
-            || serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > MAXIMUM_PLAN_BYTES
+            || rsi_agent_session_protocol::write_bounded_compact_json(
+                &mut hash,
+                self,
+                MAXIMUM_PLAN_BYTES,
+            )
+            .is_err()
         {
             return Err("plan requires a nonempty title and body within 32 KiB encoded".into());
         }
-        Ok(())
+        Ok(format!("{:x}", hash.finalize()))
     }
-    fn reference(&self, session_id: SessionId, effect_id: EffectId) -> PlanRef {
-        PlanRef {
+    fn reference(&self, session_id: SessionId, effect_id: EffectId) -> Result<PlanRef, String> {
+        Ok(PlanRef {
             session_id,
             effect_id,
-            sha256: format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(self).expect("document serialization"))
-            ),
-        }
+            sha256: self.digest()?,
+        })
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +67,25 @@ impl Document {
 struct SavedPlan {
     plan_ref: PlanRef,
     document: Document,
+}
+impl SavedPlan {
+    fn from_result(
+        value: &serde_json::Value,
+        session: &SessionId,
+        effect: &EffectId,
+        arguments: &serde_json::Value,
+    ) -> ContributionResult<Self> {
+        let saved = Self::deserialize(value).map_err(invalid)?;
+        let intent = Document::<&str>::deserialize(arguments).map_err(invalid)?;
+        if &saved.plan_ref.session_id != session
+            || &saved.plan_ref.effect_id != effect
+            || saved.document.title != intent.title
+            || saved.document.body != intent.body
+        {
+            return Err(invalid("saved plan differs from its exact ToolIntent"));
+        }
+        Ok(saved)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,16 +117,10 @@ impl ReviewState {
         &self,
         output: Option<&mut rsi_agent_session_protocol::ReferenceCollector>,
     ) -> Result<(), String> {
-        if let Some(saved) = &self.plan {
-            saved.document.validate()?;
-            if saved.plan_ref
-                != saved.document.reference(
-                    saved.plan_ref.session_id.clone(),
-                    saved.plan_ref.effect_id.clone(),
-                )
-            {
-                return Err("saved plan digest mismatch".into());
-            }
+        if let Some(saved) = &self.plan
+            && saved.plan_ref.sha256 != saved.document.digest()?
+        {
+            return Err("saved plan digest mismatch".into());
         }
         if let Some(receipt) = &self.last_review
             && (self.plan.as_ref().map(|p| &p.plan_ref) != Some(&receipt.plan_ref)
@@ -141,18 +157,12 @@ impl ToolSettlementContributor for PlanPolicy {
         }
         let (review_revision, mut state) = self.review.current(context.domains).map_err(invalid)?;
         if name == WRITE {
-            let document: Document = serde_json::from_value(arguments.clone()).map_err(invalid)?;
-            document.validate().map_err(invalid)?;
-            let saved = SavedPlan {
-                plan_ref: document
-                    .reference(context.header.session_id().clone(), effect_id.clone()),
-                document,
-            };
-            let actual: SavedPlan =
-                serde_json::from_value(context.result.value.clone()).map_err(invalid)?;
-            if actual != saved {
-                return Err(invalid("saved plan differs from its exact ToolIntent"));
-            }
+            let saved = SavedPlan::from_result(
+                &context.result.value,
+                context.header.session_id(),
+                effect_id,
+                arguments,
+            )?;
             state = ReviewState {
                 plan: Some(saved),
                 last_review: None,
@@ -168,9 +178,8 @@ impl ToolSettlementContributor for PlanPolicy {
                 conclusion: None,
             });
         }
-        let args: RequestArguments = serde_json::from_value(arguments.clone()).map_err(invalid)?;
-        let receipt: ReviewReceipt =
-            serde_json::from_value(context.result.value.clone()).map_err(invalid)?;
+        let args = RequestArguments::deserialize(arguments).map_err(invalid)?;
+        let receipt = ReviewReceipt::deserialize(&context.result.value).map_err(invalid)?;
         let (mode_revision, enabled) = self.state.current(context.domains).map_err(invalid)?;
         if !enabled
             || context.header.initial_output().is_some()
@@ -183,20 +192,21 @@ impl ToolSettlementContributor for PlanPolicy {
                 "plan review is stale or incompatible with this Session",
             ));
         }
-        state.last_review = Some(receipt.clone());
+        let decision = receipt.decision;
+        state.last_review = Some(receipt);
         let mut domains = vec![
             self.review
                 .propose(review_revision, &state)
                 .map_err(invalid)?,
         ];
-        if receipt.decision == Decision::ApproveExecute {
+        if decision == Decision::ApproveExecute {
             domains.push(self.state.propose(mode_revision, &false).map_err(invalid)?);
         }
         Ok(ToolSettlement {
             publications: vec![],
             require_uncancelled_turn: true,
             domains,
-            conclusion: (receipt.decision == Decision::Decline)
+            conclusion: (decision == Decision::Decline)
                 .then_some(ToolConclusion { structured: None }),
         })
     }
@@ -214,13 +224,8 @@ fn tool_error(error: impl std::fmt::Display) -> ToolError {
 }
 fn result(value: impl Serialize) -> rsi_tools_protocol::Result<ToolResult> {
     let value = serde_json::to_value(value).map_err(tool_error)?;
-    ToolResult::new(
-        value.clone(),
-        vec![ToolContent::Text {
-            text: value.to_string(),
-        }],
-        false,
-    )
+    let text = value.to_string();
+    ToolResult::new(value, vec![ToolContent::Text { text }], false)
 }
 #[async_trait]
 impl ToolExecutor for PlanTool {
@@ -244,9 +249,10 @@ impl ToolExecutor for PlanTool {
         if self.write {
             let document: Document = serde_json::from_value(arguments)
                 .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-            document.validate().map_err(ToolError::InvalidInput)?;
             return result(SavedPlan {
-                plan_ref: document.reference(caller.session_id().clone(), effect.clone()),
+                plan_ref: document
+                    .reference(caller.session_id().clone(), effect.clone())
+                    .map_err(ToolError::InvalidInput)?,
                 document,
             });
         }
@@ -257,28 +263,35 @@ impl ToolExecutor for PlanTool {
         }
         let args: RequestArguments = serde_json::from_value(arguments)
             .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-        let domains = self
-            .turns
-            .tool_settlement_domains(caller.claim(), effect)
-            .await
-            .map_err(tool_error)?;
-        let (mode_revision, enabled) = self.policy.state.current(&domains).map_err(tool_error)?;
-        let (review_revision, state) = self.policy.review.current(&domains).map_err(tool_error)?;
-        let saved = state
-            .plan
-            .ok_or_else(|| tool_error("save a plan before requesting execution"))?;
-        if !enabled || args.plan_ref != saved.plan_ref {
-            return Err(tool_error("plan mode must be enabled and plan_ref current"));
-        }
-        let binding = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&(effect, &args.plan_ref, mode_revision, review_revision))
-                    .map_err(tool_error)?
+        let (mode_revision, review_revision, request) = {
+            let domains = self
+                .turns
+                .tool_settlement_domains(caller.claim(), effect)
+                .await
+                .map_err(tool_error)?;
+            let (mode_revision, enabled) =
+                self.policy.state.current(&domains).map_err(tool_error)?;
+            let (review_revision, state) =
+                self.policy.review.current(&domains).map_err(tool_error)?;
+            let saved = state
+                .plan
+                .ok_or_else(|| tool_error("save a plan before requesting execution"))?;
+            if !enabled || args.plan_ref != saved.plan_ref {
+                return Err(tool_error("plan mode must be enabled and plan_ref current"));
+            }
+            let mut hash = Sha256::new();
+            serde_json::to_writer(
+                &mut hash,
+                &(effect, &args.plan_ref, mode_revision, review_revision),
             )
-        );
-        let request = review_question(&caller, &saved, binding)?;
-        request.validate().map_err(tool_error)?;
+            .map_err(tool_error)?;
+            let binding = format!("{:x}", hash.finalize());
+            (
+                mode_revision,
+                review_revision,
+                review_question(&caller, &saved, binding)?,
+            )
+        };
         let parking = execution
             .extension::<ToolLaneParkingAuthority>()
             .ok_or_else(|| tool_error("plan review requires exclusive-final admission"))?;
@@ -289,7 +302,7 @@ impl ToolExecutor for PlanTool {
             .map_err(tool_error)?;
         let answer = self
             .questions
-            .ask(request.clone(), execution.cancellation.clone())
+            .ask(request, execution.cancellation.clone())
             .await;
         waiting
             .resume(execution.cancellation.clone())
@@ -298,9 +311,8 @@ impl ToolExecutor for PlanTool {
         if execution.cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let answer = answer.map_err(tool_error)?;
-        answer.validate_for(&request).map_err(tool_error)?;
         let answer = answer
+            .map_err(tool_error)?
             .review
             .ok_or_else(|| tool_error("typed review answer is required"))?;
         let decision = match answer.choice_id.as_str() {
@@ -310,7 +322,7 @@ impl ToolExecutor for PlanTool {
             _ => return Err(tool_error("unknown plan review decision")),
         };
         result(ReviewReceipt {
-            plan_ref: saved.plan_ref,
+            plan_ref: args.plan_ref,
             mode_revision,
             review_revision,
             decision,
@@ -364,6 +376,76 @@ fn review_question(
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_binds_the_session_effect_and_exact_arguments() {
+        let session = SessionId::new("first").unwrap();
+        let effect = EffectId::new("write").unwrap();
+        let document = Document {
+            title: "scope".into(),
+            body: "steps".into(),
+        };
+        let value = serde_json::to_value(SavedPlan {
+            plan_ref: document.reference(session.clone(), effect.clone()).unwrap(),
+            document,
+        })
+        .unwrap();
+        let intent = &value["document"];
+        SavedPlan::from_result(&value, &session, &effect, intent).unwrap();
+        assert!(
+            SavedPlan::from_result(&value, &SessionId::new("other").unwrap(), &effect, intent)
+                .is_err()
+        );
+        assert!(
+            SavedPlan::from_result(&value, &session, &EffectId::new("later").unwrap(), intent)
+                .is_err()
+        );
+        let mut different = intent.clone();
+        different["body"] = "different".into();
+        assert!(SavedPlan::from_result(&value, &session, &effect, &different).is_err());
+        different["body"] = intent["body"].clone();
+        different["extra"] = true.into();
+        assert!(SavedPlan::from_result(&value, &session, &effect, &different).is_err());
+    }
+    #[test]
+    fn the_encoded_limit_and_plan_identity_cover_the_same_document() {
+        let mut document = Document {
+            title: "计划".into(),
+            body: "\n".repeat(100),
+        };
+        let size = serde_json::to_vec(&document).unwrap().len();
+        document
+            .body
+            .push_str(&"x".repeat(MAXIMUM_PLAN_BYTES - size));
+        let bytes = serde_json::to_vec(&document).unwrap();
+        assert_eq!(bytes.len(), MAXIMUM_PLAN_BYTES);
+        let reference = document
+            .reference(
+                SessionId::new("work").unwrap(),
+                EffectId::new("save").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(reference.sha256, format!("{:x}", Sha256::digest(bytes)));
+        let mut state = ReviewState {
+            plan: Some(SavedPlan {
+                plan_ref: reference,
+                document,
+            }),
+            last_review: None,
+        };
+        state.validate(None).unwrap();
+        state.plan.as_mut().unwrap().document.body.push('x');
+        assert!(state.validate(None).unwrap_err().contains("32 KiB"));
+        state.plan.as_mut().unwrap().document.body = "replacement".into();
+        assert!(state.validate(None).unwrap_err().contains("digest"));
+        state.plan.as_mut().unwrap().document.title = " ".into();
+        assert!(state.validate(None).unwrap_err().contains("nonempty"));
+    }
+}
+
+#[cfg(test)]
 rsi_persistence_testkit::payload_contract!(
     persistence_plan_review,
     ReviewState,
@@ -377,10 +459,12 @@ rsi_persistence_testkit::payload_contract!(
             title: "fixture".into(),
             body: "plan 中🦀\nquote \"".into(),
         };
-        let reference = document.reference(
-            SessionId::new("fixture").unwrap(),
-            EffectId::new("effect").unwrap(),
-        );
+        let reference = document
+            .reference(
+                SessionId::new("fixture").unwrap(),
+                EffectId::new("effect").unwrap(),
+            )
+            .unwrap();
         let samples: Vec<ReviewState> = vec![
             ReviewState::default(),
             ReviewState {

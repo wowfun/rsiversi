@@ -11,6 +11,12 @@ Every scalar, including an exact decimal, consumes one value. The importing
 protocol owns byte framing, limits, decimal policy, envelope validation and
 public diagnostics. Decoding needs no Runtime or process capabilities.
 
+The compact JSON writer measures or forwards serialized UTF-8, including
+escapes, without a document buffer. The importing protocol owns structural
+limits and supplies the byte limit. The writer stops before sending a chunk
+that would exceed that limit. A serialization, size or output error may leave
+a partial prefix. Discard that output on failure.
+
 Linked and native resolvers construct `FactoryIdentity`; executable
 `PluginFactory` implementations do not report their own identity. `PluginId`
 names one statically registered implementation, while `InstanceId` names one

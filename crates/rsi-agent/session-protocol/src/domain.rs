@@ -141,25 +141,10 @@ impl DomainStateValue {
 
     /// Serializes typed linked state with a bounded output writer before allocating JSON.
     pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
-        struct Writer(Vec<u8>);
-        impl std::io::Write for Writer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                if bytes.len() > MAXIMUM_DOMAIN_STATE_BYTES.saturating_sub(self.0.len()) {
-                    return Err(std::io::Error::other(
-                        "domain state exceeds encoded byte limit",
-                    ));
-                }
-                self.0.extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut writer = Writer(Vec::new());
-        serde_json::to_writer(&mut writer, value)
+        let mut bytes = Vec::new();
+        crate::write_bounded_compact_json(&mut bytes, value, MAXIMUM_DOMAIN_STATE_BYTES)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
-        let value = serde_json::from_slice(&writer.0)
+        let value = serde_json::from_slice(&bytes)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         Self::new(value)
     }
