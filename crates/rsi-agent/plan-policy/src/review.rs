@@ -348,16 +348,16 @@ fn review_question(
 ) -> rsi_tools_protocol::Result<QuestionRequest> {
     let mut entropy = [0_u8; 16];
     getrandom::fill(&mut entropy).map_err(tool_error)?;
-    let request = QuestionRequest {
-        id: format!("plan-review-{:032x}", u128::from_le_bytes(entropy)),
-        session_id: caller.session_id().to_string(),
-        turn_id: caller.turn_id().to_string(),
-        questions: vec![Question {
+    QuestionRequest::new(
+        format!("plan-review-{:032x}", u128::from_le_bytes(entropy)),
+        caller.session_id().to_string(),
+        caller.turn_id().to_string(),
+        vec![Question {
             id: "plan".into(),
             prompt: format!("{}\n\n{}", saved.document.title, saved.document.body),
             options: vec![],
         }],
-        review: Some(ClosedReview {
+        Some(ClosedReview {
             binding,
             choices: [
                 ("approve_execute", "Approve and execute"),
@@ -371,8 +371,8 @@ fn review_question(
             })
             .collect(),
         }),
-    };
-    Ok(request)
+    )
+    .map_err(tool_error)
 }
 
 #[cfg(test)]

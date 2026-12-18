@@ -77,8 +77,7 @@ impl UserQuestions for QuestionBroker {
         request: QuestionRequest,
         cancellation: CancellationToken,
     ) -> Result<QuestionAnswer> {
-        request.validate()?;
-        let key = (request.session_id.clone(), request.id.clone());
+        let key = (request.session_id().to_owned(), request.id().to_owned());
         let (generation, receiver) = {
             let mut state = self
                 .inner
@@ -164,11 +163,7 @@ impl UserQuestions for QuestionBroker {
         Ok(crate::changes::pending_identities(
             sessions,
             state.pending.iter().map(|((session, id), pending)| {
-                (
-                    session.as_str(),
-                    pending.request.turn_id.as_str(),
-                    id.as_str(),
-                )
+                (session.as_str(), pending.request.turn_id(), id.as_str())
             }),
         ))
     }

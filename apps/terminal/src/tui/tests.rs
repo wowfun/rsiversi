@@ -1441,17 +1441,18 @@ async fn stop_keeps_draft_and_pending_messages_and_targets_only_displayed_turn()
 async fn stale_question_draft_is_not_dispatched_and_empty_draft_does_not_prefetch() {
     let (mut client, _, runtime, surface) = client().await;
     assert!(!client.history.backfill);
-    let request = rsi_user_questions_protocol::QuestionRequest {
-        review: None,
-        id: "request".into(),
-        session_id: client.state.header.session_id().to_string(),
-        turn_id: "turn".into(),
-        questions: vec![rsi_user_questions_protocol::Question {
+    let request = rsi_user_questions_protocol::QuestionRequest::new(
+        "request".into(),
+        client.state.header.session_id().to_string(),
+        "turn".into(),
+        vec![rsi_user_questions_protocol::Question {
             id: "question".into(),
             prompt: "Choose".into(),
             options: vec!["A".into(), "B".into()],
         }],
-    };
+        None,
+    )
+    .unwrap();
     let mut editor = editor::Editor::default();
     editor.insert("2").unwrap();
     client.state.answer = Some(state::Answer {
@@ -2141,16 +2142,16 @@ async fn export_capacity_survives_attachment_clear_until_owned_work_settles() {
 async fn closed_review_renders_actions_and_preserves_invalid_draft_before_typed_dispatch() {
     use rsi_user_questions_protocol::{ClosedReview, Question, QuestionRequest, ReviewChoice};
     let (mut client, handle, runtime, surface) = client().await;
-    let request = QuestionRequest {
-        id: "review".into(),
-        session_id: client.state.header.session_id().to_string(),
-        turn_id: "turn".into(),
-        questions: vec![Question {
+    let request = QuestionRequest::new(
+        "review".into(),
+        client.state.header.session_id().to_string(),
+        "turn".into(),
+        vec![Question {
             id: "plan".into(),
             prompt: "Inspect source and verify the change.".into(),
             options: vec![],
         }],
-        review: Some(ClosedReview {
+        Some(ClosedReview {
             binding: "exact-plan-and-revisions".into(),
             choices: vec![
                 ReviewChoice {
@@ -2167,7 +2168,8 @@ async fn closed_review_renders_actions_and_preserves_invalid_draft_before_typed_
                 },
             ],
         }),
-    };
+    )
+    .unwrap();
     client.interactions = Some(
         rsi_session_protocol::InteractionRetention::default()
             .retain(vec![], vec![request.clone()])

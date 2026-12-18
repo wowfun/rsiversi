@@ -207,7 +207,7 @@ impl SessionScene {
             || self
                 .answer
                 .as_ref()
-                .is_some_and(|answer| answer.answered >= answer.request.questions.len())
+                .is_some_and(|answer| answer.answered >= answer.request.questions().len())
             || self
                 .metrics
                 .as_ref()

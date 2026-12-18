@@ -1711,19 +1711,6 @@ pub enum SessionError {
 /// Session application result.
 pub type Result<T> = std::result::Result<T, SessionError>;
 
-pub(crate) fn map_question_error(
-    error: rsi_user_questions_protocol::QuestionError,
-) -> SessionError {
-    use rsi_user_questions_protocol::QuestionError;
-    match error {
-        QuestionError::Cancelled => SessionError::ShuttingDown,
-        QuestionError::Capacity => SessionError::Capacity,
-        error @ (QuestionError::Invalid(_) | QuestionError::Conflict) => {
-            SessionError::Invalid(error.to_string())
-        }
-    }
-}
-
 /// Bounded durable usage progress for one fixed Session watermark.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

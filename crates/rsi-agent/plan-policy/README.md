@@ -58,8 +58,8 @@ It requires enabled plan mode, no initial structured-output contract, and the
 exact current plan reference. Before parking, it freezes both domain revisions
 through the started-Tool settlement seam. The human sees that plan with closed
 choices `approve_execute`, `request_changes`, and `decline`; feedback is limited
-to 4 KiB. The [question broker](../../rsi-user-questions/protocol/README.md)
-checks the request and the answer's binding and choices. The Plan Tool acts
+to 4 KiB. The [question protocol](../../rsi-user-questions/protocol/README.md)
+admits the request before parking. The broker checks the answer's binding and choices. The Plan Tool acts
 on that closed choice. It releases captured domain views and the decoded plan
 before waiting. Settlement rechecks both revisions against a fresh capture.
 Suggested answers and arbitrary prose cannot approve

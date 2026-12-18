@@ -987,9 +987,9 @@ pub fn draw(frame: &mut Frame<'_>, state: &State<'_>, cache: &mut LayoutCache) -
         panel.hint = "Enter save · Esc discard";
         crate::dialog::draw(frame, &panel, true, &mut view);
     } else if let Some(answer) = &state.answer
-        && let Some(question) = answer.request.questions.get(answer.answered)
+        && let Some(question) = answer.request.questions().get(answer.answered)
     {
-        let choices: Vec<&str> = answer.request.review.as_ref().map_or_else(
+        let choices: Vec<&str> = answer.request.review().map_or_else(
             || question.options.iter().map(String::as_str).collect(),
             |review| {
                 review
@@ -1012,9 +1012,9 @@ pub fn draw(frame: &mut Frame<'_>, state: &State<'_>, cache: &mut LayoutCache) -
         let title = format!(
             "Live question {}/{}",
             answer.answered + 1,
-            answer.request.questions.len()
+            answer.request.questions().len()
         );
-        panel.title = if answer.request.review.is_some() {
+        panel.title = if answer.request.review().is_some() {
             "Review plan"
         } else {
             &title
@@ -1022,7 +1022,7 @@ pub fn draw(frame: &mut Frame<'_>, state: &State<'_>, cache: &mut LayoutCache) -
         panel.detail = Some(&text);
         panel.offset = answer.scroll;
         panel.field = Some(crate::dialog::Field {
-            label: if answer.request.review.is_some() {
+            label: if answer.request.review().is_some() {
                 "Choice number [feedback]"
             } else {
                 "Option number or answer"

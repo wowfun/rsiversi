@@ -5,17 +5,18 @@ use rsi_user_questions_protocol::{
 use tokio_util::sync::CancellationToken;
 
 fn request(id: &str) -> QuestionRequest {
-    QuestionRequest {
-        review: None,
-        id: id.into(),
-        session_id: "root".into(),
-        turn_id: "turn".into(),
-        questions: vec![Question {
+    QuestionRequest::new(
+        id.into(),
+        "root".into(),
+        "turn".into(),
+        vec![Question {
             id: "choice".into(),
             prompt: "Choose a name".into(),
             options: vec!["one".into(), "two".into()],
         }],
-    }
+        None,
+    )
+    .unwrap()
 }
 fn answer(text: &str) -> QuestionAnswer {
     QuestionAnswer {
@@ -192,22 +193,13 @@ async fn cancellation_drop_and_shutdown_remove_waiters_without_answers() {
 #[tokio::test]
 async fn concurrent_answers_and_input_bounds_are_enforced_before_settlement() {
     let broker = QuestionBroker::default();
-    let mut oversized = request("bad");
-    oversized.questions[0].prompt = "x".repeat(65_536);
-    assert!(
-        broker
-            .ask(oversized, CancellationToken::new())
-            .await
-            .is_err()
-    );
-    let mut duplicate = request("bad");
-    duplicate.questions.push(duplicate.questions[0].clone());
-    assert!(
-        broker
-            .ask(duplicate, CancellationToken::new())
-            .await
-            .is_err()
-    );
+    let mut oversized = serde_json::to_value(request("bad")).unwrap();
+    oversized["questions"][0]["prompt"] = "x".repeat(65_536).into();
+    assert!(serde_json::from_value::<QuestionRequest>(oversized).is_err());
+    let mut duplicate = serde_json::to_value(request("bad")).unwrap();
+    let first = duplicate["questions"][0].clone();
+    duplicate["questions"].as_array_mut().unwrap().push(first);
+    assert!(serde_json::from_value::<QuestionRequest>(duplicate).is_err());
     let waiting = tokio::spawn({
         let broker = broker.clone();
         async move { broker.ask(request("race"), CancellationToken::new()).await }

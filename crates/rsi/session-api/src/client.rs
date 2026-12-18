@@ -1372,7 +1372,14 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<Vec<rsi_user_questions_protocol::QuestionRequest>> {
         let requests: Vec<rsi_user_questions_protocol::QuestionRequest> =
             self.call(Operation::Questions, &()).await?;
-        validate_questions(&requests, &self.session.target)?;
+        let mut ids = BTreeSet::new();
+        if requests.len() > 256
+            || requests.iter().any(|request| {
+                request.session_id() != self.session.target.as_str() || !ids.insert(request.id())
+            })
+        {
+            return Err(malformed(Operation::Questions));
+        }
         Ok(requests)
     }
     async fn answer_question(
@@ -1445,24 +1452,6 @@ impl Handle {
         }
         Ok(receipt)
     }
-}
-pub(super) fn validate_questions(
-    requests: &[rsi_user_questions_protocol::QuestionRequest],
-    session: &SessionId,
-) -> rsi_session_protocol::Result<()> {
-    let mut ids = BTreeSet::new();
-    if requests.len() > 256 {
-        return Err(malformed(Operation::Questions));
-    }
-    for request in requests {
-        if request.validate().is_err()
-            || request.session_id != session.as_str()
-            || !ids.insert(&request.id)
-        {
-            return Err(malformed(Operation::Questions));
-        }
-    }
-    Ok(())
 }
 pub(super) fn validate_approvals(requests: &[ApprovalRequest]) -> rsi_session_protocol::Result<()> {
     if requests.len() > 1024 {

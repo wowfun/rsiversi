@@ -234,17 +234,18 @@ async fn protected_question_draft_remains_local_without_dispatch() {
         )
         .unwrap()
         .into();
-    let request = rsi_user_questions_protocol::QuestionRequest {
-        review: None,
-        id: "question".into(),
-        session_id: client.state.header.session_id().to_string(),
-        turn_id: "turn".into(),
-        questions: vec![rsi_user_questions_protocol::Question {
+    let request = rsi_user_questions_protocol::QuestionRequest::new(
+        "question".into(),
+        client.state.header.session_id().to_string(),
+        "turn".into(),
+        vec![rsi_user_questions_protocol::Question {
             id: "choice".into(),
             prompt: "Choose".into(),
             options: vec!["A".into(), "B".into()],
         }],
-    };
+        None,
+    )
+    .unwrap();
     client.interactions = Some(
         rsi_session_protocol::InteractionRetention::default()
             .retain(vec![], vec![request.clone()])

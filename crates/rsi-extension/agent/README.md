@@ -104,10 +104,13 @@ installation before selection; the generic process transport uses version 2.
 
 Human questions require an explicitly installed Agent question channel. Each
 outbound Tool call temporarily binds its exact caller and exclusive-final parking
-authority. Reverse requests must match both Session and effect; they cannot name
-another Turn or manufacture execution authority. Closed review bindings hash the
-exact question document and caller identity. The Kernel parks during the wait and
-resumes before returning the validated answer. A dismissed review is an explicit
+authority. The reverse envelope, including Session and effect, has its own
+64 KiB compact JSON limit before lookup. Both identifiers must match the
+active Tool. The extension cannot name another Turn or manufacture execution
+authority. Closed review bindings hash the exact question document and caller
+identity. The adapter admits the complete
+[request](../../rsi-user-questions/protocol/README.md) before parking.
+The Kernel parks during the wait and resumes before returning the validated answer. A dismissed review is an explicit
 closed choice; Turn cancellation remains cancellation. Dropping a call or handler
 withdraws admission and cancels pending questions.
 

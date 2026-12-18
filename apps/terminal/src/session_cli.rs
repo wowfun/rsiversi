@@ -422,25 +422,25 @@ impl AnswerDraft {
     async fn prompt(&self, renderer: &Renderer) -> Result<()> {
         let question = self
             .request
-            .questions
+            .questions()
             .get(self.answers.len())
             .ok_or_else(|| session_error("answer draft has no unanswered question"))?;
         notice(
             renderer,
             "answer_prompt",
-            json!({"request_id":self.request.id,"index":self.answers.len()+1,"question":question,"review":self.request.review}),
+            json!({"request_id":self.request.id(),"index":self.answers.len()+1,"question":question,"review":self.request.review()}),
         )
         .await
     }
     fn push(&mut self, line: String) -> Result<()> {
-        if self.request.review.is_some() {
+        if self.request.review().is_some() {
             QuestionAnswer::select_review(&self.request, &line).map_err(session_error)?;
             self.answers.push(line);
             return Ok(());
         }
         let question = self
             .request
-            .questions
+            .questions()
             .get(self.answers.len())
             .ok_or_else(|| session_error("answer draft has no unanswered question"))?;
         let answer = line
@@ -725,9 +725,8 @@ async fn run(
                         }
                         "questions" => notice(renderer, "questions", json!(handle.pending_questions().await.map_err(session_error)?)).await?,
                         "answer" => {
-                            let request = handle.pending_questions().await.map_err(session_error)?.into_iter().find(|request| request.id == arguments)
+                            let request = handle.pending_questions().await.map_err(session_error)?.into_iter().find(|request| request.id() == arguments)
                                 .ok_or_else(|| session_error("question is unavailable"))?;
-                            request.validate().map_err(session_error)?;
                             let next = AnswerDraft { request, answers: Vec::new() }; next.prompt(renderer).await?; draft = Some(next);
                         }
                         "output" => {
@@ -747,13 +746,13 @@ async fn run(
                 }
                 if delivery != MessageDelivery::Steer && let Some(answer) = &mut draft {
                     answer.push(text)?;
-                    if answer.answers.len() == answer.request.questions.len() {
+                    if answer.answers.len() == answer.request.questions().len() {
                         let answer = draft.take().expect("complete answer draft");
-                        let reply = if answer.request.review.is_some() {
+                        let reply = if answer.request.review().is_some() {
                             QuestionAnswer::select_review(&answer.request, &answer.answers[0]).map_err(session_error)?
                         } else { QuestionAnswer { review: None, answers: answer.answers } };
-                        let accepted = handle.answer_question(&answer.request.id, reply).await.map_err(session_error)?;
-                        notice(renderer, "question_answer", json!({"id":answer.request.id,"accepted":accepted,"durability":"live_receipt"})).await?;
+                        let accepted = handle.answer_question(answer.request.id(), reply).await.map_err(session_error)?;
+                        notice(renderer, "question_answer", json!({"id":answer.request.id(),"accepted":accepted,"durability":"live_receipt"})).await?;
                     } else { answer.prompt(renderer).await?; }
                     return Ok(false);
                 }
@@ -1220,17 +1219,18 @@ mod tests {
     #[tokio::test]
     async fn answer_draft_rejects_empty_input_without_consuming_the_question() {
         let mut draft = AnswerDraft {
-            request: QuestionRequest {
-                review: None,
-                id: "request".into(),
-                session_id: "session".into(),
-                turn_id: "turn".into(),
-                questions: vec![rsi_user_questions_protocol::Question {
+            request: QuestionRequest::new(
+                "request".into(),
+                "session".into(),
+                "turn".into(),
+                vec![rsi_user_questions_protocol::Question {
                     id: "question".into(),
                     prompt: "choose".into(),
                     options: vec!["one".into()],
                 }],
-            },
+                None,
+            )
+            .unwrap(),
             answers: Vec::new(),
         };
         assert!(draft.push("  ".into()).is_err());

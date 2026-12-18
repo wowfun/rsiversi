@@ -3,7 +3,6 @@ use rsi_agent_turn_protocol::{TurnExecution, TurnExecutionContract};
 use rsi_tools_protocol::{ToolError, ToolRunPolicy};
 use rsi_user_questions_protocol::{
     Question, QuestionError, QuestionRequest, UserQuestions, UserQuestionsContract,
-    validate_questions,
 };
 
 /// Separate root-only synchronous question contribution.
@@ -18,14 +17,13 @@ impl PluginFactory for QuestionToolsFactory {
                 "question Tool configuration must be null".into(),
             ));
         }
-        Ok(PreparedActivation::with_state(Value::Null, (), 0)
+        Ok(PreparedActivation::new(ConfigValue::Null)
             .requiring_local::<ToolRegistrarContract>()
             .requiring_local::<TurnExecutionContract>()
             .requiring_local::<UserQuestionsContract>())
     }
 
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let (): () = plan.take_state()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let definition = ToolDefinition::new("ask_user",
             "Ask the user one to three questions and wait for answers. Suggested options are optional; free text is always accepted. Only the root Agent may ask; child Agents should message their parent.",
             json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":3,"items":{
@@ -87,17 +85,16 @@ impl ToolExecutor for AskUser {
         }
         let arguments: Arguments = serde_json::from_value(arguments)
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-        validate_questions(&arguments.questions).map_err(question_error)?;
         let mut entropy = [0_u8; 16];
         getrandom::fill(&mut entropy).map_err(|error| ToolError::Execution(error.to_string()))?;
-        let request = QuestionRequest {
-            review: None,
-            id: format!("question-{:032x}", u128::from_le_bytes(entropy)),
-            session_id: caller.session_id().to_string(),
-            turn_id: caller.turn_id().to_string(),
-            questions: arguments.questions,
-        };
-        request.validate().map_err(question_error)?;
+        let request = QuestionRequest::new(
+            format!("question-{:032x}", u128::from_le_bytes(entropy)),
+            caller.session_id().to_string(),
+            caller.turn_id().to_string(),
+            arguments.questions,
+            None,
+        )
+        .map_err(question_error)?;
         let parking = execution
             .extension::<ToolLaneParkingAuthority>()
             .ok_or_else(|| {

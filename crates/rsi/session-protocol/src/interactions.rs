@@ -1,4 +1,4 @@
-use super::{ApprovalRequest, Arc, Result, SessionError, fmt, map_question_error};
+use super::{ApprovalRequest, Arc, Result, SessionError, fmt};
 use rsi_user_questions_protocol::QuestionRequest;
 use serde::Serialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -149,20 +149,6 @@ impl SnapshotData {
     }
 }
 
-struct Counter(usize);
-impl std::io::Write for Counter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .filter(|total| *total <= MAXIMUM_BYTES)
-            .ok_or_else(|| std::io::Error::other("interaction snapshot exceeds byte bound"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
     if data.approvals.len() > MAXIMUM_APPROVALS || data.questions.len() > MAXIMUM_QUESTIONS {
         return Err(SessionError::Invalid(
@@ -188,16 +174,18 @@ fn validate_snapshot(data: &SnapshotData) -> Result<usize> {
         }
     }
     identities.clear();
+    // At most 16 MiB of each request type, plus object and array framing.
+    let mut bytes = approval_bytes
+        + br#"{"approvals":[],"questions":[]}"#.len()
+        + data.approvals.len().saturating_sub(1)
+        + data.questions.len().saturating_sub(1);
     for request in &data.questions {
-        request.validate().map_err(map_question_error)?;
-        if !identities.insert((request.session_id.as_str(), request.id.as_str())) {
+        if !identities.insert((request.session_id(), request.id())) {
             return Err(SessionError::Invalid("duplicate question tuple".into()));
         }
+        bytes += request.encoded_len();
     }
-    let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, data)
-        .map_err(|error| SessionError::Invalid(error.to_string()))?;
-    Ok(counter.0)
+    Ok(bytes)
 }
 
 /// Pre-admitted collection budget released unless completed into a snapshot.
@@ -257,17 +245,18 @@ mod tests {
         }
     }
     fn question(index: usize, bytes: usize) -> QuestionRequest {
-        QuestionRequest {
-            review: None,
-            id: format!("question-{index}"),
-            session_id: "session".into(),
-            turn_id: "turn".into(),
-            questions: vec![rsi_user_questions_protocol::Question {
+        QuestionRequest::new(
+            format!("question-{index}"),
+            "session".into(),
+            "turn".into(),
+            vec![rsi_user_questions_protocol::Question {
                 id: "choice".into(),
                 prompt: "x".repeat(bytes),
                 options: Vec::new(),
             }],
-        }
+            None,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -301,6 +290,28 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_charge_matches_wire_for_empty_single_and_mixed_lists() {
+        for a in [0, 1, 3] {
+            for q in [0, 1, 3] {
+                let data = super::SnapshotData {
+                    approvals: (0..a)
+                        .map(|i| {
+                            let mut item = approval(i);
+                            item.reason.push_str("确认？\n\"");
+                            item
+                        })
+                        .collect(),
+                    questions: (0..q).map(|i| question(i, 4)).collect(),
+                };
+                assert_eq!(
+                    super::validate_snapshot(&data).unwrap(),
+                    serde_json::to_vec(&data).unwrap().len()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn maximum_valid_snapshot_fits_the_collection_reservation() {
         let approvals = (0..1024)
             .map(|index| {
@@ -315,11 +326,9 @@ mod tests {
             .collect();
         let questions = (0..256)
             .map(|index| {
-                let mut value = question(index, 1);
                 let padding = rsi_user_questions_protocol::MAXIMUM_QUESTION_BYTES
-                    - serde_json::to_vec(&value).unwrap().len();
-                value.questions[0].prompt.push_str(&"x".repeat(padding));
-                value.validate().unwrap();
+                    - question(index, 1).encoded_len();
+                let value = question(index, 1 + padding);
                 assert_eq!(serde_json::to_vec(&value).unwrap().len(), 64 * 1024);
                 value
             })
@@ -336,7 +345,6 @@ mod tests {
         assert_eq!(pool.retained_bytes(), size);
         drop(reservation);
         assert_eq!(pool.retained_bytes(), 0);
-        assert!(question(0, 70_000).validate().is_err());
     }
 
     #[tokio::test]

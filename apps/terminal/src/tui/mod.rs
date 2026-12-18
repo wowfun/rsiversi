@@ -1625,7 +1625,11 @@ impl Client {
                                 .iter()
                                 .map(|request| {
                                     (
-                                        format!("{} · {}", request.id, request.questions[0].prompt),
+                                        format!(
+                                            "{} · {}",
+                                            request.id(),
+                                            request.questions()[0].prompt
+                                        ),
                                         Action::Question(request.clone()),
                                     )
                                 })
@@ -1816,7 +1820,7 @@ impl Client {
             return;
         }
         let raw = answer.editor.text().to_owned();
-        let review_reply = if answer.request.review.is_some() {
+        let review_reply = if answer.request.review().is_some() {
             match rsi_user_questions_protocol::QuestionAnswer::select_review(&answer.request, &raw)
             {
                 Ok(reply) => Some(reply),
@@ -1828,7 +1832,7 @@ impl Client {
         } else {
             None
         };
-        let question = &answer.request.questions[answer.answers.len()];
+        let question = &answer.request.questions()[answer.answers.len()];
         let text = raw
             .trim()
             .parse::<usize>()
@@ -1843,7 +1847,7 @@ impl Client {
         answer.answers.push(text);
         answer.scroll = 0;
         let _ = answer.editor.take();
-        if answer.answers.len() == answer.request.questions.len() {
+        if answer.answers.len() == answer.request.questions().len() {
             let reply =
                 review_reply.unwrap_or_else(|| rsi_user_questions_protocol::QuestionAnswer {
                     review: None,
@@ -1859,7 +1863,7 @@ impl Client {
             self.state.answer = None;
             self.spawn(async move {
                 let accepted = handle
-                    .answer_question(&request.id, reply)
+                    .answer_question(request.id(), reply)
                     .await
                     .map_err(error)?;
                 Ok(Update::Notice(if accepted {
@@ -2030,7 +2034,7 @@ async fn run_inner(
                 if let Some(target)=target {
                     let action=client.interactions.as_ref().and_then(|snapshot|match target {
                         rsi_session_protocol::ActivityRequest::Approval {turn,request} => snapshot.approvals().iter().find(|p|p.id==request && p.subject.turn_id()==turn.as_str() && p.subject.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Approval),
-                        rsi_session_protocol::ActivityRequest::Question {turn,request} => snapshot.questions().iter().find(|p|p.id==request && p.turn_id==turn.as_str() && p.session_id==client.state.header.session_id().as_str()).cloned().map(Action::Question),
+                        rsi_session_protocol::ActivityRequest::Question {turn,request} => snapshot.questions().iter().find(|p|p.id()==request && p.turn_id()==turn.as_str() && p.session_id()==client.state.header.session_id().as_str()).cloned().map(Action::Question),
                     });
                     if let Some(action)=action {client.action(action);}else {client.state.notice("Request is no longer pending");}
                 }

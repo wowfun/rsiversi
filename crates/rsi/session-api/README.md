@@ -213,7 +213,11 @@ discard-draft-inputs is v2 and mutate-queue is v3.
 Direct submitted messages and their consumed Facts retain optional original
 application attribution under the Session protocol contract. Interactions, questions
 and answer-question are v2 for typed closed reviews; older closed decoders are not
-compatible. Metrics is a read-only v1 operation returning a
+compatible. For interactions the client checks requested Session ownership,
+then the [snapshot](../session-protocol/README.md) admits counts, unique
+identities and retention. Invalid remote shapes are API errors. Exhausted
+local retention remains a capacity error.
+Metrics is a read-only v1 operation returning a
 validated fixed watermark, progress and checked Session totals in at most 64 KiB.
 Evidence is a read-only v1 operation: one exact request section, at most 256 KiB
 decoded source per page and a 2 MiB encoded response ceiling. Clients revalidate

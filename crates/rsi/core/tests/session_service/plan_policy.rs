@@ -452,7 +452,7 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
         .await
         .expect("plan review must reach the human broker");
         assert_eq!(
-            request.questions[0].prompt,
+            request.questions()[0].prompt,
             "Exact reviewed plan\n\nInspect the source. Then apply the agreed change."
         );
         let before = plan_view(&handle).await;
@@ -461,7 +461,7 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
         assert!(
             handle
                 .answer_question(
-                    &request.id,
+                    request.id(),
                     rsi_user_questions_protocol::QuestionAnswer {
                         review: None,
                         answers: vec!["approve_execute".into()]
@@ -474,7 +474,7 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
             handle
                 .cancel(
                     rsi_agent_turn_protocol::CancelTarget::Turn(
-                        TurnId::new(request.turn_id.clone()).unwrap(),
+                        TurnId::new(request.turn_id()).unwrap(),
                     ),
                     None,
                 )
@@ -511,7 +511,7 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
         let reply = rsi_user_questions_protocol::QuestionAnswer {
             answers: vec![],
             review: Some(rsi_user_questions_protocol::ReviewAnswer {
-                binding: request.review.as_ref().unwrap().binding.clone(),
+                binding: request.review().unwrap().binding.clone(),
                 choice_id: if choice == "stale" {
                     "approve_execute"
                 } else {
@@ -521,7 +521,7 @@ async fn saved_plan_review_commits_exact_decision_and_rejects_stale_mode_revisio
                 feedback: Some("human feedback".into()),
             }),
         };
-        assert!(handle.answer_question(&request.id, reply).await.unwrap());
+        assert!(handle.answer_question(request.id(), reply).await.unwrap());
         worker.await.unwrap();
         let after = plan_view(&handle).await;
         let history = handle.history_before(None, 128).await.unwrap();

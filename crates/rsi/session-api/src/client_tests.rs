@@ -695,17 +695,18 @@ async fn observation_checks_each_cursor_and_retains_decoded_payload_after_wire_r
 #[tokio::test]
 async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last_snapshot() {
     let (remote, client, handle) = fixture().await;
-    let question = rsi_user_questions_protocol::QuestionRequest {
-        review: None,
-        id: "question".into(),
-        session_id: "session".into(),
-        turn_id: "turn".into(),
-        questions: vec![rsi_user_questions_protocol::Question {
+    let question = rsi_user_questions_protocol::QuestionRequest::new(
+        "question".into(),
+        "session".into(),
+        "turn".into(),
+        vec![rsi_user_questions_protocol::Question {
             id: "one".into(),
             prompt: "Continue?".into(),
             options: vec![],
         }],
-    };
+        None,
+    )
+    .unwrap();
     remote.stream(&[envelope(json!({"approvals":[],"questions":[question]}))]);
     let mut stream = handle.observe_interactions().await.unwrap();
     let snapshot = stream.next().await.unwrap().unwrap();
@@ -717,12 +718,16 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
     assert!(client.state.interactions.retained_bytes() > 0);
     drop(clone);
     assert_eq!(client.state.interactions.retained_bytes(), 0);
-    let mut foreign = question;
-    foreign.session_id = "foreign".into();
-    remote.stream(&[envelope(json!({"approvals":[],"questions":[foreign]}))]);
-    let mut stream = handle.observe_interactions().await.unwrap();
-    assert!(stream.next().await.unwrap().is_err());
-    drop(stream);
+    let mut foreign = serde_json::to_value(&question).unwrap();
+    foreign["session_id"] = "foreign".into();
+    for questions in [json!([foreign]), json!([question, question])] {
+        remote.stream(&[envelope(json!({"approvals":[],"questions":questions}))]);
+        let mut stream = handle.observe_interactions().await.unwrap();
+        assert!(matches!(
+            stream.next().await.unwrap(),
+            Err(SessionError::Api(ApiError::Invalid(_)))
+        ));
+    }
     assert_eq!(
         remote.output.used() + client.state.interactions.retained_bytes(),
         0

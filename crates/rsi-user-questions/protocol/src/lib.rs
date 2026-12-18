@@ -32,13 +32,16 @@ pub struct ClosedReview {
 impl ClosedReview {
     fn validate(&self) -> Result<()> {
         validate_identity(&self.binding)?;
-        let mut ids = std::collections::BTreeSet::new();
         if !(2..=8).contains(&self.choices.len()) {
             return Err(invalid("review requires two to eight choices"));
         }
-        for choice in &self.choices {
+        for (index, choice) in self.choices.iter().enumerate() {
             validate_identity(&choice.id)?;
-            if !ids.insert(&choice.id) || choice.label.trim().is_empty() || choice.label.len() > 256
+            if self.choices[..index]
+                .iter()
+                .any(|prev| prev.id == choice.id)
+                || choice.label.trim().is_empty()
+                || choice.label.len() > 256
             {
                 return Err(invalid(
                     "review choices require unique identities and bounded labels",
@@ -84,50 +87,73 @@ pub struct Question {
 }
 
 /// Exact live request exposed to all attached clients.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(try_from = "QuestionRequestWire")]
 pub struct QuestionRequest {
-    /// Closed review variant, or ordinary questions when absent.
-    #[serde(default)]
-    pub review: Option<ClosedReview>,
-    /// Opaque identity allocated by the requester for this Host generation.
-    pub id: String,
-    /// Exact owning Session.
-    pub session_id: String,
-    /// Exact owning Turn.
-    pub turn_id: String,
-    /// One to three questions in answer order.
-    pub questions: Vec<Question>,
+    data: std::sync::Arc<QuestionRequestWire>,
+    encoded_len: usize,
+}
+
+impl Serialize for QuestionRequest {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
+    }
 }
 
 impl QuestionRequest {
-    /// Validates identities, content, cardinality, and aggregate encoded size.
-    pub fn validate(&self) -> Result<()> {
-        for identity in [&self.id, &self.session_id, &self.turn_id] {
-            validate_identity(identity)?;
-        }
-        validate_questions(&self.questions)?;
-        if let Some(review) = &self.review {
-            review.validate()?;
-            if self.questions.len() != 1 || !self.questions[0].options.is_empty() {
-                return Err(invalid(
-                    "closed review requires one display question without suggestions",
-                ));
-            }
-        }
-        bounded(self)
+    /// Admits a complete request before the caller starts waiting.
+    pub fn new(
+        id: String,
+        session_id: String,
+        turn_id: String,
+        questions: Vec<Question>,
+        review: Option<ClosedReview>,
+    ) -> Result<Self> {
+        Self::try_from(QuestionRequestWire {
+            review,
+            id,
+            session_id,
+            turn_id,
+            questions,
+        })
+    }
+
+    /// Opaque identity allocated by the requester for this Host generation.
+    pub fn id(&self) -> &str {
+        &self.data.id
+    }
+    /// Exact owning Session.
+    pub fn session_id(&self) -> &str {
+        &self.data.session_id
+    }
+    /// Exact owning Turn.
+    pub fn turn_id(&self) -> &str {
+        &self.data.turn_id
+    }
+    /// One to three questions in answer order.
+    pub fn questions(&self) -> &[Question] {
+        &self.data.questions
+    }
+    /// Closed review variant, or ordinary questions when absent.
+    pub fn review(&self) -> Option<&ClosedReview> {
+        self.data.review.as_ref()
+    }
+    /// Compact JSON length of this immutable request.
+    pub const fn encoded_len(&self) -> usize {
+        self.encoded_len
     }
 }
 
-/// Validates one question batch before it enters a request.
-pub fn validate_questions(questions: &[Question]) -> Result<()> {
+fn validate_questions(questions: &[Question]) -> Result<()> {
     if !(1..=3).contains(&questions.len()) {
         return Err(invalid("expected one to three questions"));
     }
-    let mut ids = std::collections::BTreeSet::new();
-    for question in questions {
+    for (index, question) in questions.iter().enumerate() {
         validate_identity(&question.id)?;
-        if !ids.insert(&question.id)
+        if questions[..index].iter().any(|prev| prev.id == question.id)
             || question.prompt.trim().is_empty()
             || question.options.len() > 8
             || question
@@ -140,7 +166,7 @@ pub fn validate_questions(questions: &[Question]) -> Result<()> {
             ));
         }
     }
-    bounded(&questions)
+    Ok(())
 }
 
 /// Ordered free-text answers. Selecting a suggestion sends its exact text.
@@ -162,20 +188,20 @@ impl QuestionAnswer {
             if !self.answers.is_empty() {
                 return Err(invalid("review cannot contain ordinary answers"));
             }
-            return bounded(self);
+            return bounded(self).map(drop);
         }
         if !(1..=3).contains(&self.answers.len())
             || self.answers.iter().any(|answer| answer.trim().is_empty())
         {
             return Err(invalid("expected one to three nonempty answers"));
         }
-        bounded(self)
+        bounded(self).map(drop)
     }
 
     /// Validates correspondence to this exact request.
     pub fn validate_for(&self, request: &QuestionRequest) -> Result<()> {
         self.validate()?;
-        match (&self.review, &request.review) {
+        match (&self.review, request.review()) {
             (Some(answer), Some(review))
                 if answer.binding == review.binding
                     && review
@@ -188,7 +214,7 @@ impl QuestionAnswer {
             (None, None) => {}
             _ => return Err(invalid("answer does not match the exact closed review")),
         }
-        if self.answers.len() != request.questions.len() {
+        if self.answers.len() != request.questions().len() {
             return Err(invalid("answer count does not match the request"));
         }
         Ok(())
@@ -198,8 +224,7 @@ impl QuestionAnswer {
     /// for the displayed closed review. Ordinary prose never chooses an action.
     pub fn select_review(request: &QuestionRequest, input: &str) -> Result<Self> {
         let review = request
-            .review
-            .as_ref()
+            .review()
             .ok_or_else(|| invalid("request is not a closed review"))?;
         let (number, feedback) = input
             .trim()
@@ -239,16 +264,11 @@ pub fn validate_identity(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn bounded(value: &impl Serialize) -> Result<()> {
-    if serde_json::to_vec(value)
-        .map_err(|error| invalid(&error.to_string()))?
-        .len()
-        > MAXIMUM_QUESTION_BYTES
-    {
-        return Err(invalid("question document exceeds 64 KiB"));
-    }
-    Ok(())
+fn bounded(value: &impl Serialize) -> Result<usize> {
+    rsi_meta_contract::write_bounded_compact_json(std::io::sink(), value, MAXIMUM_QUESTION_BYTES)
+        .map_err(|_| invalid("question document exceeds 64 KiB"))
 }
+
 fn invalid(message: &str) -> QuestionError {
     QuestionError::Invalid(message.to_owned())
 }
@@ -267,7 +287,7 @@ pub struct PendingIdentity {
 /// Coalesced payload-free changes for one bounded Session selection.
 pub type PendingChanges = std::pin::Pin<Box<dyn futures_util::Stream<Item = ()> + Send>>;
 
-/// Live provider and client controls. Brokers validate request and answer documents.
+/// Live provider and client controls. Brokers match answers to the exact pending request.
 #[async_trait]
 pub trait UserQuestions: std::fmt::Debug + Send + Sync + 'static {
     /// Waits for the first valid answer until cancellation.
@@ -319,7 +339,7 @@ pub enum QuestionError {
 /// Question operation result.
 pub type Result<T> = std::result::Result<T, QuestionError>;
 
-#[derive(Deserialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct QuestionRequestWire {
     #[serde(default)]
@@ -332,16 +352,24 @@ struct QuestionRequestWire {
 
 impl TryFrom<QuestionRequestWire> for QuestionRequest {
     type Error = QuestionError;
-    fn try_from(wire: QuestionRequestWire) -> Result<Self> {
-        let value = Self {
-            review: wire.review,
-            id: wire.id,
-            session_id: wire.session_id,
-            turn_id: wire.turn_id,
-            questions: wire.questions,
-        };
-        value.validate()?;
-        Ok(value)
+    fn try_from(data: QuestionRequestWire) -> Result<Self> {
+        for identity in [&data.id, &data.session_id, &data.turn_id] {
+            validate_identity(identity)?;
+        }
+        validate_questions(&data.questions)?;
+        if let Some(review) = &data.review {
+            review.validate()?;
+            if data.questions.len() != 1 || !data.questions[0].options.is_empty() {
+                return Err(invalid(
+                    "closed review requires one display question without suggestions",
+                ));
+            }
+        }
+        let encoded_len = bounded(&data)?;
+        Ok(Self {
+            data: std::sync::Arc::new(data),
+            encoded_len,
+        })
     }
 }
 
@@ -369,17 +397,46 @@ impl TryFrom<QuestionAnswerWire> for QuestionAnswer {
 mod tests {
     use super::*;
     #[test]
+    fn request_length_includes_escaping_and_framing_at_the_exact_limit() {
+        let request = |padding| {
+            QuestionRequest::new(
+                "id".into(),
+                "session".into(),
+                "turn".into(),
+                vec![Question {
+                    id: "one".into(),
+                    prompt: format!("问题\n{}", "x".repeat(padding)),
+                    options: vec!["\"".into()],
+                }],
+                None,
+            )
+        };
+        let padding = MAXIMUM_QUESTION_BYTES - request(0).unwrap().encoded_len();
+        let exact = request(padding).unwrap();
+        let encoded = serde_json::to_vec(&exact).unwrap();
+        assert_eq!(encoded.len(), MAXIMUM_QUESTION_BYTES);
+        let decoded: QuestionRequest = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.encoded_len(), encoded.len());
+        assert_eq!(decoded, exact);
+        assert!(std::ptr::eq(exact.questions(), exact.clone().questions()));
+        assert!(request(padding + 1).is_err());
+        let mut too_long = serde_json::to_value(exact).unwrap();
+        too_long["questions"][0]["prompt"] =
+            format!("{}!", too_long["questions"][0]["prompt"].as_str().unwrap()).into();
+        assert!(serde_json::from_value::<QuestionRequest>(too_long).is_err());
+    }
+    #[test]
     fn closed_review_requires_exact_binding_action_and_bounded_feedback() {
-        let request = QuestionRequest {
-            id: "review".into(),
-            session_id: "session".into(),
-            turn_id: "turn".into(),
-            questions: vec![Question {
+        let request = QuestionRequest::new(
+            "review".into(),
+            "session".into(),
+            "turn".into(),
+            vec![Question {
                 id: "plan".into(),
                 prompt: "Exact saved plan".into(),
                 options: vec![],
             }],
-            review: Some(ClosedReview {
+            Some(ClosedReview {
                 binding: "plan-and-version".into(),
                 choices: vec![
                     ReviewChoice {
@@ -392,8 +449,8 @@ mod tests {
                     },
                 ],
             }),
-        };
-        request.validate().unwrap();
+        )
+        .unwrap();
         for input in ["yes", "approve_execute", "0", "3", ""] {
             assert!(QuestionAnswer::select_review(&request, input).is_err());
         }

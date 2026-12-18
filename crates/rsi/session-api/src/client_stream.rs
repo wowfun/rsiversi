@@ -358,11 +358,21 @@ impl Interactions {
         handle: &BoundSession,
         verified: &mut BTreeSet<String>,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::InteractionSnapshot> {
-        client::validate_questions(&self.questions, &handle.target)?;
+        if self
+            .questions
+            .iter()
+            .any(|q| q.session_id() != handle.target.as_str())
+        {
+            return Err(client::malformed(Operation::Interactions));
+        }
         let retained = handle
             .state
             .interactions
-            .retain(self.approvals, self.questions)?;
+            .retain(self.approvals, self.questions)
+            .map_err(|error| match error {
+                SessionError::Invalid(_) => client::malformed(Operation::Interactions),
+                other => other,
+            })?;
         handle.verify_owners(retained.approvals(), verified).await?;
         Ok(retained)
     }

@@ -2043,15 +2043,15 @@ async fn real_question_tool_and_inspection_have_local_and_uds_parity() {
         };
         assert!(
             attached
-                .answer_question(&request.id, answer.clone())
+                .answer_question(request.id(), answer.clone())
                 .await
                 .unwrap()
         );
-        assert!(handle.answer_question(&request.id, answer).await.unwrap());
+        assert!(handle.answer_question(request.id(), answer).await.unwrap());
         assert!(
             handle
                 .answer_question(
-                    &request.id,
+                    request.id(),
                     rsi_user_questions_protocol::QuestionAnswer {
                         review: None,
                         answers: vec!["conflict".into()]

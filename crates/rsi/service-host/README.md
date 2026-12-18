@@ -171,7 +171,8 @@ Facts, and never recreate a request after Host restart.
 admits at most 256 live requests and retains a separate FIFO of 256 settled
 answer receipts. Requests and answers follow the
 [User Questions contract](../../rsi-user-questions/protocol/README.md).
-Cancellation, waiter drop, and Host shutdown remove pending questions; restart
+Pending readers share immutable requests, including the prompt and choices.
+Cancellation, waiter drop, and Host shutdown remove pending questions. Restart
 never recreates them. Waiter cleanup removes only its own registration, even
 after receipt eviction allows another request to reuse the identity.
 Identical answer retries succeed while their receipt is

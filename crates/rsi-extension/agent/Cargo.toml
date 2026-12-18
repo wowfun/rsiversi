@@ -10,6 +10,7 @@ publish = false
 rsi-execution = { path = "../../rsi-execution/core" }
 rsi-extension = { path = "../core" }
 rsi-meta = { path = "../../rsi-meta/core" }
+rsi-meta-contract = { path = "../../rsi-meta/contract" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 rsi-user-questions-protocol = { path = "../../rsi-user-questions/protocol" }
 sha2.workspace = true

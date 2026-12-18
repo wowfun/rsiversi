@@ -31,6 +31,18 @@ struct Request {
     review: Option<Vec<ReviewChoice>>,
 }
 
+impl Request {
+    fn decode(payload: Value) -> Result<Self> {
+        rsi_meta_contract::write_bounded_compact_json(
+            std::io::sink(),
+            &payload,
+            rsi_user_questions_protocol::MAXIMUM_QUESTION_BYTES,
+        )
+        .map_err(|_| Error::Capacity)?;
+        serde_json::from_value(payload).map_err(invalid)
+    }
+}
+
 #[derive(Debug)]
 struct Authority {
     caller: Arc<AgentCallerAuthority>,
@@ -106,10 +118,10 @@ impl Drop for QuestionScope {
             .remove(&self.key);
     }
 }
-struct Asking(Arc<Authority>);
-impl Drop for Asking {
+struct Asking<'a>(&'a AtomicBool);
+impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        self.0.asking.store(false, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -121,13 +133,7 @@ impl Handler for QuestionRouter {
         payload: Value,
         cancellation: CancellationToken,
     ) -> Result<Value> {
-        // Check the smaller business bound before copying or hashing the request.
-        if serde_json::to_vec(&payload).map_err(invalid)?.len()
-            > rsi_user_questions_protocol::MAXIMUM_QUESTION_BYTES
-        {
-            return Err(Error::Capacity);
-        }
-        let wire: Request = serde_json::from_value(payload).map_err(invalid)?;
+        let wire = Request::decode(payload)?;
         let authority = self
             .active
             .lock()
@@ -141,34 +147,38 @@ impl Handler for QuestionRouter {
         if authority.asking.swap(true, Ordering::AcqRel) {
             return Err(invalid("parallel questions for one Tool are not admitted"));
         }
-        let _asking = Asking(authority.clone());
+        let _asking = Asking(&authority.asking);
         let ordinal = authority.next.fetch_add(1, Ordering::AcqRel);
         if ordinal >= 64 {
             return Err(Error::Capacity);
         }
         let caller = &authority.caller;
-        let binding = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&(
-                    caller.session_id(),
-                    caller.turn_id(),
-                    caller.tool_effect_id(),
-                    ordinal,
-                    &wire.questions,
-                    &wire.review,
-                ))
-                .map_err(invalid)?
-            )
-        );
-        let request = QuestionRequest {
-            id: binding.clone(),
-            session_id: caller.session_id().to_string(),
-            turn_id: caller.turn_id().to_string(),
-            questions: wire.questions,
-            review: wire.review.map(|choices| ClosedReview { binding, choices }),
-        };
-        request.validate().map_err(invalid)?;
+        let mut hash = Sha256::new();
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                caller.session_id(),
+                caller.turn_id(),
+                caller.tool_effect_id(),
+                ordinal,
+                &wire.questions,
+                &wire.review,
+            ),
+        )
+        .map_err(invalid)?;
+        let binding = format!("{:x}", hash.finalize());
+        let review = wire.review.map(|choices| ClosedReview {
+            binding: binding.clone(),
+            choices,
+        });
+        let request = QuestionRequest::new(
+            binding,
+            caller.session_id().to_string(),
+            caller.turn_id().to_string(),
+            wire.questions,
+            review,
+        )
+        .map_err(invalid)?;
         let token = cancellation.child_token();
         let _cancel = token.clone().drop_guard();
         let answer = async {
@@ -177,13 +187,12 @@ impl Handler for QuestionRouter {
                 .park_human_wait(caller.claim(), (*authority.parking).clone())
                 .await
                 .map_err(invalid)?;
-            let answer = self.questions.ask(request.clone(), token.clone()).await;
+            let answer = self.questions.ask(request, token.clone()).await;
             waiting.resume(token.clone()).await.map_err(invalid)?;
             if token.is_cancelled() {
                 return Err(Error::Cancelled);
             }
             let answer = answer.map_err(invalid)?;
-            answer.validate_for(&request).map_err(invalid)?;
             serde_json::to_value(answer).map_err(invalid)
         };
         tokio::select! { biased;
@@ -191,5 +200,28 @@ impl Handler for QuestionRouter {
             () = cancellation.cancelled() => Err(Error::Cancelled),
             result = answer => result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_request_limits_the_whole_envelope_before_lookup() {
+        let payload = |padding| {
+            serde_json::json!({
+                "operation_id":"op","session_id":"session",
+                "questions":[{"id":"one","prompt":format!("问题\n{}", "x".repeat(padding))}]
+            })
+        };
+        let padding = rsi_user_questions_protocol::MAXIMUM_QUESTION_BYTES
+            - serde_json::to_vec(&payload(0)).unwrap().len();
+        let wire = Request::decode(payload(padding)).unwrap();
+        assert_eq!(wire.questions[0].prompt.len(), padding + "问题\n".len());
+        assert!(matches!(
+            Request::decode(payload(padding + 1)),
+            Err(Error::Capacity)
+        ));
     }
 }
