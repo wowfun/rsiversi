@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { browserNames } from './task-checks.mjs';
 import { wireDescriptor } from '../../../apps/devtools/wire-descriptors.mjs';
 
 export const protocols = Object.freeze({
@@ -105,6 +107,18 @@ export function launchBrowserOptions(extra = {}) {
     ...(executablePath ? { executablePath } : {}),
     ...extra,
   };
+}
+
+export async function launchWorkbenchBrowser() {
+  const [name] = browserNames(process.env.RSI_WEB_BROWSER);
+  const playwright = await import('playwright');
+  return playwright[name].launch(launchBrowserOptions());
+}
+
+export function writeBrowserResult(file, browser, result) {
+  return writeFile(file, JSON.stringify({
+    ...result, engine: browser.browserType().name(), browser: browser.version(),
+  }));
 }
 
 export async function openBrowserPage(

@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
 import {paired, closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const results = [];
@@ -48,7 +47,7 @@ async function checkRowTargets(pinned, touch) {
   }
 }
 
-const browser = await chromium.launch(launchBrowserOptions());
+const browser = await launchWorkbenchBrowser();
 try {
   for (const [locale, width, height] of [['en', 1440, 900], ['zh-CN', 390, 844]]) {
     const directory = join(report, locale);
@@ -223,7 +222,7 @@ try {
     await context.close();
     await service.close();
   }
-  await writeFile(join(report, 'result.json'), JSON.stringify(results, null, 2));
+  await writeBrowserResult(join(report, 'result.json'), browser, {results});
 } finally {
   try { await browser.close(); } finally { await closePaired(); }
 }

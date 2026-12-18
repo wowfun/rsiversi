@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {appendFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -134,7 +133,7 @@ try {
     await appendFile(join(config,'host-profiles/fixture/host.profile.toml'),
       '\n[[steps]]\nkind = "patch"\ntarget = "rsi-plugin-host"\nconfig_json = '+JSON.stringify(configJson)+'\n');
   }});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const results = [];
   for (const locale of ['en', 'zh-CN']) {
     const colorScheme = locale === 'en' ? 'light' : 'dark';
@@ -388,7 +387,7 @@ try {
     await context.close();
   }
   assert.equal(service.provider.requests.length, 0);
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,browser:browser.version(),results,provider_requests:0},null,2));
+  await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,results,provider_requests:0});
 } finally {
   try { await browser?.close(); }
   finally { try { await service?.close(); } finally { await closePaired(); } }

@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import {access, mkdir, writeFile} from 'node:fs/promises';
+import {access, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium, firefox} from 'playwright';
-import {browserNames} from './task-checks.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
   openWorkspaceSession,
   emulateTheme,
-  colorContrast, connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols,
+  colorContrast, connectWithLocalLaunch, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, protocols,
   fixtureDefaultWorkspace, rsiApi, waitForWorkbench,
 } from './workbench-browser.mjs';
 
@@ -62,8 +60,7 @@ async function createFile(sessionId, name, allowed) {
 
 try {
   service = await startService({defaultWorkspace:true, binary:paired.binary,assets:paired.assets,report,localWeb:true,foregroundHost:true});
-  const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
-  browser = await {chromium,firefox}[engine].launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const context = await browser.newContext({locale:'en-US',hasTouch:true,viewport:{width:1440,height:900},reducedMotion:'reduce'});
   context.setDefaultTimeout(15_000);
   context.on('page', tab => tab.on('pageerror', error => errors.push(error.name)));
@@ -312,11 +309,11 @@ try {
   await page.locator('[data-action=new-session]').click();
   await selected(page,'read-only');
   assert.deepEqual(errors,[]);
-  await writeFile(join(report,'result.json'),JSON.stringify({
-    platform:process.platform,engine,browser:browser.version(),compact,contrast:{light,dark},initial,restored:'danger-full-access',
+  await writeBrowserResult(join(report,'result.json'), browser, {
+    platform:process.platform,compact,contrast:{light,dark},initial,restored:'danger-full-access',
     privateDraftPreserved:true,firstSelection:'read-only',sharedAfterChoice:shared.body.entries.length,
     newSession:'read-only',contextControl,gaps,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
-  },null,2));
+  });
 } catch (error) {
   if (page) await page.screenshot({path:join(report,'failed.png')}).catch(() => {});
   throw error;

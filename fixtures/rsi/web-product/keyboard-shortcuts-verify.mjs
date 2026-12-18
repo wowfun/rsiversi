@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium, firefox } from 'playwright';
-import { browserNames } from './task-checks.mjs';
 import { paired, closePaired } from './paired-env.mjs';
 import { startService } from './service.mjs';
-import { attachSession, connectWithDeviceReceipt, launchBrowserOptions } from './workbench-browser.mjs';
+import { connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
 
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
@@ -26,12 +24,37 @@ async function readFile(page) {
   });
 }
 
+// A mounted composer can precede the first OPFS lookup. Each new context
+// here starts without overrides, as does the peer before its first edit.
+async function freshPage(context) {
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const get = FileSystemDirectoryHandle.prototype.getFileHandle;
+    FileSystemDirectoryHandle.prototype.getFileHandle = async function(name, options) {
+      try { return await get.call(this, name, options); }
+      catch (error) {
+        if (name === 'rsi-shortcuts.json' && error.name === 'NotFoundError') {
+          FileSystemDirectoryHandle.prototype.getFileHandle = get;
+          window.noShortcutFile = true;
+        }
+        throw error;
+      }
+    };
+  });
+  return page;
+}
+
+async function openShortcuts(page) {
+  await page.waitForFunction(() => window.noShortcutFile);
+  await page.locator('textarea[name="prompt"]').press('Control+/');
+}
+
 async function verifyOpeningRead(browser, service) {
   const context = await browser.newContext({ locale: 'en', ignoreHTTPSErrors: true });
   try {
-    const writer = await context.newPage();
+    const writer = await freshPage(context);
     await connectWithDeviceReceipt(writer, service.origin, service.register('shortcut opening read'));
-    await writer.locator('textarea[name="prompt"]').press('Control+/');
+    await openShortcuts(writer);
     const binding = writer.locator('[data-shortcut="new-session"]');
     await binding.click();
     await writer.keyboard.press(CHORD_A.press);
@@ -105,18 +128,16 @@ await mkdir(report, { recursive: true });
 let service, browser;
 try {
   service = await startService({ binary: paired.binary, assets: paired.assets, report });
-  const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
-  browser = await ({ chromium, firefox })[engine].launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const openingRead = await verifyOpeningRead(browser, service);
   const results = [];
   for (const [locale, width] of [['en', 1440], ['zh-CN', 390]]) {
     const context = await browser.newContext({ locale, viewport: { width, height: 900 }, hasTouch: width < 768, ignoreHTTPSErrors: true });
     try {
-      const page = await context.newPage();
+      const page = await freshPage(context);
       await connectWithDeviceReceipt(page, service.origin, service.register('shortcuts ' + locale));
       const prompt = page.locator('textarea[name="prompt"]');
-      await prompt.focus();
-      await page.keyboard.press('Control+/');
+      await openShortcuts(page);
       const title = locale === 'en' ? 'Keyboard shortcuts' : '快捷键';
       const dialog = page.getByRole('dialog', { name: title, exact: true });
       await dialog.waitFor({ timeout: 5000 });
@@ -250,10 +271,9 @@ try {
       assert(await search.evaluate(el => el === document.activeElement));
 
       // Cross-window OPFS sync + stale peer edit rejection.
-      const peer = await context.newPage();
+      const peer = await freshPage(context);
       await peer.goto(service.origin + '/document/');
-      await peer.locator('textarea[name="prompt"]').focus();
-      await peer.keyboard.press('Control+/');
+      await openShortcuts(peer);
       const peerDialog = peer.getByRole('dialog', { name: title, exact: true });
       await peerDialog.locator('[data-shortcut="search-history"]').click();
       await page.keyboard.press(CHORD_A.press);
@@ -268,8 +288,10 @@ try {
 
       // Reload peer and verify saved binding triggers history search.
       await peer.reload();
-      await peer.locator('textarea[name="prompt"]').focus();
-      await peer.keyboard.press(CHORD_A.press);
+      if (width < 768) await peer.locator('main [data-action="toggle-navigation"]:visible').click();
+      await peer.locator(`[data-action="search-history"][aria-keyshortcuts="${CHORD_A.aria}"]`).waitFor();
+      if (width < 768) await peer.keyboard.press('Escape');
+      await peer.locator('textarea[name="prompt"]').press(CHORD_A.press);
       await peer.locator('search.rsi-history-search').waitFor();
       await peer.keyboard.press('Escape');
 
@@ -307,8 +329,9 @@ try {
   // Corrupt OPFS file is preserved on failed save.
   const corrupt = await browser.newContext({ locale: 'en', ignoreHTTPSErrors: true });
   try {
-    const page = await corrupt.newPage();
+    const page = await freshPage(corrupt);
     await connectWithDeviceReceipt(page, service.origin, service.register('corrupt shortcut file'));
+    await page.waitForFunction(() => window.noShortcutFile);
     await page.evaluate(async () => {
       const dir = await navigator.storage.getDirectory();
       const file = await dir.getFileHandle('rsi-shortcuts.json', { create: true });
@@ -316,8 +339,7 @@ try {
       await stream.write('{');
       await stream.close();
     });
-    await page.locator('textarea[name="prompt"]').focus();
-    await page.keyboard.press('Control+/');
+    await page.locator('textarea[name="prompt"]').press('Control+/');
     await page.locator('[data-shortcut="search-history"]').click();
     await page.keyboard.press(CHORD_A.press);
     await page.locator('.rsi-shortcut-status').filter({ hasText: 'Could not save' }).waitFor();
@@ -328,9 +350,9 @@ try {
     }), '{');
   } finally { await corrupt.close(); }
 
-  await writeFile(join(report, 'result.json'), JSON.stringify({
-    platform: process.platform, engine, browser: browser.version(), openingRead, results,
-  }, null, 2));
+  await writeBrowserResult(join(report, 'result.json'), browser, {
+    platform: process.platform, openingRead, results,
+  });
 } finally {
   try { await browser?.close(); } finally { try { await service?.close(); } finally { await closePaired(); } }
 }

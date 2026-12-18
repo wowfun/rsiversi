@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
 import {observeJsonStream} from './model-stream-probe.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to a new report directory');
@@ -13,7 +12,7 @@ await mkdir(report, {recursive:true});
 let service, browser, page;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   page = await browser.newPage({ignoreHTTPSErrors:true,locale:'en',viewport:{width:1440,height:900}});
   await connectWithDeviceReceipt(page, service.origin, service.register('sidebar navigation'));
   const browseRoot = join(service.workspace, 'picker');
@@ -152,9 +151,9 @@ try {
   await page.locator('[data-action="conversation-actions"]').waitFor();
   await waitUntil(() => discovery.snapshots > 0, 'initial workspace plugin inventory', 5000);
   assert.equal(service.provider.requests.length, 0);
-  await writeFile(join(report,'result.json'), JSON.stringify({browser:browser.version(),platform:process.platform,
+  await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,
     first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
-    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery},null,2));
+    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery});
   assert.deepEqual(discovery, {subscriptions:1, reads:0, snapshots:1});
 } catch (error) {
   if (page) {

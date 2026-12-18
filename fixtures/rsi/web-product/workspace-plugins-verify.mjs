@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to a new report directory');
@@ -20,7 +19,7 @@ try {
     }));
     await writeFile(join(dir, 'view.json'), JSON.stringify({title:'Release notes', elements:[{kind:'button',label:'Review',action:'review'}]}));
   }});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   async function device(label) {
     const context = await browser.newContext({ignoreHTTPSErrors:true, locale:'en', viewport:{width:1440,height:900}});
     const page = await context.newPage();
@@ -95,11 +94,10 @@ try {
   assert.equal(await workspace.locator('[data-action="rescan-workspace-plugins"]').count(), 0);
   assert.equal(editorReads, priorReads);
   assert.equal(service.provider.requests.length, 0);
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform, browser:browser.version(),
-    devices:2, observed:['approval_required','approved','disabled','enabled','disabled'], mutation_list_reads:mutationReads,
+  await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform, devices:2, observed:['approval_required','approved','disabled','enabled','disabled'], mutation_list_reads:mutationReads,
     management_list_reads:before, focus_restored:true, retired_action_ignored:true,
     unregistered_list_reads:editorReads - priorReads,
-    provider_requests:0},null,2));
+    provider_requests:0});
 } finally {
   try { await browser?.close(); }
   finally { try { await service?.close(); } finally { await closePaired(); } }

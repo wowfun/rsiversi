@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithLocalLaunch, launchBrowserOptions } from './workbench-browser.mjs';
+import { connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report);
@@ -29,7 +28,7 @@ try {
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
   service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,deepseekKey:'fixture-list'});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const page = await browser.newPage({locale:'en',hasTouch:true,viewport:{width:1120,height:850}});
   page.setDefaultTimeout(6000);
   await connectWithLocalLaunch(page,service.launchUrl);
@@ -121,11 +120,11 @@ try {
   assert.equal(await candidates.count(),0);
   assert.equal(service.provider.requests.length,0);
   assert.deepEqual(calls,['/many/models','/empty/models','/fail/models','/hold/models','/many/models','/many/models','/many/models']);
-  await writeFile(join(report,'discovery.json'),JSON.stringify({
-    platform:process.platform,browser:browser.version(),total:catalog.length,initial,minimum,
+  await writeBrowserResult(join(report,'discovery.json'), browser, {
+    platform:process.platform,total:catalog.length,initial,minimum,
     lastSearch:catalog.at(-1).id,manualLimitPreserved:true,staleDiscarded:true,focus:true,
     listingRequests:calls.length,providerTurns:service.provider.requests.length,
-  }));
+  });
 } finally {
   pending?.destroy();
   server.close();

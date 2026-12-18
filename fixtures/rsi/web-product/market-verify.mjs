@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService } from './service.mjs';
 import {
-  connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, rsiApi,
+  connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi,
 } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -212,10 +211,10 @@ async function exercise(locale, width, height, colorScheme) {
 }
 
 try {
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   await exercise('en',1440,900,'light');
   await exercise('zh-CN',390,844,'dark');
-  await writeFile(join(report,'result.json'),JSON.stringify(results,null,2));
+  await writeBrowserResult(join(report,'result.json'), browser, {results});
 } finally {
   try { await browser?.close(); } finally {
     server.close();

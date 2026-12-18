@@ -1,12 +1,11 @@
 import { replyToMcp } from './mcp-fixture.mjs';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi } from './workbench-browser.mjs';
+import { connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report, {recursive:true});
@@ -40,7 +39,7 @@ async function exercise(locale) {
     return response.body;
   }
   const detail = page.locator('[role=tabpanel]:visible .rsi-plugin-detail');
-  const shortcuts = page.locator('.rsi-plugin-shortcuts');
+  const shortcuts = page.locator('.rsi-plugin-shortcuts').filter({has:page.locator('[data-settings-page]')});
   const button = name => detail.getByRole('button',{name,exact:true});
   const input = name => detail.locator('[name="' + name + '"]');
   const submit = () => detail.locator('button[type=submit]').click();
@@ -404,10 +403,10 @@ async function exercise(locale) {
 
 try {
   service = await startService({binary:paired.binary,assets:paired.assets,report});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   for (const locale of ['en','zh-CN']) await exercise(locale);
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,shots,
-    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,mcpFileReview:true,importTabRetained:true,importStaleDraftKept:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true}));
+  await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,shots,
+    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,mcpFileReview:true,importTabRetained:true,importStaleDraftKept:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true});
 } catch(error) {
   const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
   throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');

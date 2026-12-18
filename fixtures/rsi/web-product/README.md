@@ -9,7 +9,13 @@ use the paired release on disk.
 This fixture suite exercises the shipped zero-WASM static launcher (`/`),
 the repository-owned Web workbench (`/document/` over `WebModuleGraph`),
 and authenticated public RSI protocols (`/api/v2/*` and `/api/v2/mux`) against
-isolated temporary Service Host homes in Chromium. Child processes use the
+isolated temporary Service Host homes. Single-browser `*-verify.mjs`
+commands using `RSI_WEB_REPORT` default to Chromium. Select Firefox
+with `RSI_WEB_BROWSER=firefox` and
+use a matching executable if overriding Playwright's executable path.
+Their JSON results record the running browser's `engine` and `browser`
+version. Archive, browser pairing and marketplace cases are in `results`. Commands that
+run a browser matrix retain their own defaults. Child processes use the
 [personal home override](../../../crates/rsi/core/docs/launch.md) with their
 own Documents directory, even if a scenario replaces the complete Host Profile.
 On Windows the [shared home setup](../windows-product-home.ps1) creates the
@@ -238,7 +244,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - `keyboard-shortcuts-verify.mjs` checks unlocked reads across windows,
     including a delayed opening read, edits with stale bindings, removal
     of the last override, keyboard focus and preservation of a corrupt file.
-    It runs Chromium by default or Firefox with `RSI_WEB_BROWSER=firefox`.
+    It sends configurable chords after the workbench reads its bindings.
+    During a deliberately held read, it checks that fixed Escape still
+    works and configurable chords stay inactive.
   - `permission-verify.mjs` checks the mounted chooser and General settings against an isolated Host. It checks that opening and cancelling from the blank composer create no Session, then selects Read Only before the first prompt and checks the projected policy, draft text and shared directory. Menu geometry samples follow viewport layout. Contrast and theme captures wait for the requested workbench theme. It checks the compact permission icon, model caption and context controls at touch widths, including touches on the card edge and between controls, keyboard focus and space for the last reply. It also verifies current and future Session policy, cancellation, stale edits, actual file admission and recovery after restart.
   - `agent-preset-verify.mjs` checks visible preset descriptions and keyboard selection at desktop and touch widths. Each editor sends a single Space key and waits for the write to finish. A stale choice must report a conflict without activating a replacement radio. The first choice must survive a Host restart. Its isolated model inspects actual tool catalogs with retrieval off and on. A project instruction marker distinguishes Standard from Chat and Minimal. No retrieval call is made. The fixture also exercises both help entry points, tab keys, return focus and narrow layouts. `agent-preset-edit-verify.mjs` checks keyboard scrolling of the named read-only source, forward and reverse focus order, touch targets, immutable copies, visual and TOML edits, rejection of invalid or stale work, explicit deletion, and default selection with the real Host and two registered devices. It waits for the change to finish before closing the editors. It checks hit targets for active buttons and focus and isolation during confirmation. Only explicit `--live` uses a real provider and requires its turn usage.
   - Workbench interaction checks cover the turn outline across 200 turns

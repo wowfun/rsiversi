@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
 import { cleanupAll } from './cleanup.mjs';
 import { liveFixture } from './live-fixture.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
 import { recordTaskFailure } from './task-checks.mjs';
-import { connectWithLocalLaunch, createWorkspaceSession, isSessionSettled, launchBrowserOptions, openWorkspaceSession,
+import { connectWithLocalLaunch, createWorkspaceSession, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, openWorkspaceSession,
   protocols, rsiApi, submitSessionPrompt } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -36,7 +35,7 @@ try {
     await writeFile(Buffer.concat([rawDirectory,Buffer.from('/plot.svg')]), svg);
     paths.push('ff2f706c6f742e737667');
   }
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   page = await browser.newPage({locale:'en-US',viewport:{width:1440,height:900}});
   page.setDefaultTimeout(20_000);
   await connectWithLocalLaunch(page, service.launchUrl);
@@ -96,9 +95,9 @@ try {
   assert.equal(await viewer.locator('iframe:visible').count(),0);
   assert.equal(await cards.locator('.rsi-delivery-card').count(),paths.length);
   if (live) assert.equal(service.provider.requests.length,0);
-  await writeFile(join(report,'result.json'), JSON.stringify({ok:true,browser:browser.version(),declared,
+  await writeBrowserResult(join(report,'result.json'), browser, {ok:true,declared,
     ...(live && {model:fixture.model,mock_requests:service.provider.requests.length}),
-    changedTextAfterRestart:true,externalEditWhileOpen:true,workspaceImageWidth:8,missingFileReported:true,sha256:await paired.sha256()},null,2));
+    changedTextAfterRestart:true,externalEditWhileOpen:true,workspaceImageWidth:8,missingFileReported:true,sha256:await paired.sha256()});
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error),errors:[]});
   throw error;

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium, firefox} from 'playwright';
-import {browserNames} from './task-checks.mjs';
 import {liveTurnTerminal, requireProviderUsage} from './evidence.mjs';
 import {liveFixture} from './live-fixture.mjs';
 import {closePaired, paired} from './paired-env.mjs';
@@ -10,14 +8,13 @@ import {startService, waitUntil} from './service.mjs';
 import {
   openWorkspaceSession,
   emulateTheme,
-  connectWithLocalLaunch, fixtureDefaultWorkspace, isSessionSettled, launchBrowserOptions,
+  connectWithLocalLaunch, fixtureDefaultWorkspace, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult,
   readSessionHistory,
 } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
 const live = process.argv.includes('--live');
-const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
 let service, browser, page, fixture;
 const size = {width:1440,height:900};
 const subject = 'Verify the release checklist';
@@ -55,7 +52,7 @@ try {
     await mkdir(report);
     service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,foregroundHost:true});
   }
-  browser = await ({chromium, firefox})[engine].launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   page = await browser.newPage({locale:'en-US',viewport:size,reducedMotion:'reduce',hasTouch:true});
   page.setDefaultTimeout(15_000);
   page.on('pageerror', error => errors.push(error.name));
@@ -199,10 +196,10 @@ try {
   metrics.revealed = revealed;
   assert.equal(await detail.evaluate(el => el.scrollWidth - el.clientWidth), 0);
   assert.deepEqual(errors,[]);
-  await writeFile(join(report,'result.json'),JSON.stringify({
-    live,engine,platform:process.platform,usage,mockRequests:service.provider.requests.length,results:results.length,
+  await writeBrowserResult(join(report,'result.json'), browser, {
+    live,platform:process.platform,usage,mockRequests:service.provider.requests.length,results:results.length,
     restored:true,confirmedDisable:true,cancelKeepsMode:true,keyboardFocus:true,metrics,
-  },null,2));
+  });
 } catch (error) {
   await page?.screenshot({path:join(report,'failed.png'),timeout:5000}).catch(()=>{});
   throw error;

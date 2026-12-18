@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const owner = process.argv.includes('--stop');
@@ -13,7 +12,7 @@ await mkdir(report, {recursive:true});
 let service, browser, page;
 try {
   service = await startService({defaultWorkspace:true, binary:paired.binary, assets:paired.assets, report, localWeb:owner});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   page = await browser.newPage({ignoreHTTPSErrors:true, locale:'en', hasTouch:owner, viewport:{width:1440,height:900}});
   if (owner) await connectWithLocalLaunch(page, service.launchUrl);
   else await connectWithDeviceReceipt(page, service.origin, service.register('background job verification'));
@@ -70,11 +69,11 @@ try {
   const retained = owner ? 'job-ready' : 'job-done';
   await jobs.locator('pre').filter({hasText:retained}).waitFor();
   await page.screenshot({path:join(report,owner ? 'cancelled.png' : 'completed.png')});
-  await writeFile(join(report,'result.json'), JSON.stringify({
-    browser:browser.version(), platform:process.platform, provider_requests:service.provider.requests.length,
+  await writeBrowserResult(join(report,'result.json'), browser, {
+    platform:process.platform, provider_requests:service.provider.requests.length,
     host_owner:owner, running:true, outcome, header_cleared:true,
     running_output:'job-ready', retained_output:retained, touch_targets:sizes, binary_sha256:await paired.sha256(),
-  },null,2));
+  });
 } catch (error) {
   if (page) {
     await page.screenshot({path:join(report,'failure.png')}).catch(() => {});

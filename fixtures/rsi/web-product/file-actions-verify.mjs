@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium, firefox } from 'playwright';
 import { cleanupAll } from './cleanup.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { browserNames, recordTaskFailure } from './task-checks.mjs';
+import { recordTaskFailure } from './task-checks.mjs';
 import { checkPreviewThemes, chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
-  isSessionSettled, launchBrowserOptions, openWorkspaceSession, protocols, rsiApi, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
+  isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, openWorkspaceSession, protocols, rsiApi, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
@@ -28,11 +27,10 @@ try {
   await mkdir(join(service.workspace, folder));
   await writeFile(join(service.workspace, original), 'Recorded notes.');
   await writeFile(join(service.workspace, htmlName), html);
-  const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
   const large = 'x'.repeat(130 * 1024);
   for (const name of ['A','B','C']) await writeFile(join(service.workspace, name + '.txt'), name + large);
   await writeFile(join(service.workspace,'empty.txt'), '');
-  browser = await {chromium, firefox}[engine].launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   page = await browser.newPage({ locale: 'en-US', hasTouch:true, viewport: {width: 1440, height: 900} });
   page.setDefaultTimeout(20_000);
   let documentReads = 0, appReads = 0, capabilityReads = 0;
@@ -214,11 +212,11 @@ try {
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   assert.equal(await previous.evaluate(el => el.isConnected),false);
   assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
-  await writeFile(join(report, 'result.json'), JSON.stringify({
-    ok:true, engine, browser:browser.version(), emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,
+  await writeBrowserResult(join(report, 'result.json'), browser, {
+    ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
     preview,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
-  }, null, 2));
+  });
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});
   throw error;

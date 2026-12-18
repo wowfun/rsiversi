@@ -1,13 +1,12 @@
 import { replyToMcp } from './mcp-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService } from './service.mjs';
-import { connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi } from './workbench-browser.mjs';
+import { connectWithDeviceReceipt, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report,{recursive:true});
@@ -97,7 +96,7 @@ async function begin(row) {
 
 try {
   service = await startService({binary:paired.binary,assets:paired.assets,report});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const editor = await registered('Laptop');
   const viewer = await registered('Office');
   const {page} = editor;
@@ -248,9 +247,9 @@ try {
   await after.getByText('No saved credential').waitFor();
   assert(await stillOnTab(next.page));
   assert.equal(await state(next.page),'missing');
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,deviceBound:true,
+  await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,deviceBound:true,
     nonceBound:true,invalidState:400,duplicateState:400,pkceExchanges:challenges,explicitCancel:true,explicitEnable:true,editCancelled:true,collapseCancelled:true,focusKeptAuthorization:true,accountFocusPreserved:true,exitCancelled:true,credentialedToolRequests:toolRequests,
-    grantRevoked:true,deviceRevoked:true,oldGrantPreserved:true,reopened:true,disconnected:true}));
+    grantRevoked:true,deviceRevoked:true,oldGrantPreserved:true,reopened:true,disconnected:true});
 } catch (error) {
   throw Error('Connector check failed in ' + phase + ' (' + error.name + (Number.isInteger(error.actual)?' status '+error.actual:'') + ')');
 } finally {

@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
 import { liveFixture } from './live-fixture.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService } from './service.mjs';
-import { connectWithLocalLaunch, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi } from './workbench-browser.mjs';
+import { connectWithLocalLaunch, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const live = process.argv.includes('--live');
@@ -48,7 +47,7 @@ function provider(name, family='deepseek') {
 }
 try {
   await initialize();
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const page = await browser.newPage({locale:'en',viewport:{width:1180,height:860}});
   const statusSizes = [];
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
@@ -122,7 +121,7 @@ try {
   }
   const after = await read();
   assert.equal(after.body.desired_revision,seeded.body.desired_revision);
-  await writeFile(join(report,'result.json'),JSON.stringify({live,results,stale:stale.status,revisionUnchanged:true,statusSizes}));
+  await writeBrowserResult(join(report,'result.json'), browser, {live,results,stale:stale.status,revisionUnchanged:true,statusSizes});
 } catch (error) {
   if (live) throw new Error('Live balance check failed after ' + results.length + ' completed observations');
   throw error;

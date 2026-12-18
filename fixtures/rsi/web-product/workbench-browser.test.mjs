@@ -1,6 +1,30 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {protocols, readCallerIdentity, registerWorkspace, rsiApi} from './workbench-browser.mjs';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {launchWorkbenchBrowser, writeBrowserResult, protocols, readCallerIdentity, registerWorkspace, rsiApi} from './workbench-browser.mjs';
+
+test('single-browser receipts use the running engine and preserve individual cases', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'rsi-browser-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const file = join(dir, 'result.json');
+  const browser = {browserType: () => ({name: () => 'firefox'}), version: () => '152.0'};
+  await writeBrowserResult(file, browser, {results:[{focused:true}]});
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+    engine:'firefox', browser:'152.0', results:[{focused:true}],
+  });
+});
+
+test('single-browser launch rejects an unknown engine before starting Playwright', async t => {
+  const previous = process.env.RSI_WEB_BROWSER;
+  t.after(() => {
+    if (previous === undefined) delete process.env.RSI_WEB_BROWSER;
+    else process.env.RSI_WEB_BROWSER = previous;
+  });
+  process.env.RSI_WEB_BROWSER = 'unknown';
+  await assert.rejects(launchWorkbenchBrowser(), /Unsupported RSI_WEB_BROWSER/);
+});
 
 test('the browser helper retries only stale epochs and keeps the accepted caller generation', async () => {
   const deviceId = '1'.repeat(32);

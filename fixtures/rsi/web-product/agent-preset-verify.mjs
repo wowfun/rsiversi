@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import {copyFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium, firefox} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {attachSession, chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, selectBlankWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
+import {attachSession, chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, protocols, registerWorkspace, selectBlankWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -24,8 +23,7 @@ try {
     await copyFile(new URL('../../../crates/rsi/core/presets/standard/agent.profile.toml',import.meta.url),join(directory,'agent.profile.toml'));
     await writeFile(join(directory,'preset.toml'),'name = "Notebook"\ndescription = "Session notes"\n');
   }});
-  const engine = process.env.RSI_WEB_BROWSER === 'firefox' ? firefox : chromium;
-  browser = await engine.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const results = [];
   const editors = [];
   for (const [locale, width] of [['en',1440], ['zh-CN',390]]) {
@@ -152,10 +150,10 @@ try {
   assert.equal(changed.status,200);
   await exercise('chat',['web_fetch','web_search']);
   await exercise('minimal',['output_read',process.platform==='win32'?'pwsh':'bash'].sort());
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,engine:engine.name(),browser:browser.version(),results,
+  await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,results,
     published_with_project_instructions:true,modes:observed.slice(publishedRequests),
     stale_editor_observed:'notes',reopened_pinned:pinned,new_default:inherited.header.agent_preset_id,
-    publication_provider_requests:publishedRequests,selection_provider_requests:0},null,2));
+    publication_provider_requests:publishedRequests,selection_provider_requests:0});
 } finally {
   try {await browser?.close();} finally {try {await service?.close();} finally {await closePaired();}}
 }

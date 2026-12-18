@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {connectWithDeviceReceipt, fixtureDefaultWorkspace, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, fixtureDefaultWorkspace, launchWorkbenchBrowser, writeBrowserResult, protocols, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -12,7 +11,7 @@ await mkdir(report, {recursive:true});
 let service, browser;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report});
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   async function device(label, locale, options) {
     const context = await browser.newContext({locale,ignoreHTTPSErrors:true,viewport:{width:1120,height:850}});
     const page = await context.newPage();
@@ -158,12 +157,12 @@ try {
     document.querySelector('.rsi-settings-panel [role="alert"]'));
   const observed = (await read()).body;
   await first.screenshot({path:join(report,'after-stale-save.png')});
-  await writeFile(join(report,'result.json'),JSON.stringify({
-    platform:process.platform, browser:browser.version(),opened:seeded.body.desired_revision,
+  await writeBrowserResult(join(report,'result.json'), browser, {
+    platform:process.platform, opened:seeded.body.desired_revision,
     winner:committed.desired_revision,after:observed.desired_revision,endpoint:observed.deployments[0].config.endpoint,
     selected_model:modelId, independentNamedKey:true, redactedStatus:true, denied,
     draft_visible:await first.locator('#rsi-prov-endpoint').isVisible(), provider_requests:service.provider.requests.length,
-  },null,2));
+  });
   assert.deepEqual(observed, committed, 'a refreshed older editor must leave the committed provider unchanged');
   assert.equal(await first.locator('#rsi-prov-endpoint').inputValue(), older);
   const error = first.getByRole('alert').filter({hasText:'Provider settings changed'});

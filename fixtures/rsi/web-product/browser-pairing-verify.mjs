@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import jsQR from 'jsqr';
-import {chromium, firefox} from 'playwright';
 import {paired, closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithLocalLaunch, launchBrowserOptions, protocols, readCallerIdentity, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, readCallerIdentity, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const route = '/api/v2/browser-pairing';
 const results = [];
-const engine = process.env.RSI_WEB_BROWSER === 'firefox' ? firefox : chromium;
-const browser = await engine.launch(launchBrowserOptions());
+const browser = await launchWorkbenchBrowser();
 
 async function remotePanel(page) {
   if (!await page.locator('[data-action="open-settings"]:visible').count()) {
@@ -240,7 +238,7 @@ async function exercise(locale, width, height, colorScheme) {
     assert(await cancel.evaluate(el => document.activeElement === el));
     const online = record.locator('[data-connected="true"]');
     await online.waitFor();
-    assert.match(await online.innerText(), engine === firefox ? /Firefox \d+/ : /Chrome \d+/);
+    assert.match(await online.innerText(), browser.browserType().name() === 'firefox' ? /Firefox \d+/ : /Chrome \d+/);
     const another = await accepted.context().newPage();
     await another.goto(service.origin);
     await waitForWorkbench(another);
@@ -266,7 +264,7 @@ async function exercise(locale, width, height, colorScheme) {
     await owner.keyboard.press('Escape');
     await panel.waitFor({state:'detached'});
     assert.deepEqual({subscribed, closed, statusReads}, {subscribed:1, closed:1, statusReads:0});
-    results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, overlappingTabs:true, revokeFocusRetained:true, engine:engine.name(), browser:browser.version(), rejectedRequests:invalid,
+    results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, overlappingTabs:true, revokeFocusRetained:true, rejectedRequests:invalid,
       attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, explicitClaims:claims.length, approvals:1,
       pendingFocusRetained:true, guestManagement:denied.status, guestImport:attempted.status, reloaded:true, revoked:true});
   } finally {
@@ -278,7 +276,7 @@ async function exercise(locale, width, height, colorScheme) {
 try {
   await exercise('en', 1440, 900, 'light');
   await exercise('zh-CN', 390, 844, 'dark');
-  await writeFile(join(report, 'result.json'), JSON.stringify(results, null, 2));
+  await writeBrowserResult(join(report, 'result.json'), browser, {results});
 } finally {
   try { await browser.close(); } finally { await closePaired(); }
 }

@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
 import {liveTurnTerminal, requireProviderUsage} from './evidence.mjs';
 import {liveFixture} from './live-fixture.mjs';
 import {assistantText} from './model-attempt.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
-  chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions,
+  chooseDefaultPreset, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult,
   readSessionHistory, submitSessionPrompt,
 } from './workbench-browser.mjs';
 
@@ -66,7 +65,7 @@ try {
     await mkdir(report);
     service = await startService({binary:paired.binary, assets:paired.assets, report, configure});
   }
-  browser = await chromium.launch(launchBrowserOptions());
+  browser = await launchWorkbenchBrowser();
   const first = await editor('en', 1440, 'light');
   await first.open(/^standard/i);
   const original = await first.dialog.locator('pre').textContent();
@@ -171,13 +170,13 @@ try {
   await reopened.dialog.waitFor({state:'hidden'});
   await reopened.page.locator('.rsi-preset-roster input[value="standard"]:checked:enabled').waitFor();
   await assert.rejects(readFile(path), {code:'ENOENT'});
-  await writeFile(join(report, 'result.json'), JSON.stringify({
-    platform:process.platform, browser:browser.version(), live, source:'standard', target,
+  await writeBrowserResult(join(report, 'result.json'), browser, {
+    platform:process.platform, live, source:'standard', target,
     invalid_rejected:true, stale_delete_rejected:true, restart_default:header.agent_preset_id,
     todo_enabled:false, turn:terminal.outcome.status, after_delete:await reopened.choice.inputValue(),
     authoring_provider_requests:0, fixture_requests:service.provider.requests.length,
     usage:usage.map(({input_tokens,output_tokens}) => ({input_tokens,output_tokens})),
-  }, null, 2));
+  });
 } catch (error) {
   if (fixture) throw new Error(fixture.redact(error));
   throw error;
