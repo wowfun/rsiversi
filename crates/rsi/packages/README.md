@@ -53,6 +53,9 @@ container is not an installed file export.
 For large candidate reuse verifications the directory walk sends bounded batches from retained
 parents to available workers. The process admits at most seven additional
 payload I/O workers in total. All workers settle before publication completes.
+Profile selectors use the package name and digest checks from this library.
+An exact digest consists of 64 lowercase hexadecimal digits.
+
 The `process_extension` export is a format-1 JSON descriptor, bounded to 64 KiB,
 with an immutable payload working directory and at most 64 arguments. Arguments
 are literal strings, the host-issued generation identity, or paths in a named

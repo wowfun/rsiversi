@@ -6,7 +6,12 @@ use rsi_meta::{
 use rsi_process::{DuplexProcessContract, DuplexProcessSpec};
 use rsi_sandbox::{ProcessRequest, ProcessStdio, SandboxContract, SandboxMode};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Canonical wire contract name owned by `crates/rsi-extension/core/wire-contract.json`.
@@ -57,9 +62,22 @@ impl std::fmt::Debug for Launch {
 impl Launch {
     /// Checks the executable, working directory, environment and generation boundary.
     pub fn validate(&self) -> rsi_meta::Result<()> {
-        if !self.program.is_absolute()
-            || !self.cwd.is_absolute()
-            || self.program.extension().is_some_and(|ext| {
+        Self::validate_selection(&self.program, &self.cwd, &self.environment)?;
+        crate::wire::validate_generation(&self.generation).map_err(meta)
+    }
+
+    /// Checks the configured inputs before a package generation has been resolved.
+    ///
+    /// # Errors
+    /// Rejects relative paths, command scripts or invalid environment pairs.
+    pub fn validate_selection(
+        program: &Path,
+        cwd: &Path,
+        environment: &BTreeMap<String, String>,
+    ) -> rsi_meta::Result<()> {
+        if !program.is_absolute()
+            || !cwd.is_absolute()
+            || program.extension().is_some_and(|ext| {
                 ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
             })
         {
@@ -67,8 +85,7 @@ impl Launch {
                 "extension requires absolute executable and cwd".into(),
             ));
         }
-        crate::wire::validate_generation(&self.generation).map_err(meta)?;
-        rsi_process::validate_environment_pairs(self.environment.iter())
+        rsi_process::validate_environment_pairs(environment.iter())
             .map(|_| ())
             .map_err(meta)
     }

@@ -56,8 +56,13 @@ A Service Profile can optionally select an explicit custom HTTP document process
 with `rsi.web.application`. Its configuration names a `source` (the same Web
 asset selection as the browser), a private `profile` name, optional `routes`,
 optional `importer`, optional `host_desktop`, and a `process` using the installed
-package process descriptor. One supervised process owns the custom application's
-routes across local browser attachments. At activation `host_desktop` supplies
+package process descriptor. Preparation checks the selection without opening
+the store. The supervisor reads the admitted settings at activation and reuses
+the typed selection across restarts. Each generation resolves the package, reads
+the previous profile roots and opens its private directory on one blocking
+worker. The new roots are committed only after a compatible application reply.
+One supervised process owns the custom application's routes across local
+browser attachments. At activation `host_desktop` supplies
 the [selected personal home](../../crates/rsi/core/docs/launch.md) as
 `RSI_HOST_HOME` and inherited SSH launch indicators
 (`SSH_TTY`, `SSH_CONNECTION`, plus Linux display variables when present). Explicit

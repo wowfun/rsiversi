@@ -1,7 +1,11 @@
 use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Creates the package-backed process provider for this Host's store.
 pub fn package_extension_factory(root: PathBuf) -> Arc<dyn PluginFactory> {
@@ -12,33 +16,62 @@ pub fn package_extension_factory(root: PathBuf) -> Arc<dyn PluginFactory> {
 struct PackageExtensionFactory {
     root: PathBuf,
 }
-#[derive(Debug, Deserialize)]
+
+/// Exact package and process settings supplied by a Profile.
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
+pub struct PackageProcessConfig {
     package: String,
     digest: String,
     export: String,
     program: PathBuf,
-    environment: BTreeMap<String, String>,
+    /// Explicit child environment. Hosts may supply defaults for missing names.
+    pub environment: BTreeMap<String, String>,
 }
+
+impl std::fmt::Debug for PackageProcessConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PackageProcessConfig")
+            .field("package", &self.package)
+            .field("export", &self.export)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PackageProcessConfig {
+    /// Checks the selection without opening the store or allocating a generation.
+    ///
+    /// # Errors
+    /// Rejects invalid package identities, runtime paths or environment entries.
+    pub fn validate(&self, root: &Path) -> rsi_meta::Result<()> {
+        rsi_packages::validate_identifier(&self.package).map_err(meta)?;
+        rsi_packages::validate_identifier(&self.export).map_err(meta)?;
+        rsi_packages::validate_digest(&self.digest).map_err(meta)?;
+        rsi_extension::Launch::validate_selection(&self.program, root, &self.environment)
+    }
+}
+
 fn meta(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())
 }
 #[async_trait]
 impl PluginFactory for PackageExtensionFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let value: Config = serde_json::from_value(config.clone()).map_err(meta)?;
-        validate(&self.root, &value)?;
-        Ok(PreparedActivation::with_state(config.clone(), value, 0)
+        PackageProcessConfig::deserialize(config)
+            .map_err(meta)?
+            .validate(&self.root)?;
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_process::DuplexProcessContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>())
     }
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let config: Config = plan.take_state()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        let config = PackageProcessConfig::deserialize(plan.config().as_ref()).map_err(meta)?;
         let root = self.root.clone();
-        let selected = resolve(root, config).await?;
+        let selected = tokio::task::spawn_blocking(move || resolve_package_process(&root, config))
+            .await
+            .map_err(meta)??;
         rsi_extension::ExtensionFactory::new(Arc::new(rsi_extension::RejectRequests))
-            .retaining(selected.resolved)
+            .retaining(selected.package)
             .activate_launch(plan, selected.launch)
             .await
     }
@@ -50,70 +83,87 @@ pub struct PackageProcess {
     /// Admitted process arguments and environment.
     pub launch: rsi_extension::Launch,
     /// Exact immutable generation retained while the process runs.
-    pub resolved: Arc<rsi_packages::ResolvedProcessExtension>,
+    pub package: Arc<rsi_packages::PackageLease>,
     /// Store used by this generation for subsequent package operations.
-    pub store: Arc<rsi_packages::PackageStore>,
+    pub store: rsi_packages::PackageStore,
 }
 
-/// Verifies the immutable closure before a separately supervised application activation.
-pub async fn resolve_package_process(
-    root: PathBuf,
-    config: ConfigValue,
+/// Resolves a prepared selection on a blocking worker before activation.
+/// The provider admits the complete launch, including any host defaults.
+///
+/// # Errors
+/// Fails when the generation cannot be allocated or its package cannot be resolved.
+pub fn resolve_package_process(
+    root: &Path,
+    config: PackageProcessConfig,
 ) -> rsi_meta::Result<PackageProcess> {
-    let config: Config = serde_json::from_value(config).map_err(meta)?;
-    validate(&root, &config)?;
-    resolve(root, config).await
-}
-fn validate(root: &std::path::Path, value: &Config) -> rsi_meta::Result<()> {
-    rsi_packages::validate_identifier(&value.package).map_err(meta)?;
-    rsi_packages::validate_identifier(&value.export).map_err(meta)?;
-    if value.digest.len() != 64
-        || !value
-            .digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(meta("package selection requires an exact SHA-256"));
-    }
-    rsi_extension::Launch {
-        program: value.program.clone(),
-        cwd: root.to_owned(),
-        arguments: vec![],
-        environment: value.environment.clone(),
-        generation: value.digest.clone(),
-    }
-    .validate()?;
-    Ok(())
-}
-async fn resolve(root: PathBuf, config: Config) -> rsi_meta::Result<PackageProcess> {
     let mut entropy = [0_u8; 8];
     getrandom::fill(&mut entropy).map_err(meta)?;
     let generation = format!("{}-{}", config.digest, hex::encode(entropy));
-    let selected_generation = generation.clone();
-    // Verification and native directory handles remain owned if activation stops waiting.
-    let (store, resolved) = tokio::task::spawn_blocking(move || {
-        let store = Arc::new(rsi_packages::PackageStore::open(&root)?);
-        let resolved = store.process_extension(
-            &config.package,
-            &config.digest,
-            &config.export,
-            &selected_generation,
-        )?;
-        Ok::<_, rsi_packages::Error>((store, resolved))
-    })
-    .await
-    .map_err(meta)?
-    .map_err(meta)?;
+    let store = rsi_packages::PackageStore::open(root).map_err(meta)?;
+    let resolved = store
+        .process_extension(&config.package, &config.digest, &config.export, &generation)
+        .map_err(meta)?;
     let launch = rsi_extension::Launch {
         program: config.program,
         environment: config.environment,
         generation,
-        cwd: resolved.cwd.clone(),
-        arguments: resolved.arguments.clone(),
+        cwd: resolved.cwd,
+        arguments: resolved.arguments,
     };
     Ok(PackageProcess {
         launch,
-        resolved: Arc::new(resolved),
+        package: resolved.package,
         store,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_meta::{LocalContract, ResolvedFactory, Runtime, UpdateMode};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn pending_package_keeps_one_selection_and_checks_inputs_before_store_access() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("packages");
+        let factory = package_extension_factory(root.clone());
+        let config = json!({
+            "package":"service", "digest":"a".repeat(64), "export":"start",
+            "program":parent.path().join("runtime"), "environment":{"NAME":"active"}
+        });
+        for (key, invalid) in [
+            ("package", json!("../name")),
+            ("digest", json!("A".repeat(64))),
+            ("export", json!("")),
+            ("program", json!(parent.path().join("foo.CmD"))),
+            ("environment", json!({"A=B":"value"})),
+            ("extra", json!(true)),
+        ] {
+            let mut bad = config.clone();
+            bad[key] = invalid;
+            assert!(factory.prepare(&bad).is_err(), "{key}");
+        }
+
+        let expected = "extension".len()
+            + "1".len()
+            + serde_json::to_vec(&config).unwrap().len()
+            + rsi_process::DuplexProcessContract::KEY.len()
+            + rsi_sandbox::SandboxContract::KEY.len();
+        let runtime = Runtime::default();
+        let pending = runtime
+            .prepare(
+                ResolvedFactory::linked("extension", "1", UpdateMode::Replayable, factory),
+                config,
+            )
+            .unwrap();
+        assert_eq!(
+            runtime.resource_snapshot().retained_plugin_bytes.current,
+            expected
+        );
+        drop(pending);
+        assert_eq!(runtime.resource_snapshot().retained_plugin_bytes.current, 0);
+        assert!(!root.exists());
+    }
 }

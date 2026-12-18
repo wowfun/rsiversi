@@ -15,7 +15,9 @@ protocol before native termination, including on Windows.
 
 An ordinary extension reads its explicit launch from the admitted Profile.
 A product that has already resolved a package can bind its typed launch to
-the factory. Binding checks the launch once, accepts only null Profile
+the factory. A host may check the executable, working directory and
+environment before generating a process identity. Binding checks the complete
+launch once, accepts only null Profile
 configuration and keeps the selection immutable across generation restarts.
 Arguments and environment values are omitted from diagnostics. Sandbox and
 Process still check the actual execution plan at their own boundaries.

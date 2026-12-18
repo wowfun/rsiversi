@@ -78,7 +78,9 @@ pub use import::{
 pub use package_import::{
     PackageAdmission, PackageImport, import_packages, local_package_source, stage_packages,
 };
-pub use process_extension::{PackageProcess, package_extension_factory, resolve_package_process};
+pub use process_extension::{
+    PackageProcess, PackageProcessConfig, package_extension_factory, resolve_package_process,
+};
 mod runtime_policy;
 #[cfg(any(unix, windows))]
 mod source_inputs;

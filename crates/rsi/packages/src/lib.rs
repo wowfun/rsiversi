@@ -97,7 +97,10 @@ pub fn validate_identifier(value: &str) -> Result<()> {
 }
 use validate_identifier as identifier;
 
-fn hash(value: &str) -> Result<()> {
+use validate_digest as hash;
+
+/// Validates an exact package digest at an external boundary.
+pub fn validate_digest(value: &str) -> Result<()> {
     if value.len() != 64
         || !value
             .bytes()

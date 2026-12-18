@@ -47,9 +47,16 @@ to that selection. The descriptor supplies payload paths and argv; activation
 retains the complete immutable closure through native process settlement. No
 current-name lookup, installer or downloader runs during generation activation.
 
+Preparation validates the package selection and executable settings against the
+desired configuration. A pending activation retains only that configuration.
+Activation materializes the typed selection and moves the resolved working
+directory and arguments into the launch. The package lease alone pins the
+closure through shutdown and any subsequent import publication.
+
 Applications can acquire the leased process provider through
 `package_extension_factory`. For background preparation they may use
-`resolve_package_process` before activating the same supervised provider.
+the synchronous `resolve_package_process` on a blocking worker before activating
+the same supervised provider.
 The Web application and package importer bind the resolved
 [launch](../../rsi-extension/core/README.md) directly to that provider.
 Their child Profiles contain no serialized runtime environment.

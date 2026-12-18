@@ -32,11 +32,17 @@ pub(crate) struct Factory(pub HostPaths);
 struct Config {
     source: Assets,
     profile: String,
-    process: ConfigValue,
+    process: rsi::PackageProcessConfig,
     #[serde(default)]
     host_desktop: bool,
     #[serde(default)]
     routes: Vec<String>,
+}
+
+struct ApplicationProfile {
+    packages: PathBuf,
+    directory: PathBuf,
+    engine: String,
 }
 
 #[derive(Deserialize)]
@@ -89,41 +95,42 @@ fn preparing(
 #[async_trait]
 impl PluginFactory for Factory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let input: Config = serde_json::from_value(config.clone()).map_err(failure)?;
+        let input = Config::deserialize(config).map_err(failure)?;
         rsi_packages::validate_identifier(&input.profile).map_err(failure)?;
-        rsi::package_extension_factory(self.0.data().join("packages")).prepare(&input.process)?;
-        Ok(PreparedActivation::with_state(config.clone(), input, 0)
+        input.process.validate(&self.0.data().join("packages"))?;
+        Ok(PreparedActivation::unchanged()
             .requiring_local::<rsi_api_http::BrowserOwnerContract>()
             .requiring_local::<rsi_process::DuplexProcessContract>()
             .requiring_local::<rsi_sandbox::SandboxContract>())
     }
 
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let mut config: Config = plan.take_state()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        let mut config = Config::deserialize(plan.config().as_ref()).map_err(failure)?;
         if config.host_desktop {
-            let environment = config.process["environment"]
-                .as_object_mut()
-                .expect("prepare validated the package process environment");
+            let environment = &mut config.process.environment;
             for &name in desktop_environment_names() {
                 if let Ok(value) = std::env::var(name) {
-                    environment.entry(name).or_insert_with(|| value.into());
+                    environment.entry(name.to_owned()).or_insert(value);
                 }
             }
             if let Some(home) = rsi::capture_standard_home().map_err(failure)?
                 && let Some(path) = home.to_str()
             {
                 environment
-                    .entry("RSI_HOST_HOME")
+                    .entry("RSI_HOST_HOME".to_owned())
                     .or_insert_with(|| path.into());
             }
         }
         let owner = plan.local::<rsi_api_http::BrowserOwnerContract>()?;
-        let paths = self.0.clone();
-        let profile = self
-            .0
-            .state()
-            .join("web-applications")
-            .join(&config.profile);
+        let profile = Arc::new(ApplicationProfile {
+            packages: self.0.data().join("packages"),
+            directory: self
+                .0
+                .state()
+                .join("web-applications")
+                .join(&config.profile),
+            engine: format!("application/{}", config.profile),
+        });
         let scope = plan.context().clone();
         let lifetime = tokio_util::sync::CancellationToken::new();
         let (mut key, mut current_upstream) = preparing(&config.routes, &lifetime)?;
@@ -141,7 +148,6 @@ impl PluginFactory for Factory {
                 let pub_upstream = current_upstream.clone();
                 let operation = start_process(
                     child,
-                    paths.clone(),
                     profile.clone(),
                     process.clone(),
                     key,
@@ -198,52 +204,40 @@ impl PluginFactory for Factory {
 
 const APPLICATION_PROTOCOL: u32 = 3;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Direct process supervision inputs stay explicit at one call site."
-)]
 async fn start_process(
     scope: rsi_meta::Context,
-    paths: HostPaths,
-    profile: PathBuf,
-    process: ConfigValue,
+    profile: Arc<ApplicationProfile>,
+    process: rsi::PackageProcessConfig,
     key: SecretValue,
     owner: Arc<dyn rsi_api_http::BrowserOwner>,
     public_upstream: Arc<rsi_api_http::ApplicationUpstream>,
     stop: tokio_util::sync::CancellationToken,
 ) -> rsi_meta::Result<()> {
+    let (selected, old_bootstrap, directory, profile) = tokio::task::spawn_blocking(move || {
+        let selected = rsi::resolve_package_process(&profile.packages, process)?;
+        let old = selected
+            .store
+            .profile_roots(&profile.engine)
+            .map_err(failure)?;
+        let directory =
+            rsi_files_native_fs::create_absolute_directory_no_follow(&profile.directory)
+                .map_err(failure)?;
+        Ok::<_, MetaError>((selected, old, directory, profile))
+    })
+    .await
+    .map_err(failure)??;
     let rsi::PackageProcess {
         launch,
-        resolved,
+        package,
         store,
-    } = rsi::resolve_package_process(paths.data().join("packages"), process).await?;
-    let profile_name = profile
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| failure("missing application profile name"))?;
-    let engine = format!("application/{profile_name}");
+    } = selected;
     let bootstrap = std::collections::BTreeMap::from([(
-        resolved.package.digest().to_owned(),
-        resolved.package.manifest().name.clone(),
+        package.digest().to_owned(),
+        package.manifest().name.clone(),
     )]);
-    let old_bootstrap = tokio::task::spawn_blocking({
-        let store = store.clone();
-        let engine = engine.clone();
-        move || store.profile_roots(&engine)
-    })
-    .await
-    .map_err(failure)?
-    .map_err(failure)?;
-    let directory = tokio::task::spawn_blocking({
-        let profile = profile.clone();
-        move || rsi_files_native_fs::create_absolute_directory_no_follow(&profile)
-    })
-    .await
-    .map_err(failure)?
-    .map_err(failure)?;
 
     let factory = rsi_extension::ExtensionFactory::new(Arc::new(rsi_extension::RejectRequests))
-        .retaining(resolved)
+        .retaining(package)
         .with_launch(launch)?;
     let child = scope
         .apply(
@@ -265,7 +259,7 @@ async fn start_process(
             .map_err(failure)?;
         let payload = serde_json::json!({
             "protocol": APPLICATION_PROTOCOL,
-            "profile": profile,
+            "profile": profile.directory,
             "key": key.expose_secret(),
             "owner": owner_callback.id(),
         });
@@ -278,7 +272,7 @@ async fn start_process(
             return Err(failure("incompatible application endpoint"));
         }
         tokio::task::spawn_blocking(move || {
-            store.replace_profile_roots(&engine, &old_bootstrap, &bootstrap)
+            store.replace_profile_roots(&profile.engine, &old_bootstrap, &bootstrap)
         })
         .await
         .map_err(failure)?
@@ -313,4 +307,51 @@ async fn start_process(
         )));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn application_checks_nested_process_without_opening_a_store_or_retaining_a_second_profile()
+     {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let factory = Factory(
+            HostPaths::new(
+                root.join("config"),
+                root.join("data"),
+                root.join("state"),
+                root.join("cache"),
+                root.join("tmp"),
+            )
+            .unwrap(),
+        );
+        let mut config = json!({
+            "profile":"service","source":Assets::default(),"host_desktop":true,
+            "process":{"package":"web","digest":"b".repeat(64),"export":"serve",
+                "program":root.join("node"),"environment":{"SSH_TTY":"explicit"}}
+        });
+        config["process"]["unknown"] = json!(42);
+        assert!(factory.prepare(&config).is_err());
+        config["process"].as_object_mut().unwrap().remove("unknown");
+        let runtime = rsi_meta::Runtime::default();
+        let expected = "web".len()
+            + env!("CARGO_PKG_VERSION").len()
+            + serde_json::to_vec(&config).unwrap().len()
+            + rsi_api_http::BrowserOwnerContract::KEY.len()
+            + rsi_process::DuplexProcessContract::KEY.len()
+            + rsi_sandbox::SandboxContract::KEY.len();
+        let pending = runtime
+            .prepare(crate::resident::linked("web", Arc::new(factory)), config)
+            .unwrap();
+        assert_eq!(
+            runtime.resource_snapshot().retained_plugin_bytes.current,
+            expected
+        );
+        assert!(!root.join("data/packages").exists());
+        drop(pending);
+    }
 }

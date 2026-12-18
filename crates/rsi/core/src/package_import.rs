@@ -178,7 +178,7 @@ fn producer_active(stop: &CancellationToken) -> rsi_packages::Result<()> {
 }
 struct PreparedImport {
     scratch: tempfile::TempDir,
-    lease: Arc<rsi_packages::ResolvedProcessExtension>,
+    lease: Arc<rsi_packages::PackageLease>,
     sources: Vec<InstallSource>,
     names: Vec<String>,
 }
@@ -243,7 +243,7 @@ async fn prepare_import(
             store.package_importer(&name, &digest, &export, &identity)
         })
     };
-    let resolved = Arc::new(verification.await.map_err(error)?.map_err(error)?);
+    let resolved = verification.await.map_err(error)?.map_err(error)?;
     if stop.is_cancelled() {
         return Ok(None);
     }
@@ -251,12 +251,12 @@ async fn prepare_import(
     std::fs::create_dir(&stage).map_err(error)?;
     let launch = rsi_extension::Launch {
         program: invocation.program,
-        arguments: resolved.arguments.clone(),
-        cwd: resolved.cwd.clone(),
+        arguments: resolved.arguments,
+        cwd: resolved.cwd,
         environment: private_environment(&root)?,
         generation,
     };
-    let running = start_importer(&root, launch, resolved.clone()).await?;
+    let running = start_importer(&root, launch, resolved.package.clone()).await?;
     let result = async {
         let connection = running.lookup_local::<rsi_extension::ExtensionContract>()
             .ok_or_else(|| error("importer failed to activate"))?;
@@ -290,7 +290,7 @@ async fn prepare_import(
     }
     Ok(Some(PreparedImport {
         scratch,
-        lease: resolved,
+        lease: resolved.package,
         sources,
         names,
     }))
@@ -380,7 +380,7 @@ fn importer_environment(
 async fn start_importer(
     root: &Path,
     launch: rsi_extension::Launch,
-    resolved: Arc<rsi_packages::ResolvedProcessExtension>,
+    lease: Arc<rsi_packages::PackageLease>,
 ) -> crate::Result<rsi_host::RunningHost> {
     let mut builder = HostBuilder::new(
         HostPaths::new(
@@ -417,7 +417,7 @@ async fn start_importer(
             "importer",
             Arc::new(
                 rsi_extension::ExtensionFactory::new(Arc::new(rsi_extension::RejectRequests))
-                    .retaining(resolved)
+                    .retaining(lease)
                     .with_launch(launch)
                     .map_err(error)?,
             ),
