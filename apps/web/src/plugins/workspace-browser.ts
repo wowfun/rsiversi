@@ -1,5 +1,6 @@
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
 import { slotList } from "./slot-list.ts";
+import { sessionPreview } from "./session-preview.ts";
 import { t } from "../kernel/i18n.ts";
 import { conversationTitle, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
 import {
@@ -147,12 +148,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return slots.subscribe(name, refresh);
   }
 
+  const preview = sessionPreview(root, slots, row => rowBindings.get(row.parentElement!)!.item);
   let watchers: (() => void)[] | undefined;
   function show(visible: boolean) {
     if (visible === !!watchers) return;
     root.hidden = !visible;
     if (visible) {
       watchers = [
+        preview.watch(),
         watchRowSlot("leading", "sidebar.session.row.leading"),
         watchRowSlot("trailing", "sidebar.session.row.trailing"),
         watchRowSlot("action", "sidebar.workspaces.session.row.action"),
@@ -170,13 +173,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function releaseRow(wrapper: HTMLElement) {
     const binding = rowBindings.get(wrapper)!;
+    preview.retire(binding.row);
     binding.leading?.();
     binding.trailing?.();
     binding.action?.();
   }
 
   function clearSections() {
-    if (extensions.size) for (const view of sections.values()) view.releaseRows();
+    if (extensions.size || preview.active) for (const view of sections.values()) view.releaseRows();
     sections.clear();
   }
 
@@ -314,7 +318,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       row.dataset.sessionId = item.sessionId;
       row.dataset.rowKey = `session:${item.sessionId}`;
     }
-    if (changed || previous.title !== item.title) {
+    const renamed = changed || previous.title !== item.title;
+    if (preview.active && (renamed || previous?.cwd !== item.cwd || previous?.draftKind !== item.draftKind)) preview.retire(row);
+    if (renamed) {
       row.title = item.title ?? item.sessionId;
       if (item.title === null) row.setAttribute("aria-description", item.sessionId);
       else if (previous?.title === null) row.removeAttribute("aria-description");
@@ -495,7 +501,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         }
       }
       if (!limit) {
-        if (extensions.size) releaseRows();
+        if (extensions.size || preview.active) releaseRows();
         children?.remove();
         children = more = undefined;
         visible.clear();
@@ -526,7 +532,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       while (cursor && cursor !== more) {
         const next = cursor.nextSibling;
-        if (extensions.size) releaseRow(cursor as HTMLElement);
+        if (extensions.size || preview.active) releaseRow(cursor as HTMLElement);
         visible.delete(rowBindings.get(cursor as HTMLElement)!.item.sessionId);
         cursor.remove();
         cursor = next;
@@ -622,7 +628,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           getFocusTarget: el => rowBindings.get(el)!.row,
           renderItem: (item, existing) => renderSessionRow(item, existing ?? flatRowPool.pop()),
           onUnmountItem: (_key, el) => {
-            if (extensions.size) releaseRow(el);
+            if (extensions.size || preview.active) releaseRow(el);
             if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) flatRowPool.push(el);
           },
         });
@@ -683,7 +689,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     lastSelected = activeSessionId;
     for (const [key, view] of sections) {
       if (groups.has(key)) continue;
-      if (extensions.size) view.releaseRows();
+      if (extensions.size || preview.active) view.releaseRows();
       view.section.remove();
       sections.delete(key);
     }

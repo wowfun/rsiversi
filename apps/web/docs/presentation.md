@@ -215,12 +215,14 @@ the current header or window menu.
 In expanded navigation the panel shortcuts share a vertical scroll area with
 the session directory or history search. On coarse pointers panel shortcuts
 and their pin controls have a minimum target of 44 by 44 CSS pixels.
-The shortcuts can scroll out of view
-to make room for rows. Keep the brand, New Session and footer outside this
+The shortcuts can scroll out of view to make room for rows. Keep the brand, New Session and footer outside this
 area. A vertical wheel gesture first moves the shortcuts away, then scrolls
 the rows with the remaining distance. Reversing the gesture brings back the
 shortcuts once the rows reach the top. Pinch zoom and horizontal gestures
 keep their native behavior.
+Session preview cards use a dark surface in both themes. Anchor the card to
+the entire row to leave its actions accessible, placing it beside the row
+or above or below it when space is tight.
 On short windows the sidebar itself can scroll so a focused session
 or search result stays reachable without shrinking its hit target.
 

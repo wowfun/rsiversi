@@ -99,6 +99,13 @@ and enforce the complete client composition contract:
   hiding or folding the directory, switching lists and recycling a
   virtual row retire the affected actions.
   With no contributions, the lists have no per-row hosts or listeners.
+- `sidebar.session.row.hover` receives only `sessionId` for the published
+  row being previewed. When this root list has providers, one tooltip
+  combines the displayed title, available directory and their noninteractive
+  details. Open after 800 ms of pointer dwell or on keyboard focus. Ignore
+  touch, drags and drafts. Escape, activation, leaving the row and card,
+  scrolling, recycling, hiding the list or unloading the provider ends
+  the preview. Opening it never reads or selects a conversation.
 - The Session panel owns two Session lists, `conversation.session.panel.environment.row`
   and `conversation.session.panel.section`. Both receive `presentation`
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay

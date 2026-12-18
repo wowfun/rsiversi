@@ -646,6 +646,27 @@ pre,
   cursor: pointer;
 }
 
+#rsi-session-preview {
+  color-scheme: dark;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  max-width: min(300px, 100vw - 16px);
+  max-height: min(50vh, 320px);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border: 1px solid var(--rsi-border);
+  border-radius: 10px;
+  color: var(--rsi-text);
+  background: var(--rsi-surface);
+  box-shadow: var(--rsi-elevation-panel);
+}
+#rsi-session-preview strong { display: block; font-size: 14px; font-weight: 500; }
+#rsi-session-preview > div:not([data-slot]) { margin-top: 4px; font-size: 12px; color: var(--rsi-text-muted); }
+#rsi-session-preview [data-slot] { margin-top: 4px; }
 .rsi-session-item:hover {
   background: var(--rsi-surface-muted);
 }

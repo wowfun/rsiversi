@@ -5003,6 +5003,115 @@ async function checkContributedViews(context, origin, locale) {
   }
 }
 
+async function checkRowPreview(page, selected) {
+  const tip = page.locator('[role=tooltip]:has([data-slot="sidebar.session.row.hover"])');
+  const slot = "sidebar.session.row.hover";
+  await page.evaluate(slot => {
+    const {slots} = window.__E2E__.app;
+    slots.forGeneration("details@1","details").register({
+      slot, id:"details", order:0,
+      render(host, ctx) {
+        window.__details = ctx;
+        host.textContent = "09:00 · " + ctx.props.sessionId;
+      },
+    });
+  }, slot);
+  await page.mouse.move(700, 200);
+  await selected.hover();
+  assert(await tip.isHidden());
+  await tip.waitFor();
+  assert.equal(await selected.getAttribute("aria-describedby"), await tip.getAttribute("id"));
+  assert.equal(await selected.getAttribute("title"),null);
+  assert.equal(await tip.innerText(), "Session 2\n/repo/2\n09:00 · browse-2");
+  assert.equal(await page.evaluate(() => window.__details.sessionId), null);
+  const archive = page.locator('[data-archive-session="browse-2"]');
+  assert(await archive.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), "the preview must leave Archive reachable");
+  await archive.hover();
+  assert(await tip.isVisible());
+  await tip.hover();
+  assert(await tip.isVisible());
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`row-preview-${await page.evaluate(() => navigator.language)}.png`)});
+  await page.keyboard.press("Escape");
+  assert(await tip.isHidden());
+  assert.equal(await selected.getAttribute("title"), "Session 2");
+  assert.equal(await page.evaluate(() => window.__details.isActionValid()),false);
+  await selected.dispatchEvent("pointerover", {pointerType:"touch"});
+  assert.equal(await selected.getAttribute("title"), "Session 2");
+  await selected.dispatchEvent("pointerover", {pointerType:"mouse",buttons:1});
+  assert.equal(await selected.getAttribute("title"), "Session 2");
+  await page.keyboard.press("Tab");
+  await page.locator('[data-action="new-session"]').focus();
+  await selected.dispatchEvent("pointerover", {pointerType:"mouse"});
+  assert.equal(await selected.getAttribute("title"), null);
+  await selected.focus();
+  assert(await tip.isVisible(), "keyboard focus describes the row without a hover delay");
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("details@1"));
+  assert.equal(await page.evaluate(() => window.__details.isActionValid()),false);
+  assert.equal(await selected.getAttribute("aria-describedby"), null);
+  assert(await selected.evaluate(el => el === document.activeElement));
+  assert.equal(await tip.count(),0);
+}
+
+async function checkPreviewLifetime(page) {
+  const tip = page.locator('[role=tooltip]:has([data-slot="sidebar.session.row.hover"])');
+  const selected = page.locator('.rsi-session-item[data-session-id="browse-2"]');
+  const nav = page.locator('[data-action="toggle-navigation"]:visible');
+  await page.setViewportSize({width:390, height:700});
+  await nav.click();
+  await page.evaluate(() => {
+    const {slots} = window.__E2E__.app;
+    slots.forGeneration("details@2","details").register({
+      slot:"sidebar.session.row.hover", id:"details", order:0,
+      render(host, ctx) {
+        window.__details = ctx;
+        host.textContent = "09:00 · " + "scheduled-".repeat(8) + ctx.props.sessionId;
+      },
+    });
+  });
+  await selected.hover();
+  await tip.waitFor();
+  const box = await tip.boundingBox();
+  const row = await selected.boundingBox();
+  assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= 390 && box.y + box.height <= 700);
+  assert(box.y >= row.y + row.height || box.y + box.height <= row.y);
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`narrow-preview-${await page.evaluate(() => navigator.language)}.png`)});
+  await nav.click();
+  assert.equal(await tip.count(),0);
+  assert.equal(await page.evaluate(() => window.__details.isActionValid()),false);
+  await nav.click();
+  await page.locator('[data-action="session-view-options"]').click();
+  await page.locator('[data-action="toggle-session-grouping"]').click();
+  await page.evaluate(() => {
+    const {controller, wsA} = window.__E2E__;
+    controller.store.setState(s => ({...s, sessions:Array.from({length:3000}, (_, i) => ({
+      workspaceId:wsA, sessionId:"browse-" + i, title:"Session " + i, lastActivityMs:4000-i, cwd:"/repo",
+    }))}));
+  });
+  await selected.hover();
+  await tip.waitFor();
+  await page.locator('.rsi-session-scroll').evaluate(list => list.scrollTo(0,list.scrollHeight));
+  await tip.waitFor({state:"detached"});
+  assert.equal(await page.evaluate(() => window.__details.isActionValid()), false);
+  await page.evaluate(() => {
+    const {slots} = window.__E2E__.app;
+    slots.discardGeneration("details@2");
+    slots.forGeneration("details@3","details").register({
+      slot:"sidebar.session.row.hover", id:"details", order:0,
+      render(host, ctx) {
+        window.__retired = ctx;
+        slots.discardGeneration("details@3");
+      },
+    });
+  });
+  await page.keyboard.press("Tab");
+  await page.locator('.rsi-session-item').last().focus();
+  assert.equal(await page.evaluate(() => window.__retired?.isActionValid()), false);
+  assert.equal(await tip.count(), 0);
+}
+
 async function checkHistoryDemand(context, origin) {
   const page = await context.newPage();
   try {
@@ -5014,7 +5123,7 @@ async function checkHistoryDemand(context, origin) {
     await page.evaluate(() => {
       const {controller, wsA} = window.__E2E__;
       const sessions = Array.from({length:5}, (_, i) => ({
-        workspaceId:wsA, sessionId:"browse-" + i, title:"Session " + i,
+        workspaceId:wsA, sessionId:"browse-" + i, title:"Session " + i, cwd:"/repo/" + i,
       }));
       controller.store.setState(s => ({...s, sessions, activeSessionId:null, activeWorkspaceId:wsA}));
     });
@@ -5035,6 +5144,8 @@ async function checkHistoryDemand(context, origin) {
     const selected = rows.nth(2);
     await selected.click({trial:true});
     const trial = await reads();
+    await checkRowPreview(page, selected);
+    assert.equal(await reads(), 0);
     await selected.click();
     const opened = id => page.waitForFunction(sessionId => {
       const s = window.__E2E__.controller.store.getSnapshot();
@@ -5047,6 +5158,8 @@ async function checkHistoryDemand(context, origin) {
     const keyboard = await reads();
     console.info("directory history reads", JSON.stringify({hover, focus, cancel, trial, open, keyboard}));
     assert.deepEqual([hover, focus, cancel, trial, open, keyboard], [0,0,0,0,1,2]);
+    await checkPreviewLifetime(page);
+    assert.equal(await reads(), 2);
   } finally { await page.close(); }
 }
 
