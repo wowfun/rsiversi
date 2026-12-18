@@ -214,9 +214,18 @@ fn request_equality_preserves_nested_argument_order_like_its_digest() {
     let mut original = invocation();
     original.arguments =
         CommandArguments::new(serde_json::json!({"a":[{"one":1, "two":2}]})).unwrap();
+    let retained = original.clone();
+    assert!(std::ptr::eq(
+        original.arguments.value(),
+        retained.arguments.value()
+    ));
     let mut retry: SessionCommandInvocation =
         serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
     assert_eq!(original, retry);
+    assert!(!std::ptr::eq(
+        original.arguments.value(),
+        retry.arguments.value()
+    ));
     retry.arguments = CommandArguments::new(serde_json::json!({"a":[{"two":2, "one":1}]})).unwrap();
     assert_ne!(original.digest().unwrap(), retry.digest().unwrap());
     assert_ne!(original, retry);

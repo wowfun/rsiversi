@@ -28,7 +28,7 @@ pub(super) struct DraftCommands {
 
 #[derive(Clone)]
 struct Pending {
-    invocation: Arc<SessionCommandInvocation>,
+    invocation: SessionCommandInvocation,
     receiver: watch::Receiver<Option<CommandResult>>,
 }
 
@@ -162,7 +162,7 @@ impl DraftCommands {
         }
         if let Some(active) = pending.get(&key).cloned() {
             drop(pending);
-            if *active.invocation != invocation {
+            if active.invocation != invocation {
                 return Err(SessionError::CommandConflict {
                     request_id: invocation.request_id,
                 });
@@ -174,7 +174,7 @@ impl DraftCommands {
         }
         let (sender, receiver) = watch::channel(None);
         let active = Pending {
-            invocation: Arc::new(invocation),
+            invocation,
             receiver,
         };
         pending.insert(key.clone(), active.clone());

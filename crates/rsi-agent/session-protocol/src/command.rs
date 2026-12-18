@@ -209,7 +209,7 @@ pub enum CommandRevision {
 /// Closed command arguments, bounded before callback dispatch or durable retention.
 #[derive(schemars::JsonSchema, Clone, Debug, Serialize)]
 #[serde(transparent)]
-pub struct CommandArguments(serde_json::Value);
+pub struct CommandArguments(std::sync::Arc<serde_json::Value>);
 
 impl PartialEq for CommandArguments {
     fn eq(&self, other: &Self) -> bool {
@@ -229,7 +229,7 @@ impl PartialEq for CommandArguments {
                 _ => a == b,
             }
         }
-        ordered(&self.0, &other.0)
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || ordered(&self.0, &other.0)
     }
 }
 impl Eq for CommandArguments {}
@@ -247,11 +247,11 @@ impl CommandArguments {
                 actual,
             });
         }
-        Ok(Self(value))
+        Ok(Self(std::sync::Arc::new(value)))
     }
 
     /// Borrows bounded arguments for the registered command's semantic validation.
-    pub const fn value(&self) -> &serde_json::Value {
+    pub fn value(&self) -> &serde_json::Value {
         &self.0
     }
 }

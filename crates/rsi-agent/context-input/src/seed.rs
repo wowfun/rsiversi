@@ -53,7 +53,7 @@ impl SessionCommand for Seed {
             return Err(ContributionError::Closed);
         }
         let arguments: Arguments =
-            serde_json::from_value(arguments.value().clone()).map_err(invalid)?;
+            serde::Deserialize::deserialize(arguments.value()).map_err(invalid)?;
         let (view, _) = self.current(&context.domains)?;
         Ok(vec![
             self.0

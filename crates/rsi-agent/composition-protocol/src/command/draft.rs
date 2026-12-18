@@ -74,7 +74,7 @@ pub struct PreparedDraftCommand {
     identity: Arc<()>,
     composition: AgentCompositionPin,
     context: SessionCommandContext,
-    invocation: Arc<SessionCommandInvocation>,
+    invocation: SessionCommandInvocation,
     command: SessionCommandRegistration,
 }
 
@@ -123,7 +123,7 @@ pub struct DraftCommandMutation {
     outcome: super::CommandOutcomeOwner,
     identity: Arc<()>,
     _composition: AgentCompositionPin,
-    invocation: Arc<SessionCommandInvocation>,
+    invocation: SessionCommandInvocation,
     output: SessionCommandOutput,
 }
 
@@ -268,9 +268,8 @@ impl AgentSessionDraft {
     /// Rejects changed requests, stale revisions, unavailable commands and capacity.
     pub fn prepare_command(
         &self,
-        invocation: impl Into<Arc<SessionCommandInvocation>>,
+        invocation: SessionCommandInvocation,
     ) -> DraftCommandResult<DraftCommandPreparation> {
-        let invocation = invocation.into();
         if let Some(receipt) = self.matching_command_receipt(&invocation)? {
             return Ok(DraftCommandPreparation::Completed(receipt));
         }

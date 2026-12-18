@@ -118,8 +118,7 @@ impl SessionCommand for Command {
                 )
                 .map_err(invalid)?,
             Operation::Reserve => {
-                let args: ReserveGoal =
-                    serde_json::from_value(arguments.value().clone()).map_err(invalid)?;
+                let args = ReserveGoal::deserialize(arguments.value()).map_err(invalid)?;
                 let goal = state.current_mut(&args.id).map_err(invalid)?;
                 let text = goal.reserve().map_err(invalid)?;
                 let reservation = goal
@@ -149,8 +148,7 @@ impl SessionCommand for Command {
                 }
             }
             Operation::Settle => {
-                let args: SettleGoal =
-                    serde_json::from_value(arguments.value().clone()).map_err(invalid)?;
+                let args = SettleGoal::deserialize(arguments.value()).map_err(invalid)?;
                 state
                     .current_mut(&args.id)
                     .map_err(invalid)?

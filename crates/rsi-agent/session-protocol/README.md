@@ -253,7 +253,9 @@ input authority.
 
 A Session command retry must preserve the revision, command, request identity
 and the original argument value, including nested object key order. Equality
-of typed requests follows the same ordering as the invocation digest.
+of typed requests follows the same ordering as the invocation digest. Pending
+owners, callbacks and retained invocations can share the immutable argument
+tree. Decoding external or durable JSON establishes a new bounded value.
 
 The `Command` provenance of a mailbox input includes the registered
 contribution identity, exact request identity, invocation digest and output

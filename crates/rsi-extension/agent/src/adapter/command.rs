@@ -351,7 +351,7 @@ impl SessionCommand for ExternalCommand {
             .outcome
             .clone()
             .ok_or_else(|| invalid("command lacks publication owner"))?;
-        let input: String = serde_json::from_value(arguments.value().clone()).map_err(invalid)?;
+        let input: &str = Deserialize::deserialize(arguments.value()).map_err(invalid)?;
         let invocation = SessionCommandInvocation {
             command: self.id.clone(),
             request_id: context.request_id.clone(),
