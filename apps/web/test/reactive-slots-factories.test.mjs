@@ -1066,7 +1066,11 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   const factoryEvents = [];
   const samplePropsByFactory = {
     "connector.account": { label: "GitHub", connected: false, onToggle: v => factoryEvents.push(`conn:${v}`) },
-    "contextMenu.button": { label: "Rename", onSelect: () => factoryEvents.push("ctx:rename") },
+    "contextMenu.button": { label: "Actions", toggle: button => {
+      assert.equal(button.getAttribute("aria-haspopup"), "menu");
+      assert.equal(button.getAttribute("aria-expanded"), "false");
+      factoryEvents.push("ctx:menu");
+    } },
     "conversation.approval.card": { title: "Run shell", summary: "ls", onDecision: d => factoryEvents.push(`appr:${d}`) },
     "conversation.chat.reasoning.content": { title: "Thought", text: "Step 1", open: true },
     "conversation.chat.user.content": { text: "Hello user" },
@@ -1131,7 +1135,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   removeMark();
   assert.equal(mountedFactories, Object.keys(CLIENT_FACTORY_CATALOG).length);
   assert.ok(factoryEvents.includes("conn:true"));
-  assert.ok(factoryEvents.includes("ctx:rename"));
+  assert.ok(factoryEvents.includes("ctx:menu"));
   assert.ok(factoryEvents.includes("appr:approve"));
   assert.ok(factoryEvents.includes("dir:auto:/tmp/ws"));
   assert.ok(factoryEvents.includes("plugin:open"));

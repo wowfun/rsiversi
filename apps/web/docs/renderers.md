@@ -107,6 +107,22 @@ and enforce the complete client composition contract:
   Empty positions have no per-row hosts. Hiding the directory releases
   its registry subscriptions. If a mount hides the directory or retires
   its provider, later rows skip that work.
+- Right-click, the context menu key and Shift+F10 on a published Session
+  act on that row without selecting it. Pin and Archive stay directly
+  available where supported. The menu also offers Rename.
+  `contextMenu.icon` uses `workspace.pin`, `workspace.unpin`,
+  `workspace.rename` and `workspace.archive` as keys. It receives
+  `icon: {key}` and falls back to the corresponding native glyph.
+- `contextMenu.content` with key `session` receives
+  `target: {kind:"session", value:{sessionId, displayTitle}}` and
+  `dismiss()`. The default provider renders `sidebar.workspaces.session.menu.item`
+  in order, passing the value fields and `dismiss()` to each contribution.
+  Use named, focusable menu item buttons. Only a live contribution can
+  dismiss its menu. Hiding or recycling its row, changing its title or
+  pin state, or changing Archive availability closes the menu.
+  A contributed menu adds a `contextMenu.button` beside the title. This
+  root factory receives `target`, an accessible `label`, `size:"row"` and
+  `toggle(button)`. The button announces a menu and its expanded state.
 - `sidebar.session.row.hover` receives only `sessionId` for the published
   row being previewed. When this root list has providers, one tooltip
   combines the displayed title, available directory and their noninteractive

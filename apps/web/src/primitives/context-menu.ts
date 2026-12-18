@@ -21,6 +21,7 @@ export function createContextMenu(doc: Document) {
   menu.tabIndex = -1;
   menu.setAttribute("role", "menu");
   let opener: HTMLElement | undefined;
+  let release: (() => void) | undefined;
 
   function close() {
     if (opener) menu.hidePopover();
@@ -39,9 +40,11 @@ export function createContextMenu(doc: Document) {
     doc.defaultView!.removeEventListener("resize", close);
     doc.removeEventListener("pointerdown", outside, true);
     doc.removeEventListener("focusin", outside, true);
-    opener!.setAttribute("aria-expanded", "false");
+    if (opener!.hasAttribute("aria-haspopup")) opener!.setAttribute("aria-expanded", "false");
     opener = undefined;
     menu.onclick = null;
+    release?.();
+    release = undefined;
     menu.replaceChildren();
   });
   menu.onkeydown = event => {
@@ -53,12 +56,13 @@ export function createContextMenu(doc: Document) {
     } else moveMenuFocus(event);
   };
 
-  function open(trigger: HTMLElement, actions: readonly ContextAction[], point?: MouseEvent) {
+  function open(trigger: HTMLElement, actions: readonly ContextAction[], point?: MouseEvent,
+    mount?: (host: HTMLElement, dismiss: () => void) => () => void) {
     if (!point && opener === trigger) return dismiss();
     close();
     if (!actions.length) return;
     opener = trigger;
-    trigger.setAttribute("aria-expanded", "true");
+    if (trigger.hasAttribute("aria-haspopup")) trigger.setAttribute("aria-expanded", "true");
     menu.setAttribute("aria-label", trigger.getAttribute("aria-label") || trigger.title);
     for (const action of actions) {
       const button = doc.createElement("button");
@@ -79,13 +83,15 @@ export function createContextMenu(doc: Document) {
     };
     if (!menu.isConnected) doc.body.append(menu);
     menu.showPopover();
+    if (mount) {
+      const cleanup = mount(menu, dismiss);
+      if (!opener) return cleanup();
+      release = cleanup;
+    }
     const win = doc.defaultView!;
     const rect = point && (point.clientX || point.clientY) ? null : trigger.getBoundingClientRect();
-    const {width, height} = menu.getBoundingClientRect();
-    const x = rect ? rect.left : point!.clientX;
-    const y = rect ? rect.bottom + 4 : point!.clientY;
-    menu.style.left = Math.max(8, Math.min(x, win.innerWidth - width - 8)) + "px";
-    menu.style.top = Math.max(8, Math.min(y, win.innerHeight - height - 8)) + "px";
+    menu.style.setProperty("--menu-x", (rect ? rect.left : point!.clientX) + "px");
+    menu.style.setProperty("--menu-y", (rect ? rect.bottom + 4 : point!.clientY) + "px");
     win.addEventListener("resize", close);
     doc.addEventListener("pointerdown", outside, true);
     doc.addEventListener("focusin", outside, true);

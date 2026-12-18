@@ -60,7 +60,7 @@ try {
       await connectWithLocalLaunch(page, service.launchUrl);
       await fixtureDefaultWorkspace(page, service.home);
       const input = page.locator('textarea[name="prompt"]');
-      const title = 'Archive fixture ' + locale;
+      let title = 'Archive fixture ' + locale;
       await configureArchive(page);
       await input.fill(title);
       await page.locator('[data-action="send-prompt"]').click();
@@ -78,6 +78,22 @@ try {
         return response.body.entries.some(row => row.session === session);
       };
       assert(await query(false));
+      const row = page.locator('.rsi-session-item.is-active');
+      await row.press('Shift+F10');
+      const menu = page.locator('.rsi-context-menu:visible');
+      await menu.waitFor({timeout:5000});
+      assert.equal(await menu.locator('[data-menu-action="archive"]').count(), 1);
+      await page.screenshot({path:join(directory, 'session-menu.png')});
+      await menu.locator('[data-menu-action="rename"]').click();
+      const rename = page.locator('.rsi-rename-session');
+      const name = rename.locator('input:read-write');
+      await name.waitFor({timeout:5000});
+      assert.equal(await name.inputValue(),title);
+      title += width === 390 ? ' 已改名' : ' renamed';
+      await name.fill(title);
+      await name.press('Enter');
+      await rename.waitFor({state:'detached',timeout:5000});
+      await row.filter({hasText:title}).waitFor({timeout:5000});
       const pin = page.locator(`[data-pin-session="${session}"]`);
       await pin.focus();
       await pin.press('Enter');
@@ -153,7 +169,7 @@ try {
       await undo.click();
       await undo.waitFor({state:'detached'});
       assert(await query(false));
-      results.push({locale, width, height, session, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true});
+      results.push({locale, width, height, session, menuRename:true, pinnedInGroup:true,unpinnedInFlatList:true, cancelledWhileActive:true, stoppedAndArchived:true, restored:true, idleArchiveUndone:true});
     } finally {
       await context.close();
       await service.close();
@@ -181,6 +197,12 @@ try {
     assert.equal(response.body.can_archive, false);
     assert(response.body.entries.some(entry => entry.session === id));
     await showFlatSessions(page, id);
+    await row.click({button:"right"});
+    const menu = page.locator(".rsi-context-menu:visible");
+    await menu.waitFor({timeout:5000});
+    assert.equal(await menu.locator('[data-menu-action="archive"]').count(), 0);
+    await menu.locator('[data-menu-action="pin"]').waitFor({timeout:4000});
+    await page.keyboard.press("Escape");
     await row.hover();
     await page.locator(`[data-pin-session="${id}"]`).click();
     await page.locator(`[data-pin-session="${id}"].is-pinned`).waitFor();
@@ -189,7 +211,7 @@ try {
     await page.keyboard.press(archiveChord);
     await page.getByRole('alert').filter({hasText:'host workbench'}).waitFor();
     assert.equal(await row.getAttribute('data-session-id'), id);
-    results.push({pairedDevice:id, flatPinApplied:true, canArchive:false, sidebarAction:false, shortcutUnavailable:true});
+    results.push({pairedDevice:id, flatPinApplied:true, canArchive:false, menuArchive:false, sidebarAction:false, shortcutUnavailable:true});
   } finally {
     await context.close();
     await service.close();

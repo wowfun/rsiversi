@@ -1083,7 +1083,8 @@ export function mountWorkbenchApp(
   heroTitle.append(headline, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
   const archive = createArchiveAction(shell, controller);
-  const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive, () => Boolean(panelArea.hidden), slots);
+  const workspaceBrowser = createWorkspaceBrowser(doc, controller, navigateToConversation, archive,
+    () => Boolean(panelArea.hidden), slots, composition.handles, id => openRenameSession(shell, controller, id, isCompositionKey));
   function chooseDraftDirectory() {
     openWorkspacePicker(shell, controller, "blank", bridge, composition.handles["conversation.hero.workspace.directoryFlow"]);
   }

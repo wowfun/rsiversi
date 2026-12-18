@@ -763,7 +763,7 @@ export class SlotRegistry {
   mountFactory(
     name: FactoryName,
     container: HTMLElement,
-    props?: Record<string, unknown>,
+    props?: SlotOutletOptions["props"],
     localSlots?: Record<string, SlotRenderer>,
     instanceId = `factory:${name}`,
   ): () => void {

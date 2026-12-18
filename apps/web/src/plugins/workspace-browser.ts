@@ -1,6 +1,8 @@
 import {
   createSlotListRenderer, createSlotRefresh, type RegisteredSlotContribution, type SlotName, type SlotRegistry,
 } from "../kernel/slots.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
+import { sessionMenu } from "./session-menu.ts";
 import { sessionPreview } from "./session-preview.ts";
 import { t } from "../kernel/i18n.ts";
 import { conversationTitle, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
@@ -60,7 +62,8 @@ export function findSidebarControl(root: HTMLElement, control: HTMLElement | nul
 }
 
 export function createWorkspaceBrowser(doc: Document, controller: WorkbenchController, navigate: () => void,
-  archive: (target: ConversationLabel) => void, conversationVisible: () => boolean, slots: SlotRegistry) {
+  archive: (target: ConversationLabel) => void, conversationVisible: () => boolean, slots: SlotRegistry,
+  handles: InstalledWorkbenchComposition["handles"], rename: (sessionId: string) => void) {
   const root = doc.createElement("nav");
   root.className = "rsi-session-scroll";
   // An absent group follows the current workspace and pins. Zero folds the group.
@@ -172,13 +175,16 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     refresh();
   }
 
-  const preview = sessionPreview(root, slots, row => rowBindings.get(row.parentElement!)!.item);
+  const bindingFor = (row: HTMLButtonElement) => rowBindings.get(row.parentElement!)!;
+  const preview = sessionPreview(root, slots, row => bindingFor(row).item);
+  const menu = sessionMenu(root, slots, handles, bindingFor, rename);
+  const hasEffects = () => extensions.size || preview.active || menu.active;
   let watchers: (() => void)[] | undefined;
   function show(visible: boolean) {
     if (visible === !!watchers) return;
     root.hidden = !visible;
     if (visible) {
-      const owner = watchers = [preview.watch()];
+      const owner = watchers = [preview.watch(), menu.watch()];
       watchRowSlot(owner, "leading", "sidebar.session.row.leading");
       watchRowSlot(owner, "trailing", "sidebar.session.row.trailing");
       watchRowSlot(owner, "action", "sidebar.workspaces.session.row.action");
@@ -196,13 +202,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   function releaseRow(wrapper: HTMLElement) {
     const binding = rowBindings.get(wrapper)!;
     preview.retire(binding.row);
+    menu.retire(binding.row);
     binding.leading?.dispose();
     binding.trailing?.dispose();
     binding.action?.dispose();
   }
 
   function clearSections() {
-    if (extensions.size || preview.active) for (const view of sections.values()) view.releaseRows();
+    if (hasEffects()) for (const view of sections.values()) view.releaseRows();
     sections.clear();
   }
 
@@ -374,6 +381,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     }
 
     const showPin = item.pinned !== undefined && !item.archived;
+    const showArchive = canArchive && item.draftKind !== "local";
+    if (menu.active && (renamed || previous.draftKind !== item.draftKind || previous.pinned !== item.pinned
+        || !!binding.pin !== showPin || !!binding.archive !== showArchive)) menu.retire(row);
     // Let an outstanding change finish on its original button, even when the row is reused.
     if (binding.pin && (!showPin || (changed && binding.pin.getAttribute("aria-busy") === "true"))) {
       binding.pin.remove();
@@ -390,7 +400,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (created || previous?.pinned !== item.pinned) pin.classList.toggle("is-pinned", item.pinned);
       labelAction(pin, t(item.pinned ? "nav.unpin" : "nav.pin"), text, titleChanged);
     }
-    if (canArchive && item.draftKind !== "local") {
+    if (showArchive) {
       const created = !binding.archive;
       if (!binding.archive) {
         const action = button("archive-session", "");
@@ -523,7 +533,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         }
       }
       if (!limit) {
-        if (extensions.size || preview.active) releaseRows();
+        if (hasEffects()) releaseRows();
         children?.remove();
         children = more = undefined;
         visible.clear();
@@ -554,7 +564,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       while (cursor && cursor !== more) {
         const next = cursor.nextSibling;
-        if (extensions.size || preview.active) releaseRow(cursor as HTMLElement);
+        if (hasEffects()) releaseRow(cursor as HTMLElement);
         visible.delete(rowBindings.get(cursor as HTMLElement)!.item.sessionId);
         cursor.remove();
         cursor = next;
@@ -650,7 +660,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           getFocusTarget: el => rowBindings.get(el)!.row,
           renderItem: (item, existing) => renderSessionRow(item, existing ?? flatRowPool.pop()),
           onUnmountItem: (_key, el) => {
-            if (extensions.size || preview.active) releaseRow(el);
+            if (hasEffects()) releaseRow(el);
             if (flatRowPool.length < FLAT_ROW_POOL_LIMIT) flatRowPool.push(el);
           },
         });
@@ -711,7 +721,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     lastSelected = activeSessionId;
     for (const [key, view] of sections) {
       if (groups.has(key)) continue;
-      if (extensions.size || preview.active) view.releaseRows();
+      if (hasEffects()) view.releaseRows();
       view.section.remove();
       sections.delete(key);
     }

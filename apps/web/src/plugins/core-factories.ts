@@ -135,25 +135,21 @@ const sharedFactories = {
     return withCleanup(disposers);
   },
 
-  "contextMenu.button": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const btn = doc.createElement("button");
-    btn.type = "button";
-    btn.className = "rsi-context-menu-btn";
-    btn.setAttribute("role", "menuitem");
-    btn.dataset.factory = "contextMenu.button";
-    btn.disabled = asBoolean(ctx.props?.disabled);
-    btn.textContent = asString(ctx.props?.label, "Action");
-    const onSelect = asCallback<[]>(ctx.props?.onSelect);
-    const onClick = () => {
-      if (!ctx.isActionValid() || btn.disabled) return;
-      onSelect?.();
-    };
-    btn.addEventListener("click", onClick);
-    disposers.push(() => btn.removeEventListener("click", onClick));
-    container.replaceChildren(btn);
-    return withCleanup(disposers);
+  "contextMenu.button": (host, ctx) => {
+    const doc = host.ownerDocument;
+    const {label, toggle} = ctx.props as {label: string; toggle(button: HTMLButtonElement): void};
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-btn-ghost";
+    button.dataset.factory = "contextMenu.button";
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-haspopup", "menu");
+    button.setAttribute("aria-expanded", "false");
+    button.append(icon(doc, "more"));
+    const click = () => toggle(button);
+    button.addEventListener("click", click);
+    host.replaceChildren(button);
+    return () => button.removeEventListener("click", click);
   },
 
   "conversation.approval.card": (container, ctx) => {

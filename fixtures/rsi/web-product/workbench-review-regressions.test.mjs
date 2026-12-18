@@ -5151,6 +5151,159 @@ async function checkPreviewLifetime(page) {
   await page.locator('.rsi-session-item').last().focus();
   assert.equal(await page.evaluate(() => window.__retired?.isActionValid()), false);
   assert.equal(await tip.count(), 0);
+  await page.evaluate(() => {
+    const {slots} = window.__E2E__.app;
+    const owner = slots.forGeneration("replace@1","replace");
+    owner.register({
+      slot:"contextMenu.content", id:"details", key:"session", order:0,
+      render(host, ctx) {
+        const action = document.createElement("button");
+        action.setAttribute("role","menuitem");
+        action.textContent = "Schedule";
+        host.append(action);
+        window.__recycled = ctx;
+      },
+    });
+    owner.registerFactory("contextMenu.button", {
+      render(host, ctx) {
+        const trigger = document.createElement("button");
+        trigger.dataset.external = ctx.props.target.value.sessionId;
+        trigger.textContent = "…";
+        trigger.setAttribute("aria-label", ctx.props.label);
+        trigger.setAttribute("aria-haspopup", "menu");
+        trigger.onclick = () => ctx.props.toggle(trigger);
+        window.__factory = ctx;
+        host.append(trigger);
+      },
+    });
+  });
+  const external = page.locator("button[data-external]").last();
+  await external.click();
+  const menu = page.locator(".rsi-context-menu:visible");
+  await menu.getByRole("menuitem",{name:"Schedule"}).waitFor();
+  await menu.getByRole("menuitem",{name:"Schedule"}).evaluate(action => {
+    action.textContent = navigator.language === "en"
+      ? "Schedule another check for this conversation tomorrow morning"
+      : "安排明天上午再次检查此会话及其所有待处理任务";
+  });
+  const fits = await menu.evaluate(el => {
+    const {left, top, right, bottom} = el.getBoundingClientRect();
+    return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
+  });
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`grown-menu-${await page.evaluate(() => navigator.language)}.png`)});
+  assert(fits, "a menu that grows after opening must remain inside the drawer viewport");
+  const id = await external.getAttribute("data-external");
+  assert.equal(await page.evaluate(() => window.__recycled.props.target.value.sessionId),id);
+  await page.locator('.rsi-session-scroll').evaluate(list => list.scrollTo(0,0));
+  await menu.waitFor({state:"hidden"});
+  assert.equal(await page.evaluate(() => window.__recycled.isActionValid()),false);
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("replace@1"));
+  await page.evaluate(() => window.__factory.props.toggle(document.createElement("button")));
+  assert(await menu.isHidden());
+}
+
+async function checkSessionMenu(page, row) {
+  const menu = page.locator(".rsi-context-menu:visible");
+  const custom = menu.getByRole("menuitem", {name:"Schedule for later"});
+  const more = row.locator('..').locator('[data-factory="contextMenu.button"]');
+  const focused = control => control.evaluate(el => el === document.activeElement);
+  const active = () => page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId);
+  assert.equal(await more.count(), 0);
+  await page.evaluate(() => {
+    const {slots} = window.__E2E__.app;
+    const flash = slots.forGeneration("flash@1","flash");
+    flash.registerFactory("contextMenu.button", {render() { slots.discardGeneration("flash@1"); }});
+    flash.register({slot:"sidebar.workspaces.session.menu.item",id:"temporary",order:0,render() {}});
+  });
+  assert.equal(await more.count(), 0, "discard during trigger installation leaves no empty menu");
+  await row.press("Shift+F10");
+  assert(await menu.isVisible(), "the row must offer a keyboard menu");
+  const rename = menu.locator('[data-menu-action="rename"]');
+  assert(await focused(rename));
+  await page.evaluate(() => {
+    const {controller} = window.__E2E__;
+    controller.renameTarget = async session => ({session, title:"title for " + session});
+  });
+  await rename.click();
+  const dialog = page.locator(".rsi-rename-session");
+  await dialog.locator("input").waitFor();
+  assert.equal(await dialog.locator("input").inputValue(), "title for browse-2");
+  await dialog.press("Escape");
+  assert.equal(await active(), "browse-4");
+  assert.equal(await row.getAttribute("aria-expanded"), null, "opening a context menu must not turn a leaf into a group");
+
+  await page.evaluate(() => {
+    const {slots} = window.__E2E__.app;
+    const extra = slots.forGeneration("menu@1", "extras");
+    extra.register({
+      slot:"contextMenu.icon", key:"workspace.rename", id:"pen", order:0,
+      render(host, ctx) { host.textContent = "✐"; window.__pen = ctx; },
+    });
+    extra.register({
+      slot:"sidebar.workspaces.session.menu.item", id:"schedule", order:0,
+      render(host, ctx) {
+        const button = document.createElement("button");
+        button.setAttribute("role","menuitem");
+        button.textContent = "Schedule for later";
+        button.onclick = ctx.props.dismiss;
+        window.__schedule = ctx;
+        host.append(button);
+      },
+    });
+  });
+  assert.equal(await more.getAttribute("aria-haspopup"), "menu");
+  await more.click();
+  assert.equal(await more.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(await page.evaluate(() => [
+    window.__schedule.props.sessionId, window.__schedule.props.displayTitle,
+    window.__schedule.sessionId, window.__pen.props.icon.key,
+  ]), ["browse-2", "Session 2", null, "workspace.rename"]);
+  await page.keyboard.press("ArrowDown");
+  assert(await focused(custom));
+  await custom.hover();
+  assert((await more.boundingBox()).width >= 24, "the open menu keeps its trigger visible");
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`session-menu-${await page.evaluate(() => navigator.language)}.png`)});
+  await page.evaluate(() => { window.__prior = window.__schedule; });
+  await custom.click();
+  assert(await focused(more));
+  assert.equal(await page.evaluate(() => window.__prior.isActionValid() || window.__pen.isActionValid()),false);
+
+  await row.click({button:"right"});
+  await page.evaluate(() => window.__prior.props.dismiss());
+  assert(await custom.isVisible(), "a stale dismissal cannot close another menu");
+  await page.evaluate(() => {
+    const {slots} = window.__E2E__.app;
+    slots.forGeneration("submenu@1","replace").register({
+      slot:"contextMenu.content", key:"session", id:"details", order:-10,
+      render(host, ctx) {
+        const button = document.createElement("button");
+        button.setAttribute("role","menuitem");
+        button.textContent = ctx.props.target.kind + " " + ctx.props.target.value.sessionId;
+        button.onclick = ctx.props.dismiss;
+        window.__detailsMenu = ctx;
+        host.append(button);
+      },
+    });
+  });
+  assert(await menu.getByRole("menuitem",{name:"session browse-2"}).isVisible());
+  assert.equal(await page.evaluate(() => window.__schedule.isActionValid()), false);
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("submenu@1"));
+  assert(await custom.isVisible());
+  await page.keyboard.press("Escape");
+  assert(await focused(row));
+  await more.click();
+  await custom.focus();
+  await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("menu@1"));
+  assert.equal(await more.count(),0);
+  assert(await focused(row));
+  assert(await menu.isHidden());
+  assert.equal(await page.evaluate(() => window.__schedule.isActionValid()),false);
+  assert.equal(await active(), "browse-4");
+  await row.press("ContextMenu");
+  assert(await menu.locator('[data-menu-action="archive"]').isVisible());
+  await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:false})));
+  assert(await menu.isHidden(), "retiring Archive must also retire its menu");
+  await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:true})));
 }
 
 async function checkHistoryDemand(context, origin) {
@@ -5199,6 +5352,7 @@ async function checkHistoryDemand(context, origin) {
     const keyboard = await reads();
     console.info("directory history reads", JSON.stringify({hover, focus, cancel, trial, open, keyboard}));
     assert.deepEqual([hover, focus, cancel, trial, open, keyboard], [0,0,0,0,1,2]);
+    await checkSessionMenu(page, selected);
     await checkPreviewLifetime(page);
     assert.equal(await reads(), 2);
   } finally { await page.close(); }
