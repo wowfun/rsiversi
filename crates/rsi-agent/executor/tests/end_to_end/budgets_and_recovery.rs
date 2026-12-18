@@ -684,14 +684,15 @@ async fn checkpoint_after_a_later_acceptance_cannot_cross_the_claim_acceptance_f
                 &first_claim,
                 after_seq,
                 rsi_agent_session_protocol::MAXIMUM_FACTS_PER_READ,
+                rsi_agent_turn_protocol::CheckpointMinimum::default(),
             )
             .await
             .unwrap()
             .unwrap();
-        if page.through_seq == after_seq {
+        fold.ingest(ContextPage::Canonical(&page.facts)).unwrap();
+        if fold.through_seq() == page.durable_seq {
             break;
         }
-        fold.ingest(ContextPage::Canonical(&page.facts)).unwrap();
     }
     assert!(fold.through_seq() >= third.accepted_seq);
     assert!(

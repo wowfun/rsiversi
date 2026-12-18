@@ -1208,7 +1208,7 @@ async fn claim_horizon_hides_later_accepted_turns_but_admits_claimed_turn_facts(
 #[tokio::test]
 async fn checkpoint_maintenance_reads_the_exact_prefix_including_queued_turns() {
     let store = Arc::new(MemoryStore::new());
-    let kernel = kernel(store).await;
+    let kernel = kernel(store.clone()).await;
     let worker = kernel.start_workers();
     let first = submit(&kernel, "session-checkpoint-queue", "first").await;
     let queued = kernel
@@ -1245,13 +1245,37 @@ async fn checkpoint_maintenance_reads_the_exact_prefix_including_queued_turns() 
         .await
         .unwrap();
 
+    store.take_fact_read_cursors();
+    assert!(
+        kernel
+            .read_checkpoint_facts(
+                &claim,
+                0,
+                8,
+                rsi_agent_turn_protocol::CheckpointMinimum {
+                    facts: 1024,
+                    bytes: 512 * 1024,
+                }
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.take_fact_read_cursors().is_empty());
+
     let page = kernel
-        .read_checkpoint_facts(&claim, 0, 8)
+        .read_checkpoint_facts(
+            &claim,
+            0,
+            8,
+            rsi_agent_turn_protocol::CheckpointMinimum::default(),
+        )
         .await
         .unwrap()
         .expect("a terminal claim with no speculative suffix is checkpointable");
 
-    assert_eq!(page.through_seq, terminal.last().unwrap().seq());
+    assert_eq!(page.durable_seq, terminal.last().unwrap().seq());
+    assert_eq!(page.facts.last().unwrap().seq(), page.durable_seq);
     assert!(page.facts.iter().any(|fact| {
         matches!(
             fact.body(),
@@ -1326,7 +1350,12 @@ async fn checkpoint_maintenance_rejects_a_foreign_terminal_claim() {
     );
     assert!(matches!(
         kernel
-            .read_checkpoint_facts(&foreign, 0, MAXIMUM_FACTS_PER_READ)
+            .read_checkpoint_facts(
+                &foreign,
+                0,
+                MAXIMUM_FACTS_PER_READ,
+                rsi_agent_turn_protocol::CheckpointMinimum::default()
+            )
             .await,
         Err(TurnError::StaleClaim)
     ));
@@ -1423,7 +1452,12 @@ async fn tightened_store_read_budget_retains_small_checkpoint_maintenance_end_to
 
     assert!(
         kernel
-            .read_checkpoint_facts(&claim, 0, MAXIMUM_FACTS_PER_READ)
+            .read_checkpoint_facts(
+                &claim,
+                0,
+                MAXIMUM_FACTS_PER_READ,
+                rsi_agent_turn_protocol::CheckpointMinimum::default()
+            )
             .await
             .unwrap()
             .is_some()

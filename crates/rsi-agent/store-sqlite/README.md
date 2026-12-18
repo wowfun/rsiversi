@@ -940,6 +940,11 @@ checkpoint bytes, effect state, or choose a terminal outcome. Write-behind
 timing, interruption recovery, and turn state belong to the Kernel. See [the
 Agent architecture](../docs/architecture.md).
 
+The [checkpoint target](../store-protocol/README.md) uses the existing Turn
+index and Fact positions. When the count is insufficient, it scans indexed
+logical lengths only until the byte minimum is met. It needs neither a
+separate durable counter nor decoded Fact bodies.
+
 Checkpoint reads reassert the stored header fingerprint against the immutable
 session header and reject a checkpoint cursor beyond the current durable tail.
 Context checks the cursor and validates the projection in the checkpoint bytes.

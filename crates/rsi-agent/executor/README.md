@@ -459,11 +459,13 @@ durable terminal does not join that task or guarantee the retained slot is alrea
 absent. After a terminal prefix becomes durable, the
 turn driver submits a bounded checkpoint request. A single owned background
 writer coalesces the latest request per Session while preserving FIFO across
-Sessions, incrementally rebuilds from the last
-valid cache, encodes queued-turn state, and performs the optional Store write
-outside the turn-critical path once newly ingested canonical history since the
-last valid checkpoint reaches `ExecutorConfig::checkpoint_min_facts` (default
-`1,024`) or `ExecutorConfig::checkpoint_min_bytes` (default `512 KiB`). Short
+Sessions. After restoring the last valid cache or seeding inherited history,
+the writer requests local canonical Facts only when the combined new history
+reaches `ExecutorConfig::checkpoint_min_facts` (default
+`1,024`) or `ExecutorConfig::checkpoint_min_bytes` (default `512 KiB`). It
+passes the remaining thresholds on the first page and folds through that
+page's durable tail, including queued turns. A changed tail during replay
+declines the optional write. Short
 histories below both thresholds skip writing an external `.ckpt.zst` file and
 recover directly from the canonical `.log.zst` stream; callers configuring
 `checkpoint_min_facts = 1` or issuing explicit `write_context_checkpoint` calls

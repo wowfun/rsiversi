@@ -756,8 +756,10 @@ Kernel issuer seal, so maintenance can reject foreign claims after normal live
 claim ownership has retired. A maintenance-only unfiltered read can include later accepted
 turns in the Context-owned checkpoint; each later claim carries its own exact
 acceptance sequence so the executor restores only a checkpoint preceding that
-claim. Store CAS and Context's exact-prefix proof reject
-concurrent tails; a cache failure does not affect the canonical Fact log.
+claim. Each maintenance page must match the terminal claim's indexed durable
+tail and any resident Session's stable position. A changed tail declines
+maintenance. Store CAS and Context's exact-prefix proof protect publication
+against concurrent writes. A cache failure leaves the Fact log intact.
 Checkpoint reads use non-waiting shared byte admission: either concurrent reads
 or a checkpoint larger than a tightened quota cause a cache miss and Fact replay.
 Writes larger than the current quota are declined. No fixed read headroom is

@@ -2153,6 +2153,48 @@ impl SessionStore for MemoryStore {
         Ok(page)
     }
 
+    async fn checkpoint_target(
+        &self,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        after_seq: u64,
+        min_facts: u64,
+        min_bytes: usize,
+    ) -> Result<Option<u64>> {
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = state
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+        let tail = session.facts.last().map_or(0, |fact| fact.seq());
+        if after_seq >= tail {
+            return Ok(None);
+        }
+        let turn = session
+            .turns
+            .get(turn_id)
+            .ok_or_else(|| StoreError::TurnNotFound {
+                session: session_id.to_string(),
+                turn: turn_id.to_string(),
+            })?;
+        if turn.terminal_fact.is_none() {
+            return Ok(None);
+        }
+        let due = tail - after_seq >= min_facts || min_bytes == 0 || {
+            let mut remaining = min_bytes;
+            session.facts[usize::try_from(after_seq).expect("bounded cursor")..]
+                .iter()
+                .any(|fact| {
+                    remaining = remaining.saturating_sub(fact.encoded_len());
+                    remaining == 0
+                })
+        };
+        Ok(due.then_some(tail))
+    }
+
     async fn read_context_checkpoint(
         &self,
         session_id: &SessionId,

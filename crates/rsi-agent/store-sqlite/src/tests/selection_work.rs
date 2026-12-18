@@ -128,6 +128,35 @@ async fn completed_history(store: &SqliteStore, count: u64) -> (SessionId, TurnI
 }
 
 #[tokio::test]
+async fn checkpoint_target_uses_the_indexed_suffix_and_a_terminal_turn() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (id, open) = completed_history(&store, 2).await;
+    let closed = test_fact(1).body().turn_id().unwrap().clone();
+    let bytes = test_fact(5).encoded_len();
+    assert_eq!(
+        store.checkpoint_target(&id, &open, 0, 1, 0).await.unwrap(),
+        None
+    );
+    for (after, count, minimum, expected) in [
+        (0, 5, usize::MAX, Some(5)),
+        (4, 2, bytes + 1, None),
+        (4, 2, bytes, Some(5)),
+        (4, 1, bytes + 1, Some(5)),
+        (5, 0, 0, None),
+    ] {
+        assert_eq!(
+            store
+                .checkpoint_target(&id, &closed, after, count, minimum)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(store.inner.fact_materializations.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn cold_validation_rejects_reordered_turns_even_with_matching_fact_ordinals() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

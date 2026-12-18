@@ -1588,6 +1588,25 @@ pub struct ClaimFactPage {
     pub through_seq: u64,
 }
 
+/// Remaining local history needed to justify checkpoint maintenance.
+/// Either count or encoded bytes suffice. The default requests any nonempty suffix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckpointMinimum {
+    /// Remaining number of canonical Facts.
+    pub facts: u64,
+    /// Remaining canonical bytes.
+    pub bytes: usize,
+}
+
+/// Nonempty, unfiltered prefix of the requested durable suffix.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckpointFactPage {
+    /// Consecutive Facts after the requested cursor.
+    pub facts: Vec<Arc<SessionFact>>,
+    /// Exact durable tail in the same snapshot.
+    pub durable_seq: u64,
+}
+
 /// One bounded inherited parent-Fact page for a forked claim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForkFactPage {
@@ -1964,16 +1983,17 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         after_seq: u64,
         limit: usize,
     ) -> Result<ClaimFactPage>;
-    /// Reads an unfiltered durable session page for checkpoint maintenance
-    /// only after the claimed turn is terminal and no speculative suffix exists.
-    /// Returns `Ok(None)` when checkpoint maintenance is unavailable or stale.
+    /// Reads a nonempty, unfiltered page for a terminal claim with no speculative suffix.
+    /// The first read applies the remaining count or byte minimum to the whole suffix.
+    /// Further pages use zero minima. Missing, stale or ineligible history returns `None`.
     async fn read_checkpoint_facts(
         &self,
         claim: &TurnClaim,
         after_seq: u64,
         limit: usize,
-    ) -> Result<Option<ClaimFactPage>> {
-        let _ = (claim, after_seq, limit);
+        minimum: CheckpointMinimum,
+    ) -> Result<Option<CheckpointFactPage>> {
+        let _ = (claim, after_seq, limit, minimum);
         Ok(None)
     }
     /// Opens inherited history for a durably terminal, stable checkpoint claim.

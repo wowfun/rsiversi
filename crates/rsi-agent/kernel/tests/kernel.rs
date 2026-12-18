@@ -1479,6 +1479,19 @@ impl SessionStore for FactReadRaceStore {
         self.inner.list_waiting_activations(after, limit).await
     }
 
+    async fn checkpoint_target(
+        &self,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        after_seq: u64,
+        min_facts: u64,
+        min_bytes: usize,
+    ) -> rsi_agent_store_protocol::Result<Option<u64>> {
+        self.inner
+            .checkpoint_target(session_id, turn_id, after_seq, min_facts, min_bytes)
+            .await
+    }
+
     async fn read_context_checkpoint(
         &self,
         session_id: &SessionId,

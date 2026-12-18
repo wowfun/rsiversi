@@ -443,7 +443,8 @@ impl TurnExecution for CheckpointFixture {
         _claim: &TurnClaim,
         after_seq: u64,
         limit: usize,
-    ) -> rsi_agent_turn_protocol::Result<Option<rsi_agent_turn_protocol::ClaimFactPage>> {
+        minimum: rsi_agent_turn_protocol::CheckpointMinimum,
+    ) -> rsi_agent_turn_protocol::Result<Option<rsi_agent_turn_protocol::CheckpointFactPage>> {
         match self.fault {
             1 => return Err(TurnError::Capacity),
             2 => return Err(TurnError::Store("secret error content".into())),
@@ -452,16 +453,21 @@ impl TurnExecution for CheckpointFixture {
             5 => return Err(TurnError::Cancelled),
             _ => {}
         }
-        let facts = self
-            .facts
-            .iter()
-            .filter(|fact| fact.seq() > after_seq)
-            .take(limit)
-            .cloned()
-            .collect::<Vec<_>>();
-        Ok(Some(rsi_agent_turn_protocol::ClaimFactPage {
-            through_seq: facts.last().map_or(after_seq, |fact| fact.seq()),
-            facts,
+        let suffix = &self.facts[self.facts.partition_point(|fact| fact.seq() <= after_seq)..];
+        if suffix.is_empty()
+            || ((suffix.len() as u64) < minimum.facts
+                && suffix.iter().map(|fact| fact.encoded_len()).sum::<usize>() < minimum.bytes)
+        {
+            return Ok(None);
+        }
+        let mut durable_seq = self.facts.last().unwrap().seq();
+        if self.fault == 8 && after_seq != 0 {
+            durable_seq += 1;
+        }
+        let count = if self.fault == 8 { 1 } else { limit };
+        Ok(Some(rsi_agent_turn_protocol::CheckpointFactPage {
+            facts: suffix.iter().take(count).cloned().collect(),
+            durable_seq,
         }))
     }
 
@@ -1922,6 +1928,7 @@ async fn checkpoint_writer_preserves_failure_phase_and_declines() {
         (5, Err(("rebuild", Cancelled))),
         (6, Ok(())),
         (7, Err(("write", Storage))),
+        (8, Ok(())), // The durable tail moved between pages.
     ] {
         let (claim, _) = claim();
         let fixture = Arc::new(CheckpointFixture {

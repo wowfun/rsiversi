@@ -861,45 +861,52 @@ impl TurnExecution for AgentKernel {
         claim: &TurnClaim,
         after_seq: u64,
         limit: usize,
-    ) -> TurnResult<Option<ClaimFactPage>> {
+        minimum: rsi_agent_turn_protocol::CheckpointMinimum,
+    ) -> TurnResult<Option<rsi_agent_turn_protocol::CheckpointFactPage>> {
         self.validate_issued_claim(claim)?;
         if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
             return Err(TurnError::Invalid(
                 "checkpoint Fact read limit is out of bounds".into(),
             ));
         }
-        let (session_present, expected_durable) = {
+        let resident_tail = {
             let state = lock_state(&self.inner);
-            match state.sessions.get(claim.session_id()) {
-                Some(session) => {
-                    let live_seq = session.live_seq().map_err(turn_kernel_error)?;
-                    (
-                        true,
-                        (live_seq == session.durable_seq).then_some(session.durable_seq),
-                    )
+            if let Some(session) = state.sessions.get(claim.session_id()) {
+                if session.live_seq().map_err(turn_kernel_error)? != session.durable_seq {
+                    return Ok(None);
                 }
-                None => (false, None),
+                Some(session.durable_seq)
+            } else {
+                None
             }
         };
-        if session_present && expected_durable.is_none() {
+        let Some(target) = self
+            .inner
+            .store
+            .checkpoint_target(
+                claim.session_id(),
+                claim.turn_id(),
+                after_seq,
+                minimum.facts,
+                minimum.bytes,
+            )
+            .await
+            .map_err(turn_store_error)?
+        else {
             return Ok(None);
-        }
-        if read_stored_outcome(&self.inner, claim.session_id(), claim.turn_id())
-            .await?
-            .is_none()
-        {
+        };
+        if resident_tail.is_some_and(|tail| tail != target) {
             return Ok(None);
         }
         let (page, _) = read_facts_bounded(&self.inner, claim.session_id(), after_seq, limit)
             .await
             .map_err(turn_store_error)?;
-        if expected_durable.is_some_and(|expected| page.durable_seq != expected) {
+        if page.durable_seq != target {
             return Ok(None);
         }
-        let through_seq = page.facts.last().map_or(after_seq, SessionFact::seq);
-        Ok(Some(ClaimFactPage {
+        Ok(Some(rsi_agent_turn_protocol::CheckpointFactPage {
             facts: page.facts.into_iter().map(Arc::new).collect(),
-            through_seq,
+            durable_seq: target,
         }))
     }
 

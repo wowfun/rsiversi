@@ -562,6 +562,12 @@ fingerprint and cursor. Installation requires the cursor to equal the durable
 tail and the fingerprint to match the canonical header. A missing, stale, corrupt, or unsupported
 checkpoint never changes Fact replay semantics.
 
+A checkpoint target is the durable Fact tail in one snapshot with a terminal
+Turn and a nonempty suffix after the supplied cursor. The suffix must reach
+either the requested Fact count or the requested canonical Fact bytes. A zero
+minimum admits any nonempty suffix. An unavailable target skips maintenance
+without loading the suffix.
+
 The Store also derives the latest instruction-baseline and skill-catalog
 SHA-256 values from canonical input Facts. This bounded projection lets a cold
 Kernel restore replacement suppression without replaying a whole closed

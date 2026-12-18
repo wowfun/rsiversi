@@ -3065,6 +3065,20 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             "this Store does not support active program indexing".into(),
         ))
     }
+    /// Returns the live durable tail for a terminal Turn when the nonempty
+    /// suffix after `after_seq` meets either minimum in the same snapshot.
+    /// A Store without checkpoint maintenance returns `None`.
+    async fn checkpoint_target(
+        &self,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        after_seq: u64,
+        min_facts: u64,
+        min_bytes: usize,
+    ) -> Result<Option<u64>> {
+        let _ = (session_id, turn_id, after_seq, min_facts, min_bytes);
+        Ok(None)
+    }
     /// Reads one optional opaque Context checkpoint.
     /// The actual worker invokes admission once, after validating the durable
     /// length and before allocating the copied body. Missing caches use no

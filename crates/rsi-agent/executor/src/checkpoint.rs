@@ -3,7 +3,7 @@
 use rsi_agent_composition_protocol::AgentCompositionPin;
 use rsi_agent_context::{ContextLimits, ContextPage, ModelContextState};
 use rsi_agent_session_protocol::SessionId;
-use rsi_agent_turn_protocol::{ContextCheckpoint, TurnClaim, TurnExecution};
+use rsi_agent_turn_protocol::{CheckpointMinimum, ContextCheckpoint, TurnClaim, TurnExecution};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
 use std::sync::{Arc, Mutex};
@@ -19,8 +19,7 @@ pub(super) struct CheckpointRequest {
     limits: ContextLimits,
     composition: AgentCompositionPin,
     budget: rsi_agent_context::ContextBudget,
-    min_facts: u64,
-    min_bytes: usize,
+    minimum: CheckpointMinimum,
 }
 
 impl CheckpointRequest {
@@ -37,9 +36,21 @@ impl CheckpointRequest {
             limits,
             composition,
             budget,
-            min_facts,
-            min_bytes,
+            minimum: CheckpointMinimum {
+                facts: min_facts,
+                bytes: min_bytes,
+            },
         }
+    }
+
+    fn open(&self) -> Result<ModelContextState, CheckpointFailure> {
+        ModelContextState::open(
+            self.composition.context_builder(),
+            self.claim.header().clone(),
+            self.limits,
+            self.budget.clone(),
+        )
+        .map_err(|error| context_outcome(&error))
     }
 
     fn session_id(&self) -> &SessionId {
@@ -249,7 +260,7 @@ async fn seed_checkpoint(
     turns: &Arc<dyn TurnExecution>,
     request: &CheckpointRequest,
     fold: &mut ModelContextState,
-) -> Result<Option<(u64, usize)>, CheckpointFailure> {
+) -> Result<Option<CheckpointMinimum>, CheckpointFailure> {
     let Some(reader) = turns
         .open_checkpoint_fork_history(&request.claim)
         .await
@@ -257,8 +268,7 @@ async fn seed_checkpoint(
     else {
         return Ok(None);
     };
-    let mut seeded_facts = 0_u64;
-    let mut seeded_bytes = 0_usize;
+    let mut minimum = request.minimum;
     for source in reader.sources() {
         fold.ingest(ContextPage::ForkSource(source))
             .map_err(|error| context_outcome(&error))?;
@@ -278,9 +288,14 @@ async fn seed_checkpoint(
             if page.through_parent_seq <= parent_cursor {
                 return Err(CheckpointFailure::Invalid);
             }
-            seeded_facts = seeded_facts.saturating_add(page.facts.len() as u64);
-            for fact in &page.facts {
-                seeded_bytes = seeded_bytes.saturating_add(fact.encoded_len());
+            minimum.facts = minimum.facts.saturating_sub(page.facts.len() as u64);
+            if minimum.facts > 0 && minimum.bytes > 0 {
+                for fact in &page.facts {
+                    minimum.bytes = minimum.bytes.saturating_sub(fact.encoded_len());
+                    if minimum.bytes == 0 {
+                        break;
+                    }
+                }
             }
             fold.ingest(ContextPage::ForkSeed(&page.facts))
                 .map_err(|error| context_outcome(&error))?;
@@ -289,76 +304,70 @@ async fn seed_checkpoint(
     }
     fold.ingest(ContextPage::FinishSeed)
         .map_err(|error| context_outcome(&error))?;
-    Ok(Some((seeded_facts, seeded_bytes)))
+    Ok(Some(minimum))
 }
 
 async fn rebuild_context_checkpoint(
     turns: &Arc<dyn TurnExecution>,
     request: &CheckpointRequest,
 ) -> Result<Option<ContextCheckpoint>, CheckpointFailure> {
-    let mut fold = ModelContextState::open(
-        request.composition.context_builder(),
-        request.claim.header().clone(),
-        request.limits,
-        request.budget.clone(),
-    )
-    .map_err(|error| context_outcome(&error))?;
     let checkpoint = read_checkpoint(turns, request.claim.session_id(), &request.budget)
         .await
         .map_err(|error| turn_outcome(&error))?;
-    let cached_through = if let Some(checkpoint) = checkpoint
-        && checkpoint
-            .restore_into(&mut fold)
-            .map_err(|error| context_outcome(&error))?
-    {
-        checkpoint.through_seq
-    } else {
-        0
-    };
-    let mut cursor = cached_through;
-    let mut ingested_facts = 0_u64;
-    let mut ingested_bytes = 0_usize;
-    if cursor == 0 && request.claim.header().history_origin().is_some() {
-        let Some((seeded_facts, seeded_bytes)) = seed_checkpoint(turns, request, &mut fold).await?
-        else {
-            return Ok(None);
-        };
-        ingested_facts = ingested_facts.saturating_add(seeded_facts);
-        ingested_bytes = ingested_bytes.saturating_add(seeded_bytes);
+    let mut minimum = request.minimum;
+    let inherited = request.claim.header().history_origin().is_some();
+    let mut restored = None;
+    if checkpoint.is_some() || inherited {
+        let mut fold = request.open()?;
+        if let Some(checkpoint) = checkpoint {
+            checkpoint
+                .restore_into(&mut fold)
+                .map_err(|error| context_outcome(&error))?;
+        }
+        if inherited && fold.through_seq() == 0 {
+            let Some(remaining) = seed_checkpoint(turns, request, &mut fold).await? else {
+                return Ok(None);
+            };
+            minimum = remaining;
+        }
+        restored = Some(fold);
     }
-    loop {
-        let page = turns
+    let mut cursor = restored.as_ref().map_or(0, ModelContextState::through_seq);
+    let mut target = None;
+    let fold = loop {
+        let Some(page) = turns
             .read_checkpoint_facts(
                 &request.claim,
                 cursor,
                 rsi_agent_session_protocol::MAXIMUM_FACTS_PER_READ,
+                minimum,
             )
             .await
-            .map_err(|error| turn_outcome(&error))?;
-        let Some(page) = page else { return Ok(None) };
-
-        if page.through_seq <= cursor {
-            if page.through_seq != cursor {
-                return Err(CheckpointFailure::Invalid);
-            }
-            if cached_through != 0 && cursor == cached_through {
-                return Ok(None);
-            }
-            break;
+            .map_err(|error| turn_outcome(&error))?
+        else {
+            return Ok(None);
+        };
+        if *target.get_or_insert(page.durable_seq) != page.durable_seq {
+            return Ok(None);
         }
-        ingested_facts = ingested_facts.saturating_add(page.facts.len() as u64);
-        for fact in &page.facts {
-            ingested_bytes = ingested_bytes.saturating_add(fact.encoded_len());
-        }
+        // Short local histories never need a builder or a decoded Fact page.
+        let mut fold = match restored {
+            Some(fold) => fold,
+            None => request.open()?,
+        };
         fold.ingest(ContextPage::Canonical(&page.facts))
             .map_err(|error| context_outcome(&error))?;
-        cursor = page.through_seq;
-    }
-
-    if ingested_facts < request.min_facts && ingested_bytes < request.min_bytes {
-        return Ok(None);
-    }
-
+        let through = fold.through_seq();
+        if through <= cursor || through > page.durable_seq {
+            return Err(CheckpointFailure::Invalid);
+        }
+        if through == page.durable_seq {
+            break fold;
+        }
+        cursor = through;
+        restored = Some(fold);
+        minimum = CheckpointMinimum::default();
+    };
     let bytes = match fold.checkpoint() {
         Ok(bytes) => bytes,
         Err(rsi_agent_context::ContextError::CheckpointPendingModel) => return Ok(None),

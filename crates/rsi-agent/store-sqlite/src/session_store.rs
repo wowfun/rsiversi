@@ -2971,6 +2971,60 @@ impl SessionStore for SqliteStore {
         .await
     }
 
+    async fn checkpoint_target(
+        &self,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        after_seq: u64,
+        min_facts: u64,
+        min_bytes: usize,
+    ) -> Result<Option<u64>> {
+        self.ensure_catalog_validated(session_id).await?;
+        let session_id = session_id.clone();
+        let turn_id = turn_id.clone();
+        self.with_reader(move |connection| {
+            let transaction = connection.transaction().map_err(sql_error)?;
+            let state = session_log::load_live_session_log_state(&transaction, &session_id)?;
+            let tail = state.durable_seq;
+            if after_seq >= tail {
+                return Ok(None);
+            }
+            let (_, turn) =
+                find_turn_anywhere(&transaction, &session_id, &state.index, turn_id.as_str())?
+                    .ok_or_else(|| StoreError::TurnNotFound {
+                        session: session_id.to_string(),
+                        turn: turn_id.to_string(),
+                    })?;
+            if turn.terminal_seq.is_none() {
+                return Ok(None);
+            }
+            if tail - after_seq < min_facts && min_bytes > 0 {
+                let mut remaining = min_bytes;
+                visit_fact_metas_forward(
+                    &transaction,
+                    &session_id,
+                    &state.index,
+                    &mut PagedIndexCache::default(),
+                    after_seq + 1,
+                    tail,
+                    |_, meta| {
+                        remaining = remaining.saturating_sub(meta.logical_bytes());
+                        Ok(if remaining == 0 {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        })
+                    },
+                )?;
+                if remaining > 0 {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(tail))
+        })
+        .await
+    }
+
     async fn read_context_checkpoint(
         &self,
         session_id: &SessionId,
