@@ -102,7 +102,11 @@ and enforce the complete client composition contract:
   These root contributions never select or bind the Session. Removal,
   hiding or folding the directory, switching lists and recycling a
   virtual row retire the affected actions.
-  With no contributions, the lists have no per-row hosts or listeners.
+  A visible directory reads each position once per registration change.
+  All rows, including newly visible or recycled rows, use that snapshot.
+  Empty positions have no per-row hosts. Hiding the directory releases
+  its registry subscriptions. If a mount hides the directory or retires
+  its provider, later rows skip that work.
 - `sidebar.session.row.hover` receives only `sessionId` for the published
   row being previewed. When this root list has providers, one tooltip
   combines the displayed title, available directory and their noninteractive

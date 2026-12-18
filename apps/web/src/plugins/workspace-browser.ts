@@ -1,5 +1,6 @@
-import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
-import { slotList } from "./slot-list.ts";
+import {
+  createSlotListRenderer, createSlotRefresh, type RegisteredSlotContribution, type SlotName, type SlotRegistry,
+} from "../kernel/slots.ts";
 import { sessionPreview } from "./session-preview.ts";
 import { t } from "../kernel/i18n.ts";
 import { conversationTitle, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
@@ -87,15 +88,16 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const coarsePointer = doc.defaultView?.matchMedia?.("(pointer: coarse)");
   let flatRowPitch: number;
   const FLAT_ROW_POOL_LIMIT = 96;
+  interface RowSlot { refresh(): void; dispose(): void }
   interface SessionRow {
     item: SessionSummaryItem;
     row: HTMLButtonElement;
     title: Text;
     active: boolean;
     badge?: HTMLSpanElement;
-    leading?: () => void;
-    trailing?: () => void;
-    action?: () => void;
+    leading?: RowSlot;
+    trailing?: RowSlot;
+    action?: RowSlot;
     pin?: HTMLButtonElement;
     archive?: HTMLButtonElement;
   }
@@ -106,46 +108,68 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   type SyncRow = (binding: SessionRow, previous?: SessionSummaryItem) => void;
   const extensions = new Set<SyncRow>();
 
-  function watchRowSlot(key: Extension, name: SlotName) {
+  function watchRowSlot(owner: (() => void)[], key: Extension, name: SlotName) {
+    if (owner !== watchers) return;
+    let entries: readonly RegisteredSlotContribution[];
     function sync(binding: SessionRow, previous?: SessionSummaryItem) {
       const {item, row} = binding;
       const visible = !item.draftKind && (key !== "leading" || (!item.attention && !item.archived));
       if (binding[key]) {
         if (visible && previous?.sessionId === item.sessionId && (key !== "action" || item.title === previous.title)) return;
-        binding[key]();
+        binding[key].dispose();
+        if (owner !== watchers || !entries.length) return;
       }
       if (!visible) return;
       const host = doc.createElement("span");
       const {sessionId} = item;
       const props = key === "action" ? {sessionId, displayTitle:item.title ?? ""} : {sessionId};
-      const display = slotList<true>(host, slots, name, (entry, child) =>
-        slots.mountContribution(entry, child, `row:${sessionId}:${entry.pluginId}:${entry.id}`, props, "root"),
-        {focusOnRemoval: () => row.focus()});
+      host.dataset.slot = name;
+      const display = createSlotListRenderer<true>(host, "span", (entry, child) =>
+        slots.mountContribution(entry, child, `row:${sessionId}:${entry.pluginId}:${entry.id}`, props, "root"));
       if (key === "action") row.parentElement!.insertBefore(host, row.nextSibling);
       else if (key === "leading") row.prepend(host);
       else row.append(host);
-      binding[key] = () => {
+      const focus = () => row.focus();
+      const refresh = createSlotRefresh(() => {
+        if (binding[key] !== outlet) {
+          if (key === "action" && host.contains(doc.activeElement)) focus();
+          display(undefined);
+          host.remove();
+          return;
+        }
+        const snapshot = entries;
+        display(true, snapshot, focus);
+        // A contribution can unload itself before this row joins the list.
+        if (binding[key] !== outlet) return;
+        if (watchers !== owner) outlet.dispose();
+        else if (snapshot !== entries) update(binding);
+      });
+      const outlet = {refresh, dispose() {
         binding[key] = undefined;
-        if (key === "action" && host.contains(doc.activeElement)) row.focus();
-        display(undefined);
-        host.remove();
-      };
-      display(true);
+        refresh();
+      }};
+      binding[key] = outlet;
+      refresh();
     }
-    // Only a first or last registration affects the presence of row hosts.
-    function refresh() {
-      const visible = slots.contributionsFor(name).length > 0;
-      if (visible === extensions.has(sync)) return;
-      if (visible) extensions.add(sync);
-      else extensions.delete(sync);
+
+    function update(binding: SessionRow) {
+      if (!entries.length) binding[key]?.dispose();
+      else if (binding[key]) binding[key].refresh();
+      else sync(binding);
+    }
+    const refresh = createSlotRefresh(pending => {
+      if (owner !== watchers) return;
+      entries = slots.contributionsFor(name);
+      if (entries.length) extensions.add(sync);
+      else if (!extensions.has(sync)) return;
       for (const row of root.querySelectorAll(".rsi-session-item")) {
-        const binding = rowBindings.get(row.parentElement!)!;
-        if (visible) sync(binding);
-        else binding[key]?.();
+        update(rowBindings.get(row.parentElement!)!);
+        if (pending() || owner !== watchers) return;
       }
-    }
+      if (!entries.length) extensions.delete(sync);
+    });
+    owner.push(slots.subscribe(name, refresh));
     refresh();
-    return slots.subscribe(name, refresh);
   }
 
   const preview = sessionPreview(root, slots, row => rowBindings.get(row.parentElement!)!.item);
@@ -154,12 +178,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     if (visible === !!watchers) return;
     root.hidden = !visible;
     if (visible) {
-      watchers = [
-        preview.watch(),
-        watchRowSlot("leading", "sidebar.session.row.leading"),
-        watchRowSlot("trailing", "sidebar.session.row.trailing"),
-        watchRowSlot("action", "sidebar.workspaces.session.row.action"),
-      ];
+      const owner = watchers = [preview.watch()];
+      watchRowSlot(owner, "leading", "sidebar.session.row.leading");
+      watchRowSlot(owner, "trailing", "sidebar.session.row.trailing");
+      watchRowSlot(owner, "action", "sidebar.workspaces.session.row.action");
     } else {
       for (const stop of watchers!) stop();
       watchers = undefined;
@@ -174,9 +196,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   function releaseRow(wrapper: HTMLElement) {
     const binding = rowBindings.get(wrapper)!;
     preview.retire(binding.row);
-    binding.leading?.();
-    binding.trailing?.();
-    binding.action?.();
+    binding.leading?.dispose();
+    binding.trailing?.dispose();
+    binding.action?.dispose();
   }
 
   function clearSections() {

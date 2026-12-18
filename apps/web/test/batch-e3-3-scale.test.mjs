@@ -569,6 +569,55 @@ test("row contributions keep published session identity through drafts, updates 
   assert.equal(current.size,0);
 });
 
+test("row effects stop when a registration hides its own directory or retires during mount", () => {
+  const {doc} = createFakeEnv();
+  for (const mode of ["early", "late", "hide", "reopen", "notify", "cleanup", "replace"]) {
+    const slots = new SlotRegistry();
+    const store = createStore({
+      sessions:["first","second"].map(sessionId => ({
+        sessionId, title:sessionId, workspaceId:"one", cwd:"/one", attention:false,
+      })),
+      activeWorkspaceId:"one", activeSessionId:null,
+      workspaces:[{id:"one",name:"one",path:"/one",location:{kind:"local"}}],
+    });
+    const slot = "sidebar.session.row.trailing";
+    let browser;
+    const issued = [];
+    const register = () => slots.forGeneration("ext@1", "ext").register({
+      slot, id:"status", order:1,
+      render(host, ctx) {
+        issued.push(ctx);
+        if (mode === "cleanup") return () => browser.show(false);
+        if (mode === "replace") {
+          if (issued.length === 1) {
+            browser.show(false);
+            browser.show(true);
+          }
+          return;
+        }
+        if (mode === "hide" || mode === "reopen") browser.show(false);
+        else slots.discardGeneration("ext@1");
+      },
+    });
+    if (mode === "notify") slots.subscribe(slot, () => browser.show(false));
+    if (mode === "early") register();
+    browser = createWorkspaceBrowser(doc, {store,hasRetainedWorkspaceDraft:()=>false}, () => {}, () => {}, () => true, slots);
+    doc.body.append(browser.root);
+    browser.render();
+    if (mode === "reopen") browser.show(false);
+    if (mode !== "early") register();
+    if (mode === "reopen") browser.show(true);
+    if (mode === "replace") {
+      assert.equal(issued.length, 3);
+      assert.deepEqual(issued.map(ctx => ctx.isActionValid()), [false,true,true]);
+    } else assert.equal(issued.length, mode === "cleanup" ? 2 : mode === "notify" ? 0 : 1, mode);
+    slots.discardGeneration("ext@1");
+    assert(issued.every(ctx => !ctx.isActionValid()), mode);
+    assert.equal(browser.root.querySelectorAll('[data-slot="sidebar.session.row.trailing"]').length, 0, mode);
+    browser.dispose();
+  }
+});
+
 test("workspace groups keep pending actions, focus and row identity across selection and reordering", async () => {
   const {doc} = createFakeEnv();
   const sessions = ["a","b","c"].map(sessionId => ({
@@ -1271,6 +1320,21 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
       async refreshRecentSessions() {},
     };
     const slots = new SlotRegistry();
+    const slot = "sidebar.session.row.trailing";
+    const subscribe = slots.subscribe.bind(slots);
+    const contributionsFor = slots.contributionsFor.bind(slots);
+    let active = 0, added = 0, reads = 0;
+    slots.subscribe = (name, listener) => {
+      const stop = subscribe(name, listener);
+      if (name !== slot) return stop;
+      added++;
+      active++;
+      return () => { stop(); active--; };
+    };
+    slots.contributionsFor = name => {
+      if (name === slot) reads++;
+      return contributionsFor(name);
+    };
     const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true, slots);
     browser.root.clientHeight = 800;
     doc.body.appendChild(browser.root);
@@ -1324,6 +1388,8 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
     browser.root.dispatchEvent({type:"scroll"});
     checkMarks();
     assert(prior.every(ctx => !ctx.isActionValid()));
+    assert(mounted > prior.length);
+    assert.deepEqual({active,added,reads},{active:1,added:1,reads:2});
     stop();
     assert.equal(live.size, 0);
     assert.ok(browser.root.querySelector('[data-session-id="conv-00500"]'));
@@ -1331,6 +1397,7 @@ test("workspace-browser flat scroll reconciles synchronously without rAF delay a
     browser.root.dispatchEvent({type:"scroll"});
     assert.ok(browser.root.querySelector('[data-session-id="conv-00001"]'));
     browser.dispose();
+    assert.equal(active,0);
   } finally {
     globalThis.requestAnimationFrame = prevRaf;
   }
