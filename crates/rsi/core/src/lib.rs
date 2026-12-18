@@ -159,6 +159,7 @@ use rsi_host::HostPaths;
 use std::path::{Path, PathBuf};
 
 const STARTUP_OWNERS: &[&str] = &[
+    rsi_agent_presets::SESSION_STORE_INSTANCE,
     "rsi.service.acp",
     "rsi.service.management",
     "rsi.managed-providers",
@@ -416,24 +417,24 @@ impl RunningRsi {
                     let status = changes.borrow_and_update();
                     let mut pending = false;
                     for &id in STARTUP_OWNERS {
-                        let desired = status
-                            .target()
-                            .iter()
-                            .any(|target| target.id().as_str() == id);
                         let instance = status
                             .observed()
                             .iter()
                             .find(|instance| instance.id().as_str() == id);
                         match instance.map(rsi_host::ProfileInstanceStatus::state) {
-                            None if !desired => {}
+                            None => {
+                                pending |= status
+                                    .target()
+                                    .iter()
+                                    .any(|target| target.id().as_str() == id);
+                            }
                             Some(rsi_host::ProfileInstanceState::Active) => {}
                             Some(
                                 rsi_host::ProfileInstanceState::Failed
                                 | rsi_host::ProfileInstanceState::Disposed
                                 | rsi_host::ProfileInstanceState::Unloading,
                             ) => return Err("required product owner failed during startup"),
-                            None
-                            | Some(
+                            Some(
                                 rsi_host::ProfileInstanceState::Pending(_)
                                 | rsi_host::ProfileInstanceState::Loading,
                             ) => pending = true,
@@ -919,6 +920,7 @@ mod tests {
         for (id, required, pending) in [
             ("optional-extension", false, false),
             ("rsi.navigation", true, false),
+            ("rsi-agent-store", true, false),
             ("optional-extension", true, true),
         ] {
             for preparation in [true, false] {
@@ -1022,10 +1024,9 @@ mod tests {
                 .expect("completed failures must not wait for the startup deadline");
                 if required && !pending {
                     let error = boot.unwrap_err().to_string();
-                    let owner = if pending { "rsi.navigation" } else { id };
-                    assert!(error.contains(owner), "{error}");
-                    if pending {
-                        assert!(error.contains("Pending"), "{error}");
+                    assert!(error.contains(id), "{error}");
+                    if !preparation {
+                        assert!(error.contains("required product owner failed"), "{error}");
                     }
                     assert!(!error.contains("private"), "{error}");
                     assert!(

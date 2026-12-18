@@ -16,6 +16,62 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 fn linked(id: &str, factory: Arc<dyn rsi_meta::PluginFactory>) -> ResolvedFactory {
     ResolvedFactory::linked(id, "test", UpdateMode::Replayable, factory)
 }
+#[tokio::test]
+async fn domain_follows_the_named_backend_even_when_it_starts_last() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = Runtime::default();
+    let ctx = runtime.root();
+    ctx.apply(
+        linked("hub", Arc::new(StorageFactory)),
+        json!({"required_backend": "base"}),
+    )
+    .await
+    .unwrap();
+    let domain = ctx
+        .apply(linked("domain", Arc::new(DomainFactory)), Value::Null)
+        .await
+        .unwrap();
+    let other = ctx
+        .apply(
+            linked("other", Arc::new(SqliteStorageFactory)),
+            json!({"name":"other", "path":root.path().join("private/other.sqlite3")}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(other.snapshot().state, rsi_meta::FiberState::Active);
+    for generation in ["first", "second"] {
+        assert!(ctx.lookup_local::<StorageHubContract>().is_none());
+        assert!(ctx.lookup_local::<DomainFacilityContract>().is_none());
+        let plugin = ctx
+            .apply(
+                linked(generation, Arc::new(SqliteStorageFactory)),
+                json!({"name":"base", "path":root.path().join("private/base.sqlite3")}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            plugin.snapshot().state,
+            rsi_meta::FiberState::Active,
+            "{generation}"
+        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            domain.wait_active(&Default::default()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let hub = ctx.lookup_local::<StorageHubContract>().unwrap();
+        let base = hub.resolve("base").unwrap();
+        assert!(hub.resolve("other").is_ok());
+        assert!(ctx.lookup_local::<DomainFacilityContract>().is_some());
+        assert!(plugin.dispose().await.is_clean());
+        assert!(base.ensure_available().is_err());
+        assert!(hub.resolve("base").is_err());
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 struct Harness {
     runtime: Runtime,
     backend: Arc<dyn KvBackend>,

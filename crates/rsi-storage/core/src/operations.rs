@@ -211,8 +211,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_undispatched_slot_cannot_keep_or_reenter_a_closed_registration() {
-        use crate::StorageHub as _;
-        let hub = crate::Hub::new();
+        let hub = Arc::new(crate::StorageHub::default());
         let owner = Arc::new(BackendOperations::default());
         let registration = owner.retain_registration(
             hub.register("pending", Arc::new(UnusedBackend::default()))
@@ -230,8 +229,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failing_worker_outlives_withdrawal_and_keeps_its_recovery_error() {
-        use crate::StorageHub as _;
-        let hub = crate::Hub::new();
+        let hub = Arc::new(crate::StorageHub::default());
         let owner = Arc::new(BackendOperations::default());
         let registration = owner.retain_registration(
             hub.register("active", Arc::new(UnusedBackend::default()))
@@ -253,9 +251,8 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_cleanup_retains_registration_until_the_worker_finishes() {
-        use crate::StorageHub as _;
         for polled in [false, true] {
-            let hub = crate::Hub::new();
+            let hub = Arc::new(crate::StorageHub::default());
             let backend = Arc::new(UnusedBackend::default());
             let owner = Arc::new(BackendOperations::default());
             let registration =
@@ -300,9 +297,8 @@ mod tests {
 
     #[tokio::test]
     async fn withdrawal_drops_the_backend_outside_the_registration_lock() {
-        use crate::StorageHub as _;
         for active in [false, true] {
-            let hub = crate::Hub::new();
+            let hub = Arc::new(crate::StorageHub::default());
             let owner = Arc::new(BackendOperations::default());
             let unlocked = Arc::new(AtomicBool::new(false));
             let backend = Arc::new(UnusedBackend {

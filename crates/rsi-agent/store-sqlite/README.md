@@ -22,7 +22,7 @@ snapshot and keeps each selected Header's decode result in its own slot.
 `StoreActivityRow` projects `protected` directly from `sessions.meta_json` (`p`),
 and `list_history_sources` / `history_sources_by_id` batch up to 256 live
 `(SessionHeader, durable_fact_seq)` rows in one reader snapshot without adding
-tables or columns (`sessions.sqlite3` + `history.sqlite3` remain at `38` total columns).
+tables or columns. The [history cache](../../rsi/history/README.md) owns its separate FTS index.
 `SqliteStore` exposes a monotonic `history_write_epoch` for SQLite row changes. A writer that changes rows
 can invalidate the cache even if it later rolls back. Reads, writes affecting zero rows
 and ordinary blank stubs keep the same epoch. Promotion changes the SQLite rows.
@@ -75,7 +75,11 @@ A new Store acquires its exclusive writer lease at activation. Listing empty
 session and recovery queues does not create a catalog, WAL or shared-memory
 file. The first catalog operation requiring SQLite opens the database under
 that lease. Existing catalogs undergo schema admission and recovery at startup.
-When `SqliteStoreConfig::blank_backend` is configured, `save_blank` persists
+A configured `SqliteStoreConfig::blank_backend` opens on the activation's
+bound [storage hub](../../rsi-storage/core/README.md). Compositions that
+load this backend independently set the same name as the hub's
+`required_backend` so recovery runs against the supplying generation.
+With that configuration, `save_blank` persists
 eligible 0-fact ordinary root blank Sessions as compact `< 110 B` stubs in the
 `Layout::Single` unit `"rsi.agent.blanks"` on that `StorageHubContract` backend,
 deduplicating immutable `{c, p, s}` (coordinates, preset, `FrozenAgentSettings`)
@@ -125,8 +129,7 @@ Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
 WAL SQLite catalog (`sessions.sqlite3`, 5 tables totaling `18` columns under
-`PRAGMA table_list`, keeping `sessions.sqlite3` + `history.sqlite3` at `38`
-total columns, using `PRAGMA synchronous = NORMAL` during live steps with
+`PRAGMA table_list`, using `PRAGMA synchronous = NORMAL` during live steps with
 an explicit `PRAGMA wal_checkpoint(TRUNCATE)` barrier on close and
 maintenance). Frame 0 of each Session log stores the immutable `SessionHeader`
 as one JSON line. Each subsequent frame contains newline-terminated compact JSON

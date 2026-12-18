@@ -4,7 +4,9 @@ This Unix and Windows backend owns an explicit directory of non-session domain u
 never imports the former shared-file layout. An existing file at the configured
 root is rejected without modification. Malformed configuration is InvalidInput;
 valid configuration on an unsupported platform is Unsupported before filesystem
-access. The factory maps these to Meta InvalidInput and Activation respectively.
+access. The factory checks the configuration during preparation and maps
+these errors to Meta InvalidInput and Activation respectively. Opening a
+prepared backend checks the live filesystem before registration.
 
 Each unit selects single or per-record layout. Names and keys are hashed for
 native filenames; every document carries and verifies its original identity.

@@ -16,8 +16,18 @@ before admission, separately from malformed input and uncertain commit outcomes.
 The domain API projects an unsupported backend into `ApiError::Unavailable`.
 
 This package defines the bounded JSON KV backend contract and provides the
-ordinary `rsi.storage` hub plugin. A backend registration belongs to the
-registering plugin generation and disappears when its lease is dropped.
+ordinary `rsi.storage` hub plugin. Backend plugins depend on
+`StorageRegistryContract` and install an exact name in their activation.
+The registration lease is unique. A name cannot be replaced until its lease
+drops, including while the owner drains admitted work.
+
+Consumers depend on `StorageHubContract`. With null or an empty object
+the hub publishes it immediately. With `{"required_backend":"name"}`, the
+named backend publishes it in its own activation after registration. Consumers
+can precede that backend in a Profile. They wait for that exact name, retire
+with its generation and can start again with its replacement. Other backends
+remain independently routable and cannot satisfy the requirement. A Profile
+isolating a storage family isolates both Local contracts together.
 
 The hub performs exact-name routing only. It does not open files, choose a
 default backend, retry failed writes, or expose mutable registry internals.

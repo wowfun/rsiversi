@@ -1,8 +1,25 @@
 use async_trait::async_trait;
-use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
+use rsi_meta::{MetaError, PluginFactory, ResolvedFactory, Runtime, UpdateMode};
 use rsi_storage::{KvBackend, StorageError, StorageFactory, StorageHubContract};
 use serde_json::Value;
 use std::sync::Arc;
+
+#[test]
+fn hub_requires_an_exact_backend_name_when_configured() {
+    for invalid in [
+        serde_json::json!(["base"]),
+        serde_json::json!({"required_backend": null}),
+        serde_json::json!({"required_backend": "bad/name"}),
+        serde_json::json!({"required_backend": "base", "extra": 1}),
+        serde_json::json!({"backend": "base"}),
+    ] {
+        assert!(matches!(
+            StorageFactory.prepare(&invalid),
+            Err(MetaError::InvalidInput(_))
+        ));
+    }
+    StorageFactory.prepare(&serde_json::json!({})).unwrap();
+}
 
 #[derive(Debug)]
 struct NoopBackend;

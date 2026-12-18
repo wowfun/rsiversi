@@ -7,10 +7,10 @@
 use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_storage::{
-    BackendLease, BackendOperations, Capabilities, DomainRecordAccounting, KvBackend, KvUnit,
-    Layout, MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_IDENTIFIER_BYTES,
-    MAXIMUM_STORAGE_RECORDS, MAXIMUM_STORAGE_VALUE_BYTES, Mutation, OpenedUnit, StorageError,
-    StorageHubContract, UnitDescriptor, UnitLease, UnitNames, admit_mutations,
+    BackendOperations, Capabilities, DomainRecordAccounting, KvBackend, KvUnit, Layout,
+    MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_IDENTIFIER_BYTES, MAXIMUM_STORAGE_RECORDS,
+    MAXIMUM_STORAGE_VALUE_BYTES, Mutation, OpenedUnit, StorageError, StorageHub,
+    StorageRegistryContract, UnitDescriptor, UnitLease, UnitNames, admit_mutations,
     create_private_directories, validate_identifier,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
@@ -313,31 +313,26 @@ impl PluginFactory for SqliteStorageFactory {
         })?;
         let retained = config.name.len() + config.path.as_os_str().len() + 32;
         Ok(PreparedActivation::unchanged_with_state(config, retained)
-            .requiring_local::<StorageHubContract>())
+            .requiring_local::<StorageRegistryContract>())
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config = plan.take_state::<SqliteStorageConfig>()?;
-        let name = config.name.clone();
+        let name = config.name;
         let backend = tokio::task::spawn_blocking(move || SqliteBackend::open(&config.path))
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let backend = Arc::new(backend);
-        let lease: BackendLease = plan
-            .local::<StorageHubContract>()?
-            .register(&name, backend.clone())
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let registration = backend.operation.retain_registration(lease);
-        plan.defer(
-            "withdraw SQLite storage backend",
+        StorageHub::install(&plan, &name, backend.clone(), |lease| {
+            let registration = backend.operation.retain_registration(lease);
             Box::new(move || {
                 Box::pin(async move {
                     registration.close().await;
                     Ok(())
                 })
-            }),
-        )
+            })
+        })
     }
 }
 

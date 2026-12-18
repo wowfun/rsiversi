@@ -35,7 +35,6 @@ use rsi_meta::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 use thiserror::Error;
 
@@ -113,135 +112,101 @@ impl StorageError {
 pub type Result<T> = std::result::Result<T, StorageError>;
 
 /// Process-local exact-name backend registry.
-pub trait StorageHub: fmt::Debug + Send + Sync + 'static {
-    /// Registers one backend until the returned lease is dropped.
-    fn register(&self, name: &str, backend: Arc<dyn KvBackend>) -> Result<BackendLease>;
-
-    /// Resolves the currently active backend with this exact name.
-    fn resolve(&self, name: &str) -> Result<Arc<dyn KvBackend>>;
+#[derive(Debug, Default)]
+pub struct StorageHub {
+    required_backend: Option<String>,
+    backends: Mutex<HashMap<Arc<str>, Arc<dyn KvBackend>>>,
 }
 
-/// Nominal Local contract for [`StorageHub`].
+/// Registration side of the storage hub, available before any backend opens.
+#[derive(Debug)]
+pub struct StorageRegistryContract;
+
+impl LocalContract for StorageRegistryContract {
+    const KEY: &'static str = "rsi.storage.registry";
+    type Service = StorageHub;
+}
+
+/// Consumer side of the storage hub, bound to the required backend generation.
 #[derive(Debug)]
 pub struct StorageHubContract;
 
 impl LocalContract for StorageHubContract {
     const KEY: &'static str = "rsi.storage.hub";
-    type Service = dyn StorageHub;
+    type Service = StorageHub;
 }
 
-/// Generation-owned backend registration.
+/// Exclusive registration. Only this lease can remove its name from this hub.
+#[derive(Debug)]
 pub struct BackendLease {
-    name: String,
-    registration: u64,
-    hub: Weak<HubState>,
-}
-
-impl fmt::Debug for BackendLease {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("BackendLease")
-            .field("name", &self.name)
-            .field("registration", &self.registration)
-            .finish_non_exhaustive()
-    }
+    name: Arc<str>,
+    hub: Weak<StorageHub>,
 }
 
 impl Drop for BackendLease {
     fn drop(&mut self) {
-        let Some(hub) = self.hub.upgrade() else {
-            return;
-        };
-        let removed = {
-            let mut state = hub
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state
+        if let Some(hub) = self.hub.upgrade() {
+            let removed = hub
                 .backends
-                .get(&self.name)
-                .is_some_and(|entry| entry.registration == self.registration)
-            {
-                state.backends.remove(&self.name)
-            } else {
-                None
-            }
-        };
-        drop(removed);
-    }
-}
-
-#[derive(Debug)]
-struct Hub {
-    state: Arc<HubState>,
-}
-
-#[derive(Debug)]
-struct HubState {
-    inner: Mutex<HubInner>,
-}
-
-#[derive(Debug, Default)]
-struct HubInner {
-    next_registration: u64,
-    backends: HashMap<String, BackendEntry>,
-}
-
-#[derive(Debug)]
-struct BackendEntry {
-    registration: u64,
-    backend: Arc<dyn KvBackend>,
-}
-
-impl Hub {
-    fn new() -> Self {
-        Self {
-            state: Arc::new(HubState {
-                inner: Mutex::new(HubInner::default()),
-            }),
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.name);
+            // A backend destructor may release another registration on this hub.
+            drop(removed);
         }
     }
 }
 
-impl StorageHub for Hub {
-    fn register(&self, name: &str, backend: Arc<dyn KvBackend>) -> Result<BackendLease> {
+impl StorageHub {
+    /// Registers one backend until the returned lease is dropped.
+    pub fn register(
+        self: &Arc<Self>,
+        name: &str,
+        backend: Arc<dyn KvBackend>,
+    ) -> Result<BackendLease> {
         validate_identifier("backend", name)?;
-        let mut state = self
-            .state
-            .inner
+        let mut backends = self
+            .backends
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.backends.contains_key(name) {
-            return Err(StorageError::DuplicateBackend(name.to_owned()));
-        }
-        state.next_registration = state
-            .next_registration
-            .checked_add(1)
-            .ok_or_else(|| StorageError::Io("backend registration identity exhausted".into()))?;
-        let registration = state.next_registration;
-        state.backends.insert(
-            name.to_owned(),
-            BackendEntry {
-                registration,
-                backend,
-            },
-        );
+        let name = Arc::<str>::from(name);
+        let std::collections::hash_map::Entry::Vacant(entry) = backends.entry(Arc::clone(&name))
+        else {
+            return Err(StorageError::DuplicateBackend(name.to_string()));
+        };
+        entry.insert(backend);
         Ok(BackendLease {
-            name: name.to_owned(),
-            registration,
-            hub: Arc::downgrade(&self.state),
+            name,
+            hub: Arc::downgrade(self),
         })
     }
 
-    fn resolve(&self, name: &str) -> Result<Arc<dyn KvBackend>> {
+    /// Installs a plugin backend and binds consumer readiness to its lifetime.
+    pub fn install(
+        plan: &ActivationPlan,
+        name: &str,
+        backend: Arc<dyn KvBackend>,
+        cleanup: impl FnOnce(BackendLease) -> rsi_meta::Cleanup,
+    ) -> rsi_meta::Result<()> {
+        let hub = plan.local::<StorageRegistryContract>()?;
+        let lease = hub
+            .register(name, backend)
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
+        plan.defer("withdraw storage backend", cleanup(lease))?;
+        if hub.required_backend.as_deref() == Some(name) {
+            plan.context().provide_local::<StorageHubContract>(hub)?;
+        }
+        Ok(())
+    }
+
+    /// Resolves the currently active backend with this exact name.
+    pub fn resolve(&self, name: &str) -> Result<Arc<dyn KvBackend>> {
         validate_identifier("backend", name)?;
-        self.state
-            .inner
+        self.backends
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .backends
             .get(name)
-            .map(|entry| Arc::clone(&entry.backend))
+            .cloned()
             .ok_or_else(|| StorageError::BackendUnavailable(name.to_owned()))
     }
 }
@@ -253,22 +218,36 @@ pub struct StorageFactory;
 #[async_trait]
 impl PluginFactory for StorageFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        require_empty_config(desired, "storage hub")?;
-        Ok(PreparedActivation::new(Value::Null))
+        if desired.is_null() || desired.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Ok(PreparedActivation::unchanged());
+        }
+        let Some(Value::String(name)) = desired
+            .as_object()
+            .filter(|fields| fields.len() == 1)
+            .and_then(|fields| fields.get("required_backend"))
+        else {
+            return Err(MetaError::InvalidInput(
+                "storage hub expects only a required_backend name".into(),
+            ));
+        };
+        validate_identifier("backend", name)
+            .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
+        Ok(PreparedActivation::unchanged())
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let hub: Arc<dyn StorageHub> = Arc::new(Hub::new());
-        let supply = plan.context().provide_local::<StorageHubContract>(hub)?;
-        plan.defer(
-            "withdraw storage hub",
-            Box::new(move || {
-                Box::pin(async move {
-                    drop(supply);
-                    Ok(())
-                })
-            }),
-        )
+        let hub = Arc::new(StorageHub {
+            required_backend: plan.config()["required_backend"]
+                .as_str()
+                .map(str::to_owned),
+            ..StorageHub::default()
+        });
+        plan.context()
+            .provide_local::<StorageRegistryContract>(Arc::clone(&hub))?;
+        if hub.required_backend.is_none() {
+            plan.context().provide_local::<StorageHubContract>(hub)?;
+        }
+        Ok(())
     }
 }
 
@@ -390,16 +369,6 @@ pub fn encode_value(value: &Value) -> Result<Vec<u8>> {
     serde_json::to_writer(&mut writer, value)
         .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
     Ok(writer.into_inner())
-}
-
-fn require_empty_config(desired: &ConfigValue, owner: &str) -> rsi_meta::Result<()> {
-    if desired.is_null() || desired.as_object().is_some_and(serde_json::Map::is_empty) {
-        Ok(())
-    } else {
-        Err(MetaError::InvalidInput(format!(
-            "{owner} configuration must be null or empty"
-        )))
-    }
 }
 
 #[cfg(test)]

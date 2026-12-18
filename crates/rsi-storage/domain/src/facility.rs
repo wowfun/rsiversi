@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak, atomic::Ordering};
 
 #[derive(Debug)]
 pub(crate) struct Facility {
-    pub(crate) hub: Arc<dyn StorageHub>,
+    pub(crate) hub: Arc<StorageHub>,
     pub(crate) registry: Arc<Registry>,
 }
 

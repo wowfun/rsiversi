@@ -238,21 +238,16 @@ impl rsi_meta::PluginFactory for BackendFactory {
         config: &rsi_meta::ConfigValue,
     ) -> rsi_meta::Result<rsi_meta::PreparedActivation> {
         Ok(rsi_meta::PreparedActivation::new(config.clone())
-            .requiring_local::<rsi_storage::StorageHubContract>())
+            .requiring_local::<rsi_storage::StorageRegistryContract>())
     }
     async fn activate(&self, plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
-        let lease = plan
-            .local::<rsi_storage::StorageHubContract>()?
-            .register(&self.name, self.backend.clone())
-            .map_err(|e| rsi_meta::MetaError::Activation(e.to_string()))?;
-        plan.defer(
-            "withdraw test storage backend",
+        rsi_storage::StorageHub::install(&plan, &self.name, self.backend.clone(), |lease| {
             Box::new(move || {
                 Box::pin(async move {
                     drop(lease);
                     Ok(())
                 })
-            }),
-        )
+            })
+        })
     }
 }

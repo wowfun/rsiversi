@@ -7,10 +7,11 @@ use async_trait::async_trait;
 use io::{atomic_write, read_file_bounded, require_native_platform, sync_parent_directory};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_storage::{
-    Address, BackendLease, BackendOperations, BoundedWriter, Capabilities, DomainRecordAccounting,
-    EncodedValue, KvBackend, KvUnit, Layout, MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_RECORDS,
-    Mutation, OpenedUnit, RecordPolicy, Recovery, RecoveryCause, StorageError, StorageHubContract,
-    UnitDescriptor, UnitLease, UnitNames, UnitSnapshot, admit_mutations, validate_identifier,
+    Address, BackendOperations, BoundedWriter, Capabilities, DomainRecordAccounting, EncodedValue,
+    KvBackend, KvUnit, Layout, MAXIMUM_STORAGE_DOMAIN_BYTES, MAXIMUM_STORAGE_RECORDS, Mutation,
+    OpenedUnit, RecordPolicy, Recovery, RecoveryCause, StorageError, StorageHub,
+    StorageRegistryContract, UnitDescriptor, UnitLease, UnitNames, UnitSnapshot, admit_mutations,
+    validate_identifier,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -95,7 +96,7 @@ struct JsonRoot {
 }
 impl JsonBackend {
     fn open(config: JsonStorageConfig) -> Result<Self, StorageError> {
-        config.validate()?;
+        require_native_platform()?;
         let exists = directory_exists(&config.path)?;
         let root = JsonRoot {
             path: config.path,
@@ -353,33 +354,27 @@ impl PluginFactory for JsonStorageFactory {
         })?;
         let retained = config.name.len() + config.path.as_os_str().len() + 64;
         Ok(PreparedActivation::unchanged_with_state(config, retained)
-            .requiring_local::<StorageHubContract>())
+            .requiring_local::<StorageRegistryContract>())
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let config = plan.take_state::<JsonStorageConfig>()?;
-        let name = config.name.clone();
+        let mut config = plan.take_state::<JsonStorageConfig>()?;
+        let name = std::mem::take(&mut config.name);
         let backend = tokio::task::spawn_blocking(move || JsonBackend::open(config))
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let backend = Arc::new(backend);
-        let lease: BackendLease = plan
-            .local::<StorageHubContract>()?
-            .register(&name, backend.clone())
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let registration = backend.operation.retain_registration(lease);
-        let retiring_backend = Arc::clone(&backend);
-        plan.defer(
-            "withdraw JSON storage backend",
+        StorageHub::install(&plan, &name, backend.clone(), |lease| {
+            let registration = backend.operation.retain_registration(lease);
             Box::new(move || {
                 Box::pin(async move {
                     registration.close().await;
-                    retiring_backend.release_writer_lock();
+                    backend.release_writer_lock();
                     Ok(())
                 })
-            }),
-        )
+            })
+        })
     }
 }
 

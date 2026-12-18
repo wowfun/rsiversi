@@ -111,7 +111,9 @@ attachments without taking ownership of the Host or creating another Store.
 The [product launch contract](docs/launch.md) owns explicit home resolution,
 launch documents and maintenance boundaries.
 
-The standard `"base"` JSON storage backend enables
+Standard composition requires the exact backend `"base"` through the
+[storage hub](../../rsi-storage/core/README.md). A replacement backend may
+follow its consumers in the Service Profile. The standard JSON backend enables
 `consolidate_single_units: true` (`{state}/base/store.json` + lazy 0-byte
 `.writer.lock`) and `SessionAgentConfig::with_blank_backend("base")` so
 ordinary base domains and 0-fact shared blank Session stubs share one bounded
@@ -193,8 +195,9 @@ mutations share the durable configuration grant authority used by Settings.
 Before exposing a ready connection catalog, standard bootstrap waits for an
 enabled managed-provider owner to finish its post-Profile publication, for at
 most 30 seconds. An enabled target without an observed instance is pending while
-convergence runs; in a degraded Profile with no leaf still loading, an absent or dependency-pending
-required owner failed before becoming active and is refused immediately.
+convergence runs. A failed Agent Store or other required instance aborts
+startup immediately. A missing or pending instance still has the
+same readiness deadline even if an optional leaf failed.
 A target absent from the completed Profile skips the wait even when an unrelated
 optional leaf failed. A failed
 or timed-out owner activation closes that Host and reports a boot failure; failed

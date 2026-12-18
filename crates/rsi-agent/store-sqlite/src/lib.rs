@@ -1248,10 +1248,7 @@ impl PluginFactory for SqliteStoreFactory {
         let root = config.root;
         let open_root = root.clone();
         let blank_store = if let Some(backend_name) = config.blank_backend {
-            let hub = plan
-                .context()
-                .lookup_local::<rsi_storage::StorageHubContract>()
-                .ok_or_else(|| MetaError::Activation("missing StorageHubContract".into()))?;
+            let hub = plan.local::<rsi_storage::StorageHubContract>()?;
             let backend = hub
                 .resolve(&backend_name)
                 .map_err(|error| MetaError::Activation(error.to_string()))?;
