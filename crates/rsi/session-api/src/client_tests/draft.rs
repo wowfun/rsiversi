@@ -463,7 +463,7 @@ async fn delayed_finite_reply_uses_its_admitted_binding_after_a_preset_switch() 
 #[tokio::test]
 async fn pending_approvals_inspects_owners_under_the_requested_binding() {
     let (remote, _, handle) = fixture().await;
-    let (approvals, inspection) = descendant_approvals_fixture(false);
+    let (approvals, tree) = descendant_approvals_fixture(false);
     let gate = Gate::new();
     remote.gates.lock().unwrap().push_back(gate.clone());
     remote.reply(&envelope(json!(&approvals[..1])));
@@ -474,11 +474,11 @@ async fn pending_approvals_inspects_owners_under_the_requested_binding() {
     gate.entered.acquire().await.unwrap().forget();
     remote.reply(&envelope(json!(view("other", 1))));
     handle.select_preset(select("other", 0)).await.unwrap();
-    remote.reply(&envelope(json!(inspection)));
+    remote.reply(&envelope(json!(tree)));
     gate.release.add_permits(1);
     assert_eq!(read.await.unwrap().unwrap(), approvals[..1]);
     let requests = remote.requests.lock().unwrap();
     assert_eq!(requests[1].0, Operation::Approvals.spec());
-    assert_eq!(requests[3].0, Operation::Inspect.spec());
+    assert_eq!(requests[3].0, Operation::AgentSubtree.spec());
     assert_eq!(requests[1].1["target"], requests[3].1["target"]);
 }

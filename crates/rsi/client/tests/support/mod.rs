@@ -292,6 +292,11 @@ impl SessionHandle for Handle {
             next: None,
         })
     }
+    async fn agent_subtree(
+        &self,
+    ) -> rsi_session_protocol::Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot> {
+        missing()
+    }
     async fn inspect(
         &self,
     ) -> rsi_session_protocol::Result<rsi_agent_store_protocol::StoreSessionInspection> {

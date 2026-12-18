@@ -1,7 +1,7 @@
 use crate::wire::{self, Failure, HandleReply, HandleRequest, Operation};
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{AgentMessage, CancelReason, MessageId, SessionHeader, SessionId};
-use rsi_agent_store_protocol::StoreSessionInspection;
+use rsi_agent_store_protocol::{StoreAgentSubtreeSnapshot, StoreSessionInspection};
 use rsi_agent_turn_protocol::{
     CancelResult, CancelTarget, MessageReceipt, ObservationCursor, ObservationRetention,
 };
@@ -568,6 +568,13 @@ impl BoundSession {
         }
         Ok(reply.body)
     }
+    async fn agent_subtree(&self) -> rsi_session_protocol::Result<StoreAgentSubtreeSnapshot> {
+        let tree: StoreAgentSubtreeSnapshot = self.call(Operation::AgentSubtree, &()).await?;
+        if tree.session.session_id != self.target || tree.validate().is_err() {
+            return Err(malformed(Operation::AgentSubtree));
+        }
+        Ok(tree)
+    }
     async fn inspect(&self) -> rsi_session_protocol::Result<StoreSessionInspection> {
         let inspection: StoreSessionInspection = self.call(Operation::Inspect, &()).await?;
         inspection
@@ -587,7 +594,7 @@ impl BoundSession {
             .iter()
             .any(|request| !verified.contains(request.subject.session_id()))
         {
-            let tree = self.inspect().await?.tree;
+            let tree = self.agent_subtree().await?;
             verified.insert(tree.session.session_id.to_string());
             verified.extend(
                 tree.descendants
@@ -1363,6 +1370,9 @@ impl SessionHandle for Handle {
             return Err(malformed(Operation::CancelWorkflow));
         }
         Ok(result)
+    }
+    async fn agent_subtree(&self) -> rsi_session_protocol::Result<StoreAgentSubtreeSnapshot> {
+        self.session.agent_subtree().await
     }
     async fn inspect(&self) -> rsi_session_protocol::Result<StoreSessionInspection> {
         self.session.inspect().await

@@ -119,6 +119,7 @@ pub enum Operation {
     IsHostOwner,
     ObserveBackgroundOutput,
     StopBackgroundJob,
+    AgentSubtree,
     Inspect,
     Metrics,
     TreeMetrics,
@@ -130,7 +131,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 84] = [
+    pub const ALL: [Self; 85] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -207,6 +208,7 @@ impl Operation {
         Self::IsHostOwner,
         Self::ObserveBackgroundOutput,
         Self::StopBackgroundJob,
+        Self::AgentSubtree,
         Self::Inspect,
         Self::Metrics,
         Self::TreeMetrics,
@@ -359,6 +361,7 @@ impl Operation {
             Self::StopBackgroundJob => ("stop-background-job", Control, Mutation, 8192, 4096),
             Self::PeekJob => ("peek-job", Data, Read, 8192, 64 * 1024),
             Self::Evidence => ("evidence", Data, Read, 8192, 2 * 1024 * 1024),
+            Self::AgentSubtree => ("agent-subtree", Data, Read, 8192, LARGE_REPLY),
             Self::Inspect => ("inspect", Data, Read, 8192, LARGE_REPLY),
             Self::Questions => ("questions", Data, Read, 8192, INTERACTION_REPLY),
             Self::AnswerQuestion => ("answer-question", Control, Mutation, 128 * 1024, 8192),

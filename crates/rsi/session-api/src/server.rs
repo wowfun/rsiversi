@@ -131,9 +131,12 @@ fn register_root_operations(
         root!(History, |owner, request: wire::HistoryRequest| {
             read_history(owner.as_ref(), request).await
         }),
-        root!(ConversationHistory, |owner, request: wire::HistoryRequest| {
-            read_conversation_history(owner.as_ref(), request).await
-        }),
+        root!(
+            ConversationHistory,
+            |owner, request: wire::HistoryRequest| {
+                read_conversation_history(owner.as_ref(), request).await
+            }
+        ),
         root!(ReadSummary, |owner, request: wire::Attach| owner
             .read_summary(&request.session_id)
             .await),
@@ -466,6 +469,9 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
                 owner.evidence(request).await
             }
         ),
+        add!(AgentSubtree, |owner, (): ()| async move {
+            owner.agent_subtree().await
+        }),
         add!(
             Inspect,
             |owner, (): ()| async move { owner.inspect().await }

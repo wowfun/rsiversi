@@ -499,6 +499,11 @@ application's original message ID and source under the
 The caller still supplies an independent native `MessageId` for idempotency.
 Attribution survives first draft publication, queue acceptance and consumption;
 it does not select scheduling or grant execution authority.
+For membership and activity, `agent_subtree` captures the root status and
+ordered descendants in one Store snapshot. It has the same membership,
+lineage and activity guarantees as the tree in `inspect`. Both reads require
+a durable Session. An unpublished draft has no durable tree.
+
 Read-only inspection captures Header, durable Fact
 and control cursors, bounded mailbox state, and the Agent tree in one Store
 snapshot. An attaching client inspects, reads history at the captured Fact

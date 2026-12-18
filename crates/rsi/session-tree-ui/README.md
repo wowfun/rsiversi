@@ -16,7 +16,9 @@ reader with a process/Worker-unique revision. Every button carries that revision
 replacing only this reader cannot retarget an old action even while the broader UI
 target reference remains current. Reader retirement cancels already admitted reads.
 
-Each action checks selection against a freshly captured atomic root subtree.
+Each action checks selection against a fresh [atomic root
+subtree](../session-protocol/README.md). History separately captures the
+selected Session's Fact watermark.
 Session identifiers in button payloads are locators, never permission grants.
 Only the current root and its recorded descendants are selectable. Direct children
 are paged in durable Session order, at most 32 rows; breadcrumbs follow recorded

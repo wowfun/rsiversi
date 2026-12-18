@@ -510,7 +510,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/72";
+export const SESSION_API = "rsi-session-api/73";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -2211,8 +2211,8 @@ export class WorkbenchController {
 
   async readChildHistory(root: string, target: string | Subagent, before: number | null, signal: AbortSignal) {
     if (typeof target === "string" && before === null) {
-      const {body} = await this.#inspectSession(root, signal);
-      if (!body?.tree.descendants.some(row => row.status.session_id === target)) throw new Error(t("childChat.outsideTree"));
+      const {body} = await this.#readAgentSubtree(root, signal);
+      if (!body?.descendants.some(row => row.status.session_id === target)) throw new Error(t("childChat.outsideTree"));
     }
     const child = typeof target === "string" ? target : target.sessionId;
     const page = await this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
@@ -2745,40 +2745,36 @@ export class WorkbenchController {
     return snapshot;
   }
 
-  #inspectSession(sessionId: string, signal?: AbortSignal) {
+  #readAgentSubtree(sessionId: string, signal?: AbortSignal) {
     return this.mux.call<{
-      body?: {
-        active_turn_id: string | null;
-        tree: {descendants: Array<{task_name: string; parent_session_id: string; status: {
+      body: {
+        session: {has_open_turn: boolean};
+        descendants: Array<{task_name: string; parent_session_id: string; status: {
           session_id: string;
           has_open_turn: boolean; has_active_activation: boolean;
           has_waking_message: boolean; has_active_program: boolean;
-        }}>};
+        }}>;
       };
-    }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal);
+    }>(`/api/v2/${SESSION_API}/session/agent-subtree/1/read`, {target: sessionId, input: null}, signal);
   }
 
   async readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
-    const snapshot: SessionPanelDetails = {};
-    const inspectRes = await this.#inspectSession(sessionId, signal).catch(() => null);
-    const inspect = inspectRes?.body;
-    if (inspect) {
-      snapshot.runningTurns = inspect.active_turn_id ? 1 : 0;
-      const catalog: SubagentCatalog = {byParent: new Map(), activeCount: 0};
-      for (const {status, parent_session_id, task_name} of inspect.tree.descendants) {
-        const running = status.has_open_turn || status.has_active_activation || status.has_active_program;
-        const activity = running ? "running" : status.has_waking_message ? "waiting" : "idle";
-        if (activity !== "idle") catalog.activeCount++;
-        let siblings = catalog.byParent.get(parent_session_id);
-        if (!siblings) {
-          siblings = [];
-          catalog.byParent.set(parent_session_id, siblings);
-        }
-        siblings.push({sessionId: status.session_id, taskName: task_name, status: activity});
+    const result = await this.#readAgentSubtree(sessionId, signal).catch(() => null);
+    if (!result) return {};
+    const {session, descendants} = result.body;
+    const catalog: SubagentCatalog = {byParent: new Map(), activeCount: 0};
+    for (const {status, parent_session_id, task_name} of descendants) {
+      const running = status.has_open_turn || status.has_active_activation || status.has_active_program;
+      const activity = running ? "running" : status.has_waking_message ? "waiting" : "idle";
+      if (activity !== "idle") catalog.activeCount++;
+      let siblings = catalog.byParent.get(parent_session_id);
+      if (!siblings) {
+        siblings = [];
+        catalog.byParent.set(parent_session_id, siblings);
       }
-      snapshot.subagents = catalog;
+      siblings.push({sessionId: status.session_id, taskName: task_name, status: activity});
     }
-    return snapshot;
+    return {runningTurns: session.has_open_turn ? 1 : 0, subagents: catalog};
   }
 
   async readTeamTask(target: string, {id, revision}: TeamTask, signal: AbortSignal) {

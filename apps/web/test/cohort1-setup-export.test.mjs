@@ -15,6 +15,7 @@ import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import {
   MAXIMUM_BROWSER_EXPORT_BYTES,
+  SESSION_API,
   WorkbenchController,
 } from "../src/models/session-store.ts";
 import {
@@ -713,7 +714,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     let sink = Promise.withResolvers();
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/72/session/export/2/stream", {}, {
+    client.subscribe(`/api/v2/${SESSION_API}/session/export/2/stream`, {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
         if (item.seq === 1 || item.seq === 33) await sink.promise;
@@ -759,7 +760,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
 
     // Item-based replenishment only: large items below MUX_CREDIT_REPLENISH_ITEMS (32) do not emit premature GrantCredit frames.
     const bigPayload = JSON.stringify({ data: "x".repeat(140 * 1024) });
-    client.subscribe("/api/v2/rsi-session-api/72/session/export/2/stream", {}, {
+    client.subscribe(`/api/v2/${SESSION_API}/session/export/2/stream`, {}, {
       onItem: () => {},
     });
     deliverText("85", 2, bigPayload);

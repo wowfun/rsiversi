@@ -275,11 +275,16 @@ the selected preset, validates the successor draft revision, and replaces that
 handle's cached view atomically. `preset-view` reads the active preset and its editable
 revision. After publication, `select-published-preset` compares the control
 revision under owner authority and returns the committed sequence. Reply and
-stream correlation use the requested Session ID. Inspection of approval owners
-uses the current Agent tree. A stale selection response cannot overwrite a
-newer view. Creation replies
-echo the original creation input alongside the current draft snapshot, so a retry
+stream correlation use the requested Session ID. A stale selection response cannot
+overwrite a newer view. Creation replies echo the original creation input alongside the current draft snapshot, so a retry
 after selection can return the actual draft without changing its creation identity.
+
+An `agent-subtree` v1 authenticated Data read accepts unit input and
+returns the [Session subtree](../session-protocol/README.md) alone. It is
+available through the same target-bound grant as `inspect`. The receiving
+client validates the tree and matches its root to the requested Session
+before using membership to check approval owners.
+
 All DTOs are closed; receipts, history, recent pages, inspections, observation
 cursors and live interactions are validated against their request before exposure.
 Message reads also echo the exact acceptance cursor. Invalid-input diagnostics

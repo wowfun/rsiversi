@@ -1247,6 +1247,8 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         let _ = run;
         Err(SessionError::NotFound("workflow cancellation".into()))
     }
+    /// Reads activity and membership from one durable subtree snapshot.
+    async fn agent_subtree(&self) -> Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot>;
     /// Captures one atomic durable inspection of this Session and subtree.
     async fn inspect(&self) -> Result<rsi_agent_store_protocol::StoreSessionInspection>;
     /// Lists this root Session's live pending human questions.

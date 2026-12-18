@@ -2992,6 +2992,15 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         self.draft_commands.cancel_workflow(self, run.clone()).await
     }
+    async fn agent_subtree(&self) -> Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot> {
+        let _admission = self.admit()?;
+        let _activity = self.begin_read()?;
+        self.store
+            .read_agent_subtree_snapshot(self.session_id())
+            .await
+            .map_err(map_store_error)
+    }
+
     async fn inspect(&self) -> Result<rsi_agent_store_protocol::StoreSessionInspection> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;

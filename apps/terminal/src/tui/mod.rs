@@ -1512,9 +1512,8 @@ impl Client {
             Action::Agents => {
                 let handle = self.handle.clone();
                 self.spawn(async move {
-                    let snapshot = read(|| handle.inspect()).await?;
+                    let snapshot = read(|| handle.agent_subtree()).await?;
                     let items = snapshot
-                        .tree
                         .descendants
                         .into_iter()
                         .map(|child| {

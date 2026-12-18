@@ -734,10 +734,10 @@ async fn interactions_reject_foreign_questions_and_release_bytes_only_after_last
     );
 }
 
-fn descendant_approvals_fixture(foreign: bool) -> (Vec<ApprovalRequest>, StoreSessionInspection) {
-    use rsi_agent_store_protocol::{
-        StoreAgentDescendantStatus, StoreAgentSessionStatus, StoreAgentSubtreeSnapshot,
-    };
+fn descendant_approvals_fixture(
+    foreign: bool,
+) -> (Vec<ApprovalRequest>, StoreAgentSubtreeSnapshot) {
+    use rsi_agent_store_protocol::{StoreAgentDescendantStatus, StoreAgentSessionStatus};
     let status = |session_id| StoreAgentSessionStatus {
         inbox_paused: false,
         last_settled_control_seq: 0,
@@ -778,30 +778,42 @@ fn descendant_approvals_fixture(foreign: bool) -> (Vec<ApprovalRequest>, StoreSe
             reason: "verify membership".into(),
         })
         .collect::<Vec<_>>();
-    let inspection = StoreSessionInspection {
-        header: header(),
-        durable_fact_seq: 0,
-        durable_control_seq: 0,
-        pending: vec![],
-        active_turn_id: None,
-        activation_phase: None,
-        tree: StoreAgentSubtreeSnapshot {
-            session: status(header().session_id().clone()),
-            descendants: if foreign { vec![] } else { descendants },
-        },
+    let tree = StoreAgentSubtreeSnapshot {
+        session: status(header().session_id().clone()),
+        descendants: if foreign { vec![] } else { descendants },
     };
-    inspection.validate().unwrap();
-    (approvals, inspection)
+    tree.validate().unwrap();
+    (approvals, tree)
+}
+
+#[tokio::test]
+async fn subtree_matches_the_requested_root_and_validates_activity_cursors() {
+    let (remote, _, handle) = fixture().await;
+    let (_, mut tree) = descendant_approvals_fixture(true);
+    let expected = tree.session.session_id.clone();
+    tree.session.session_id = SessionId::new("foreign").unwrap();
+    remote.reply(&envelope(json!(&tree)));
+    assert!(matches!(
+        handle.agent_subtree().await,
+        Err(SessionError::Api(ApiError::Invalid(_)))
+    ));
+    tree.session.session_id = expected;
+    tree.session.last_settled_control_seq = 1;
+    remote.reply(&envelope(json!(tree)));
+    assert!(matches!(
+        handle.agent_subtree().await,
+        Err(SessionError::Api(ApiError::Invalid(_)))
+    ));
 }
 
 #[tokio::test]
 async fn descendant_approvals_use_one_validated_tree_and_reuse_its_membership() {
     for foreign in [false, true] {
         let (remote, client, handle) = fixture().await;
-        let (approvals, inspection) = descendant_approvals_fixture(foreign);
+        let (approvals, tree) = descendant_approvals_fixture(foreign);
         let snapshot = envelope(json!({"approvals":approvals,"questions":[]}));
         remote.stream(&[snapshot.clone(), snapshot]);
-        remote.reply(&envelope(serde_json::to_value(inspection).unwrap()));
+        remote.reply(&envelope(json!(tree)));
         let mut stream = handle.observe_interactions().await.unwrap();
         if foreign {
             assert!(stream.next().await.unwrap().is_err());
@@ -811,7 +823,7 @@ async fn descendant_approvals_use_one_validated_tree_and_reuse_its_membership() 
             }
             assert!(stream.next().await.is_none());
         }
-        // One attach, one subscription, one inspection for all 255 owners and both snapshots.
+        // One attach, one subscription, one subtree read for all 255 owners and both snapshots.
         assert_eq!(remote.calls.load(Ordering::Acquire), 3);
         drop(stream);
         assert_eq!(
@@ -832,6 +844,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::Recent, 11),
         (Operation::DraftSnapshot, 10),
         (Operation::SelectPreset, 10),
+        (Operation::AgentSubtree, 1),
         (Operation::Inspect, 10),
         (Operation::Submit, 8),
         (Operation::Observe, 10),

@@ -23,6 +23,7 @@ import { defaultAppearance, fontFamilies } from "../src/kernel/theme.ts";
 import { clientPreferences } from "../src/models/client-preferences.ts";
 import { MAXIMUM_DIFF_LINE_BYTES, StreamingDiffParser } from "../src/models/review-diff.ts";
 import {
+  SESSION_API,
   WorkbenchController,
   computeWorkspaceKey,
   stripTerminalAnsiChunk,
@@ -575,7 +576,7 @@ test("ordinary split diff lines use the page text without transcoding", t => {
 });
 
 test("MuxClient sends binary requests and accepts ReplyDomainError and ReplyOk in Text frames", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/72/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: `/api/v2/${SESSION_API}/session/recent/11/read` });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -617,7 +618,7 @@ test("MuxClient sends binary requests and accepts ReplyDomainError and ReplyOk i
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/72/session/observe/10/stream", {}, {
+    client.subscribe(`/api/v2/${SESSION_API}/session/observe/10/stream`, {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;

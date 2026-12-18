@@ -2643,12 +2643,12 @@ test("session telemetry reads the host's model usage, descendant activity and re
         attempts: 1, reported_attempts:1, tokens: {input_tokens: 110, output_tokens: 12, reasoning_tokens: 4, cache_read_tokens: 92},
         last_context: {input_tokens: 110, description: {profile: {context_window_tokens: 8192}}},
       }}};
-      assert.match(path, /\/session\/inspect\/10\/read$/);
+      assert.match(path, /\/session\/agent-subtree\/1\/read$/);
       const idle = {has_open_turn: false, has_active_activation: false, has_waking_message: false, has_active_program: false};
-      return {body: {active_turn_id: "turn-1", tree: {descendants: [
+      return {body: {session: {...idle, session_id: "selected", has_open_turn: true}, descendants: [
         {task_name: "Build", parent_session_id: "c", status: {...idle, session_id: "a", has_active_program: true}},
         {task_name: "Review", parent_session_id: "selected", status: {...idle, session_id: "b", has_waking_message: true}}, {task_name: "Idle", parent_session_id: "selected", status: {...idle, session_id: "c"}},
-      ]}}};
+      ]}};
     },
   });
   assert.deepEqual(await controller.readSessionMetrics("selected", signal), {

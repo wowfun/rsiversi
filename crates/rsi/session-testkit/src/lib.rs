@@ -174,6 +174,10 @@ pub async fn assert_session_contract(
         .await
         .unwrap();
     assert_eq!(message.message_id, message_id);
+    let tree = handle.agent_subtree().await.unwrap();
+    assert_eq!(tree.session.session_id, session_id);
+    assert!(tree.session.durable_control_seq >= first.accepted_control_seq);
+    assert!(tree.descendants.is_empty());
     assert_eq!(
         message.content,
         vec![rsi_agent_session_protocol::AgentMessageContent::Text {

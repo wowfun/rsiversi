@@ -1045,13 +1045,6 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
-    if (req.target === "usage-fixture" && path.endsWith("/session/inspect/10/read")) {
-      window.__E2E__.activityReads.push(signal);
-      if (window.__E2E__.activityReads.length === 1) {
-        await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}));
-      }
-      return {target:req.target, body:{active_turn_id:null, tree:{descendants:[]}}};
-    }
     if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
       const current_model = {
         selection:{model:{deployment:"deepseek-prod",model:"deepseek-reasoner"},reasoning_effort:"high"},
@@ -1085,13 +1078,21 @@ const mockMux = {
       const text = mode === "hold" ? "discard stale reply" : JSON.stringify({answer:42, note:"中文 <script>literal</script>"});
       return {target:req.target,body:{contract,raw:{text,more:mode === "matched"}}};
     }
-    if (path.endsWith("/session/inspect/10/read") && window.__E2E__?.childPaneProbe) {
+    if (path.endsWith("/session/agent-subtree/1/read")) {
+      if (req.target === "usage-fixture") {
+        window.__E2E__.activityReads.push(signal);
+        if (window.__E2E__.activityReads.length === 1) {
+          await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}));
+        }
+      }
+      const session = {session_id:req.target,has_open_turn:false};
+      if (!window.__E2E__?.childPaneProbe) return {target:req.target,body:{session,descendants:[]}};
       if (req.target !== "sess_a") throw Error("Incorrect parent read");
-      return {target:req.target,body:{tree:{descendants:window.__E2E__.childRemoved ? [] : [
+      return {target:req.target,body:{session,descendants:window.__E2E__.childRemoved ? [] : [
         {task_name:"Check evidence", parent_session_id:"sess_child_1", status:{session_id:"proof", has_waking_message:true}},
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
         ...Array.from({length:12}, (_,i) => ({task_name:"Older "+i, parent_session_id:"sess_a",status:{session_id:"old_"+i}})),
-      ]}}};
+      ]}};
     }
     if (path.includes("session/conversation-history/12") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
@@ -7386,7 +7387,7 @@ async function checkToolResults(page, locale) {
     const childReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => ['sess_child_1','sess_child_2'].includes(x.req?.target)
       && x.path.includes('/conversation-history/')).length);
     const treeReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x =>
-      x.req?.target === "sess_a" && x.path.endsWith("/session/inspect/10/read")).length);
+      x.req?.target === "sess_a" && x.path.endsWith("/session/agent-subtree/1/read")).length);
     const initialInspections = await treeReads();
     const initialReads = await childReads();
     await childRows.nth(1).click();

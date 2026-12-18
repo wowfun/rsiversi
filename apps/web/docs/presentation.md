@@ -1974,8 +1974,10 @@ Reopening can resume an incomplete scan. A new completed turn supersedes the
 read and switching Sessions cancels it. A complete reading needs no further
 request on expansion or resize.
 
-A visible panel reads
-descendant activity once the Session history is available. The completed
+A visible panel reads the [Agent subtree](../../../crates/rsi/session-api/README.md)
+once the Session history is available. The root's open-turn flag and descendant
+activity come from the same snapshot. This read omits the Session Header,
+mailbox and activation details. The completed
 turn in its first page belongs to this initial read. Closing the panel
 cancels the activity read. Only expanding details requests MCP status.
 Activity and MCP status reads are independent of the meter. Later completed

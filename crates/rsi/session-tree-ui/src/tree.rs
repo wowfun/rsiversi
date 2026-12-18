@@ -17,7 +17,9 @@ pub(super) async fn read(
     let root = rsi_client::read_with_capacity_retry(execution, || reader.service.attach(root_id))
         .await
         .map_err(action_error)?;
-    let snapshot = match rsi_client::read_with_capacity_retry(execution, || root.inspect()).await {
+    let snapshot = match rsi_client::read_with_capacity_retry(execution, || root.agent_subtree())
+        .await
+    {
         Ok(snapshot) => snapshot,
         Err(SessionError::NotFound(_)) if matches!(&operation, Operation::Tree { selected, after: None } if selected.as_ref().is_none_or(|selected| selected == root_id)) =>
         {
@@ -48,14 +50,14 @@ pub(super) async fn read(
         | Operation::Sources { selected, .. }
         | Operation::Source { selected, .. } => selected,
     };
-    let status = member(&snapshot.tree, selected)?;
-    let mut elements = breadcrumbs(reader, &snapshot.tree, selected);
+    let status = member(&snapshot, selected)?;
+    let mut elements = breadcrumbs(reader, &snapshot, selected);
     elements.push(field("Session", selected.to_string()));
     elements.push(field("Activity snapshot", activity(status)));
     if let Operation::Tree { after, .. } = &operation {
         return Ok(children_view(
             reader,
-            &snapshot.tree,
+            &snapshot,
             selected,
             after.as_ref(),
             elements,

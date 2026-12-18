@@ -86,6 +86,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::ObserveBackgroundOutput
             | Operation::StopBackgroundJob
             | Operation::PeekJob
+            | Operation::AgentSubtree
             | Operation::Inspect
             | Operation::Metrics
             | Operation::ModelSelection

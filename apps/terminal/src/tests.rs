@@ -727,6 +727,11 @@ impl SessionHandle for UnknownThenAcceptedHandle {
             "fixture metrics".into(),
         ))
     }
+    async fn agent_subtree(
+        &self,
+    ) -> rsi_session_protocol::Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot> {
+        self.inspect().await.map(|snapshot| snapshot.tree)
+    }
     async fn inspect(
         &self,
     ) -> rsi_session_protocol::Result<rsi_agent_store_protocol::StoreSessionInspection> {

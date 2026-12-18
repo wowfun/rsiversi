@@ -664,9 +664,13 @@ async fn run(
                                 history_exhausted = before.is_none();
                             }
                         }
-                        "status" | "agents" | "queue" => {
+                        "agents" => {
+                            let tree = handle.agent_subtree().await.map_err(session_error)?;
+                            notice(renderer, "inspection", json!(tree)).await?;
+                        }
+                        "status" | "queue" => {
                             let snapshot = handle.inspect().await.map_err(session_error)?;
-                            let value = match name { "agents" => json!(snapshot.tree), "queue" => json!(snapshot.pending), _ => json!(snapshot) };
+                            let value = if name == "queue" { json!(snapshot.pending) } else { json!(snapshot) };
                             notice(renderer, "inspection", value).await?;
                         }
                         "commands" => {
