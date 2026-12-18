@@ -162,6 +162,21 @@ function compareContributions(
   );
 }
 
+function insertContribution(items: RegisteredSlotContribution[], entry: RegisteredSlotContribution) {
+  let index = items.length;
+  if (index && compareContributions(items[index - 1]!, entry) > 0) {
+    // Insert after equal peers, matching a stable sort of the appended entry.
+    let end = index - 1;
+    index = 0;
+    while (index < end) {
+      const mid = Math.floor((index + end) / 2);
+      if (compareContributions(items[mid]!, entry) <= 0) index = mid + 1;
+      else end = mid;
+    }
+  }
+  return items.toSpliced(index, 0, entry);
+}
+
 interface SlotBucket {
   entries: RegisteredSlotContribution[];
   listeners: Set<() => void>;
@@ -244,7 +259,7 @@ function notifyBucket({listeners}: SlotBucket | FactoryBucket): void {
 
 // A renderer or its cleanup can synchronously change the registry. Collect
 // the current disposers before reconciling the latest state.
-function reconcile(render: (pending: () => boolean) => void) {
+export function createSlotRefresh(render: (pending: () => boolean) => void) {
   let rendering = false;
   let pending = false;
   const changed = () => pending;
@@ -343,6 +358,7 @@ export function createSlotListRenderer<Owner>(
 
 export class SlotRegistry {
   readonly #slots = new Map<SlotName, SlotBucket>();
+  readonly #registrations = new Map<string, RegisteredSlotContribution | Map<string, RegisteredSlotContribution>>();
   readonly #declarations = new Map<SlotName, SlotDeclarationRecord>();
   readonly #injectors = new Map<SlotName, Set<PendingInjectRecord>>();
   readonly #factories = new Map<FactoryName, FactoryBucket>();
@@ -581,35 +597,48 @@ export class SlotRegistry {
     }
   }
 
-  register(contribution: RegisteredSlotContribution): () => void {
-    const normalized: RegisteredSlotContribution = {
-      ...contribution,
-      pluginGenerationId: contribution.pluginGenerationId ?? contribution.pluginId,
-    };
-    const target = this.#slot(normalized.slot);
-    let movedFrom: SlotBucket | undefined;
-    const next = target.entries.slice();
-    for (const slot of this.#slots.values()) {
-      const index = slot.entries.findIndex(
-        c => c.pluginGenerationId === normalized.pluginGenerationId && c.id === normalized.id,
-      );
-      if (index < 0) continue;
-      if (slot === target) next.splice(index, 1);
-      else {
-        slot.entries = slot.entries.toSpliced(index, 1);
-        movedFrom = slot;
-      }
-      break;
+  #record(generation: string, entry: RegisteredSlotContribution) {
+    const current = this.#registrations.get(generation);
+    if (current instanceof Map) {
+      const previous = current.get(entry.id);
+      current.set(entry.id, entry);
+      return previous;
     }
-    next.push(normalized);
-    target.entries = next.sort(compareContributions);
-    if (movedFrom) notifyBucket(movedFrom);
+    // A single contribution needs no separate ID table.
+    if (current && current.id !== entry.id) {
+      this.#registrations.set(generation, new Map([[current.id, current], [entry.id, entry]]));
+      return;
+    }
+    this.#registrations.set(generation, entry);
+    return current;
+  }
+
+  #detach(entry: RegisteredSlotContribution) {
+    const slot = this.#slots.get(entry.slot)!;
+    slot.entries = slot.entries.toSpliced(slot.entries.indexOf(entry), 1);
+    return slot;
+  }
+
+  register(contribution: RegisteredSlotContribution): () => void {
+    const generation = contribution.pluginGenerationId ?? contribution.pluginId;
+    const entry = {...contribution, pluginGenerationId:generation};
+    const previous = this.#record(generation, entry);
+    const source = previous && this.#detach(previous);
+    const target = this.#slot(entry.slot);
+    target.entries = insertContribution(target.entries, entry);
+    if (source && source !== target) notifyBucket(source);
     notifyBucket(target);
     return () => {
-      const index = target.entries.indexOf(normalized);
-      if (index < 0) return;
-      target.entries = target.entries.toSpliced(index, 1);
-      notifyBucket(target);
+      const current = this.#registrations.get(generation);
+      if (current instanceof Map) {
+        if (current.get(entry.id) !== entry) return;
+        current.delete(entry.id);
+        if (!current.size) this.#registrations.delete(generation);
+      } else {
+        if (current !== entry) return;
+        this.#registrations.delete(generation);
+      }
+      notifyBucket(this.#detach(entry));
     };
   }
 
@@ -652,13 +681,17 @@ export class SlotRegistry {
   }
 
   discardGeneration(pluginGenerationId: string): void {
-    const changed: SlotBucket[] = [];
-    for (const slot of this.#slots.values()) {
-      if (!slot.entries.some(c => c.pluginGenerationId === pluginGenerationId)) continue;
-      slot.entries = slot.entries.filter(c => c.pluginGenerationId !== pluginGenerationId);
-      changed.push(slot);
-    }
-    for (const slot of changed) notifyBucket(slot);
+    const current = this.#registrations.get(pluginGenerationId);
+    if (current) this.#registrations.delete(pluginGenerationId);
+    if (current instanceof Map) {
+      const changed: SlotBucket[] = [];
+      for (const slot of this.#slots.values()) {
+        if (!slot.entries.some(c => c.pluginGenerationId === pluginGenerationId)) continue;
+        slot.entries = slot.entries.filter(c => c.pluginGenerationId !== pluginGenerationId);
+        changed.push(slot);
+      }
+      for (const slot of changed) notifyBucket(slot);
+    } else if (current) notifyBucket(this.#detach(current));
 
     for (const decl of [...this.#declarations.values()]) {
       if (decl.generationId === pluginGenerationId) {
@@ -739,7 +772,7 @@ export class SlotRegistry {
     const scope = () => bucket.entry?.scope ?? CLIENT_FACTORY_CATALOG[name].scope;
     let disposed = false;
     let release: (() => void) | undefined;
-    const refresh = reconcile(pending => {
+    const refresh = createSlotRefresh(pending => {
       release?.();
       release = undefined;
       if (disposed || pending()) return;
@@ -882,7 +915,7 @@ export class SlotRegistry {
       }
     };
 
-    const refresh = reconcile(pending => {
+    const refresh = createSlotRefresh(pending => {
       const scope = effectiveScope();
       if (disposed || !opts.visible || (scope === "session" && this.#activeSessionId === null)) {
         clearAll();

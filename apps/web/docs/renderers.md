@@ -42,8 +42,12 @@ including when a renderer changes its own definition. Occurrences of the
 same factory share change notifications. The last removal releases them.
 
 Each slot exposes an ordered snapshot and notifies its subscribers when its
-entries change. Moving a contribution publishes both slot snapshots before
-notifying either outlet. A composer contribution keeps its mounted controls,
+entries change. Registration looks up the current entry by generation and
+ID. Entries append in order or use binary search for earlier positions. A
+move publishes both affected snapshots before notifying either outlet.
+Discarding a generation releases its identities before subscribers run.
+A separate ID table is needed only once a generation contributes multiple
+items. Until then removal touches just its own slot. A composer contribution keeps its mounted controls,
 draft and focus while peers change within the same Session.
 
 ## Reactive kernel, slot semantics, and reusable component factories

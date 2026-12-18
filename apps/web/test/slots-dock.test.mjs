@@ -154,6 +154,35 @@ test("moving and discarding contributions publish the affected slots together", 
   assert.equal(observed.length, 2);
 });
 
+test("out-of-order replacements and late cleanup keep the current generation intact", () => {
+  const slots = new SlotRegistry();
+  const name = "sidebar.footer.action";
+  const one = slots.forGeneration("page@1", "page");
+  const two = slots.forGeneration("page@2", "page");
+  const entry = (id, order) => ({slot:name, id, order, render() {}});
+  const oldB = one.register(entry("b", 5));
+  one.register(entry("z", 9));
+  one.register(entry("a", 5));
+  one.register(entry("c", 5));
+  two.register(entry("b", 5));
+  const before = slots.contributionsFor(name);
+  const keys = () => slots.contributionsFor(name).map(item => item.id + item.pluginGenerationId.at(-1));
+  assert.deepEqual(keys(), ["a1","b1","b2","c1","z1"]);
+  const latest = one.register(entry("b", 10));
+  oldB();
+  assert.deepEqual(keys(), ["a1","b2","c1","z1","b1"]);
+  assert.equal(before[1].order, 5);
+  const stop = slots.subscribe(name, () => {
+    stop();
+    one.register(entry("b", 3));
+  });
+  slots.discardGeneration("page@1");
+  latest();
+  assert.deepEqual(keys(), ["b1","b2"]);
+  slots.discardGeneration("page@1");
+  assert.deepEqual(keys(), ["b2"]);
+});
+
 test("unchanged drawer and tab selections do not publish a layout", () => {
   const dock = createDockStore(390);
   let changes = 0;
