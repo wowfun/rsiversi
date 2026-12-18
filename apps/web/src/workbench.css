@@ -2367,6 +2367,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 @supports (field-sizing: content) {
   .rsi-composer-input { field-sizing: content; min-height: 40px; resize: none; }
 }
+.rsi-input-attachments:not([hidden]) { display: contents; }
+.rsi-input-attachments > div:not(.rsi-attachments) { min-width: 0; max-height: 96px; overflow: auto; }
 .rsi-attachments:empty, .rsi-upload-status:empty { display: none; }
 .rsi-upload-status { color: var(--rsi-text-muted); }
 .rsi-composer-icon {
@@ -5506,7 +5508,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 @media (pointer: coarse), (max-width: 520px) {
   .rsi-token-remove,
   .rsi-quote-chip-remove,
-  .rsi-chip-remove { min-width: 44px; min-height: 44px; }
+  .rsi-input-attachments button { min-width: 44px; min-height: 44px; }
 }
 
 .rsi-transcript-area {

@@ -164,6 +164,15 @@ and enforce the complete client composition contract:
   Use compact actions with 44 pixel touch targets here and on the input card.
   On narrow surfaces these actions may wrap to keep the Session title visible.
   On removal, focused actions return focus to More conversation actions.
+- `conversation.input.attachments` owns the attachment row for a draft
+  with or without a Session. Its read-only `attachments` are ordered
+  upload receipts with `id`, `name` and `bytes`. Call
+  `onRemoveAttachment(index)` for one occurrence, since two files can
+  share an ID and a name. `onAddFiles(files)` takes browser files through
+  the existing upload flow. The `uploading` count is the number of uploads
+  still in flight. Draft and media changes replace the action set. The
+  owner keeps Send disabled during uploads and releases built-in image
+  controls during a takeover. The draft retains its files.
 - `conversation.input.left` and `conversation.input.right` add compact
   Session controls after permissions and before model selection respectively.
   `conversation.input.overlay` anchors Session content to the top of the

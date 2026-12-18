@@ -69,6 +69,7 @@ import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-works
 import { createHistorySearch } from "./history-search.ts";
 import { openServiceExtensions } from "./service-extensions.ts";
 import { openRenameSession } from "./rename-session.ts";
+import { createAttachmentRow } from "./attachment-row.ts";
 import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
@@ -318,11 +319,6 @@ export function mountWorkbenchApp(
   const composerCard = doc.createElement("div");
   composerCard.className = "rsi-composer";
   composerCard.dataset.composerCard = "true";
-  const attachmentStrip = doc.createElement("div");
-  attachmentStrip.className = "rsi-attachments";
-  const uploadStatus = doc.createElement("small");
-  uploadStatus.className = "rsi-upload-status";
-  uploadStatus.setAttribute("role", "status");
   const autocompleteBox = doc.createElement("div");
   autocompleteBox.className = "rsi-autocomplete";
 
@@ -670,6 +666,9 @@ export function mountWorkbenchApp(
     controller.store.getSnapshot().draft.text = promptInput.value;
     updateSendButton();
   };
+  function attachFiles(files: Iterable<File>) {
+    for (const file of files) void controller.attachFile(file);
+  }
   const suggestions = createRichComposer({
     doc,
     input: promptInput,
@@ -696,7 +695,7 @@ export function mountWorkbenchApp(
         picker.onchange = () => {
           picker.remove();
           if (draft !== controller.store.getSnapshot().draft || !composerCard.isConnected) return;
-          for (const file of picker.files!) void controller.attachFile(file);
+          attachFiles(picker.files!);
         };
         picker.click();
       } else if (builtin === "model") {
@@ -721,12 +720,14 @@ export function mountWorkbenchApp(
     const {files, uploading} = state.draft.media.getSnapshot();
     const refs = state.draft.references.getSnapshot();
     const hasQuotes = state.draft.quotes.length > 0;
-    const hasClaim = Boolean(suggestions.getCommandClaim());
-    sendBtn.disabled = state.draft.selectingPermission || uploading > 0
-      || submittingCommand !== undefined && submittingCommand === suggestions.getCommandClaim()
+    const claim = suggestions.getCommandClaim();
+    const disabled = state.draft.selectingPermission || uploading > 0
+      || submittingCommand !== undefined && submittingCommand === claim
       || !referencesReady(refs)
-      || (!files.length && !refs.length && !hasQuotes && !hasClaim && !/\S/.test(promptInput.value));
-    alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
+      || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(promptInput.value));
+    if (sendBtn.disabled !== disabled) sendBtn.disabled = disabled;
+    const hidden = !state.activeSessionRunning || disabled;
+    if (alternateSend.hidden !== hidden) alternateSend.hidden = hidden;
   };
 
   const planStrip = doc.createElement("div");
@@ -742,7 +743,9 @@ export function mountWorkbenchApp(
   const planSlot = composition.handles["conversation.input.plan"]?.mountOutlet(planOutlet, {fallback:planStrip});
   if (planSlot) planSlot.show(false);
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
-  for (const row of [attachmentStrip, quotePreview.quoteStrip, suggestions.tokenBar]) {
+  const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"],
+    attachmentThumbnail, attachFiles);
+  for (const row of [attachments.strip, quotePreview.quoteStrip, suggestions.tokenBar]) {
     row.addEventListener("wheel", event => {
       if (!event.deltaY || event.deltaX || event.ctrlKey || row.scrollWidth <= row.clientWidth) return;
       const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
@@ -757,8 +760,7 @@ export function mountWorkbenchApp(
     planOutlet,
     quotePreview.quoteStrip,
     suggestions.tokenBar,
-    attachmentStrip,
-    uploadStatus,
+    attachments.element,
     autocompleteBox,
     promptInput,
     composerControls,
@@ -903,7 +905,7 @@ export function mountWorkbenchApp(
     const files = transfer.files;
     if (!files.length) return;
     event.preventDefault();
-    for (const file of files) void controller.attachFile(file);
+    attachFiles(files);
   });
   const unsubNativeFileDrop = typeof bridge.onNativeFileDrop === "function"
     ? bridge.onNativeFileDrop(detail => {
@@ -926,7 +928,7 @@ export function mountWorkbenchApp(
     const data = event.clipboardData;
     if (data?.files.length) {
       event.preventDefault();
-      for (const file of data.files) void controller.attachFile(file);
+      attachFiles(data.files);
       return;
     }
     if (!bridge.isDesktop || data?.getData("text/plain")) return;
@@ -2126,62 +2128,6 @@ export function mountWorkbenchApp(
   modelMenu.addEventListener("toggle", event => {
     if (event.newState === "open") searchableModelPicker.reveal();
   });
-
-  let listedFiles: PublishedFileRef[] = [];
-  const renderAttachments = () => {
-    const { files, uploading } = controller.store.getSnapshot().draft.media.getSnapshot();
-    addButton.setAttribute("aria-busy", String(uploading > 0));
-    const status = uploading ? t("composer.uploading") : "";
-    if (uploadStatus.textContent !== status) uploadStatus.textContent = status;
-    updateSendButton();
-    if (files === listedFiles) return;
-    let start = 0;
-    while (start < files.length && files[start] === listedFiles[start]) start++;
-    let oldEnd = listedFiles.length;
-    let newEnd = files.length;
-    while (oldEnd > start && newEnd > start && listedFiles[oldEnd - 1] === files[newEnd - 1]) {
-      oldEnd--;
-      newEnd--;
-    }
-    for (let i = oldEnd; i > start; i--) attachmentStrip.children[i - 1]!.remove();
-    const next = attachmentStrip.children.item(start);
-    for (let i = start; i < newEnd; i++) {
-      const att = files[i]!;
-      const chip = doc.createElement("span");
-      chip.className = "rsi-chip";
-      chip.dataset.fileId = att.id;
-      const thumb = attachmentThumbnail(att, "rsi-attachment-thumb");
-      const size = att.bytes < 1024 ? `${att.bytes} B` : `${Math.ceil(att.bytes / 1024)} KiB`;
-      const label = `${att.name} (${size})`;
-      if (thumb) {
-        thumb.title = label;
-        chip.append(thumb);
-      } else {
-        const text = doc.createElement("span");
-        text.title = att.name;
-        text.textContent = label;
-        chip.append(text);
-      }
-      const rmBtn = doc.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = "rsi-chip-remove";
-      rmBtn.append(icon(doc, "close"));
-      rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.name }));
-      rmBtn.addEventListener("click", () => {
-        if (doc.activeElement === rmBtn) {
-          const neighbor = chip.nextElementSibling ?? chip.previousElementSibling;
-          (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
-        }
-        controller.removePendingAttachment(att);
-      });
-      chip.append(rmBtn);
-      attachmentStrip.insertBefore(chip, next);
-    }
-    if (files.length > listedFiles.length && !attachmentStrip.contains(doc.activeElement)) {
-      attachmentStrip.scrollLeft = attachmentStrip.scrollWidth;
-    }
-    listedFiles = files;
-  };
 
   const renderErrorBanner = () => {
     const {lastError, signInRequired} = controller.store.getSnapshot();
@@ -3561,6 +3507,15 @@ export function mountWorkbenchApp(
   let prevSetup = controller.setup.store.getSnapshot();
   let prevDock = dock.store.getSnapshot();
 
+  function syncUploadControls() {
+    const busy = String(controller.store.getSnapshot().draft.media.getSnapshot().uploading > 0);
+    if (addButton.ariaBusy !== busy) addButton.ariaBusy = busy;
+    updateSendButton();
+  }
+  function renderAttachments() {
+    syncUploadControls();
+    attachments.update();
+  }
   let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderAttachments);
   function renderReferences() {
     suggestions.syncTokens();
@@ -3589,7 +3544,8 @@ export function mountWorkbenchApp(
       suggestions.clearCommandClaim();
       quotePreview.showQuotes(next.draft.quotes);
       setDraft(next.draft.text);
-      renderAttachments();
+      syncUploadControls();
+      attachments.update(sessionChanged);
     }
     if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId) renderPromptHint(next);
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
@@ -3823,17 +3779,7 @@ export function mountWorkbenchApp(
     localizeShortcutButtons();
     leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
     rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
-    for (const [index, file] of listedFiles.entries()) {
-      const chipEl = attachmentStrip.children[index];
-      chipEl?.querySelector("button.rsi-chip-remove")?.setAttribute(
-        "aria-label",
-        t("composer.removeAttachment", { name: file.name }),
-      );
-      chipEl?.querySelector("button.rsi-attachment-thumb")?.setAttribute(
-        "aria-label",
-        `${t("lightbox.open")}: ${file.name}`,
-      );
-    }
+    attachments.localize();
     readingWidth.refreshLabels();
     turnOutline.refreshLabels();
     suggestions.refreshLabels();
@@ -3854,7 +3800,6 @@ export function mountWorkbenchApp(
     inputQueue.render(observedModel.activeSessionId, observedModel.queue);
     teamMode.render();
     renderModelOptions();
-    renderAttachments();
     renderErrorBanner();
     renderTranscript();
     sessionSurfacesView.sync();
@@ -4193,7 +4138,7 @@ export function mountWorkbenchApp(
   renderTopbar();
   renderComposerLabels();
   renderModelOptions();
-  renderAttachments();
+  syncUploadControls();
   showComposerSlots(slots.activeSessionId);
   renderErrorBanner();
   renderTranscript(false, true);

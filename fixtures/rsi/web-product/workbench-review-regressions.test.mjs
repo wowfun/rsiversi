@@ -1421,6 +1421,7 @@ window.__E2E__ = {
     await checkUsageControls(context, serverOrigin, locale);
     await checkWorkspaceDockStyle(page, locale);
     await checkPromptRecall(page);
+    await checkAttachmentOutlet(context, serverOrigin, locale);
     await checkDraftPreviews(context, serverOrigin);
     await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
@@ -8310,6 +8311,100 @@ async function checkSettingsSections(page, name) {
   await priorLink.dispose();
   assert.equal(await page.evaluate(() => window.__settingsProbe.cleanups), 3);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook@1'));
+}
+
+async function checkAttachmentOutlet(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => !!window.__E2E__);
+    const writes = await page.evaluate(() => {
+      const {media} = window.__E2E__.controller.store.getSnapshot().draft;
+      const observer = new MutationObserver(() => {});
+      for (const name of ['composer-actions','send-prompt','alternate-send']) {
+        observer.observe(document.querySelector('[data-action="'+name+'"]'),
+          {attributes:true,attributeFilter:['aria-busy','hidden','disabled']});
+      }
+      for (let i=20; i>=0; --i) media.setState(s => ({...s,uploading:i}));
+      return observer.takeRecords().map(r => r.attributeName);
+    });
+    console.info("upload button writes",writes.length);
+    assert.deepEqual(writes,["aria-busy","aria-busy"]);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      const one = {id:"same",name:"twice.txt",bytes:4};
+      const copy = env.__copy = {...one};
+      env.controller.store.getSnapshot().draft.media.setState({files:[one,copy],uploading:0});
+    });
+    const remove = page.locator('.rsi-chip-remove').first();
+    const original = await remove.elementHandle();
+    const prompt = page.locator('textarea[name="prompt"]');
+    await remove.focus();
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.rows = [];
+      env.slots.forGeneration("media@1","media").register({
+        slot:"conversation.input.attachments",id:"media",order:1, render(host,ctx) {
+          const {attachments,onRemoveAttachment,uploading} = ctx.props;
+          env.rows.push(ctx);
+          const control = document.createElement('button');
+          control.className = "rsi-btn";
+          control.textContent = "Remove first of " + attachments.length;
+          control.disabled = Boolean(uploading) || !attachments.length;
+          control.onclick = () => onRemoveAttachment(0);
+          host.append(control);
+        },
+      });
+    });
+    assert(await prompt.evaluate(el => el === document.activeElement));
+    assert.equal(await remove.count(),0);
+    assert(await original.evaluate(el => !el.isConnected && !el.closest('.rsi-attachments')));
+    await original.evaluate(el => el.click());
+    await original.dispose();
+    const first = page.getByRole('button',{name:'Remove first of 2'});
+    if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+      const {width,height} = await first.boundingBox();
+      assert(width >= 44 && height >= 44, 'attachment control '+width+' by '+height);
+    }
+    await first.click();
+    assert(await page.evaluate(() => {
+      const env = window.__E2E__;
+      const old = env.rows[0];
+      old.props.onRemoveAttachment(0);
+      const {files} = env.controller.store.getSnapshot().draft.media.getSnapshot();
+      return !old.isActionValid() && files.length === 1 && files[0] === env.__copy;
+    }));
+    const primary = page.locator('[data-action="send-prompt"]');
+    const finish = Promise.withResolvers();
+    await page.route('**/api/v2/media/publish-file',async route => {
+      await finish.promise;
+      await route.fulfill({json:{id:'b'.repeat(64),name:'new.txt',bytes:3}});
+    });
+    try {
+      await page.evaluate(() => window.__E2E__.rows.at(-1).props.onAddFiles([new File(["new"],"new.txt")]));
+      assert(await primary.isDisabled());
+      assert.equal(await page.evaluate(() => window.__E2E__.rows.at(-1).props.uploading),1);
+    } finally { finish.resolve(); }
+    await first.waitFor();
+    assert(await primary.isEnabled());
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'attachment-row-'+locale+'.png')});
+    await page.evaluate(async () => {
+      const env = window.__E2E__;
+      env.rows.length = 0;
+      await env.controller.selectSession("sess_b");
+      env.controller.selectWorkspace(env.wsA,"blank");
+    });
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rows.map(ctx => [ctx.sessionId,ctx.props.attachments.length])),
+      [['sess_b',0],[null,0]],"switching drafts mounts each replacement once");
+    await page.evaluate(async () => {
+      const env = window.__E2E__;
+      await env.controller.selectSession("sess_a");
+      env.slots.discardGeneration("media@1");
+      env.rows.at(-1).props.onRemoveAttachment(0);
+    });
+    assert.deepEqual(await page.locator('.rsi-attachments .rsi-chip > span').allTextContents(),
+      ['twice.txt (4 B)','new.txt (3 B)']);
+  } finally { await page.close(); }
 }
 
 async function checkDraftPreviews(context, origin) {
