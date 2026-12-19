@@ -35,7 +35,7 @@ interface ModelRowDraft {
 
 interface ProviderEditorDraft {
   openedAt: string;
-  secret: string;
+  keyField?: HTMLInputElement;
   baseDefinition: ManagedProviderWire | null;
   provider: ProviderKind;
   deployment: string;
@@ -81,7 +81,6 @@ function editProvider(entry: ManagedProviderWire, openedAt: string): ProviderEdi
   const models = cfg.language_models as Record<string, LanguageModelLimitsWire>;
   return {
     openedAt,
-    secret: "",
     baseDefinition: entry,
     provider: entry.provider,
     deployment: cfg.deployment,
@@ -120,7 +119,6 @@ function newProvider(
       : {id: "", contextText: "128K", outputText: "8192"};
   return {
     openedAt, provider, deployment, setAsDefault,
-    secret: "",
     baseDefinition: null,
     slot: sameFamily ? deployment : "default",
     endpoint: DEFAULT_ENDPOINT_BY_KIND[provider],
@@ -163,9 +161,8 @@ export function createSettingsDialogController(
 
   const close = () => {
     if (!view) return;
-    const {dialogEl, labels, actionLists, syncNavigation, topCloseBtnEl} = view;
+    const {dialogEl, labels, actionLists, syncNavigation, stopMarks, topCloseBtnEl} = view;
     topCloseBtnEl.removeEventListener("click", close);
-    view.stopMarks();
     view = undefined;
     window.removeEventListener("resize", syncNavigation);
     unsubscribeSections?.();
@@ -178,12 +175,12 @@ export function createSettingsDialogController(
     navSelected = undefined;
     activeTab = "general";
     clearDiscovery();
-    if (draft) draft.secret = "";
     pendingDelete = null;
     localValidationError = null;
     dialogEl.close();
     dialogEl.remove();
     releaseSection?.();
+    stopMarks();
     for (const show of actionLists) show(undefined);
     for (const label of labels) label.dispose();
     if (!view) onAfterClose?.();
@@ -297,8 +294,8 @@ export function createSettingsDialogController(
   };
 
   const renderModelsTab = (panel: HTMLElement) => {
-    const accountChecks = new AbortController();
-    unmountSection = () => accountChecks.abort();
+    const lifetime = new AbortController();
+    const listeners = {signal:lifetime.signal};
     const setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
     const checkKey = ({provider, slot}: ProviderEditorDraft) => {
@@ -331,6 +328,15 @@ export function createSettingsDialogController(
       draft ??= newProvider("deepseek", revision, deployments, firstSetup);
     }
 
+    const editor = setupSnap.allowed ? draft : null;
+    unmountSection = () => {
+      lifetime.abort();
+      if (editor?.keyField && (draft !== editor || activeTab !== "models" || !controller.setup.store.getSnapshot().allowed)) {
+        editor.keyField.value = "";
+        delete editor.keyField;
+        clearDiscovery();
+      }
+    };
     if (!setupSnap.allowed && !setupSnap.loading) {
       const roBanner = doc.createElement("p");
       roBanner.className = "rsi-muted-note";
@@ -415,14 +421,14 @@ export function createSettingsDialogController(
 
       routeSelect.addEventListener("change", () => {
         void controller.setup.setDefaultConversationModel(selectedModel(routeSelect), null);
-      });
+      }, listeners);
       effortSelect.addEventListener("change", () => {
         if (!setupSnap.defaultModel) return;
         void controller.setup.setDefaultConversationModel(
           setupSnap.defaultModel,
           effortSelect.value || null,
         );
-      });
+      }, listeners);
 
       const grid = doc.createElement("div");
       grid.className = "rsi-grid-2";
@@ -451,7 +457,7 @@ export function createSettingsDialogController(
     refreshBtn.addEventListener("click", () => {
       localValidationError = null;
       void controller.setup.refreshProviderSettings();
-    });
+    }, listeners);
     headerBtns.appendChild(refreshBtn);
 
     if (setupSnap.allowed && revision !== undefined) {
@@ -461,7 +467,7 @@ export function createSettingsDialogController(
       addBtn.dataset.action = "add-provider";
       addBtn.textContent = `+ ${t("settings.models.addProvider")}`;
       addBtn.disabled = Boolean(setupSnap.busyOperation);
-      addBtn.addEventListener("click", () => startProvider("deepseek", revision));
+      addBtn.addEventListener("click", () => startProvider("deepseek", revision), listeners);
       headerBtns.appendChild(addBtn);
     }
     headerRow.append(provTitle, headerBtns);
@@ -506,7 +512,7 @@ export function createSettingsDialogController(
           localValidationError = null;
           draft = editProvider(entry, revision);
           rerender();
-        });
+        }, listeners);
         actions.appendChild(editBtn);
 
         if (pendingDelete?.name === depName) {
@@ -518,7 +524,7 @@ export function createSettingsDialogController(
           confirmBtn.addEventListener("click", () => {
             pendingDelete = null;
             void controller.setup.removeProviderDeployment(depName, revision);
-          });
+          }, listeners);
           actions.appendChild(confirmBtn);
         } else {
           const delBtn = doc.createElement("button");
@@ -529,7 +535,7 @@ export function createSettingsDialogController(
           delBtn.addEventListener("click", () => {
             pendingDelete = {name: depName, revision};
             rerender();
-          });
+          }, listeners);
           actions.appendChild(delBtn);
         }
       }
@@ -554,8 +560,8 @@ export function createSettingsDialogController(
           check.setAttribute("aria-busy", "true");
           result.textContent = t("quota.loading");
           try {
-            const reading = await controller.setup.readProviderQuota(depName, revision, accountChecks.signal);
-            if (accountChecks.signal.aborted) return;
+            const reading = await controller.setup.readProviderQuota(depName, revision, lifetime.signal);
+            if (lifetime.signal.aborted) return;
             if (reading.status === "available") {
               const amount = reading.balances.map(b => b.remaining + " " + b.unit).join(" · ");
               result.textContent = t(reading.sufficient ? "quota.available" : "quota.low", { amount });
@@ -563,11 +569,11 @@ export function createSettingsDialogController(
               result.textContent = t("quota." + reading.status);
             }
           } catch {
-            if (!accountChecks.signal.aborted) result.textContent = t("quota.unavailable");
+            if (!lifetime.signal.aborted) result.textContent = t("quota.unavailable");
           } finally {
             check.removeAttribute("aria-busy");
           }
-        });
+        }, listeners);
         account.append(check, result);
         card.append(account);
       }
@@ -575,8 +581,8 @@ export function createSettingsDialogController(
     }
 
     // Provider Editor Card (Add or Edit)
-    if (draft && setupSnap.allowed) {
-      const d = draft;
+    if (editor) {
+      const d = editor;
       const editorCard = doc.createElement("div");
       editorCard.className = "rsi-card";
       editorCard.dataset.section = "provider-editor";
@@ -596,7 +602,7 @@ export function createSettingsDialogController(
         draft = null;
         localValidationError = null;
         rerender();
-      });
+      }, listeners);
       editorTop.append(edHeading, cancelEdBtn);
       editorCard.appendChild(editorTop);
 
@@ -615,7 +621,7 @@ export function createSettingsDialogController(
         opt.selected = d.provider === val;
         kindSelect.appendChild(opt);
       }
-      kindSelect.addEventListener("change", () => startProvider(kindSelect.value as ProviderKind, d.openedAt, d));
+      kindSelect.addEventListener("change", () => startProvider(kindSelect.value as ProviderKind, d.openedAt, d), listeners);
 
       const depInput = doc.createElement("input");
       depInput.type = "text";
@@ -624,7 +630,7 @@ export function createSettingsDialogController(
 
       depInput.addEventListener("input", () => {
         d.deployment = depInput.value;
-      });
+      }, listeners);
 
       const topGrid = doc.createElement("div");
       topGrid.className = "rsi-grid-2";
@@ -644,7 +650,7 @@ export function createSettingsDialogController(
       epInput.addEventListener("input", () => {
         clearDiscovery();
         d.endpoint = epInput.value;
-      });
+      }, listeners);
 
       const secondGrid = doc.createElement("div");
       secondGrid.className = "rsi-grid-2";
@@ -676,7 +682,7 @@ export function createSettingsDialogController(
         protoSelect.addEventListener("change", () => {
           d.deepseekProtocol = protoSelect.value as ProviderEditorDraft["deepseekProtocol"];
           updatePath();
-        });
+        }, listeners);
         secondGrid.appendChild(protocolField);
       } else if (d.provider === "openai-compatible") {
         const pathInput = doc.createElement("input");
@@ -686,7 +692,7 @@ export function createSettingsDialogController(
 
         pathInput.addEventListener("input", () => {
           d.compatiblePath = pathInput.value;
-        });
+        }, listeners);
         secondGrid.appendChild(
           makeField(doc, "rsi-prov-path", t("settings.models.path"), pathInput),
         );
@@ -709,17 +715,13 @@ export function createSettingsDialogController(
 
       const secretRow = doc.createElement("div");
       secretRow.className = "rsi-inline-row";
-      const secretInput = doc.createElement("input");
+      const secretInput = d.keyField ??= doc.createElement("input");
       secretInput.id = "rsi-prov-secret";
       secretInput.type = "password";
-      secretInput.autocomplete = "off";
+      secretInput.autocomplete = "new-password";
       secretInput.spellcheck = false;
       secretInput.className = "rsi-input";
-      secretInput.value = d.secret;
-      secretInput.addEventListener("input", () => {
-        clearDiscovery();
-        d.secret = secretInput.value;
-      });
+      secretInput.addEventListener("input", clearDiscovery, listeners);
 
       const saveKeyBtn = doc.createElement("button");
       saveKeyBtn.type = "button";
@@ -729,10 +731,9 @@ export function createSettingsDialogController(
       saveKeyBtn.addEventListener("click", () => {
         const captured = secretInput.value;
         secretInput.value = "";
-        d.secret = "";
         localValidationError = null;
         void controller.setup.saveCredential(d.provider, d.slot, captured);
-      });
+      }, listeners);
 
       const discoverBtn = doc.createElement("button");
       discoverBtn.type = "button";
@@ -748,9 +749,8 @@ export function createSettingsDialogController(
       discoverBtn.addEventListener("click", async () => {
         if (discoverBtn.ariaBusy === "true") return;
         clearDiscovery();
-        const transient = d.secret;
+        const transient = secretInput.value;
         secretInput.value = "";
-        d.secret = "";
         const request = {provider: d.provider, endpoint: d.endpoint.trim(), slot: d.slot};
         const content = doc.createElement("div");
         const status = doc.createElement("div");
@@ -777,6 +777,7 @@ export function createSettingsDialogController(
           return;
         }
         renderCandidates(doc, content, status, models, candidate => {
+          if (abort.signal.aborted) return;
           const existing = d.rows.findIndex(row => row.id.trim() === candidate.id);
           if (existing >= 0) return focusModel(existing);
           const blank = d.rows.findIndex(row => !row.id.trim());
@@ -784,7 +785,7 @@ export function createSettingsDialogController(
           d.rows[index] = discoveredRow(supplementDiscoveredModel(request, candidate));
           focusModel(index);
         });
-      });
+      }, listeners);
 
       const unsetBtn = doc.createElement("button");
       unsetBtn.type = "button";
@@ -794,10 +795,9 @@ export function createSettingsDialogController(
       unsetBtn.disabled = Boolean(setupSnap.busyOperation);
       unsetBtn.addEventListener("click", () => {
         secretInput.value = "";
-        d.secret = "";
         clearDiscovery();
         void controller.setup.unsetCredential(d.provider, d.slot);
-      });
+      }, listeners);
 
       const showKey = () => {
         const status = setupSnap.credentialByKey[credentialMapKey(d.provider, d.slot)];
@@ -812,11 +812,11 @@ export function createSettingsDialogController(
         clearDiscovery();
         d.slot = slotInput.value.trim() || "default";
         showKey();
-      });
+      }, listeners);
       slotInput.addEventListener("change", () => {
         slotInput.value = d.slot;
         checkKey(d);
-      });
+      }, listeners);
       showKey();
       secretRow.append(secretInput, saveKeyBtn, discoverBtn, unsetBtn);
       secretWrap.append(secretLbl, secretRow);
@@ -837,7 +837,7 @@ export function createSettingsDialogController(
       addRowBtn.addEventListener("click", () => {
         d.rows.push({ id: "", contextText: "128K", outputText: "8192" });
         focusModel(d.rows.length - 1);
-      });
+      }, listeners);
       rowsHeading.append(rowsLbl, addRowBtn);
       editorCard.appendChild(rowsHeading);
 
@@ -868,7 +868,7 @@ export function createSettingsDialogController(
             row.outputText = formatCapacity(auto.max_output_tokens);
             outInput.value = row.outputText;
           }
-        });
+        }, listeners);
 
         const ctxInput = doc.createElement("input");
         ctxInput.type = "text";
@@ -878,7 +878,7 @@ export function createSettingsDialogController(
         ctxInput.setAttribute("aria-label", `${contextLabel} ${idx + 1}`);
         ctxInput.addEventListener("input", () => {
           row.contextText = ctxInput.value;
-        });
+        }, listeners);
 
         const outWrap = doc.createElement("div");
         outWrap.className = "rsi-inline-row";
@@ -891,7 +891,7 @@ export function createSettingsDialogController(
         outInput.setAttribute("aria-label", `${outputLabel} ${idx + 1}`);
         outInput.addEventListener("input", () => {
           row.outputText = outInput.value;
-        });
+        }, listeners);
         outWrap.appendChild(outInput);
 
         if (d.rows.length > 1 || (d.provider === "openai" && d.baseDefinition?.config.image)) {
@@ -905,7 +905,7 @@ export function createSettingsDialogController(
             d.rows.splice(idx, 1);
             if (!d.rows.length) d.setAsDefault = false;
             focusModel(Math.min(idx, d.rows.length - 1));
-          });
+          }, listeners);
           outWrap.appendChild(rmRowBtn);
         }
 
@@ -932,7 +932,7 @@ export function createSettingsDialogController(
       defaultCb.disabled = d.rows.length === 0;
       defaultCb.addEventListener("change", () => {
         d.setAsDefault = defaultCb.checked;
-      });
+      }, listeners);
       const defaultSpan = doc.createElement("span");
       defaultSpan.textContent = t("settings.models.setDefaultOnSave");
       defaultToggleLabel.append(defaultCb, defaultSpan);
@@ -957,11 +957,10 @@ export function createSettingsDialogController(
             return;
           }
           clearDiscovery();
-          const key = d.secret;
+          const key = secretInput.value;
           const slot = d.slot;
           const model = {deployment: built.definition.config.deployment, model: built.firstModelId};
           const setDefault = d.setAsDefault;
-          d.secret = "";
           secretInput.value = "";
           const saved = await controller.setup.saveProviderDeployment(built.definition, d.openedAt, d.baseDefinition?.config.deployment ?? null);
           if (!saved) {
@@ -983,7 +982,7 @@ export function createSettingsDialogController(
             if (activeTab === "models") rerender();
           }
         })();
-      });
+      }, listeners);
       saveRow.appendChild(saveProviderBtn);
       if (diag) editorCard.append(diag);
       editorCard.appendChild(saveRow);

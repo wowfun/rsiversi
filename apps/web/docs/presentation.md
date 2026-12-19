@@ -1681,7 +1681,12 @@ preserves its reasoning effort and avoids another settings write. Saving a
 different default leaves the current session and any turn override untouched.
 Only an explicit selection in the composer changes the active session model.
 An open removal confirmation expires when the provider revision changes.
-Changing or cancelling an editor discards its unsubmitted key.
+The password field owns the unsubmitted key for one visible editor.
+Refreshing that editor keeps the field. Changing or cancelling the editor,
+losing edit access, leaving Models or closing Settings clears it. Other
+draft fields survive a visit to another section. Detached controls cannot
+edit the draft, start a discovery or submit changes. Leaving a section
+does not cancel a save the user has already submitted.
 Discover Models reads a single listing for the open editor, endpoint and
 key name. An entered key is used once and cleared from the field. A changed
 endpoint, key or editor, leaving Models or closing Settings retires the

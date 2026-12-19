@@ -1468,6 +1468,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkProviderLifetime(context, serverOrigin, locale);
     await checkSettingsMarks(context, serverOrigin, locale);
     await checkRightbar(context, serverOrigin, locale);
     await checkInspectorGuide(context, serverOrigin, locale);
@@ -6326,6 +6327,60 @@ async function checkReviewRows(context, origin, locale) {
     if(process.env.RSI_WEB_REPORT) await split.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-grid-"+locale+".png")});
     await page.locator('[data-diff-mode="unified"]').click();
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-one-"+locale+".png")});
+  } finally { await page.close(); }
+}
+
+async function checkProviderLifetime(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    await page.locator('[data-action="open-settings"]').click();
+    const models=page.locator('[data-settings-tab="models"]');
+    await models.click();
+    await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
+    const secret=page.locator("#rsi-prov-secret");
+    const name=page.locator("#rsi-prov-deployment");
+    await name.fill("test-draft");
+    await secret.fill("fixture-only");
+    const refresh=await secret.evaluate(input=>{
+      const store=window.__E2E__.controller.setup.store;
+      store.setState(s=>({...s,credentialByKey:{...s.credentialByKey}}));
+      return {same:input===document.getElementById("rsi-prov-secret"),retained:!input.isConnected&&!!input.value};
+    });
+    assert.equal(await secret.inputValue(),"fixture-only");
+    const old=await page.locator('[data-section="provider-editor"]').elementHandle();
+    await page.locator('[data-settings-tab="general"]').click();
+    const retired=await old.evaluate(async form=>{
+      const env=window.__E2E__;
+      const count=env.rpcLog.length;
+      const field=form.querySelector("#rsi-prov-secret");
+      const retained=!!field.value;
+      const name=form.querySelector("#rsi-prov-deployment");
+      name.value="stale";
+      name.dispatchEvent(new Event("input",{bubbles:true}));
+      field.value="fixture-retired";
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+      form.querySelector('[data-action="save-credential"]').click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      return {retained,requests:env.rpcLog.length-count};
+    });
+    await models.click();
+    await page.waitForFunction(()=>!window.__E2E__.controller.setup.store.getSnapshot().loading);
+    const current={sameDraft:(await name.inputValue())==="test-draft",blank:!(await secret.inputValue())};
+    console.info("key lifetime",JSON.stringify({refresh,retired,current}));
+    assert.deepEqual(retired,{retained:false,requests:0});
+    assert.deepEqual(refresh,{same:true,retained:false});
+    assert.deepEqual(current,{sameDraft:true,blank:true});
+    for (const exit of ["cancel","denied","close"]) {
+      await secret.fill("fixture-only");
+      const field=await secret.elementHandle();
+      if (exit==="cancel") await page.locator('[data-section="provider-editor"]').getByRole("button",{name:locale==="en"?"Cancel":"取消",exact:true}).click();
+      if (exit==="denied") await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,allowed:false})));
+      if (exit==="close") await page.keyboard.press("Escape");
+      assert(await field.evaluate(input=>!input.isConnected&&!input.value));
+      if (exit==="cancel") await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
+      if (exit==="denied") await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,allowed:true})));
+    }
   } finally { await page.close(); }
 }
 
