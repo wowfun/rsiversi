@@ -3398,7 +3398,8 @@ export function mountWorkbenchApp(
     header.className = "rsi-dock-header";
     const grip = doc.createElement("span");
     grip.className = "rsi-dock-grip";
-    dockTabs = createInspectorTabs(doc, dockState.rightTab, pluginTabs, composition.handles["sidebar.right.pane.tab.title"], {
+    dockTabs = createInspectorTabs(doc, dockState.rightTab, pluginTabs, slots, composition.handles, {
+      hide:() => toggleInspector(),
       select(tab, keyboard) {
         dock.selectRightTab(tab);
         if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();

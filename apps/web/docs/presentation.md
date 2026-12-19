@@ -63,7 +63,10 @@ when auto-opened) on unmount. The right dock has one header. Its scrollable
 WAI-ARIA `tablist` names the active view beside the available layout controls
 and Close. Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or
-load a comparison. Repeatable tabs support close and middle-click actions.
+load a comparison. Opening a tab menu also leaves selection unchanged.
+The menu can show an inactive tab, hide the active panel or close a
+Browser tab. Escape returns focus to the originating tab.
+Repeatable tabs support close and middle-click actions.
 Adding or removing an unrelated tab keeps the current panes, input, focus
 and scroll positions. A new registration of the selected plugin
 releases its old renderer even when the function is reused. The secondary

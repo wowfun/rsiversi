@@ -141,6 +141,15 @@ and enforce the complete client composition contract:
   A contributed menu adds a `contextMenu.button` beside the title. This
   root factory receives `target`, an accessible `label`, `size:"row"` and
   `toggle(button)`. The button announces a menu and its expanded state.
+- Right-click, Shift+F10 and the context menu key on an inspector tab
+  target that tab in the current Session. `contextMenu.content` with
+  key `tab` gets `target: {kind:"tab", value:{sessionId, tab}}` and
+  `dismiss()`. The tab is a snapshot of `tabId`, full `title` and
+  `selected`. The default content presents
+  `sidebar.right.tab.menu.item` in order, with `tab` and `dismiss()`.
+  Use named menu item buttons. No Browser URL or tab control object is
+  supplied. A title change, tab removal, pane replacement or Session
+  change closes the affected menu and retires its callbacks.
 - The root slot `workspace.toast` uses `archived` and
   `stoppedAndArchived` for the two successful Session archive paths.
   Both pass `kind`, `sessionId`, a localized `message`, `undo()` and

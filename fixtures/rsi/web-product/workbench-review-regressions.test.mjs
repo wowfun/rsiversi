@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkTabMenu(context, serverOrigin, locale);
     await checkDocumentBodies(context, serverOrigin, locale);
     await checkDocumentActions(context, serverOrigin, locale);
     await checkDeliveryActions(context, serverOrigin, locale);
@@ -6256,6 +6257,94 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkTabMenu(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:744});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__,dock=env.app.dock;
+      dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"});
+      dock.resetBrowserTabs([{kind:"https",title:"Reference",url:"https://fixture.invalid/docs"}]);
+      env.tabHooks=[];
+      const owner=env.slots.forGeneration("menu@1","menu");
+      const item=(host,ctx)=>{
+        env.tabHooks.push(ctx);
+        const b=document.createElement("button");
+        b.setAttribute("role","menuitem");
+        b.textContent=locale==="en"?"Copy tab title":"复制标签页标题";
+        b.onclick=()=>{
+          if (!ctx.isActionValid()) return;
+          env.copied=(ctx.props.tab??ctx.props.target.value.tab).title;
+          ctx.props.dismiss();
+        };
+        host.append(b);
+      };
+      owner.register({id:"inspect",slot:"sidebar.right.tab.menu.item",render:item});
+      env.replace=()=>owner.register({id:"content",slot:"contextMenu.content",key:"tab",render:item});
+    },locale);
+    const menu=page.locator('.rsi-context-menu:popover-open');
+    const action=menu.getByRole("menuitem").last();
+    const terminal=page.locator('[data-dock-strip-tab="terminal"]');
+    const review=page.locator('[data-dock-strip-tab="review"]');
+    const browser=page.locator('[data-dock-strip-tab^="browser:"]');
+    const calls=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>/terminal|\/workspace_review\//.test(c.path)).length);
+    const initial=await calls();
+    await terminal.press("Shift+F10");
+    await menu.waitFor();
+    const title=await terminal.getAttribute("title");
+    assert.equal(await menu.getAttribute("aria-label"),title);
+    await page.keyboard.press("End");
+    assert(await action.evaluate(el=>el===document.activeElement));
+    const height=(await action.boundingBox()).height;
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"tab-menu-"+locale+".png")});
+    await page.keyboard.press("Enter");
+    await menu.waitFor({state:"hidden"});
+    assert(await terminal.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.evaluate(()=>window.__E2E__.copied),title);
+    await review.click({button:"right"});
+    await menu.waitFor();
+    await page.evaluate(()=>window.__E2E__.tabHooks[0].props.dismiss());
+    assert(await menu.isVisible());
+    await page.keyboard.press("Escape");
+    assert(await review.evaluate(el=>el===document.activeElement));
+    const started=(await calls())-initial;
+    assert.equal(started,0);
+    assert.equal(await page.locator("#rsi-inspector-selected").getAttribute("data-dock-strip-tab"),"plugin:ext.notes:scratchpad");
+    await page.evaluate(()=>{window.__E2E__.replace();});
+    await browser.press("Shift+F10");
+    await menu.waitFor();
+    const target=await page.evaluate(()=>window.__E2E__.tabHooks.at(-1).props.target);
+    assert.deepEqual(target,{kind:"tab",value:{sessionId:"sess_a",tab:{tabId:await browser.getAttribute("data-dock-strip-tab"),title:"Reference",selected:false}}});
+    await page.evaluate(()=>{
+      const {dock}=window.__E2E__.app;
+      const [{id}]=dock.store.getSnapshot().browserTabs;
+      dock.navigateBrowserTab(id,{kind:"https",title:"Docs",url:"https://fixture.invalid/more"});
+    });
+    await menu.waitFor({state:"hidden"});
+    assert(await browser.evaluate(el=>el===document.activeElement));
+    await browser.press("Shift+F10");
+    await menu.locator('[data-menu-action="close-tab"]').click();
+    assert.equal(await browser.count(),0);
+    const tasks=page.locator('[data-dock-strip-tab="tasks"]');
+    await tasks.press("Shift+F10");
+    await menu.locator('[data-menu-action="show"]').click();
+    assert.equal(await tasks.getAttribute("aria-selected"),"true");
+    await tasks.press("Shift+F10");
+    await menu.locator('[data-menu-action="hide"]').click();
+    await tasks.waitFor({state:"hidden"});
+    await page.evaluate(()=>window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"tasks"}));
+    await review.press("Shift+F10");
+    await menu.waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    await menu.waitFor({state:"hidden"});
+    const retired=await page.evaluate(()=>window.__E2E__.tabHooks.filter(ctx=>ctx.isActionValid()).length);
+    assert.equal(retired,0);
+    console.info("tab menu",JSON.stringify({height,retired,started}));
   } finally { await page.close(); }
 }
 

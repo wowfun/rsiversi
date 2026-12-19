@@ -3,7 +3,9 @@ import {
   type DockLayoutState, type RightDockTab,
 } from "../kernel/dockkit.ts";
 import { t } from "../kernel/i18n.ts";
-import type { RegisteredSlotContribution, SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
+import type { RegisteredSlotContribution, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
+import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { tabList } from "../primitives/tab-list.ts";
 
 export function inspectorKey(tab: RightDockTab) {
@@ -13,10 +15,12 @@ export function inspectorKey(tab: RightDockTab) {
 type Tab = {button:HTMLButtonElement; close?:HTMLButtonElement; title?:SlotOutletController};
 
 export function createInspectorTabs(doc: Document, active: RightDockTab,
-  plugins: ReadonlyMap<string, RegisteredSlotContribution>, titles: SlotAuthorityHandle | undefined,
+  plugins: ReadonlyMap<string, RegisteredSlotContribution>, slots: SlotRegistry,
+  handles: InstalledWorkbenchComposition["handles"],
   actions: {
     select(tab: RightDockTab, keyboard: boolean): void;
     add(): void;
+    hide(): void;
     close(id: string): void;
     icon(glyph: "plus" | "close", label: string, invoke: () => void): HTMLButtonElement;
   }) {
@@ -27,6 +31,53 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
   const selected = () => strip.querySelector<HTMLButtonElement>('[aria-selected="true"]')!;
   const rows = new Map<string, Tab>();
   let add: HTMLButtonElement | undefined;
+  const titles = handles["sidebar.right.pane.tab.title"];
+  let menu: ReturnType<typeof createContextMenu> | undefined;
+
+  function openMenu(button: HTMLButtonElement, tab: RightDockTab, current: boolean, event: MouseEvent | KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    const commands: ContextAction[] = [];
+    if (!current) commands.push({id:"show", label:t("dock.showTab"), onSelect:() => actions.select(tab, true)});
+    if (tab.kind === "browser") {
+      commands.push({id:"close-tab", label:t("dock.closeTab"), onSelect:() => closeBrowser(tab.id)});
+    } else if (current) {
+      commands.push({id:"hide", label:t("dock.hidePanel"), onSelect:actions.hide});
+    }
+
+    menu ??= createContextMenu(doc);
+    menu.open(button, commands, event instanceof MouseEvent ? event : undefined, (host, dismiss) => {
+      const sessionId = slots.activeSessionId;
+      const owner = handles["contextMenu.content"];
+      if (!sessionId || !owner) return () => {};
+      const target = {kind:"tab", value:{sessionId, tab:{
+        tabId:button.dataset.dockStripTab!, title:button.title, selected:current,
+      }}};
+      const extra = doc.createElement("div");
+      host.append(extra);
+      const focusOnRemoval = () => host.querySelector("button")!.focus();
+      return owner.mountOutlet(extra, {
+        entryKey:"tab", focusOnRemoval,
+        props:valid => ({target, dismiss() { if (valid()) dismiss(); }}),
+        mountFallback(container) {
+          const items = handles["sidebar.right.tab.menu.item"];
+          if (!items) return;
+          const list = doc.createElement("div");
+          container.append(list);
+          return items.mountOutlet(list, {
+            focusOnRemoval,
+            props:valid => ({tab:target.value.tab, dismiss() { if (valid()) dismiss(); }}),
+          }).dispose;
+        },
+      }).dispose;
+    });
+  }
+
+  function closeBrowser(id: string) {
+    actions.close(id);
+    doc.getElementById("rsi-inspector-selected")?.focus();
+  }
+
 
   function create(tab: RightDockTab, tabId: string): Tab {
     const button = doc.createElement("button");
@@ -45,6 +96,8 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
       if (current) strip.closest<HTMLElement>("[popover]")?.hidePopover();
       else actions.select(tab, event.detail === 0);
     };
+    button.oncontextmenu = event => openMenu(button, tab, current, event);
+    button.onkeydown = event => { if (isMenuKey(event)) openMenu(button, tab, current, event); };
     const row: Tab = {button};
     if (tab.kind === "browser") {
       button.onauxclick = event => {
@@ -52,10 +105,7 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
         event.preventDefault();
         actions.close(tab.id);
       };
-      const close = row.close = actions.icon("close", "", () => {
-        actions.close(tab.id);
-        doc.getElementById("rsi-inspector-selected")?.focus();
-      });
+      const close = row.close = actions.icon("close", "", () => closeBrowser(tab.id));
       close.className = "rsi-dock-tab-close";
       close.dataset.closeBrowserTab = tab.id;
     }
@@ -75,6 +125,10 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
       const row = rows.get(tabId) ?? create(tab, tabId);
       const {button, close} = row;
       if (button.title !== title) {
+        if (menu?.opener === button) {
+          menu.close();
+          button.focus();
+        }
         button.title = title;
         button.setAttribute("aria-label", title);
         const label = truncateDockTabTitle(title);
@@ -109,6 +163,10 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
       cursor = stale.nextSibling;
       const key = stale.dataset.dockStripTab;
       if (key) {
+        if (menu?.opener === stale) {
+          menu.close();
+          selected()?.focus();
+        }
         rows.get(key)?.title?.dispose();
         rows.delete(key);
       }
@@ -122,6 +180,9 @@ export function createInspectorTabs(doc: Document, active: RightDockTab,
   }
   return {
     strip, update,
-    dispose() { for (const row of rows.values()) row.title?.dispose(); },
+    dispose() {
+      menu?.dispose();
+      for (const row of rows.values()) row.title?.dispose();
+    },
   };
 }
