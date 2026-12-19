@@ -1,3 +1,4 @@
+import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 
@@ -48,6 +49,7 @@ export interface QuotePreviewController {
   showQuotes(quotes: string[]): void;
   addQuote(text: string): void;
   refreshLabels(): void;
+  dismiss(): void;
   dispose(): void;
 }
 
@@ -58,6 +60,27 @@ export interface QuotePreviewOptions {
   input: HTMLTextAreaElement;
   quotes: string[];
   onQuotesChange?: () => void;
+  interaction?(trigger: "selection" | "contextmenu"): SlotAuthorityHandle | undefined;
+}
+
+function selectionAnchor(range: Range, bounds: DOMRect) {
+  let first: DOMRect | undefined;
+  let left = 0;
+  let right = 0;
+  for (const rect of range.getClientRects()) {
+    if (!rect.width || !rect.height || rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
+    if (!first) {
+      first = rect;
+      left = rect.left;
+      right = rect.right;
+      continue;
+    }
+    const overlap = Math.min(first.bottom, rect.bottom) - Math.max(first.top, rect.top);
+    if (overlap * 2 <= Math.max(first.height, rect.height)) break;
+    left = Math.min(left, rect.left);
+    right = Math.max(right, rect.right);
+  }
+  if (first) return {left, width:right-left, top:first.top, bottom:first.bottom};
 }
 
 export function createQuotePreviewController(options: QuotePreviewOptions): QuotePreviewController {
@@ -73,13 +96,10 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
   floatingAction.dataset.action = "quote-selection";
   floatingAction.hidden = true;
 
-  let pendingSelectionText = "";
-
-  function hideFloating(): void {
-    pendingSelectionText = "";
-    floatingAction.hidden = true;
-    floatingAction.remove();
-  }
+  const surface = doc.createElement("div");
+  surface.className = "rsi-text-interaction";
+  let range: Range | undefined;
+  let outlet: SlotOutletController | undefined;
 
   function refreshLabels(): void {
     floatingAction.textContent = t("composer.quoteAction");
@@ -131,87 +151,127 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     quoteStrip.append(chip);
   }
 
-  function isInsideSource(node: Node | null): boolean {
-    if (!node) return false;
-    const el = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
-    if (!el || !transcript.contains(el)) return false;
-    if (el.closest("button, input, textarea, select, [data-text-interaction-exclude]")) return false;
-    return Boolean(el.closest("[data-text-interaction-source]"));
+  function source(node: Node | null) {
+    const el = node?.nodeType === 1 ? node as Element : node?.parentElement;
+    if (!el || !transcript.contains(el) ||
+        el.closest("button, input, textarea, select, [hidden], [inert], [data-text-interaction-exclude]")) return;
+    return el.closest("[data-text-interaction-source]");
   }
 
-  function inspectSelection(): void {
-    const win = doc.defaultView ?? globalThis;
-    const selection = typeof win.getSelection === "function" ? win.getSelection() : null;
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
-      hideFloating();
-      return;
-    }
-    const text = selection.toString().trim();
-    if (!text || !isInsideSource(selection.anchorNode) || !isInsideSource(selection.focusNode)) {
-      hideFloating();
-      return;
-    }
-    pendingSelectionText = text;
-    floatingAction.textContent = t("composer.quoteAction");
-    floatingAction.hidden = false;
-    if (!floatingAction.isConnected) stage.append(floatingAction);
-
-    const range = selection.getRangeAt(0);
-    if (typeof range.getBoundingClientRect === "function" && typeof stage.getBoundingClientRect === "function") {
-      const rect = range.getBoundingClientRect();
-      const stageRect = stage.getBoundingClientRect();
-      if (rect.width > 0 || rect.height > 0) {
-        const centerX = rect.left - stageRect.left + rect.width / 2;
-        const clampedX = Math.max(60, Math.min(Math.max(60, stageRect.width - 60), centerX));
-        const aboveTop = rect.top - stageRect.top - 40;
-        const top = aboveTop >= 8 ? aboveTop : Math.min(stageRect.height - 44, rect.bottom - stageRect.top + 8);
-        floatingAction.style.left = `${Math.round(clampedX)}px`;
-        floatingAction.style.top = `${Math.round(top)}px`;
-      }
-    }
+  function currentSelection() {
+    const selection = doc.defaultView!.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed ||
+        !source(selection.anchorNode) || !source(selection.focusNode)) return;
+    return selection;
   }
 
-  floatingAction.addEventListener("pointerdown", event => {
-    // Preserve active DOM selection so click can read & quote it cleanly.
-    event.preventDefault();
-  });
+  function selected() {
+    if (!range) return;
+    const selection = currentSelection();
+    if (selection?.getRangeAt(0) === range) return selection;
+  }
 
-  floatingAction.addEventListener("click", () => {
-    const text = pendingSelectionText;
+  function place(anchor: Pick<DOMRect, "left" | "width" | "top" | "bottom">, bounds: DOMRect) {
+    const parent = stage.getBoundingClientRect();
+    const {width, height} = surface.getBoundingClientRect();
+    const right = anchor.left + anchor.width + 8;
+    const above = anchor.top - height - 8;
+    const beside = above < bounds.top && right + width + 4 <= bounds.right;
+    const center = anchor.left + (anchor.width - width) / 2;
+    const left = beside ? right : Math.max(bounds.left + 4, Math.min(bounds.right - width - 4, center));
+    const y = above >= bounds.top ? above : beside ? (anchor.top + anchor.bottom - height) / 2 : anchor.bottom + 8;
+    const top = Math.min(bounds.bottom - height, y);
+    surface.style.left = Math.round(left - parent.left) + "px";
+    surface.style.top = Math.round(Math.max(bounds.top, top) - parent.top + stage.scrollTop) + "px";
+  }
+
+  function inspectSelection(event: Event) {
+    const menu = event.type === "contextmenu" ? event as MouseEvent : undefined;
+    if (event.type === "pointerup" && (event as PointerEvent).button > 0) return;
+    const trigger = menu ? "contextmenu" : "selection";
+    const selectionRange = currentSelection()?.getRangeAt(0);
+    const target = menu && source(menu.target as Node);
+    if (menu ? !target : !selectionRange) return hideFloating();
+    if (!menu && selectionRange === range) return;
+    const owner = options.interaction?.(trigger);
+    if (menu && !owner) return;
     hideFloating();
-    const win = doc.defaultView ?? globalThis;
-    try {
-      win.getSelection?.()?.removeAllRanges();
-    } catch {
-      // Ignore synthetic environments.
+    range = target && selectionRange && !target.contains(selectionRange.commonAncestorContainer) ? undefined : selectionRange;
+    const bounds = transcript.getBoundingClientRect();
+    const anchor = menu ? new DOMRect(menu.clientX, menu.clientY) : selectionAnchor(selectionRange!, bounds);
+    if (!anchor) { range = undefined; return; }
+    floatingAction.hidden = false;
+    surface.hidden = false;
+    stage.append(surface);
+    if (owner) {
+      const mounted = owner.mountOutlet(surface, {
+        entryKey:trigger,
+        props:valid => ({
+          trigger,
+          readText:() => valid() ? selected()?.toString().trim() || null : null,
+          clearSelection() { if (valid()) selected()?.removeAllRanges(); },
+          dismiss() { if (valid()) hideFloating(); },
+        }),
+        fallback:menu ? undefined : floatingAction,
+        onSelection(layer, focused) {
+          if (!layer && menu) return hideFloating();
+          place(anchor, bounds);
+          if (focused) surface.querySelector<HTMLElement>("button, a, [tabindex]")?.focus({preventScroll:true});
+        },
+      });
+      if (!surface.isConnected) return mounted.dispose();
+      outlet = mounted;
+      if (menu) menu.preventDefault();
+    } else {
+      surface.replaceChildren(floatingAction);
+      place(anchor, bounds);
     }
+    doc.addEventListener("pointerdown", outside, true);
+    doc.addEventListener("keydown", escape, true);
+    doc.addEventListener("selectionchange", changed);
+    transcript.addEventListener("scroll", hideFloating, {passive:true});
+    doc.defaultView!.addEventListener("resize", hideFloating);
+  }
+
+  surface.addEventListener("pointerdown", event => event.preventDefault());
+  floatingAction.addEventListener("click", () => {
+    if (!floatingAction.isConnected) return;
+    const selection = selected();
+    const text = selection?.toString().trim();
+    if (text) selection!.removeAllRanges();
+    hideFloating();
     if (text) addQuote(text);
   });
 
-  const onTranscriptPointerUp = () => inspectSelection();
-  const onTranscriptKeyUp = (event: Event) => {
-    const keyEvent = event as KeyboardEvent;
-    if (keyEvent.shiftKey || keyEvent.key === "Shift") inspectSelection();
-  };
-  const onDocPointerDown = (event: Event) => {
-    const target = event.target as Node | null;
-    if (target && floatingAction.contains(target)) return;
-    if (!floatingAction.hidden) hideFloating();
-  };
-  const onDocKeyDown = (event: Event) => {
-    if ((event as KeyboardEvent).key === "Escape" && !floatingAction.hidden) {
-      hideFloating();
-    }
-  };
-  const onTranscriptScroll = () => {
-    if (!floatingAction.hidden) hideFloating();
-  };
+  function shifted(event: KeyboardEvent) {
+    if (event.shiftKey || event.key === "Shift") inspectSelection(event);
+  }
+  function outside(event: Event) {
+    if (!surface.contains(event.target as Node)) hideFloating();
+  }
+  function escape(event: KeyboardEvent) {
+    if (event.key === "Escape") hideFloating();
+  }
+  function changed() {
+    if (range && !selected()) hideFloating();
+  }
+  function hideFloating() {
+    if (floatingAction.hidden) return;
+    doc.removeEventListener("pointerdown", outside, true);
+    doc.removeEventListener("keydown", escape, true);
+    doc.removeEventListener("selectionchange", changed);
+    transcript.removeEventListener("scroll", hideFloating);
+    doc.defaultView!.removeEventListener("resize", hideFloating);
+    range = undefined;
+    floatingAction.hidden = true;
+    outlet?.dispose();
+    outlet = undefined;
+    surface.remove();
+  }
 
-  transcript.addEventListener("pointerup", onTranscriptPointerUp);
-  transcript.addEventListener("keyup", onTranscriptKeyUp);
-  transcript.addEventListener("scroll", onTranscriptScroll, { passive: true });
-  doc.addEventListener("pointerdown", onDocPointerDown, true);
-  doc.addEventListener("keydown", onDocKeyDown, true);
+  transcript.addEventListener("pointerup", inspectSelection);
+  transcript.addEventListener("keyup", shifted);
+  transcript.addEventListener("contextmenu", inspectSelection);
 
   return {
     quoteStrip,
@@ -225,13 +285,12 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
       onQuotesChange?.();
     },
     refreshLabels,
+    dismiss:hideFloating,
     dispose() {
-      transcript.removeEventListener("pointerup", onTranscriptPointerUp);
-      transcript.removeEventListener("keyup", onTranscriptKeyUp);
-      transcript.removeEventListener("scroll", onTranscriptScroll);
-      doc.removeEventListener("pointerdown", onDocPointerDown, true);
-      doc.removeEventListener("keydown", onDocKeyDown, true);
-      floatingAction.remove();
+      hideFloating();
+      transcript.removeEventListener("pointerup", inspectSelection);
+      transcript.removeEventListener("keyup", shifted);
+      transcript.removeEventListener("contextmenu", inspectSelection);
       quoteStrip.remove();
     },
   };

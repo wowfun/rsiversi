@@ -2209,6 +2209,10 @@ picker. Built-in commands include `/file`, `/model`, `/clear` and, for an
 active Session, `/compact`. Picking a typed command removes its trigger.
 Session commands that need text are available only at the start of a draft
 without a selected command. They appear as a removable leading label.
+The [selection action](renderers.md) anchors to the first visible line
+and stays inside the transcript above the composer. It has a 44 px touch
+target. Text is read when requested. Clearing or replacing the selection
+expires the action. Browser selection and copying remain independent.
 Selected transcript quotes stay in the [current draft](runtime.md) as
 individually removable chips. The strip scrolls to the newest selection,
 including repeated quotes. Only sending turns them into Markdown blockquotes.

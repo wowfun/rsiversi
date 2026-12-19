@@ -2392,18 +2392,22 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   const quotes = [];
   const qp = createQuotePreviewController({ doc, stage, transcript, input: quoteInput, quotes });
   doc.body.append(qp.quoteStrip);
+  const range = {getClientRects: () => [{left:100, top:120, width:120, height:20, bottom:140, right:220}]};
+  let reads = 0;
   win.getSelection = () => ({
     isCollapsed: false,
     rangeCount: 1,
     anchorNode: textNode,
     focusNode: textNode,
-    toString: () => "Important invariant",
-    getRangeAt: () => ({ getBoundingClientRect: () => ({ left: 100, top: 120, width: 120, height: 20, bottom: 140 }) }),
+    toString: () => { reads++; return "Important invariant"; },
+    getRangeAt: () => range,
     removeAllRanges() {},
   });
   transcript.dispatchEvent({ type: "pointerup" });
   assert.equal(qp.floatingAction.hidden, false);
+  assert.equal(reads, 0);
   qp.floatingAction.click();
+  assert.equal(reads, 1);
   assert.deepEqual(quotes, ["Important invariant"]);
   assert.equal(qp.quoteStrip.querySelectorAll("[data-quote-preview]").length, 1);
   const original = qp.quoteStrip.firstChild;

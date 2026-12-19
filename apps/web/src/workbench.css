@@ -6169,10 +6169,16 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   border-inline-start: 3px solid var(--rsi-accent);
 }
 .rsi-quote-chip > span { color: var(--rsi-text-muted); }
-.rsi-quote-selection-btn {
+.rsi-text-interaction {
   position: absolute;
   z-index: 20;
-  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 8px);
+}
+@media (pointer: coarse) {
+  .rsi-text-interaction :is(button, a) { min-height: 44px; min-width: 44px; }
+}
+.rsi-quote-selection-btn {
   padding: 5px 12px;
   border: 1px solid var(--rsi-border);
   border-radius: 999px;

@@ -309,6 +309,14 @@ and enforce the complete client composition contract:
   Copy and attachments stay with the row. Leaving native Chat or evicting
   a row retires its renderers and conceals revealed values. Imports,
   inherited messages and Trajectory use the native text renderer.
+- `conversation.chat.text-interaction` handles a current native Chat
+  selection (key `selection`) or an explicitly claimed context menu
+  (key `contextmenu`) over message content. The renderer reads
+  `trigger`, calls `readText()` for the still selected text or null, and
+  may `clearSelection()` or `dismiss()`. A stale action cannot read or
+  clear a newer selection. Esc, scrolling, outside activation, leaving
+  Chat or changing Sessions closes the action. Quote text is the native
+  selection fallback. Unclaimed context menus stay with the browser.
 - In native Chat, `conversation.chat.markdown.fence` wraps the source of
   each assistant code block. The key is the lower-case language token
   (default `text`). Layers can call `renderChildren` to retain the literal

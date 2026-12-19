@@ -646,6 +646,12 @@ export function mountWorkbenchApp(
     input: promptInput,
     transcript,
     quotes: controller.store.getSnapshot().draft.quotes,
+    interaction(trigger) {
+      const name = "conversation.chat.text-interaction";
+      if (controller.store.getSnapshot().viewMode !== "chat") return;
+      if (trigger === "contextmenu" && !slots.contributionsFor(name).some(item => item.key === trigger)) return;
+      return composition.handles[name];
+    },
     onQuotesChange: updateComposer,
   });
 
@@ -3068,6 +3074,7 @@ export function mountWorkbenchApp(
         }
         if (replaced) {
           userTextRenderer.conceal();
+          quotePreview.dismiss();
           durableRows.messages?.show();
           lastDurableTurns = [];
           turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
@@ -3091,6 +3098,7 @@ export function mountWorkbenchApp(
     if (transcript.hidden) return;
     const locale = localeStore.getSnapshot();
     const modeChanged = previousTranscriptMode !== state.viewMode;
+    if (modeChanged) quotePreview.dismiss();
     if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
     if (nativeOffset !== undefined && !flowSource) {
@@ -3197,6 +3205,7 @@ export function mountWorkbenchApp(
     syncStagePanels();
     if (!transcript.hidden) return renderTranscript(false, true);
     userTextRenderer.conceal();
+    quotePreview.dismiss();
     trajectoryTools.hidden = true;
     durableRows.messages?.show();
     if (displayedChat !== null) {
@@ -3978,6 +3987,7 @@ export function mountWorkbenchApp(
       sessionPanel.releaseSession();
       chatFlow?.show(false);
       durableRows.messages?.show();
+      quotePreview.dismiss();
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {

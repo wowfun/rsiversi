@@ -1447,6 +1447,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkSelectionActions(context, serverOrigin, locale);
     await checkReplyImages(context, serverOrigin, locale);
     await checkFenceLayers(context, serverOrigin, locale);
     await checkToolImages(context, serverOrigin, locale);
@@ -6226,6 +6227,107 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkSelectionActions(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      const zh=locale!=="en";
+      env.controller.store.setState(s=>({...s,entries:[{role:"assistant",id:"select",text:zh
+        ?"请核对**第二张**图的读数。\n\n这里是下一段。"
+        :"Check the **second** chart.\n\nThis is the next paragraph.",turnId:"q",factSeq:3}]}));
+      const area=()=>document.querySelector('[data-entry-id="select"] .rsi-entry-body');
+      env.select=(index=0,show=true)=>{
+        const el=area().querySelectorAll("p")[index];
+        getSelection().selectAllChildren(el);
+        if (show) el.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
+      };
+      env.menu=()=>{
+        const el=area().querySelector("p");
+        const evt=new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:380,clientY:106});
+        el.dispatchEvent(evt);
+        return evt.defaultPrevented;
+      };
+      env.selections=[];
+      env.installSelection=key=>{
+        env.slots.forGeneration(key+"@1",key).register({
+          slot:"conversation.chat.text-interaction",key,id:key,order:1,
+          render(host,ctx) {
+            env.selections.push(ctx);
+            const b=document.createElement("button");
+            b.type="button";
+            b.className="rsi-quote-selection-btn";
+            b.textContent=zh?"复制选中内容":"Copy selection";
+            b.dataset.trigger=ctx.props.trigger;
+            b.onclick=()=>{
+              env.selected=ctx.props.readText();
+              ctx.props.clearSelection();
+              ctx.props.dismiss();
+            };
+            host.append(b);
+          },
+        });
+      };
+    },locale);
+    const action=page.locator(".rsi-text-interaction");
+    const quote=action.locator("[data-action=quote-selection]");
+    const native=()=>page.evaluate(()=>window.__E2E__.select());
+    assert(!await page.evaluate(()=>window.__E2E__.menu()));
+    await native();
+    await quote.waitFor();
+    const old=await quote.elementHandle();
+    const selected=await page.evaluate(()=>window.getSelection().toString());
+    const bounds=()=>action.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      const t=document.querySelector("#rsi-conversation-transcript").getBoundingClientRect();
+      return r.top>=t.top-1 && r.bottom<=t.bottom+1 && r.left>=t.left-1 && r.right<=t.right+1;
+    });
+    assert(await bounds());
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"quote-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.installSelection("selection"));
+    const copy=action.locator("[data-trigger=selection]");
+    await copy.waitFor();
+    await old.evaluate(el=>el.click());
+    assert.equal(await page.locator(".rsi-quote-chip").count(),0,"retired native action is inert");
+    await copy.click();
+    assert.equal(await page.evaluate(()=>window.__E2E__.selected),selected);
+    await action.waitFor({state:"detached"});
+    await native();
+    await copy.waitFor();
+    const stale=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const old=env.selections.at(-1).props;
+      env.select(1,false);
+      const text=old.readText();
+      old.clearSelection();
+      return [text,!!getSelection().toString()];
+    });
+    assert.deepEqual(stale,[null,true]);
+    await action.waitFor({state:"detached"});
+    await native();
+    await copy.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("selection@1"));
+    assert(await quote.evaluate(el=>el===document.activeElement));
+    await quote.press("Enter");
+    assert.equal(await page.locator(".rsi-quote-chip").getAttribute("title"),selected);
+    assert(await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.installSelection("contextmenu");
+      return env.menu();
+    }));
+    await action.locator("[data-trigger=contextmenu]").waitFor();
+    assert(await bounds());
+    await page.keyboard.press("Escape");
+    await action.waitFor({state:"detached"});
+    await native();
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    await action.waitFor({state:"detached"});
+    assert(await page.evaluate(()=>window.__E2E__.selections.every(ctx=>!ctx.isActionValid()&&ctx.props.readText()===null)));
   } finally { await page.close(); }
 }
 
