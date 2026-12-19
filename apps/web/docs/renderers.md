@@ -545,6 +545,13 @@ and enforce the complete client composition contract:
   page. Each ordered list receives `subject: {kind: "item", pluginId, id}`.
   A contribution can decline by rendering nothing. A focused removal
   returns to Back. Replacing only the page keeps these lists in place.
+  In the expanded Host inventory, `plugins.row.config` is keyed by
+  `module#instance`. The desired plugin names the module, falling back
+  to the observed plugin. Only a matching row offers configuration.
+  Selecting it passes `view: "page"` to the renderer. The three detail
+  lists receive `subject: {kind: "row", row: {rowId, moduleName, enabled}}`.
+  Configuration stays with the renderer's existing settings API. The
+  directory supplies no mutation callback or raw configuration.
   The root factory `plugins.detail.shell` renders a title, optional status,
   description, notice, action, local artwork, preview and labelled facts.
   Artwork uses same-origin resources or object URLs owned by the caller.

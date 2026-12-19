@@ -93,7 +93,18 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController, si
   }
 }
 
-type PluginSubject = {kind: "item"; pluginId: string; id: string};
+type HostInstance = HostPluginPage["plugins"][number];
+type PluginSubject =
+  | {kind: "item"; pluginId: string; id: string}
+  | {kind: "row"; row: {rowId: string; moduleName: string; enabled: boolean}};
+
+function instanceState(row: HostInstance) {
+  return row.observed?.state ?? (row.enabled ? "unobserved" : "disabled");
+}
+
+function moduleOf(row: HostInstance) {
+  return row.desired_plugin ?? row.observed?.plugin;
+}
 
 function mountPluginDetail(
   panel: HTMLElement,
@@ -225,7 +236,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     target.focus();
   }
 
-  function openSettings(page: PluginPage | RegisteredSlotContribution, entry: HTMLButtonElement) {
+  function openSettings(page: PluginPage | RegisteredSlotContribution | HostInstance, entry: HTMLButtonElement) {
     if (page === "mcp") {
       select("connectors");
       panels.get("connectors")!.panel.querySelector("h2")!.focus();
@@ -242,16 +253,42 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     detail.scrollTop = 0;
     function backToList() {
       showOverview();
-      (entry.hidden ? filter : entry).focus();
+      if (!entry.isConnected) summary.focus();
+      else (entry.hidden ? filter : entry).focus();
     }
     if (typeof page === "string") {
       settings = {entry, ...mountPluginSettings(detail, page, controller.mux, backToList, handles["plugins.item.control"])};
       return;
     }
 
+    const back = button(t("pluginSettings.back"), backToList, "rsi-btn-ghost");
+    if ("instance" in page) {
+      const row = {rowId:page.instance, moduleName:moduleOf(page)!, enabled:page.enabled};
+      const parts = mountPluginDetail(detail, handles, {kind:"row", row}, back);
+      const heading = element("div");
+      const form = element("div");
+      parts.body.append(heading, form);
+      const release = slots.mountFactory("plugins.detail.shell", heading, {
+        title:row.rowId, description:row.moduleName, statusTag:t("plugin.state." + instanceState(page)),
+      }, {focusOnRemoval:() => back.focus()});
+      const config = handles["plugins.row.config"]!.mountOutlet(form, {
+        entryKey:entry.dataset.configureRow, props:{view:"page"},
+        onSelection(view, hadFocus) {
+          if (!view && settings?.entry === entry) backToList();
+          else if (hadFocus) focusDetail();
+        },
+      });
+      settings = {entry, dispose() {
+        config.dispose();
+        release();
+        parts.dispose();
+      }};
+      focusDetail();
+      return;
+    }
+
     const {pluginId, id} = page;
-    const parts = mountPluginDetail(detail, handles, {kind:"item", pluginId, id},
-      button(t("pluginSettings.back"), backToList, "rsi-btn-ghost"));
+    const parts = mountPluginDetail(detail, handles, {kind:"item", pluginId, id}, back);
     const props = (active: () => boolean) => ({
       view: "page", entryId: id,
       clearSelection() { if (active()) backToList(); },
@@ -349,6 +386,31 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const panels = new Map<PluginTab, {panel: HTMLElement; control: HTMLButtonElement}>();
   let selected: PluginTab | undefined;
 
+  let stopConfigs: (() => void) | undefined;
+  function syncRowLinks() {
+    if (!installedPage) return;
+    const items = slots.contributionsFor("plugins.row.config");
+    if (!items.length && !inventory.querySelector("[data-configure-row]")) return;
+    installedPage.plugins.forEach((row, i) => {
+      const plugin = moduleOf(row);
+      if (!plugin) return;
+      const key = plugin + "#" + row.instance;
+      const line = inventory.children[i]!;
+      const previous = line.querySelector("[data-configure-row]");
+      if (!items.some(item => item.key === key)) {
+        if (previous === doc.activeElement) summary.focus();
+        previous?.remove();
+      } else if (!previous) {
+        const action = button(t("plugins.configure"), () => {
+          if (inventoryMessage !== "plugin.state.loading") openSettings(row, action);
+        });
+        action.dataset.configureRow = key;
+        action.setAttribute("aria-label", t("plugins.configureInstance", {name:row.instance}));
+        line.append(action);
+      }
+    });
+  }
+
   function showInventory(page: HostPluginPage) {
     summary.textContent = t("settings.plugins.hostInventory") + " (" + page.total + ")";
     inventory.replaceChildren();
@@ -357,9 +419,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     if (!page.plugins.length) inventory.append(element("p", t(page.total ? "plugins.emptyPage" : "plugins.empty")));
     for (const row of page.plugins) {
       const line = element("div", "", "rsi-card-header");
-      const plugin = row.desired_plugin ?? row.observed?.plugin;
+      const plugin = moduleOf(row);
       const name = plugin && plugin !== row.instance ? row.instance + " (" + plugin + ")" : row.instance;
-      const state = row.observed?.state ?? (row.enabled ? "unobserved" : "disabled");
+      const state = instanceState(row);
       line.append(element("span", name), element("span", t("plugin.state." + state),
         state === "active" ? "rsi-pill is-ok" : "rsi-pill"));
       inventory.append(line);
@@ -370,6 +432,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const next = page.next_offset;
     if (next !== null) pages.append(button(t("page.next"), () => void loadInventory(next)));
     if (pages.childElementCount) inventory.append(pages);
+    if (handles["plugins.row.config"]) {
+      stopConfigs ??= slots.subscribe("plugins.row.config", syncRowLinks);
+      syncRowLinks();
+    }
   }
 
   let inventoryMessage = "";
@@ -606,6 +672,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       drag.cancel();
       workspaceActions?.abort();
       stopModel();
+      stopConfigs?.();
       stopSetup();
       stopProfile?.();
       stopMarket?.();

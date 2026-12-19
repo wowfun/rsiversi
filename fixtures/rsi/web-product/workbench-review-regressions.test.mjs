@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkPluginRows(context, serverOrigin, locale);
     await checkPluginSubjects(context, serverOrigin, locale);
     await checkPluginDetail(context, serverOrigin, locale);
     await checkPluginTabs(context, serverOrigin, locale);
@@ -6344,6 +6345,78 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkPluginRows(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    const inventory=page.locator(".rsi-plugin-status");
+    const summary=inventory.locator("summary");
+    await summary.click();
+    await inventory.getByText("fixture-0 (rsi.fixture)",{exact:true}).waitFor();
+    const link=inventory.locator("[data-configure-row]");
+    assert.equal(await link.count(),0);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const scope=env.slots.forGeneration("entry@1","entry");
+      env.rowVisits=[];
+      env.dropRow=scope.register({
+        slot:"plugins.row.config",key:"rsi.fixture#fixture-0",id:"color",
+        render(host,ctx) {
+          env.rowVisits.push(ctx);
+          const input=document.createElement("input");
+          input.className="rsi-input";
+          input.id="config-field";
+          input.setAttribute("aria-label","Label");
+          host.append(input);
+        },
+      });
+      scope.register({
+        slot:"plugins.detail.badge",id:"row",
+        render(host,ctx) {
+          const {subject}=ctx.props;
+          if(subject.kind==="row"&&subject.row.enabled&&subject.row.moduleName==="rsi.fixture") host.textContent="Local "+subject.row.rowId;
+        },
+      });
+    });
+    const matches=await link.count();
+    console.info("config rows",matches);
+    assert.equal(matches,1);
+    assert.equal(await page.evaluate(()=>window.__E2E__.rowVisits.length),0);
+    await link.click();
+    const title=page.locator('[data-factory="plugins.detail.shell"] h2');
+    assert.equal(await title.textContent(),"fixture-0");
+    assert.ok(await title.evaluate(el=>el===document.activeElement));
+    assert.ok(await page.getByText("Local fixture-0",{exact:true}).isVisible());
+    const field=page.locator("#config-field");
+    await field.fill("Ocean");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"row-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.slots.forGeneration("unused@1","unused").register({
+      slot:"plugins.row.config",key:"rsi.fixture#absent",id:"unused", render(){},
+    }));
+    assert.equal(await field.inputValue(),"Ocean");
+    await page.getByRole("button",{name:locale==="en"?"Back to Installed":"返回已安装",exact:true}).click();
+    assert.ok(await link.evaluate(el=>el===document.activeElement));
+    await link.click();
+    await field.focus();
+    const end=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.dropRow();
+      return [env.rowVisits.map(ctx=>ctx.props.view),env.rowVisits.filter(ctx=>ctx.isActionValid()).length,
+        env.rpcLog.filter(call=>call.path.includes("configuration/plugins/3")).length];
+    });
+    console.info("row visits",JSON.stringify(end));
+    assert.deepEqual(end,[["page","page"],0,1]);
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    assert.equal(await link.count(),0);
+    assert.equal(await field.count(),0);
+  } finally { await page.close(); }
 }
 
 async function checkPluginSubjects(context,origin,locale) {

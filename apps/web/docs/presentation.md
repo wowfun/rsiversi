@@ -1809,6 +1809,11 @@ Opening Plugins or a settings page does not query the Host inventory.
 Closing Plugins cancels the inventory read and releases its tabs, shortcuts,
 disclosure and Back action. A retained control cannot start work or close a
 later panel.
+A configurable Host instance opens its own page with the observed status,
+module and instance name. Back returns to the originating control. Removing
+its renderer restores the inventory and focuses the disclosure if the
+control is gone. These actions need no inventory refresh.
+
 Expanding the disclosure reads its first page on demand. Collapsing it and
 returning in the same workspace preserves the current page. Refresh reads
 that page again. Keep the last successful rows visible while refreshing or
