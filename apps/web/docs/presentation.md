@@ -2287,7 +2287,9 @@ switching Sessions in this window. A file, plan or compaction summary gets
 one tab per source. Opening the same source selects its existing tab.
 Close by button, middle click or context menu. Keep the selected tab visible
 and restore focus to its neighbor on close. Only the selected document
-mounts its viewer. Browser addresses remain an explicit window preference.
+mounts its viewer. A delayed file read must preserve the focus chosen after
+it began, including the Close control when reopening the inspector. Browser
+addresses remain an explicit window preference.
 
 ### Conversation evidence
 

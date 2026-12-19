@@ -13672,6 +13672,9 @@ async function checkWorkDetails(page, locale) {
     assert(await open.evaluate(el => el === document.activeElement));
     await open.press("Enter");
     assert(await open.isHidden());
+    if (await page.locator('#rsi-inspector-selected[data-dock-strip-tab^="document:file-"]').count()) {
+      await page.locator("#rsi-inspector iframe:visible").first().waitFor({timeout:3000});
+    }
     assert(await page.locator('[data-action="close-inspector"]').evaluate(el => el === document.activeElement));
     await page.keyboard.press("Escape");
     assert(await open.evaluate(el => el === document.activeElement));

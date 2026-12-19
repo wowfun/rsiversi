@@ -690,6 +690,7 @@ export function mountWorkspaceFiles(
 
   async function open(file: WorkspaceFileSelection & {button?: HTMLButtonElement}, forceReload = false) {
     const {path, name} = file;
+    const opener = doc.activeElement;
     const needsReveal = !selected || viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
     let revealed = false;
     const revealLayout = () => {
@@ -698,7 +699,7 @@ export function mountWorkspaceFiles(
       if (needsReveal) {
         const active = doc.activeElement;
         const shouldFocusToggle =
-          !active || active === doc.body || active === file.button || !file.button || tree.contains(active);
+          !active || active === doc.body || active === opener || active === file.button;
         showNavigator(false);
         toolbar.hidden = false;
         if (shouldFocusToggle) toggle.focus();
