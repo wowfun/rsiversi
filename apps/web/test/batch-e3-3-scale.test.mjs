@@ -425,6 +425,8 @@ function createFakeEnv() {
   const win = {
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     localStorage,
+    requestAnimationFrame: callback => setImmediate(() => callback(performance.now())),
+    cancelAnimationFrame: globalThis.clearImmediate,
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
     innerWidth: 1440,
