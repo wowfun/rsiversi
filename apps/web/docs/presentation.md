@@ -1369,7 +1369,10 @@ An admitted workflow child or a subagent in Session activity can open its
 conversation beside the parent. The right pane shows the child's own recorded
 messages, including masked user text and disclosed tool results. It offers
 earlier messages and an explicit refresh. If refresh cannot reopen the child,
-the pane clears its previous rows and cursor. The parent keeps its selection and
+the pane clears its previous rows and cursor. Replacing a child presentation
+keeps loaded pages. If the outgoing presentation had focus, it returns
+to Refresh. On touch screens the actions within this pane have a 44 pixel
+minimum target. The parent keeps its selection and
 composer. Closing the pane or switching parent Sessions releases outstanding
 reads. The pane retains no messages in browser storage.
 For an attached Session the inspector also subscribes to its background-job

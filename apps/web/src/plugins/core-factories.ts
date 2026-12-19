@@ -209,23 +209,8 @@ const sharedFactories = {
   },
 
   "conversation.content": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const section = doc.createElement("section");
-    section.className = "rsi-conversation-content-shell";
-    section.dataset.factory = "conversation.content";
-    section.dataset.sessionId = ctx.sessionId ?? "";
-    const header = doc.createElement("div");
-    header.className = "rsi-conversation-content-header";
-    mountLocalSlot(ctx, "header", header, disposers);
-    const body = doc.createElement("div");
-    body.className = "rsi-conversation-content-body";
-    if (!mountLocalSlot(ctx, "body", body, disposers)) {
-      body.textContent = asString(ctx.props?.emptyText);
-    }
-    section.append(header, body);
-    container.replaceChildren(section);
-    return withCleanup(disposers);
+    const {placeHistory} = ctx.props as {placeHistory(host:HTMLElement): void};
+    placeHistory(container);
   },
 
   "conversation.images.content": (container, ctx) => {

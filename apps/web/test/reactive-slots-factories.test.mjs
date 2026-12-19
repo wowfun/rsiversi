@@ -1300,7 +1300,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     "conversation.approval.card": { title: "Run shell", summary: "ls", onDecision: d => factoryEvents.push(`appr:${d}`) },
     "conversation.chat.reasoning.content": { text: "**Step 1**" },
     "conversation.chat.user.content": { text: "Hello user" },
-    "conversation.content": { emptyText: "Ready" },
+    "conversation.content": { placeHistory: host => host.append(host.ownerDocument.createElement("ol")) },
     "conversation.images.content": { images: [{ src: "blob:1", name: "img1" }], openImage: i => factoryEvents.push(`img:${i}`) },
     "conversation.session.panel.details": { rows: [{ label: "Env", value: "Local" }] },
     "conversation.session.panel.fold": { title: "Tools", description: "3 active" },

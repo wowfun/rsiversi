@@ -10338,13 +10338,61 @@ async function checkToolResults(page, locale) {
     assert.equal(await childPane.locator('textarea').count(),0);
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),'sess_a');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'child-chat-'+locale+'.png')});
-    await page.evaluate(() => { window.__E2E__.childRemoved = true; });
+    const initialChildList = await childPane.getByRole("list").elementHandle();
+    await page.evaluate(locale => {
+      const env=window.__E2E__;
+      env.histories=[];
+      env.presentChild=(factory)=>{
+        const gen=env.slots.forGeneration("child-"+factory+"@1","child-"+factory);
+        const render=(host,ctx)=>{
+          env.histories.push(ctx);
+          const marker=document.createElement("button");
+          marker.className="rsi-btn";
+          marker.textContent=locale==="en"?"Latest message":"最新消息";
+          marker.dataset.child=String(factory);
+          marker.onclick=()=>host.querySelector("li:last-child")?.scrollIntoView();
+          host.append(marker);
+          ctx.props.placeHistory(host);
+        };
+        return factory ? gen.registerFactory("conversation.content",{render}) :
+          gen.register({slot:"sidebar.chat.conversation",id:"child",render});
+      };
+      env.removeFactory=env.presentChild(true);
+    },locale);
+    const factory=childPane.locator("[data-child=true]");
+    await factory.focus();
+    await page.evaluate(()=>{window.__E2E__.removeView=window.__E2E__.presentChild(false);});
     const refreshChild = childPane.getByRole('button',{name:zh ? '刷新':'Refresh'});
+    assert(await refreshChild.evaluate(el=>el===document.activeElement));
+    const custom=childPane.locator("[data-child=false]");
+    await custom.focus();
+    const controls=await childPane.locator("button:visible").evaluateAll(buttons=>buttons.map(b=>b.getBoundingClientRect().height));
+    console.info("child actions",JSON.stringify(controls));
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(controls.length===2 && controls.every(h=>h>=44));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"child-view-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.removeView());
+    await factory.waitFor();
+    assert(await refreshChild.evaluate(el=>el===document.activeElement));
+    assert(await initialChildList.evaluate(el=>el.isConnected));
+    assert.equal(await childReads(),initialReads+2);
+    assert.equal(await treeReads(),initialInspections+2);
+    await page.evaluate(() => { window.__E2E__.childRemoved = true; });
     await refreshChild.click();
     await childPane.getByRole('status').getByText(zh ? /智能体树/ : /agent tree/).waitFor();
     assert.equal(await treeReads(), initialInspections + 3);
     assert.equal(await childReads(), initialReads + 2);
     assert.equal(await childPane.locator('li').count(),0);
+    const retired=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.removeFactory();
+      const empty=document.createElement("div");
+      return env.histories.map(ctx=>{
+        ctx.props.placeHistory(empty);
+        return [ctx.props.childSessionId,ctx.isActionValid(),empty.childElementCount];
+      });
+    });
+    assert.deepEqual(retired,Array(3).fill(["sess_child_1",false,0]));
+    console.info("child bodies",JSON.stringify({retired:retired.length,history:await childReads()-initialReads,tree:await treeReads()-initialInspections}));
     assert.equal(await childPane.getByRole('button',{name:zh ? '加载更早的消息':'Load earlier messages'}).count(),0);
     await page.evaluate(() => { window.__E2E__.childRemoved = false; window.__E2E__.holdChildHistory = true; });
     await childPane.getByRole('button',{name:zh ? '刷新':'Refresh'}).click();
@@ -10510,10 +10558,12 @@ async function checkToolResults(page, locale) {
       state.controller.store.setState(s => ({...s,viewMode:'trajectory',entries:[entry]}));
     }, workflowEntry);
     await details(8).locator(':scope > summary').press('Enter');
+    // Closing the inspector can restore the pinned parent on wide screens.
+    const beforeWorkflow = await treeReads();
     await childRows.first().click();
     await childPane.getByRole('status').getByText(zh ? /智能体树/ : /agent tree/).waitFor();
     assert.equal(await childTab.getAttribute("title"), await childRows.first().innerText());
-    assert.equal(await treeReads(), beforeAsideInspection + 1);
+    assert.equal(await treeReads(), beforeWorkflow + 1);
     assert.equal(await childReads(), beforeAside + 1);
     await closePane.click();
     await page.evaluate(() => { window.__E2E__.childPaneProbe = false; window.__E2E__.childRemoved = false; });

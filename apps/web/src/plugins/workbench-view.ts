@@ -581,7 +581,7 @@ export function mountWorkbenchApp(
     },
   });
 
-  const childChat = createChildChat(controller, slots, dock);
+  const childChat = createChildChat(controller, slots, dock, composition.handles["sidebar.chat.conversation"]);
   const sessionPanel = createSessionPanel({
     doc,
     slots,

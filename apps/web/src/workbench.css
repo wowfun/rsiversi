@@ -1325,7 +1325,10 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-child-chat li { padding-block: 8px; border-block-end: 1px solid var(--rsi-border); }
 .rsi-child-chat li > div { white-space: pre-wrap; }
 .rsi-child-chat p:empty { display: none; }
-.rsi-child-history-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.rsi-child-history-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+@media (pointer: coarse) {
+  .rsi-child-chat :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
+}
 .rsi-workflow-value { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .rsi-workflow-detail .rsi-workflow-value { max-block-size: min(24rem, 45vh); overflow: auto; }
 .rsi-workflow-detail summary { cursor: pointer; padding-block: 6px; }

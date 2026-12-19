@@ -174,6 +174,13 @@ and enforce the complete client composition contract:
   viewport on touch screens. Removing the icon leaves
   keyboard focus on the toggle. Idle Agents and a different Session do
   not keep the old indicator.
+- After a successful child history read, `sidebar.chat.conversation`
+  presents the read-only list. Its fallback uses `conversation.content`.
+  Both receive `childSessionId` and `placeHistory(element)` to place the
+  one native list within the presentation. Authorization, paging, status
+  and Refresh stay with the parent. The renderer has no write or paging
+  capability. Replacement reuses the same list and conceals revealed
+  ranges. Failed refresh, closure and parent changes retire the presentation.
 - The Session panel owns two Session lists, `conversation.session.panel.environment.row`
   and `conversation.session.panel.section`. Both receive `presentation`
   (`docked` or `overlay`) and `dismissOverlay`, which only closes the overlay

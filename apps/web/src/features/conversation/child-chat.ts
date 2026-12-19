@@ -1,6 +1,6 @@
 import { pluginDockKey, type createDockStore } from "../../kernel/dockkit.ts";
 import { t } from "../../kernel/i18n.ts";
-import type { SlotRegistry } from "../../kernel/slots.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
 import type { Subagent } from "../../models/session-observations.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
@@ -9,7 +9,8 @@ import { createToolDisclosure } from "./tool-output.ts";
 
 export type OpenChildChat = (parent: string, child: string, label: string) => void;
 
-function mountHistory(host: HTMLElement, controller: WorkbenchController, parent: string, initial: string | Subagent) {
+function mountHistory(host: HTMLElement, controller: WorkbenchController, parent: string, initial: string | Subagent,
+  slots: SlotRegistry, owner: SlotAuthorityHandle | undefined) {
   const child = typeof initial === "string" ? initial : initial.sessionId;
   const doc = host.ownerDocument;
   const region = doc.createElement("section");
@@ -31,11 +32,37 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
   const header = doc.createElement("div");
   header.className = "rsi-child-history-actions";
   header.append(older, refresh);
-  region.append(header, notice, scroll);
+  const body = doc.createElement("div");
+  region.append(header, notice, body);
   host.append(region);
   const scope = new AbortController();
   const { signal } = scope;
   const {render:renderUser, conceal} = createUserText();
+  let release: (() => void) | undefined;
+  const focusOnRemoval = () => refresh.focus({preventScroll:true});
+  function props(valid: () => boolean) {
+    conceal();
+    return {
+      childSessionId:child,
+      placeHistory(element: HTMLElement) { if (valid()) element.append(scroll); },
+    };
+  }
+  function present() {
+    const mountFallback = (element: HTMLElement) =>
+      slots.mountFactory("conversation.content", element, props, {focusOnRemoval});
+    if (!owner) return mountFallback(body);
+    const outlet = owner.mountOutlet(body, {
+      props, mountFallback,
+      onSelection(_layer, restore) { if (restore) focusOnRemoval(); },
+    });
+    return () => outlet.dispose();
+  }
+  function clear() {
+    conceal();
+    scroll.replaceChildren();
+    release?.();
+    release = undefined;
+  }
   let before: number | null = null;
   async function load(earlier: boolean, target: string | Subagent = child) {
     refresh.disabled = older.disabled = true;
@@ -62,6 +89,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
       }
       if (earlier) scroll.prepend(rows);
       else { conceal(); scroll.replaceChildren(rows); }
+      release ??= present();
       before = page.before;
       older.hidden = before === null;
       notice.textContent = scroll.childElementCount ? "" : t("childChat.empty");
@@ -70,8 +98,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
       if (!earlier) {
         before = null;
         older.hidden = true;
-        conceal();
-        scroll.replaceChildren();
+        clear();
       }
       notice.textContent = error instanceof Error ? error.message : String(error);
     } finally {
@@ -82,10 +109,11 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
   older.onclick = () => void load(true);
   refresh.onclick = () => void load(false);
   void load(false, initial);
-  return () => { scope.abort(); conceal(); region.remove(); };
+  return () => { scope.abort(); clear(); region.remove(); };
 }
 
-export function createChildChat(controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>) {
+export function createChildChat(controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>,
+  owner: SlotAuthorityHandle | undefined) {
   const plugin = "rsi.subagent-chat";
   const registrar = slots.forGeneration(plugin, plugin);
   const key = pluginDockKey(plugin, "chat");
@@ -97,7 +125,7 @@ export function createChildChat(controller: WorkbenchController, slots: SlotRegi
       close();
       const remove = registrar.register({
         slot: "sidebar.right.tab", id: "chat", title: label, order: 90,
-        render: host => mountHistory(host, controller, parent, target),
+        render: host => mountHistory(host, controller, parent, target, slots, owner),
       });
       current = { parent, target, label, remove };
     }
