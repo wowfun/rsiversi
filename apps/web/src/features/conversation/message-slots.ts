@@ -14,11 +14,15 @@ export interface MessageRow {
     setChat(active: boolean): void;
   };
   actions?: HTMLElement;
+  bodyEl?: HTMLElement;
+  renderedMode?: "chat" | "trajectory";
+  userContent?: "native" | (() => void);
+  restoreMasks?: () => void;
   extra?: SlotOutletController;
   before?: SlotOutletController;
 }
 
-function focusCopy(row: MessageRow) {
+export function focusCopy(row: MessageRow) {
   row.actions?.querySelector<HTMLButtonElement>(".rsi-copy-message")?.focus({preventScroll:true});
 }
 
@@ -33,7 +37,15 @@ function remove(row: MessageRow, key: "extra" | "before") {
   if (focused) focusCopy(row);
 }
 
+export function releaseUser(row: MessageRow) {
+  const release = row.userContent;
+  if (typeof release !== "function") return;
+  row.userContent = undefined;
+  release();
+}
+
 export function releaseMessage(row: MessageRow) {
+  releaseUser(row);
   row.reasoning?.setChat(false);
   clearActions(row);
 }
@@ -52,6 +64,7 @@ export function createMessageSlots(
     refreshTurns(): void;
     openFile(path: string): void;
     transcript: HTMLElement;
+    renderUser(row: MessageRow, factory: boolean): void;
   },
 ) {
   let visible = false;
@@ -74,6 +87,26 @@ export function createMessageSlots(
   const decoration = watch("conversation.chat.user.before");
   const hasRenderers = () => !!(user() || assistant() || decoration());
   let enabled = hasRenderers();
+
+  const content = "conversation.chat.user.content";
+  const text = "conversation.user.text";
+  const nodes = watch("conversation.user.text.node", changed);
+  const custom = () => !!nodes() || registry.hasFactoryOverride(content) || registry.hasFactoryOverride(text);
+  let useFactory = custom();
+  function changed() {
+    const next = custom();
+    if (next === useFactory) return;
+    useFactory = next;
+    if (visible) refresh();
+  }
+  stops.push(registry.subscribeFactory(content, changed), registry.subscribeFactory(text, changed));
+
+  function updateUser(row: MessageRow) {
+    const factory = useFactory && !row.entry.imported && row.renderedMode === "chat";
+    if (factory && !visible) return;
+    if (!row.bodyEl || (factory ? typeof row.userContent === "function" : row.userContent === "native")) return;
+    options.renderUser(row, factory);
+  }
 
   const turnControls = watch("conversation.chat.turnTail", options.refreshTurns);
   const mounted = new Map<HTMLElement, {tail: TurnTail; outlet: SlotOutletController}>();
@@ -156,6 +189,10 @@ export function createMessageSlots(
     for (const row of rows.values()) {
       if (!row.el.parentNode) continue;
       row.reasoning?.setChat(visible);
+      if (row.entry.role === "user") {
+        if (visible) updateUser(row);
+        else releaseUser(row);
+      }
       if (visible && enabled) update(row);
       else clearActions(row);
     }
@@ -175,6 +212,7 @@ export function createMessageSlots(
     },
     render(row: MessageRow) {
       row.reasoning?.setChat(visible);
+      if (row.entry.role === "user") updateUser(row);
       if (enabled && visible) update(row);
     },
     dispose() {

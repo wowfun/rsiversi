@@ -1447,6 +1447,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkUserExtensions(context, serverOrigin, locale);
     await checkMaskLifetime(context, serverOrigin, locale);
     await checkReasoningBody(context, serverOrigin, locale);
     await checkTurnActions(context, serverOrigin, locale);
@@ -6221,6 +6222,91 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkUserExtensions(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.userPaints=[];
+      const sample="gh"+"p_"+"q".repeat(36);
+      const question=locale==="zh-CN"?"请检查":"Please review";
+      env.controller.store.setState(s=>({...s,
+        entries:[
+          {id:"import",role:"user",text:"Archive",factSeq:1,imported:"question"},
+          {id:"q",role:"user",text:"> "+sample+"\n\n"+question+" "+sample,turnId:"x",factSeq:2},
+        ],
+      }));
+      env.paint=kind=>{
+        const owner=env.slots.forGeneration(kind+"@1",kind);
+        const render=(host,ctx)=>{
+          env.userPaints.push(ctx);
+          const el=document.createElement("strong");
+          el.dataset.run=kind;
+          el.textContent=ctx.props.kind ? ctx.props.text : "Custom";
+          host.append(el);
+        };
+        if (kind==="part" || kind==="whole") {
+          owner.registerFactory(kind==="part"?"conversation.user.text":"conversation.chat.user.content",{render});
+        } else owner.register({id:kind,slot:"conversation.user.text.node",key:kind,order:1,render});
+      };
+    },locale);
+    const row=page.locator('[data-entry-id="q"]');
+    const eye=row.locator(".rsi-mask-toggle");
+    const paints=()=>page.evaluate(()=>window.__E2E__.userPaints
+      .filter(ctx=>ctx.isActionValid()).map(ctx=>[ctx.props.kind??"full",ctx.props.text.includes("q".repeat(36))]));
+    const paint=kind=>page.evaluate(k=>window.__E2E__.paint(k),kind);
+    const remove=kind=>page.evaluate(k=>window.__E2E__.slots.discardGeneration(k+"@1"),kind);
+    const exposed=()=>row.evaluate(el=>el.textContent.includes("q".repeat(36)));
+    await eye.first().waitFor();
+    assert.equal(await eye.count(),2);
+    assert.equal(await exposed(),false);
+    await eye.first().press("Enter");
+    assert.equal(await exposed(),true);
+    await paint("text");
+    assert.equal(await exposed(),false);
+    assert.deepEqual(await paints(),[["text",false]]);
+    await paint("secret");
+    assert.deepEqual(await paints(),[["text",false],["secret",false],["secret",false]]);
+    assert.equal(await row.locator("blockquote [data-run=secret]").count(),1);
+    await eye.last().press("Enter");
+    assert.equal(await exposed(),true);
+    assert.equal(await eye.first().getAttribute("aria-pressed"),"false");
+    assert.deepEqual(await paints(),[["text",false],["secret",false]]);
+    await eye.last().press("Enter");
+    assert.equal(await exposed(),false);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"user-runs-"+locale+".png")});
+    await paint("part");
+    assert.deepEqual(await paints(),[["full",true],["full",true]]);
+    await paint("whole");
+    assert.deepEqual(await paints(),[["full",true]]);
+    assert.equal(await row.locator(".rsi-copy-message").count(),1);
+    await remove("whole");
+    await remove("part");
+    assert.equal(await eye.count(),2);
+    const retired=await eye.last().elementHandle();
+    await eye.last().press("Enter");
+    await page.locator("#rsi-tab-trajectory").click();
+    assert.deepEqual(await paints(),[]);
+    assert.equal(await exposed(),false);
+    assert.equal(await retired.evaluate(button=>{
+      button.click();
+      return button.getAttribute("aria-pressed");
+    }),"false");
+    await page.locator("#rsi-tab-chat").click();
+    await eye.first().waitFor();
+    assert.equal((await paints()).length,3);
+    await remove("secret");
+    await remove("text");
+    assert.deepEqual(await paints(),[]);
+    assert.equal(await row.locator("[data-factory]").count(),0);
+    assert.equal(await eye.count(),2);
+    assert.equal(await exposed(),false);
+    console.info("user runs",await page.evaluate(()=>window.__E2E__.userPaints.length));
   } finally { await page.close(); }
 }
 

@@ -753,7 +753,11 @@ export class SlotRegistry {
   }
 
   hasFactory(name: FactoryName): boolean {
-    return !!this.#defaults?.[name] || this.#factories.get(name)?.entry !== undefined;
+    return !!this.#defaults?.[name] || this.hasFactoryOverride(name);
+  }
+
+  hasFactoryOverride(name: FactoryName): boolean {
+    return this.#factories.get(name)?.entry !== undefined;
   }
 
   subscribeFactory(name: FactoryName, listener: () => void): () => void {

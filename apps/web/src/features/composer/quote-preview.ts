@@ -20,6 +20,28 @@ export function splitLeadingBlockquotes(text: string): { quotes: string[]; body:
   return { quotes, body: lines.slice(i).join("\n") };
 }
 
+export function renderUserContent(
+  host: HTMLElement,
+  text: string,
+  paint: (container: HTMLElement, part: string) => void,
+) {
+  const {quotes, body} = splitLeadingBlockquotes(text);
+  if (!quotes.length) return paint(host, text);
+  const doc = host.ownerDocument;
+  for (const quote of quotes) {
+    const block = doc.createElement("blockquote");
+    block.className = "rsi-user-quote";
+    host.append(block);
+    paint(block, quote);
+  }
+  if (body.trim()) {
+    const rest = doc.createElement("div");
+    rest.className = "rsi-user-body-text";
+    host.append(rest);
+    paint(rest, body);
+  }
+}
+
 export interface QuotePreviewController {
   readonly quoteStrip: HTMLDivElement;
   readonly floatingAction: HTMLButtonElement;

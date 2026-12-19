@@ -2,6 +2,7 @@ import { streamMarkdown } from "./markdown.ts";
 import type { CopyText } from "../features/conversation/copy-button.ts";
 import { workspaceToast } from "./archive-session.ts";
 import { icon } from "../primitives/icon.ts";
+import { renderUserContent } from "../features/composer/quote-preview.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
 import {
   ALL_SLOT_CATALOG,
@@ -206,20 +207,6 @@ const sharedFactories = {
     return data.subscribe?.(update);
   },
 
-  "conversation.chat.user.content": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const wrap = doc.createElement("div");
-    wrap.className = "rsi-chat-user-content";
-    wrap.dataset.factory = "conversation.chat.user.content";
-    wrap.dataset.sessionId = ctx.sessionId ?? "";
-    if (!mountLocalSlot(ctx, "text", wrap, disposers)) {
-      wrap.textContent = asString(ctx.props?.text);
-    }
-    container.replaceChildren(wrap);
-    return withCleanup(disposers);
-  },
-
   "conversation.content": (container, ctx) => {
     const doc = container.ownerDocument ?? document;
     const disposers: (() => void)[] = [];
@@ -300,24 +287,6 @@ const sharedFactories = {
     }
     details.append(summary, body);
     container.replaceChildren(details);
-    return withCleanup(disposers);
-  },
-
-  "conversation.user.text": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const span = doc.createElement("span");
-    span.className = "rsi-user-text";
-    span.dataset.factory = "conversation.user.text";
-    const text = asString(ctx.props?.text);
-    const interactive = asBoolean(ctx.props?.interactive, true);
-    userText.render(span, text, interactive ? (button, action) => {
-      const toggle = () => { if (ctx.isActionValid()) action(); };
-      button.addEventListener("click", toggle);
-      disposers.push(() => button.removeEventListener("click", toggle));
-    } : null);
-    container.replaceChildren(span);
-    disposers.push(() => userText.conceal(span));
     return withCleanup(disposers);
   },
 
@@ -557,6 +526,49 @@ export function installWorkbenchComposition(
 
   const factories: Record<FactoryName, FactoryRenderer> = {
     ...sharedFactories,
+    "conversation.chat.user.content": (container, ctx) => {
+      const disposers: (() => void)[] = [];
+      const interactive = asBoolean(ctx.props?.interactive, true);
+      const wrap = container.ownerDocument.createElement("div");
+      wrap.className = "rsi-chat-user-content";
+      wrap.dataset.factory = "conversation.chat.user.content";
+      container.replaceChildren(wrap);
+      renderUserContent(wrap, asString(ctx.props?.text), (host, text) => {
+        disposers.push(slots.mountFactory("conversation.user.text", host, {text, interactive}));
+      });
+      return withCleanup(disposers);
+    },
+    "conversation.user.text": (container, ctx) => {
+      const doc = container.ownerDocument;
+      const disposers: (() => void)[] = [];
+      const span = doc.createElement("span");
+      span.className = "rsi-user-text";
+      span.dataset.factory = "conversation.user.text";
+      const interactive = asBoolean(ctx.props?.interactive, true);
+      const node = handles["conversation.user.text.node"];
+      container.replaceChildren(span);
+      disposers.push(() => userText.conceal(span));
+      userText.render(span, asString(ctx.props?.text), interactive ? (button, action) => {
+        const toggle = () => { if (ctx.isActionValid() && button.checkVisibility()) action(); };
+        button.addEventListener("click", toggle);
+        disposers.push(() => button.removeEventListener("click", toggle));
+      } : null, node && ((parent, kind, text) => {
+        const host = doc.createElement("span");
+        parent.append(host);
+        const outlet = node.mountOutlet(host, {
+          entryKey:kind, props:{kind, text}, fallback:() => doc.createTextNode(text),
+        });
+        disposers.push(outlet.dispose);
+        return visible => {
+          if (visible) {
+            if (!ctx.isActionValid()) { parent.textContent = text; return; }
+            parent.replaceChildren(host);
+          }
+          outlet.show(visible);
+        };
+      }));
+      return withCleanup(disposers);
+    },
     "sidebar.panel.icon": (host, ctx) => {
       const {id, size, active, fallback} = ctx.props as {id:string; size:number; active:boolean; fallback?:Node};
       const owner = handles["sidebar.panellist"];

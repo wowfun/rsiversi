@@ -298,6 +298,17 @@ and enforce the complete client composition contract:
   Actions share the closing reply or use one standalone row after the turn.
   Both layouts keep the 44 px minimum touch target for standard buttons.
   Inherited history, imports and a running turn do not expose this site.
+- For a current Session user message, native Chat offers
+  `conversation.chat.user.content` with original `text` and `interactive`.
+  The default separates leading quotes and body and uses
+  `conversation.user.text` once per part with the same props. These trusted
+  in-document factories must preserve credential masking. Each
+  `conversation.user.text.node` renderer receives only its own `kind` and
+  display `text`. Key `text` paints a plain run and key `secret` paints
+  the masked value. Native reveal controls manage the original independently.
+  Copy and attachments stay with the row. Leaving native Chat or evicting
+  a row retires its renderers and conceals revealed values. Imports,
+  inherited messages and Trajectory use the native text renderer.
 - Native Chat appends `conversation.chat.user-actions` and
   `conversation.chat.assistant-actions` to the respective action rows,
   alongside copy. Their `messageId` is the stable entry ID in the current

@@ -11,7 +11,7 @@ import { agentPresetPicker, mountPresetLabel } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
-import { createMessageSlots, releaseMessage, type MessageRow } from "../features/conversation/message-slots.ts";
+import { createMessageSlots, focusCopy, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
 import { createChildChat } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
@@ -32,7 +32,7 @@ import { createImageLightbox } from "../features/conversation/image-lightbox.ts"
 import { createRichComposer, formatMention, type CommandClaim } from "../features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
-  splitLeadingBlockquotes,
+  renderUserContent,
 } from "../features/composer/quote-preview.ts";
 import { createModelMenu, createSearchableModelPicker, mountModelLabel } from "../features/composer/model-selection.ts";
 import { showConfirmation } from "../features/composer/confirmation.ts";
@@ -2303,11 +2303,8 @@ export function mountWorkbenchApp(
     outcome?: HTMLElement;
     stream?: ReturnType<typeof streamMarkdown>;
     hydrated?: boolean;
-    restoreMasks?: () => void;
     showReasoning?: boolean;
-    renderedMode?: "chat" | "trajectory";
     renderedLocale?: string;
-    bodyEl?: HTMLElement;
     tool?: ReturnType<typeof createToolDisclosure>;
   };
   const copyText = (text: string) => bridge.copyText(text);
@@ -2399,6 +2396,43 @@ export function mountWorkbenchApp(
     return body;
   }
 
+  function renderUser(row: MessageRow, factory: boolean) {
+    const body = row.bodyEl!;
+    const {entry} = row;
+    const focused = row.userContent && body.contains(doc.activeElement);
+    if (row.userContent === "native") userTextRenderer.conceal(body);
+    else releaseUser(row);
+    row.restoreMasks = undefined;
+    if (body.firstChild) body.replaceChildren();
+    if (factory) {
+      const host = doc.createElement("div");
+      body.append(host);
+      row.userContent = slots.mountFactory("conversation.chat.user.content", host,
+        {text:entry.text, interactive:true}, {
+          instanceId:"user:" + entry.id,
+          focusOnRemoval:() => focusCopy(row),
+        });
+    } else {
+      row.userContent = "native";
+      if (row.renderedMode === "trajectory") return userTextRenderer.render(body, entry.text);
+      renderUserContent(body, entry.text, userTextRenderer.render);
+    }
+    if (focused) focusCopy(row);
+    if (entry.files) {
+      let gallery: HTMLDivElement | undefined;
+      for (const file of entry.files) {
+        const thumb = attachmentThumbnail(file, "rsi-sent-image-thumb");
+        if (!thumb) continue;
+        if (!gallery) {
+          gallery = doc.createElement("div");
+          gallery.className = "rsi-message-images";
+          body.append(gallery);
+        }
+        gallery.append(thumb);
+      }
+    }
+  }
+
   const buildOrUpdateArticle = (
     row: TranscriptRow,
     entry: ConversationEntry,
@@ -2409,6 +2443,8 @@ export function mountWorkbenchApp(
   ) => {
     const previous = row.entry;
     if (previous.role === "user") {
+      releaseUser(row);
+      row.userContent = undefined;
       row.restoreMasks = undefined;
       userTextRenderer.conceal(row.el);
     }
@@ -2479,38 +2515,7 @@ export function mountWorkbenchApp(
     const body = streamedBody ?? createMessageBody(row);
     syncReasoning(row, showReasoning);
     if (entry.role === "user") {
-      const { quotes, body: userText } = viewMode === "chat"
-        ? splitLeadingBlockquotes(entry.text)
-        : { quotes: [] as string[], body: entry.text };
-      if (quotes.length > 0) {
-        for (const q of quotes) {
-          const bq = doc.createElement("blockquote");
-          bq.className = "rsi-user-quote";
-          userTextRenderer.render(bq, q);
-          body.append(bq);
-        }
-        if (userText.trim()) {
-          const textWrap = doc.createElement("div");
-          textWrap.className = "rsi-user-body-text";
-          userTextRenderer.render(textWrap, userText);
-          body.append(textWrap);
-        }
-      } else {
-        userTextRenderer.render(body, entry.text);
-      }
-      if (viewMode === "chat" && entry.files) {
-        let gallery: HTMLDivElement | undefined;
-        for (const file of entry.files) {
-          const thumb = attachmentThumbnail(file, "rsi-sent-image-thumb");
-          if (!thumb) continue;
-          if (!gallery) {
-            gallery = doc.createElement("div");
-            gallery.className = "rsi-message-images";
-            body.append(gallery);
-          }
-          gallery.append(thumb);
-        }
-      }
+      if (viewMode === "trajectory") renderUser(row, false);
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       clocks.append(actions, entry.timestampMs);
@@ -2667,6 +2672,7 @@ export function mountWorkbenchApp(
     let lastTurns: readonly AssembledTurn[] = [];
     const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, {
       transcript,
+      renderUser,
       finalReply(entry, turnNumber) {
         const turn = lastTurns[turnNumber - 1]!;
         return entry === turn.finalAssistantEntry && !turn.isStreaming
@@ -2902,7 +2908,8 @@ export function mountWorkbenchApp(
           row.restoreMasks();
           row.restoreMasks = undefined;
         }
-        messages?.render(row);
+        if (messages) messages.render(row);
+        else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", item?.nested === true);
           row.tool?.setMounted(true);

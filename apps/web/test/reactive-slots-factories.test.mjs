@@ -48,6 +48,8 @@ class MiniText extends MiniNode {
 }
 
 class MiniElement extends MiniNode {
+  checkVisibility() { return !this.hidden; }
+
   constructor(ownerDocument, tagName) {
     super(ownerDocument);
     this.nodeType = 1;
@@ -160,6 +162,7 @@ class MiniElement extends MiniNode {
 
 function createMiniDocument() {
   const doc = {
+    createTextNode(text) { return new MiniText(doc, text); },
     createElement(tag) {
       return new MiniElement(doc, tag);
     },
