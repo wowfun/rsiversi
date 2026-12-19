@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkAddActions(context, serverOrigin, locale);
     await checkPluginRows(context, serverOrigin, locale);
     await checkPluginSubjects(context, serverOrigin, locale);
     await checkPluginDetail(context, serverOrigin, locale);
@@ -6345,6 +6346,72 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkAddActions(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    const discover=page.locator('[data-plugin-tab="discover"]');
+    const market=page.locator("#rsi-plugins-discover");
+    await discover.click();
+    await market.getByRole("button",{name: locale==="en"?"Refresh":"刷新"}).click();
+    const summary=market.locator("summary");
+    await summary.waitFor();
+    const form=await market.locator("form").elementHandle();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.sources=[];
+      env.slots.forGeneration("source@1","source").register({
+        slot:"plugins.add.actions",id:"custom",
+        render(host,ctx) {
+          env.sources.push(ctx);
+          const action=document.createElement("button");
+          action.type="button";
+          action.className="rsi-btn";
+          action.id="custom-source";
+          action.textContent="Read guide";
+          action.onclick=ctx.props.onDismiss;
+          host.append(action);
+        },
+      });
+    });
+    const action=market.locator("#custom-source");
+    assert.equal(await action.count(),0);
+    await summary.click();
+    const input=market.locator('input[name="name"]');
+    await input.fill("Library");
+    await action.waitFor();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"source-"+locale+".png")});
+    await action.click();
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    await summary.click();
+    await action.waitFor();
+    await installed.click();
+    assert.equal(await action.count(),0);
+    await discover.click();
+    await action.waitFor();
+    await page.evaluate(()=>window.__E2E__.sources[0].props.onDismiss());
+    assert.equal(await input.inputValue(),"Library");
+    await action.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("source@1"));
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    await page.locator('[data-action="close-plugins"]').click();
+    const retired=await form.evaluate(node=>{
+      const env=window.__E2E__;
+      const count=()=>env.rpcLog.filter(call=>call.path.includes("/package-market/discover/")).length;
+      const before=count();
+      node.dispatchEvent(new Event("submit",{cancelable:true}));
+      return [env.sources.length,env.sources.filter(ctx=>ctx.isActionValid()).length,count()-before];
+    });
+    console.info("source retired",JSON.stringify(retired));
+    assert.deepEqual(retired,[3,0,0]);
+  } finally { await page.close(); }
 }
 
 async function checkPluginRows(context,origin,locale) {

@@ -524,6 +524,11 @@ and enforce the complete client composition contract:
   model button for a Session with teamwork enabled. The owner supplies its
   square size in CSS pixels and the accessible state. The icon has no action.
   The button keeps its label, focus and popover when the glyph changes.
+- `plugins.add.actions` adds ordered actions inside the open source
+  disclosure of Discover. Its `onDismiss()` closes the disclosure and
+  restores focus. It receives no source data or Host mutation authority.
+  Leaving Discover or closing the disclosure retires the actions.
+  The source form expires with the market view.
 - Each `plugins.tab` entry adds a manually activated tab to Plugins.
   Its title or ID names the tab. It renders only while selected and
   receives `page` (initially undefined), `openPage(key)` and `closePage()`.

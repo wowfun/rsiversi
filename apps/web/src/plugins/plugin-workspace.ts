@@ -171,7 +171,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   container.replaceChildren(header, notice, content);
 
   let stopProfile: (() => void) | undefined;
-  let stopMarket: (() => void) | undefined;
+  let market: ReturnType<typeof mountPackageMarket> | undefined;
   let connectors: ReturnType<typeof mountPluginSettings> | undefined;
   let settings: {entry: HTMLButtonElement; dispose(): void; dismiss?(): void} | undefined;
   const {element, button} = pluginControls(doc);
@@ -523,6 +523,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
         settings?.dismiss?.();
       }
       if (selected === "connectors") connectors?.dismiss?.();
+      if (selected === "discover") market?.syncActions();
       releaseTab?.();
       releaseTab = undefined;
     }
@@ -531,11 +532,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     panel.hidden = false;
     if (panel.hasChildNodes()) {
       if (tab === "workspace" && !workspaceActions) updateWorkspace();
+      if (tab === "discover") market?.syncActions();
       return;
     }
     if (typeof tab !== "string") releaseTab = mountTabPage(tab, panel);
     if (tab === "installed") panel.append(directory, listSize.divider, overview, detail);
-    if (tab === "discover") stopMarket = mountPackageMarket(panel, controller.mux);
+    if (tab === "discover") market = mountPackageMarket(panel, controller.mux, handles);
     if (tab === "connectors") {
       const servers = doc.createElement("div");
       servers.className = "rsi-plugin-detail";
@@ -675,7 +677,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       stopConfigs?.();
       stopSetup();
       stopProfile?.();
-      stopMarket?.();
+      market?.dispose();
       connectors?.dispose();
       closeDetail();
       showItems(undefined);

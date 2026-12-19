@@ -1,3 +1,4 @@
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { pluginControls } from "./plugin-configuration.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
@@ -11,7 +12,11 @@ interface Listing { id: string; source: Source; packages: Offer[] }
 interface Selection { installed: Package[]; more: boolean; listing: Listing | null; default_source: Source | null }
 type Operation = "status" | "discover" | "install" | "remove";
 
-export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
+export function mountPackageMarket(
+  panel: HTMLElement,
+  mux: MuxClient,
+  handles: InstalledWorkbenchComposition["handles"],
+) {
   const doc = panel.ownerDocument;
   const lifetime = new AbortController();
   let state: Selection | undefined;
@@ -55,13 +60,30 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
   const submit = element("button", "", "rsi-btn rsi-btn-primary");
   submit.type = "submit";
   form.append(hint, submit);
-  source.append(summary, form);
+  const actions = element("div", "", "rsi-inline-row");
+  source.append(summary, actions, form);
+  const extra = handles["plugins.add.actions"]?.mountOutlet(actions, {
+    visible:false,
+    props:valid => ({
+      onDismiss() {
+        if (!valid()) return;
+        source.open = false;
+        syncActions();
+        summary.focus();
+      },
+    }),
+    focusOnRemoval:() => summary.focus(),
+  });
+  function syncActions() {
+    extra?.show(source.open && !panel.hidden && !controls.hidden);
+  }
+  source.addEventListener("toggle", syncActions, {signal:lifetime.signal});
   form.addEventListener("submit", event => {
     event.preventDefault();
     void request("discover", {
       name: name.input.value.trim(), url: url.input.value.trim(), public_key: key.input.value.trim().toLowerCase(),
     });
-  });
+  }, {signal:lifetime.signal});
 
   const search = element("input", "", "rsi-input");
   search.type = "search";
@@ -130,7 +152,7 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
     empty.hidden = found || !intro.hidden;
     empty.textContent = t(offers.childElementCount ? "market.noMatches" : state?.listing ? "market.incompatible" : "market.empty");
   }
-  search.addEventListener("input", filter);
+  search.addEventListener("input", filter, {signal:lifetime.signal});
 
   function draw(selection: Selection) {
     const listing = selection.listing;
@@ -202,6 +224,7 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
       const detail = failure?.detail as Record<string, string> | undefined;
       if (detail?.code === "unauthorized") {
         refresh.hidden = controls.hidden = true;
+        syncActions();
         notice.textContent = t("market.owner");
       } else if (failure?.kind === "domain" && detail?.kind) {
         notice.textContent = t("market." + detail.kind, detail);
@@ -233,8 +256,12 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
   labels();
   const stop = localeStore.subscribe(labels);
   void request("status", {}, true);
-  return () => {
-    lifetime.abort();
-    stop();
+  return {
+    syncActions,
+    dispose() {
+      lifetime.abort();
+      extra?.dispose();
+      stop();
+    },
   };
 }
