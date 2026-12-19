@@ -2536,7 +2536,9 @@ window.__E2E__ = {
     const compactExport = page.locator('[data-action="export-markdown"]');
     assert(await compactExport.isHidden());
     await moreActions.press('Enter');
-    assert(await compactExport.evaluate(el => el === document.activeElement));
+    const firstAction = page.locator('.rsi-inspector-choices button:enabled').first();
+    assert.equal(await firstAction.getAttribute("data-action"), "session-feedback");
+    assert(await firstAction.evaluate(el => el === document.activeElement));
     const compactTerminal = page.locator('.rsi-topbar [data-dock-tab="terminal"]');
     assert(await compactTerminal.isVisible());
     await page.keyboard.press('Escape');
@@ -2559,7 +2561,7 @@ window.__E2E__ = {
     await moreActions.click();
     const jsonExport = page.locator('[data-action="export-json"]');
     assert(await compactExport.isDisabled() && await jsonExport.isDisabled());
-    assert(await page.locator('.rsi-topbar [data-dock-tab="files"]').evaluate(el => el === document.activeElement));
+    assert(await firstAction.evaluate(el => el === document.activeElement));
     await page.evaluate(() => window.__E2E__.declineSave());
     assert(await compactExport.isEnabled() && await jsonExport.isEnabled());
     await page.keyboard.press('Escape');
@@ -3584,6 +3586,8 @@ window.__E2E__ = {
     const expectedRemoteKey = createHash('sha256').update('ssh\0build\0/repo/a').digest('hex');
     await page.evaluate(() => { void window.__E2E__.controller.selectSession('remote-review'); });
     await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');
+    assert(await page.locator('#rsi-inspector').isHidden(), 'a fresh Session starts with the inspector closed');
+    await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     const remoteScopes = () => page.evaluate(() => window.__E2E__.rpcLog
       .filter(call => call.req?.operation === 'latest' && call.req.scope.conversation.id === 'remote-review')
       .map(call => call.req.scope.workspace));
@@ -3608,6 +3612,7 @@ window.__E2E__ = {
       void window.__E2E__.controller.selectSession('late-local-files');
     });
     await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');
+    await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     const earlyFind = page.locator('#rsi-file-navigator input[type=search]');
     await earlyFind.fill('notes');
     assert.equal(await catalogReads(), beforeRemoteFiles);
@@ -3768,6 +3773,8 @@ window.__E2E__ = {
     await projectPermission('workspace-write', 102);
     assert.deepEqual(await buttonsDisabled(), [false, false]);
     await findFile.press('Tab');
+    assert(await findFile.evaluate(el => document.activeElement?.popoverTargetElement?.classList.contains('rsi-search-settings')));
+    await page.keyboard.press('Tab');
     assert.equal(await creation.first().evaluate(el => el === document.activeElement), true);
     await page.keyboard.press('Tab');
     assert.equal(await creation.last().evaluate(el => el === document.activeElement), true);
@@ -4817,6 +4824,7 @@ window.__E2E__ = {
     })));
     const choose = page.locator('[data-action="choose-workspace"]');
     assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /workspace/ : /工作区/);
+    await page.evaluate(() => window.__E2E__.app.dock.selectRightTab({kind:"builtin",tab:"files"}));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     const inspector = page.locator('#rsi-inspector');
@@ -4833,7 +4841,8 @@ window.__E2E__ = {
     await page.keyboard.press('Enter');
     const filesTool = header.getByRole('button', {name: locale === 'en' ? 'Files' : '文件树', exact:true});
     await filesTool.waitFor();
-    assert.equal(await filesTool.evaluate(el => el === document.activeElement), true);
+    const startTool = header.locator('button[data-dock-tab="guide"]');
+    assert(await startTool.evaluate(el => el === document.activeElement));
     await page.keyboard.press('Escape');
     await filesTool.waitFor({state:'hidden'});
     assert.equal(await tools.evaluate(el => el === document.activeElement), true);
