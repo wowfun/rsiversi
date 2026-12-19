@@ -8211,6 +8211,8 @@ async function checkRightbar(context, origin, locale) {
       env.oldBars=env.bars.slice();
       return env.controller.selectSession("sess_b");
     });
+    assert(await root.isHidden(), "switching conversations closes the phone inspector");
+    await page.locator('[data-action="open-inspector"]').click();
     await root.waitFor();
     await root.click();
     await session.waitFor();
