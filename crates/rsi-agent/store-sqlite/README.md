@@ -849,7 +849,12 @@ are the contiguous suffix ending at the last selected terminal. Its first
 acceptance must own the earliest selected terminal. Only an earlier Turn
 that overlaps this interval can contribute stray Facts, so only overlapping
 histories need a Fact membership scan. Turn lookups borrow hot entries and
-move historical entries out of decoded pages.
+move historical entries out of decoded pages. A spilled Turn must have both
+terminal positions at or before the corresponding spill boundaries. After
+validation, a Last selection with enough completed Turns accepted beyond the
+Fact boundary can use the hot index alone. The overlap check still compares
+global Turn ordinals. Earlier cuts, shorter suffixes and All selections use
+the merged index so imports and overlapping Turns remain visible.
 Nonempty fork selections resolve on the validation lane. Empty selections retain
 the foreground indexed lookup. A Store-private LRU retains at most 256 successful
 fork boundaries, keyed by Session, invoking Turn and exact selection. Admission

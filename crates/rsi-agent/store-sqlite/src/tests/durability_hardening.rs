@@ -601,6 +601,137 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
     let backward = POINT_LOOKUPS.load(Ordering::Relaxed);
     assert_eq!(RANGE_SCANS.load(Ordering::Relaxed), 0);
     assert_eq!([forward, window, backward], [2, 2, 1]);
+
+    check_paged_forks(&store, &id).await;
+    check_spilled_terminal(&store, &id);
+}
+
+async fn check_paged_forks(store: &SqliteStore, id: &SessionId) {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+    store.inner.fact_materializations.store(0, Ordering::SeqCst);
+    static FORK_SCANS: AtomicU64 = AtomicU64::new(0);
+    store
+        .inner
+        .validation_reader()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(_, sql) = event
+                    && sql.contains("FROM session_index_pages")
+                {
+                    FORK_SCANS.fetch_add(1, Ordering::Relaxed);
+                }
+            }),
+        )
+        .unwrap();
+    let latest = TurnId::new("turn-24").unwrap();
+    for (point, n, end, scans) in [
+        (ForkPoint::through(&latest), 1, 72, 0),
+        (ForkPoint::before(&latest), 1, 69, 0),
+        (ForkPoint::through(&latest), 3, 72, 0),
+        (ForkPoint::through(&latest), 24, 72, 1),
+        (ForkPoint::through(&TurnId::new("turn-3").unwrap()), 1, 9, 1),
+    ] {
+        let selection = ForkTurnSelection::Last(std::num::NonZeroU64::new(n).unwrap());
+        let boundary = store
+            .resolve_fork_boundary(id, &point, selection)
+            .await
+            .unwrap();
+        assert_eq!(boundary.effective_turns, n);
+        assert_eq!(boundary.resolved_terminal_seq, end);
+        assert_eq!(boundary.resolved_terminal_control_seq, end / 3);
+        assert_eq!(boundary.resolved_after_seq, end - 3 * n);
+        assert_eq!(
+            FORK_SCANS.swap(0, Ordering::Relaxed),
+            scans,
+            "{point:?} Last({n})"
+        );
+    }
+    assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
+
+    // An earlier hot Turn contributes a Fact inside the selected interval.
+    // Its global ordinal includes the spilled prefix.
+    let selected = TurnId::new("turn-74").unwrap();
+    let intervening = SessionFact::new(
+        75,
+        251,
+        SessionFactBody::ModelStarted {
+            turn_id: TurnId::new("turn-73").unwrap(),
+            effect_id: EffectId::new("intervening").unwrap(),
+        },
+    )
+    .unwrap();
+    let terminal = SessionFact::new(
+        76,
+        252,
+        SessionFactBody::TurnTerminal {
+            turn_id: selected.clone(),
+            outcome: TurnOutcome::Completed,
+            result: None,
+        },
+    )
+    .unwrap();
+    rsi_agent_testkit::append_history_fixture(
+        store,
+        AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 72,
+            header: None,
+            facts: vec![
+                test_fact(73).into(),
+                test_fact(74).into(),
+                intervening.into(),
+                terminal.into(),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    let result = store
+        .resolve_fork_boundary(
+            id,
+            &ForkPoint::through(&selected),
+            ForkTurnSelection::Last(std::num::NonZeroU64::MIN),
+        )
+        .await;
+    assert!(matches!(result, Err(StoreError::Invalid(message)) if message.contains("balanced")));
+    assert_eq!(FORK_SCANS.load(Ordering::Relaxed), 0);
+}
+
+// Move one Turn without changing the merged contents. The page now claims
+// a Turn that finishes after the last Fact and control it covers.
+fn check_spilled_terminal(store: &SqliteStore, id: &SessionId) {
+    use crate::session_index_pages::{
+        decode_index_page, encode_index_page, load_merged_session_index,
+    };
+    let mut writer = store.test_catalog().writer.lock().unwrap();
+    let db = writer.as_mut().unwrap().transaction().unwrap();
+    let mut hot = crate::session_log::load_any_session_log_state(&db, id)
+        .unwrap()
+        .index;
+    let last = i64::try_from(hot.page_count - 1).unwrap();
+    let blob: Vec<u8> = db
+        .query_row(
+            "SELECT page_blob FROM session_index_pages WHERE session_id=?1 AND page_seq=?2",
+            params![id.as_str(), last],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (bounds, mut page) = decode_index_page(&blob).unwrap();
+    page.turns.push(hot.turns.remove(0));
+    hot.first_turn_ord += 1;
+    db.execute(
+        "UPDATE session_index_pages SET page_blob=?3 WHERE session_id=?1 AND page_seq=?2",
+        params![id.as_str(), last, encode_index_page(bounds, &page).unwrap()],
+    )
+    .unwrap();
+    assert!(
+        matches!(load_merged_session_index(&db, id, hot), Err(StoreError::Corrupt(message)) if message.contains("page boundary"))
+    );
 }
 
 /// R7: `backup_closed_store` produces a complete verifiable Store copy including `.log.zst`,

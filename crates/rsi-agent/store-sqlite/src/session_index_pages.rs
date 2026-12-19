@@ -193,50 +193,43 @@ pub(super) fn append_session_index(
     }
 }
 
+fn spill_range(previous: u64, end: u64) -> (u64, u64) {
+    if previous == end {
+        (0, 0)
+    } else {
+        (previous + 1, end)
+    }
+}
+
+fn ends_by(turn: &IndexedTurn, fact: u64, control: u64) -> bool {
+    turn.terminal_seq.is_some_and(|seq| seq <= fact)
+        && turn.terminal_control_seq.is_some_and(|seq| seq <= control)
+}
+
 #[allow(clippy::too_many_lines)]
 fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIndex) -> Result<()> {
     let seg_cut = (index.segments.len() * 3 / 4).max(1);
     let prev_end_fact = index.base_fact_seq;
     let prev_end_control = index.base_control_seq;
     let spilled_segs: Vec<LogSegmentMeta> = index.segments.drain(..seg_cut).collect();
-    let mut added_facts = 0_u64;
-    let mut added_controls = 0_u64;
+    let mut new_base_fact = prev_end_fact;
+    let mut new_base_control = prev_end_control;
     for seg in &spilled_segs {
-        added_facts = added_facts
+        new_base_fact = new_base_fact
             .checked_add(seg.facts.len() as u64)
-            .ok_or_else(|| StoreError::Invalid("spilled Fact count overflow".into()))?;
-        added_controls = added_controls
+            .ok_or_else(|| StoreError::Invalid("spilled Fact watermark overflow".into()))?;
+        new_base_control = new_base_control
             .checked_add(seg.controls.len() as u64)
-            .ok_or_else(|| StoreError::Invalid("spilled control count overflow".into()))?;
+            .ok_or_else(|| StoreError::Invalid("spilled control watermark overflow".into()))?;
     }
-    let new_base_fact = prev_end_fact
-        .checked_add(added_facts)
-        .ok_or_else(|| StoreError::Invalid("spilled Fact watermark overflow".into()))?;
-    let new_base_control = prev_end_control
-        .checked_add(added_controls)
-        .ok_or_else(|| StoreError::Invalid("spilled control watermark overflow".into()))?;
-
-    let (first_fact_col, end_fact_col) = if added_facts > 0 {
-        (prev_end_fact + 1, new_base_fact)
-    } else {
-        (0, 0)
-    };
-    let (first_ctrl_col, end_ctrl_col) = if added_controls > 0 {
-        (prev_end_control + 1, new_base_control)
-    } else {
-        (0, 0)
-    };
+    let (first_fact_col, end_fact_col) = spill_range(prev_end_fact, new_base_fact);
+    let (first_ctrl_col, end_ctrl_col) = spill_range(prev_end_control, new_base_control);
 
     let page_first_turn_ord = index.first_turn_ord;
     let turn_cut = index
         .turns
         .iter()
-        .take_while(|turn| {
-            turn.terminal_seq.is_some_and(|ts| ts <= new_base_fact)
-                && turn
-                    .terminal_control_seq
-                    .is_some_and(|cs| cs <= new_base_control)
-        })
+        .take_while(|turn| ends_by(turn, new_base_fact, new_base_control))
         .count();
     let spilled_turns: Vec<IndexedTurn> = index.turns.drain(..turn_cut).collect();
     index.first_turn_ord = index
@@ -1680,16 +1673,7 @@ pub(super) fn load_merged_session_index(
         }
         return Ok(hot);
     }
-    if hot.page_bounds.len() as u64 != hot.page_count {
-        return Err(StoreError::Corrupt(
-            "session_index page_bounds length disagrees with page_count".into(),
-        ));
-    }
-
-    let lookahead = hot
-        .page_count
-        .checked_add(1)
-        .ok_or_else(|| StoreError::Corrupt("session index page_count overflow".into()))?;
+    let mut expected_pages = verified_page_bounds(&hot)?.iter().enumerate();
     let mut stmt = connection
         .prepare_cached(
             "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
@@ -1702,77 +1686,58 @@ pub(super) fn load_merged_session_index(
     let mut rows = stmt
         .query(params![
             session_id.as_str(),
-            sqlite_u64("page lookahead", lookahead)?,
+            sqlite_u64("page lookahead", hot.page_count + 1)?,
             i64::try_from(MAXIMUM_INDEX_PAGE_BLOB_BYTES).expect("bounded page blob"),
         ])
         .map_err(sql_error)?;
 
     let mut merged = SessionIndex::default();
     let mut pending_turn_effects: BTreeMap<u32, BTreeMap<String, u8>> = BTreeMap::new();
-    let mut expected_page_seq = 0_u64;
     let mut running_fact_end = 0_u64;
     let mut running_ctrl_end = 0_u64;
-    let mut expected_turn_ord = 0_u32;
-    let mut observed_spilled_queue = 0_u64;
 
     while let Some(row) = rows.next().map_err(sql_error)? {
         super::cold_validation::check()?;
-        if expected_page_seq >= hot.page_count {
+        let Some((expected_seq, &expected_bounds)) = expected_pages.next() else {
             return Err(StoreError::Corrupt(
                 "extra session_index_pages row beyond page_count".into(),
             ));
-        }
-        let (pseq, (ff, ef, fc, ec), page) = decode_page_row(row)?;
-        if pseq != expected_page_seq || page.first_turn_ord != expected_turn_ord {
+        };
+        let (pseq, bounds, page) = decode_page_row(row)?;
+        if pseq != expected_seq as u64 || page.first_turn_ord as usize != merged.turns.len() {
             return Err(StoreError::Corrupt(
                 "noncontiguous session_index_pages sequence or turn ordinal".into(),
             ));
         }
-        let mut page_facts = 0_u64;
-        let mut page_ctrls = 0_u64;
-        let mut expect_f = running_fact_end + 1;
-        let mut expect_c = running_ctrl_end + 1;
+        let previous_fact = running_fact_end;
+        let previous_control = running_ctrl_end;
         for seg in &page.segments {
-            if seg.first_fact_seq != expect_f || seg.first_control_seq != expect_c {
+            if seg.first_fact_seq != running_fact_end + 1
+                || seg.first_control_seq != running_ctrl_end + 1
+            {
                 return Err(StoreError::Corrupt(
                     "noncontiguous segment sequence inside session_index_pages".into(),
                 ));
             }
-            page_facts = page_facts
-                .checked_add(seg.facts.len() as u64)
-                .ok_or_else(|| StoreError::Corrupt("page Fact count overflow".into()))?;
-            page_ctrls = page_ctrls
-                .checked_add(seg.controls.len() as u64)
-                .ok_or_else(|| StoreError::Corrupt("page control count overflow".into()))?;
-            expect_f += seg.facts.len() as u64;
-            expect_c += seg.controls.len() as u64;
+            running_fact_end += seg.facts.len() as u64;
+            running_ctrl_end += seg.controls.len() as u64;
         }
-        let expected_ff_ef = if page_facts > 0 {
-            (running_fact_end + 1, running_fact_end + page_facts)
-        } else {
-            (0, 0)
-        };
-        let expected_fc_ec = if page_ctrls > 0 {
-            (running_ctrl_end + 1, running_ctrl_end + page_ctrls)
-        } else {
-            (0, 0)
-        };
-        if (ff, ef) != expected_ff_ef
-            || (fc, ec) != expected_fc_ec
-            || hot.page_bounds[pseq as usize] != (ff, ef, fc, ec)
-        {
+        let (ff, ef) = spill_range(previous_fact, running_fact_end);
+        let (fc, ec) = spill_range(previous_control, running_ctrl_end);
+        if bounds != expected_bounds || bounds != (ff, ef, fc, ec) {
             return Err(StoreError::Corrupt(
-                "session_index_pages SQL bounds disagree with page segments".into(),
+                "session_index_pages bounds disagree with page segments".into(),
             ));
         }
-        running_fact_end += page_facts;
-        running_ctrl_end += page_ctrls;
-        expected_turn_ord = expected_turn_ord
-            .checked_add(
-                u32::try_from(page.turns.len())
-                    .map_err(|_| StoreError::Corrupt("page turn count overflow".into()))?,
-            )
-            .ok_or_else(|| StoreError::Corrupt("page turn ordinal overflow".into()))?;
+        if page
+            .turns
+            .iter()
+            .any(|turn| !ends_by(turn, running_fact_end, running_ctrl_end))
+        {
+            return Err(StoreError::Corrupt(
+                "spilled Turn crosses its page boundary".into(),
+            ));
+        }
 
         merged.segments.extend(page.segments);
         merged.turns.extend(page.turns);
@@ -1793,8 +1758,6 @@ pub(super) fn load_merged_session_index(
             .extend(page.conversation_intents);
         merged.compaction_intents.extend(page.compaction_intents);
         merged.settled_messages.extend(page.settled_messages);
-        observed_spilled_queue =
-            observed_spilled_queue.saturating_add(page.queue_mutations.len() as u64);
         for (op, seq) in page.queue_mutations {
             if merged.queue_mutations.insert(op, seq).is_some() {
                 return Err(StoreError::Corrupt(
@@ -1831,14 +1794,13 @@ pub(super) fn load_merged_session_index(
             merged.message_feedback.entry(k).or_default().extend(seqs);
         }
         merged.command_facts.extend(page.command_facts);
-        expected_page_seq += 1;
     }
 
-    if expected_page_seq != hot.page_count
+    if expected_pages.next().is_some()
         || running_fact_end != hot.base_fact_seq
         || running_ctrl_end != hot.base_control_seq
-        || expected_turn_ord != hot.first_turn_ord
-        || observed_spilled_queue != hot.spilled_queue_mutations
+        || merged.turns.len() != hot.first_turn_ord as usize
+        || merged.queue_mutations.len() as u64 != hot.spilled_queue_mutations
     {
         return Err(StoreError::Corrupt(
             "session_index_pages summary disagrees with hot session_index".into(),

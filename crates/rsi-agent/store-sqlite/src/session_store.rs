@@ -259,29 +259,64 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
 
     let session = &key.session;
     let state = session_log::load_live_session_log_state(transaction, session)?;
-    let index = if key.selection == ForkTurnSelection::None {
-        state.index
-    } else {
-        load_merged_session_index(transaction, session, state.index)?
-    };
     let source = key.point.turn_id();
+    let cut = |turn: &session_log::IndexedTurn| match key.point {
+        ForkPoint::BeforeTurn { .. } => Ok(turn.accepted_seq - 1),
+        ForkPoint::ThroughTurn { .. } => turn.terminal_seq.ok_or_else(|| {
+            StoreError::Invalid("through-Turn fork requires a completed source".into())
+        }),
+    };
+
+    let mut index = state.index;
+    let limit = match key.selection {
+        ForkTurnSelection::None => 0,
+        ForkTurnSelection::All => usize::MAX,
+        ForkTurnSelection::Last(count) => usize::try_from(count.get()).unwrap_or(usize::MAX),
+    };
+    if index.page_count != 0
+        && matches!(key.selection, ForkTurnSelection::Last(_))
+        && limit <= index.turns.len()
+        && let Some((_, invoking)) = index.find_turn(source.as_str())
+    {
+        let through = cut(invoking)?;
+        // Spilled Turns end by base_fact_seq. A complete suffix beyond it
+        // cannot select one of them or need imported exchanges.
+        if index
+            .turns
+            .iter()
+            .rev()
+            .take_while(|turn| turn.accepted_seq > index.base_fact_seq)
+            .filter(|turn| turn.terminal_seq.is_some_and(|seq| seq <= through))
+            .nth(limit - 1)
+            .is_some()
+        {
+            return fork_interval(&index, through, limit);
+        }
+    }
+    if limit != 0 {
+        index = load_merged_session_index(transaction, session, index)?;
+    }
     let (_, invoking) = find_turn_anywhere(transaction, session, &index, source.as_str())?
         .ok_or_else(|| StoreError::TurnNotFound {
             session: session.to_string(),
             turn: source.to_string(),
         })?;
-    let through = match key.point {
-        ForkPoint::BeforeTurn { .. } => invoking.accepted_seq - 1,
-        ForkPoint::ThroughTurn { .. } => invoking.terminal_seq.ok_or_else(|| {
-            StoreError::Invalid("through-Turn fork requires a completed source".into())
-        })?,
-    };
-    let limit = match key.selection {
-        ForkTurnSelection::None => return Ok(EMPTY_FORK),
-        ForkTurnSelection::All => usize::MAX,
-        ForkTurnSelection::Last(count) => usize::try_from(count.get()).unwrap_or(usize::MAX),
-    };
+    let through = cut(&invoking)?;
+    if limit == 0 {
+        return Ok(EMPTY_FORK);
+    }
+    fork_interval(&index, through, limit)?.with_imports(
+        &key.selection,
+        index.imported_prefix(state.durable_seq),
+        index.turns[0].accepted_seq,
+    )
+}
 
+fn fork_interval(
+    index: &session_log::SessionIndex,
+    through: u64,
+    limit: usize,
+) -> Result<StoreForkBoundary> {
     let mut available = 0;
     let mut last = 0;
     let mut control = None;
@@ -301,10 +336,8 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
         }
     }
     let count = available.min(limit);
-    let first_native = index.turns[0].accepted_seq;
-    let prefix = index.imported_prefix(state.durable_seq);
     if count == 0 {
-        return EMPTY_FORK.with_imports(&key.selection, prefix, first_native);
+        return Ok(EMPTY_FORK);
     }
 
     // A balanced window contains exactly the last count acceptances through
@@ -331,21 +364,21 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
         .iter()
         .any(|turn| turn.terminal_seq.is_none_or(|seq| seq >= first))
     {
+        let first_ord = index.first_turn_ord as usize + earlier.len();
         for seq in first..=last {
             let (meta, _) = index.locate_fact(seq)?;
-            if meta.turn_ord().is_some_and(|ord| ord < earlier.len()) {
+            if meta.turn_ord().is_some_and(|ord| ord < first_ord) {
                 return Err(unbalanced());
             }
         }
     }
-    StoreForkBoundary {
+    Ok(StoreForkBoundary {
         resolved_after_seq: first - 1,
         resolved_terminal_seq: last,
         resolved_terminal_control_seq: control
             .ok_or_else(|| StoreError::Corrupt("missing terminal control seq".into()))?,
         effective_turns: count as u64,
-    }
-    .with_imports(&key.selection, prefix, first_native)
+    })
 }
 
 #[async_trait]
