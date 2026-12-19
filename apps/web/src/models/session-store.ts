@@ -600,7 +600,7 @@ function takeTool(pending: PendingTools, turn: string, effect: string) {
 
 function projectConversationFact(
   factWrapper: Record<string, unknown>,
-  turnUsage: TurnUsageWindow,
+  turnUsage: TurnUsageWindow | undefined,
   pendingTools: PendingTools,
 ): { sawTurnAccepted: boolean; failureCode?: string; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
@@ -618,7 +618,7 @@ function projectConversationFact(
   let failureCode: string | undefined;
 
   if (sawTurnAccepted) {
-    if (turnId) turnUsage.admit(turnId, factWrapper.timestamp_ms as number);
+    if (turnId) turnUsage?.admit(turnId, factWrapper.timestamp_ms as number);
     if (typeof factBody.text === "string" && factBody.text.length > 0) {
       entry = {
         id: `user-${seq}`,
@@ -683,12 +683,12 @@ function projectConversationFact(
       if (event.attempt?.records.at(-1)?.e?.type === "failed") entry.isError = true;
     }
   } else if (kind === "model_started" && turnId) {
-    turnUsage.start(turnId);
+    turnUsage?.start(turnId);
   } else if (kind === "model_attempt_settled" && turnId && typeof factBody.effect_id === "string") {
     const visible = factBody.purpose === "conversation";
     if (visible) settledId = assistantEntryId(turnId, factBody.effect_id);
     const decoded = decodeSettledAttempt(factBody.attempt, visible);
-    if (turnId) turnUsage.settle(turnId, decoded.usage);
+    if (turnId) turnUsage?.settle(turnId, decoded.usage);
     if (settledId && (decoded.text || decoded.reasoning)) {
       entry = {
         id: settledId,
@@ -748,9 +748,9 @@ function projectConversationFact(
     const {status} = end;
     if (status === "failed" || status === "partial_failed") {
       failureCode = end.code;
-      turnUsage.finish(turnId, {status, code:failureCode});
+      turnUsage?.finish(turnId, {status, code:failureCode});
     } else {
-      turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
+      turnUsage?.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
     }
   }
 
@@ -830,6 +830,14 @@ interface AttachmentPreview {
   url: string;
   /** Omitted once a submitted message can refer to the preview. */
   drafts?: Set<PublishedFileRef>;
+}
+
+interface ChildReply {
+  text: string;
+  model: ModelRefWire | null;
+  retry: UncertainSubmission | null;
+  error: string | null;
+  sending?: Promise<boolean>;
 }
 
 class ComposerDraft {
@@ -1003,6 +1011,7 @@ export class WorkbenchController {
   #workflowListeners = new Set<(session: string, run: string) => void>();
   #composerKey = "workspace:";
   #inactiveComposers = new Map<string, ComposerDraft>();
+  readonly #childReplies = new Map<string, ChildReply>();
   #modelEdit = 0;
   #modelFromMeterSeq?: number;
   #commandRevision: CommandRevisionWire | null = null;
@@ -1393,7 +1402,7 @@ export class WorkbenchController {
   }
 
   hasUnsentDrafts(): boolean {
-    if (this.store.getSnapshot().draft.hasUnsentWork) return true;
+    if (this.#childReplies.size || this.store.getSnapshot().draft.hasUnsentWork) return true;
     for (const draft of this.#inactiveComposers.values()) if (draft.hasUnsentWork) return true;
     return false;
   }
@@ -2101,13 +2110,40 @@ export class WorkbenchController {
   }
 
   async readChildHistory(root: string, target: string | Subagent, before: number | null, signal: AbortSignal) {
-    if (typeof target === "string" && before === null) {
+    let continuable = false;
+    if (typeof target !== "string") continuable = target.continuable;
+    else if (before === null) {
       const {body} = await this.#readAgentSubtree(root, signal);
-      if (!body?.descendants.some(row => row.status.session_id === target)) throw new Error(t("childChat.outsideTree"));
+      const row = body.descendants.find(row => row.status.session_id === target);
+      if (!row) throw new Error(t("childChat.outsideTree"));
+      continuable = row.execution_owner?.kind === "turn_activation";
     }
     const child = typeof target === "string" ? target : target.sessionId;
     const page = await this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
-    return {before:page.before, entries:page.entries.map(historyEntry)};
+    return {
+      before:page.before,
+      entries:page.entries.map(historyEntry),
+      runningTurn:page.running ? page.entries.findLast(entry => entry.turn_id)?.turn_id : undefined,
+      follow:continuable && before === null ? (
+        changed: (entry: ConversationEntry | undefined, running: string | undefined, terminal: boolean) => void,
+        failed: (reason: string) => void,
+      ) => {
+        const tools: PendingTools = new Map();
+        for (const intent of page.unmatchedToolIntents) rememberTool(tools, intent);
+        const input = {control_seq:page.durableControlSeq, fact_seq:page.durableSeq};
+        return this.mux.subscribe<{body:{kind:string; fact:Record<string,unknown>}}>(
+          `/api/v2/${SESSION_API}/session/observe/10/stream`, {target:child, input}, {
+            onItem({body}) {
+              if (body.kind !== "fact") return;
+              const fact = projectConversationFact(body.fact, undefined, tools);
+              if (fact.entry || fact.sawTurnAccepted || fact.kind === "turn_terminal") {
+                changed(fact.entry, fact.sawTurnAccepted ? fact.turnId : undefined, fact.kind === "turn_terminal");
+              }
+            },
+            onError(error) { failed(error.message); },
+          });
+      } : undefined,
+    };
   }
 
   async #readHistoryPage(
@@ -2378,6 +2414,57 @@ export class WorkbenchController {
     }
   }
 
+  #userMessage(retry: UncertainSubmission | null, override: ModelSelectionWire | null, delivery: Delivery,
+    text: string, hasText: boolean, attachments: PublishedFileRef[], references: DraftReference[]): UncertainSubmission {
+    const refStart = Number(hasText) + attachments.length;
+    const sameMessage = retry && retry.input.content.length === refStart + references.length &&
+      references.every((ref, i) => ref.raw === retry.input.content[refStart + i]!.reference) &&
+      retry.text === text && retry.files.length === attachments.length &&
+      retry.files.every((file, i) => {
+        const current = attachments[i]!;
+        return file === current || (file.id === current.id && file.name === current.name && file.bytes === current.bytes);
+      });
+    if (sameMessage) return retry;
+    const content: Array<Record<string, unknown>> = [];
+    if (hasText) content.push({kind:"text", text});
+    for (const file of attachments) content.push({kind:"file", file});
+    for (const ref of references) content.push({kind:"reference", reference: ref.raw});
+    const input: UncertainSubmission["input"] = {
+      origin: "user", delivery, message_id: `msg_${this.#clientMessageTag}_${++this.#nextMessageSeq}`, content,
+      model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,
+      sandbox: null,
+    };
+    return {text, files:attachments, override, input};
+  }
+
+  async #sendUserMessage(target: string, draft: Pick<ComposerDraft, "retry" | "error">, message: UncertainSubmission) {
+    const {input} = message;
+    const messageId = input.message_id;
+    draft.retry = null;
+    draft.error = null;
+    try {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/submit/8/mutation`, {
+        target,
+        input,
+      });
+      return "accepted";
+    } catch (err) {
+      if (err instanceof MuxCallError && (err.kind === "outcome_unknown" ||
+        (err.kind === "domain" && (err.detail as {code?: string} | null)?.code === "message_outcome_unknown"))) {
+        const status = await this.mux.call<{body: {session_id: string; message_id: string} | null}>(
+          `/api/v2/${SESSION_API}/session/message-status/4/read`, {target, input:messageId},
+        ).catch(() => null);
+        if (status?.body?.message_id === messageId && status.body.session_id === target) {
+          return "reconciled";
+        }
+        draft.retry = message;
+      }
+
+      draft.error = err instanceof Error ? err.message : String(err);
+      return "failed";
+    }
+  }
+
   async #submitDraft(
     snap: WorkbenchModelState,
     text: string,
@@ -2398,31 +2485,8 @@ export class WorkbenchController {
     }
     const selected = () => this.store.getSnapshot().activeSessionId === activeSessionId;
 
-    const retry = draft.retry;
-    const refStart = Number(hasText) + attachments.length;
-    const sameMessage = retry && retry.input.content.length === refStart + references.length &&
-      references.every((ref, i) => ref.raw === retry.input.content[refStart + i]!.reference) &&
-      retry.text === text && retry.files.length === attachments.length &&
-      retry.files.every((file, i) => {
-        const current = attachments[i]!;
-        return file === current || (file.id === current.id && file.name === current.name && file.bytes === current.bytes);
-      });
-    const override = sameMessage ? retry.override : snap.turnModelOverride;
-    let input: UncertainSubmission["input"];
-    if (sameMessage) {
-      input = retry.input;
-    } else {
-      const content: Array<Record<string, unknown>> = [];
-      if (hasText) content.push({kind:"text", text});
-      for (const file of attachments) content.push({kind:"file", file});
-      for (const ref of references) content.push({kind:"reference", reference: ref.raw});
-      input = {
-        origin: "user", delivery, message_id: `msg_${this.#clientMessageTag}_${++this.#nextMessageSeq}`, content,
-        model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,
-        sandbox: null,
-      };
-    }
-
+    const message = this.#userMessage(draft.retry, snap.turnModelOverride, delivery, text, hasText, attachments, references);
+    const {input, override} = message;
     const messageId = input.message_id;
     const optimisticId = `optimistic-${messageId}`;
     if (selected()) {
@@ -2439,10 +2503,10 @@ export class WorkbenchController {
       });
     }
 
-    const accepted = async (reload: boolean) => {
+    const result = await this.#sendUserMessage(activeSessionId, draft, message);
+    if (result !== "failed") {
+      const reload = !historyLoaded || result === "reconciled";
       if (attachments.length) this.#retainSubmittedPreviews(attachments);
-      draft.retry = null;
-      draft.error = null;
       if (selected()) {
         if (override && this.store.getSnapshot().turnModelOverride === override) this.setTurnModelOverride(null);
         if (reload) await this.#attachSession(activeSessionId);
@@ -2452,38 +2516,48 @@ export class WorkbenchController {
         void this.refreshRecentSessions();
       }
       return true;
-    };
-    try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/submit/8/mutation`, {
-        target: activeSessionId,
-        input,
-      });
-      return accepted(!historyLoaded);
-    } catch (err) {
-      if (err instanceof MuxCallError && (err.kind === "outcome_unknown" ||
-        (err.kind === "domain" && (err.detail as {code?: string} | null)?.code === "message_outcome_unknown"))) {
-        const status = await this.mux.call<{body: {session_id: string; message_id: string} | null}>(
-          `/api/v2/${SESSION_API}/session/message-status/4/read`, {target:activeSessionId, input:messageId},
-        ).catch(() => null);
-        if (status?.body?.message_id === messageId && status.body.session_id === activeSessionId) {
-          return accepted(true);
-        }
-        draft.retry = {text, files:attachments, override, input};
-      } else {
-        draft.retry = null;
-      }
-
-      draft.error = err instanceof Error ? err.message : String(err);
-      if (selected()) {
-        this.store.setState(s => ({
-          ...s,
-          queue: removeQueued(s.queue, messageId),
-          entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
-        }));
-        if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
-      }
-      return false;
     }
+    if (selected()) {
+      this.store.setState(s => ({
+        ...s,
+        queue: removeQueued(s.queue, messageId),
+        entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
+      }));
+      if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
+    }
+    return false;
+  }
+
+  childReply(target: string) {
+    const draft: ChildReply = this.#childReplies.get(target) ?? {text:"", model:null, retry:null, error:null};
+    const retain = () => {
+      if (draft.text || draft.sending) this.#childReplies.set(target, draft);
+      else this.#childReplies.delete(target);
+    };
+    return {
+      draft,
+      edit(text: string) {
+        draft.text = text;
+        retain();
+      },
+      send: () => {
+        if (draft.sending) return draft.sending;
+        const override = draft.model && {model:draft.model, reasoning_effort:null};
+        const message = this.#userMessage(draft.retry, override, "next_turn", draft.text, true, [], []);
+        draft.sending = this.#sendUserMessage(target, draft, message).then(result => {
+          draft.sending = undefined;
+          if (result === "failed") return false;
+          draft.text = "";
+          draft.model = null;
+          retain();
+          return true;
+        });
+        return draft.sending;
+      },
+      stop: (turn: string) => this.mux.call(`/api/v2/${SESSION_API}/session/cancel/5/mutation`, {
+        target, input: {target:{kind:"turn", id:turn}, reason:"user"},
+      }),
+    };
   }
 
   async cancelActiveTurn(): Promise<void> {
@@ -2655,7 +2729,7 @@ export class WorkbenchController {
     return this.mux.call<{
       body: {
         session: {has_open_turn: boolean};
-        descendants: Array<{task_name: string; parent_session_id: string; status: {
+        descendants: Array<{task_name: string; parent_session_id: string; execution_owner: {kind:string}; status: {
           session_id: string;
           has_open_turn: boolean; has_active_activation: boolean;
           has_waking_message: boolean; has_active_program: boolean;
@@ -2669,7 +2743,7 @@ export class WorkbenchController {
     if (!result) return {};
     const {session, descendants} = result.body;
     const catalog: SubagentCatalog = {byParent: new Map(), activeCount: 0};
-    for (const {status, parent_session_id, task_name} of descendants) {
+    for (const {status, parent_session_id, task_name, execution_owner} of descendants) {
       const running = status.has_open_turn || status.has_active_activation || status.has_active_program;
       const activity = running ? "running" : status.has_waking_message ? "waiting" : "idle";
       if (activity !== "idle") catalog.activeCount++;
@@ -2678,7 +2752,8 @@ export class WorkbenchController {
         siblings = [];
         catalog.byParent.set(parent_session_id, siblings);
       }
-      siblings.push({sessionId: status.session_id, taskName: task_name, status: activity});
+      siblings.push({sessionId: status.session_id, taskName: task_name, status: activity,
+        parentId:parent_session_id, continuable:execution_owner?.kind === "turn_activation"});
     }
     return {runningTurns: session.has_open_turn ? 1 : 0, subagents: catalog};
   }

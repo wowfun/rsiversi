@@ -5,6 +5,8 @@ import { SESSION_API, sameCommandRevision, type CommandRevisionWire, type Workbe
 
 export interface Subagent {
   sessionId: string;
+  parentId: string;
+  continuable: boolean;
   taskName: string;
   status: "running" | "waiting" | "idle";
 }

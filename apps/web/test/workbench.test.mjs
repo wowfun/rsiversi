@@ -2851,3 +2851,47 @@ test("task progress uses the shared stream and only successful predecessors in l
   observed.dispose();
   assert.equal(observed.todos.getSnapshot(),null);
 });
+
+test("child replies isolate drafts and use the original message after a lost acknowledgement", async () => {
+  const calls = [];
+  let original;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    close() {},
+    async call(path, {target, input}) {
+      calls.push([target, path.split("/").at(-3)]);
+      if (path.includes("/submit/")) {
+        if (!original) {
+          original = input;
+          throw new MuxCallError("outcome_unknown", "Lost");
+        }
+        assert.equal(original, input);
+      } else if (path.includes("/message-status/")) {
+        return {body:{session_id:"other",message_id:input}};
+      } else {
+        assert.deepEqual(input, {target:{kind:"turn",id:"turn-3"},reason:"user"});
+      }
+    },
+  });
+  const parent = controller.store.getSnapshot();
+  const first = controller.childReply("first");
+  first.edit("Run the checks");
+  first.draft.model = {deployment:"lab",model:"reader"};
+  assert(controller.hasUnsentDrafts());
+  const request = first.send();
+  const sibling = controller.childReply("second");
+  assert.equal(sibling.draft.text, "");
+  assert.equal(await request, false);
+  assert.equal(first.draft.error, "Lost");
+  const reopened = controller.childReply("first");
+  assert.equal(reopened.draft.text, "Run the checks");
+  assert.equal(await reopened.send(), true);
+  assert.deepEqual(original.model, {deployment:"lab",model:"reader"});
+  assert.deepEqual(original.content, [{kind:"text",text:"Run the checks"}]);
+  assert.equal(reopened.draft.model, null);
+  assert.equal(reopened.draft.text, "");
+  assert(!controller.hasUnsentDrafts());
+  await reopened.stop("turn-3");
+  assert.deepEqual(calls,[["first","submit"],["first","message-status"],["first","submit"],["first","cancel"]]);
+  assert.equal(controller.store.getSnapshot(), parent);
+});

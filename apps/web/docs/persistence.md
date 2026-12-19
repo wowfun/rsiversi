@@ -4,7 +4,10 @@ The [Profile](../../../crates/rsi/client-preferences/README.md) owns language
 and appearance. The workbench reads neither preference from browser storage.
 The document keeps custom shortcuts in one origin-private file. It creates zero
 IndexedDB draft journals and retains no API credentials or full exported Session
-transcripts in client state.
+transcripts in client state. Unsent side replies belong to the target child
+in memory, including a pending submission's retry identity. They survive
+sibling switches without sharing the primary draft. Sending releases the
+reply and its model override.
 
 The origin-private file `rsi-shortcuts.json` stores changed command bindings
 for the active `(desktop|web):(macos|windows|linux)` profile. An empty string

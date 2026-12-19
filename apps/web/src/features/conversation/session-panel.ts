@@ -125,7 +125,7 @@ export interface SessionPanelOptions {
     "conversation.chat.aside"?: SlotAuthorityHandle;
     "conversation.session.panel.activity.icon"?: SlotAuthorityHandle;
   };
-  onSelectSubagent: (id: string) => void;
+  onSelectSubagent: (agent: Subagent) => void;
   onInspectSubagent?: (agent: Subagent) => void;
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
   onEndInsetChange?: (insetPx: number) => void;

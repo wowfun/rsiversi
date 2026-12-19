@@ -20,7 +20,7 @@ function* activeFirst(agents: Subagent[], branches: Map<string, Subagent[]>, exp
   }
 }
 
-function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots, item: Subagent, select: (id: string) => void,
+function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots, item: Subagent, select: (item: Subagent) => void,
   mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
   dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("li");
@@ -110,7 +110,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
     };
   };
   const activate = () => {
-    select(item.sessionId);
+    select(item);
     dismissOverlay();
   };
   open.addEventListener("click", activate);
@@ -150,7 +150,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
   };
 }
 
-export function createSessionActivity(doc: Document, registry: SlotRegistry, slots: ActivitySlots, select: (id: string) => void,
+export function createSessionActivity(doc: Document, registry: SlotRegistry, slots: ActivitySlots, select: (item: Subagent) => void,
   dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("section");
   element.className = "rsi-session-panel-section";
@@ -253,4 +253,34 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
       }
     },
   };
+}
+
+export interface AgentLocation {
+  agent: Subagent;
+  siblings: readonly Subagent[];
+}
+
+export function agentBreadcrumb(doc: Document, location: AgentLocation, parent: () => void,
+  select: (agent: Subagent) => void) {
+  const {agent, siblings} = location;
+  const trail = doc.createElement("span");
+  trail.className = "rsi-agent-path";
+  const back = doc.createElement("button");
+  back.type = "button";
+  back.className = "rsi-btn-ghost";
+  back.textContent = t("childChat.parent");
+  back.onclick = parent;
+  const current = doc.createElement("select");
+  current.setAttribute("aria-label", t("childChat.siblings"));
+  for (const sibling of siblings) {
+    const item = doc.createElement("option");
+    item.textContent = sibling.taskName || sibling.sessionId;
+    item.value = sibling.sessionId;
+    item.selected = agent.sessionId === sibling.sessionId;
+    current.append(item);
+  }
+  current.onchange = () => select(siblings[current.selectedIndex]!);
+  current.disabled = siblings.length < 2;
+  trail.append(back, "›", current);
+  return trail;
 }

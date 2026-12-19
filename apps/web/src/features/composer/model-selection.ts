@@ -203,6 +203,7 @@ export function mountModelLabel(handle: SlotAuthorityHandle, target: HTMLElement
 }
 
 export interface SearchableModelPickerOptions {
+  id?: string;
   labels?: {slots: SlotRegistry; handle: SlotAuthorityHandle};
   doc: Document;
   describeCached: (ref: ModelRefWire) => LanguageModelDescriptionWire | undefined;
@@ -229,7 +230,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
 
   const listbox = doc.createElement("div");
   listbox.className = "rsi-model-candidates";
-  listbox.id = "rsi-model-options";
+  listbox.id = (options.id ?? "rsi-model") + "-options";
   listbox.setAttribute("role", "listbox");
   searchInput.setAttribute("role", "combobox");
   searchInput.setAttribute("aria-controls", listbox.id);
@@ -306,7 +307,7 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     btn.type = "button";
     btn.className = "rsi-model-candidate";
     btn.setAttribute("role", "option");
-    btn.id = `rsi-model-option-${index}`;
+    btn.id = `${listbox.id}-${index}`;
     btn.tabIndex = -1;
     btn.dataset.deployment = entry.deployment;
     btn.dataset.model = entry.model;

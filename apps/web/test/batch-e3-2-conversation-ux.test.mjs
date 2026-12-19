@@ -1008,7 +1008,7 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   }
   const opened = [];
   const panel = createSessionPanel({doc, slots, storage: null, panelSlots: handles,
-    onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
+    onSelectSubagent: agent => opened.push(agent.sessionId), onSelectFoldMode() {}});
   doc.body.append(panel.panel);
   const view = {sessionId: "parent", viewMode: "chat", cwd: "/", location: {kind: "local"},
     workspacePluginCount: 0, activeSessionRunning: false, foldMode: "standard",
@@ -1232,7 +1232,7 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   setLocale("en");
   const {doc} = createFakeDoc();
   const opened = [];
-  const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage: null, onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
+  const panel = createSessionPanel({doc, slots:new SlotRegistry(), storage: null, onSelectSubagent: agent => opened.push(agent.sessionId), onSelectFoldMode() {}});
   const subagents = {activeCount: 1, byParent: new Map([
     ["review", [{sessionId: "proof", taskName: "Check evidence", status: "waiting"}]],
     ["parent", [{sessionId: "review", taskName: "Review", status: "idle"}]],
@@ -2807,8 +2807,8 @@ test("session telemetry reads the host's model usage, descendant activity and re
       assert.match(path, /\/session\/agent-subtree\/1\/read$/);
       const idle = {has_open_turn: false, has_active_activation: false, has_waking_message: false, has_active_program: false};
       return {body: {session: {...idle, session_id: "selected", has_open_turn: true}, descendants: [
-        {task_name: "Build", parent_session_id: "c", status: {...idle, session_id: "a", has_active_program: true}},
-        {task_name: "Review", parent_session_id: "selected", status: {...idle, session_id: "b", has_waking_message: true}}, {task_name: "Idle", parent_session_id: "selected", status: {...idle, session_id: "c"}},
+        {task_name: "Build", parent_session_id: "c", execution_owner:{kind:"program_run"}, status: {...idle, session_id: "a", has_active_program: true}},
+        {task_name: "Review", parent_session_id: "selected", execution_owner:{kind:"turn_activation"}, status: {...idle, session_id: "b", has_waking_message: true}}, {task_name: "Idle", parent_session_id: "selected", status: {...idle, session_id: "c"}},
       ]}};
     },
   });
@@ -2821,8 +2821,9 @@ test("session telemetry reads the host's model usage, descendant activity and re
   assert.deepEqual(await controller.readSessionPanelDetails("selected", signal), {
     runningTurns: 1,
     subagents: {byParent: new Map([
-      ["c", [{sessionId: "a", taskName: "Build", status: "running"}]],
-      ["selected", [{sessionId: "b", taskName: "Review", status: "waiting"}, {sessionId: "c", taskName: "Idle", status: "idle"}]],
+      ["c", [{sessionId: "a", taskName: "Build", status: "running", parentId:"c", continuable:false}]],
+      ["selected", [{sessionId: "b", taskName: "Review", status: "waiting", parentId:"selected", continuable:true},
+        {sessionId: "c", taskName: "Idle", status: "idle", parentId:"selected", continuable:false}]],
     ]), activeCount: 2},
   });
   assert.equal(calls.length, 1);

@@ -1512,14 +1512,24 @@ Neither task state nor open controls go to browser storage.
 
 An admitted workflow child or a subagent in Session activity can open its
 conversation beside the parent. The right pane shows the child's own recorded
-messages, including masked user text and disclosed tool results. It offers
-earlier messages and an explicit refresh. If refresh cannot reopen the child,
+messages, including masked user text and disclosed tool results. Model input
+sources such as system prompts stay in the full conversation's work details
+and Trajectory. The side pane offers earlier messages and an explicit refresh. If refresh cannot reopen the child,
 the pane clears its previous rows and cursor. Replacing a child presentation
 keeps loaded pages. If the outgoing presentation had focus, it returns
 to Refresh. On touch screens the actions within this pane have a 44 pixel
-minimum target. The parent keeps its selection and
-composer. Closing the pane or switching parent Sessions releases outstanding
-reads. The pane retains no messages in browser storage.
+minimum target. A breadcrumb lets the user return to the parent or switch
+to a sibling in the inspected tree. Following an ordinary delegated Agent
+from the activity list also exposes the sibling switcher in its main header.
+A side answer offers Quote in main chat. This appends a removable quote
+without overwriting or sending the parent's draft.
+
+An activation-owned subagent supports follow-up messages. Its side composer
+offers an optional model for that message only. Stop addresses the displayed
+running Turn, keeping queued inputs intact. Program and plugin records and
+children with unknown ownership have no side composer. The parent keeps its
+selection and composer. Closing the pane or switching parent Sessions
+releases outstanding reads. The pane retains no messages in browser storage.
 For an attached Session the inspector also subscribes to its background-job
 roster. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. Closing the

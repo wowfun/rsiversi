@@ -592,8 +592,14 @@ admitted child's own history cursor.
 [Subtree membership and retirement](../../../crates/rsi-agent/store-protocol/README.md)
 prevent reparenting or reusing a retired Session identity. Each history page
 still requires the device's Session access and a live target. Closing the
-pane or changing parents cancels the read. The pane creates no child
-controller, background subscription or writable attachment.
+pane or changing parents cancels the read. For a delegated Agent with
+`execution_owner.kind = turn_activation` the open pane follows the child's
+durable facts from the history watermarks. It releases that observation on
+refresh or close. Other records use the explicit history reader alone.
+Continuation uses the same user submission and uncertain-outcome receipt
+lookup as the main conversation, addressed to the child. Cancelling uses
+the observed Turn ID. Neither operation rebinds the parent or changes its
+model. The Host still enforces Session access.
 
 ## Shared reading positions
 

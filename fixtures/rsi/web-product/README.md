@@ -271,6 +271,7 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - Workbench interaction checks cover the turn outline across 200 turns
     with uneven heights. They check keyboard navigation, row identity, available
     space beside the reading width handle and clearance above the composer.
+  - `child-chat-verify.mjs` verifies a delegated Agent in the side pane with a scripted provider. It checks the recorded child answer, a follow-up and targeted Turn cancellation, and verifies that quoting preserves the parent draft without adding a parent message.
   - `workflow-verify.mjs` checks canonical `run_workflow` completion, restart durability, read-only child results beside the parent conversation, and Node child reaping on cancellation. Restart follows the successful parent turn for the first detached completion notice. This keeps the cancellation prompt separate from recovery of an interrupted parent turn.
     The open Workflows extension must update the affected row without a manual
     refresh. Opening that row confirms its exact run identity. Setup remains

@@ -1153,6 +1153,9 @@ const mockMux = {
       const session = {session_id:req.target,has_open_turn:false};
       if (!window.__E2E__?.childPaneProbe) return {target:req.target,body:{session,descendants:[]}};
       if (req.target !== "sess_a") throw Error("Incorrect parent read");
+      if (window.__E2E__.continuations) return {target:req.target, body:{session, descendants:
+        ["Review","Inspect"].map((task_name,i) => ({task_name,parent_session_id:"sess_a",
+          execution_owner:{kind:"turn_activation"},status:{session_id:i?"second":"sess_child_1",has_open_turn:true}}))}};
       return {target:req.target,body:{session,descendants:window.__E2E__.childRemoved ? [] : [
         {task_name:"Check evidence", parent_session_id:"sess_child_1", status:{session_id:"proof", has_waking_message:true}},
         ...Array.from({length:6}, (_, i) => ({
@@ -1172,7 +1175,8 @@ const mockMux = {
       return {target:req.target,body:{facts:[{seq:2,timestamp_ms:1,type:"model_attempt_settled",purpose:"context_compaction",
         attempt:{v:2,records:[{k:"text",i:0,s:["## Stored summary"]}]}}]}};
     }
-    if (path.includes("session/conversation-history/14") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/14") && (req.target === "sess_child_1" ||
+        (req.target === "second" && window.__E2E__.continuations)) && req.input.limit===32) {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -1493,6 +1497,7 @@ window.__E2E__ = {
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
+    await checkChildFollowUp(context, serverOrigin, locale);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
     await checkSelectionGuide(context, serverOrigin, locale);
@@ -1559,6 +1564,7 @@ window.__E2E__ = {
       await checkInputActivity(touch, serverOrigin, locale);
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
+      await checkChildFollowUp(touch,serverOrigin,locale,true);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
       await checkActionCards(touch,serverOrigin,locale,true);
@@ -17294,5 +17300,77 @@ async function checkSidebarWidth(context,origin) {
     await start.locator("[data-guide=terminal]").click();
     await page.locator('[data-dock-strip-tab=terminal][aria-selected=true]').waitFor({timeout:2000});
     assert(await reads()>1);
+  } finally { await page.close(); }
+}
+
+async function checkChildFollowUp(context, origin, locale, compact = false) {
+  const page = await context.newPage();
+  try {
+    page.setDefaultTimeout(5000);
+    if (!compact) await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin+"/workbench");
+    const prompt = page.locator("textarea[name=prompt]");
+    await prompt.fill("Keep the parent draft");
+    await page.evaluate(() => {
+      const env=window.__E2E__;
+      env.childPaneProbe=env.continuations=true;
+      env.controller.setup.store.setState(s => ({...s,configuredModels:[{deployment:"lab",model:"reasoner"}]}));
+    });
+    const panel=page.locator('[data-action="toggle-session-panel"]');
+    if (await panel.getAttribute("aria-expanded")==="true") await panel.click();
+    await panel.click();
+    const activity=page.locator('[data-panel-section=activity]');
+    await activity.locator('.rsi-open-subagent').first().click();
+    const streamTargets = () => page.evaluate(() => [...window.__E2E__.streams.values()]
+      .filter(s=>s.path.includes("/session/observe/")).map(s=>s.req.target).sort());
+    const pane = page.locator('.rsi-child-chat');
+    const editor = pane.locator('.rsi-child-composer');
+    const input = editor.locator('textarea');
+    const agent = pane.locator('.rsi-agent-path select');
+    await input.fill("Review the changes");
+    assert.deepEqual(await streamTargets(), ["sess_a","sess_child_1"]);
+    await agent.selectOption('second');
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.deepEqual(await streamTargets(), ["second","sess_a"]);
+    await agent.selectOption('sess_child_1');
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "Review the changes");
+    await editor.locator('[aria-expanded=false]').click();
+    await editor.getByRole('option').click();
+    await input.press("Enter");
+    const lastCall = name => page.evaluate(name=>window.__E2E__.rpcLog.findLast(c=>c.path.includes("/session/"+name+"/")).req, name);
+    const submission = await lastCall("submit");
+    assert.equal(submission.target, "sess_child_1");
+    assert.deepEqual(submission.input.model, {deployment:"lab",model:"reasoner"});
+    assert.deepEqual(submission.input.content, [{kind:"text",text:"Review the changes"}]);
+    await page.evaluate(() => {
+      const live = [...window.__E2E__.streams.values()].find(s=>s.path.includes("/session/observe/") && s.req.target==="sess_child_1");
+      live.handlers.onItem({target:live.req.target,body:{kind:"fact",fact:{seq:3,body:{type:"turn_accepted",
+        turn_id:"current",text:"Review the changes"}}}});
+    });
+    await pane.getByText("Review the changes",{exact:true}).waitFor();
+    assert.equal(await input.inputValue(), "");
+    const stop=editor.getByRole("button",{name:locale==="en"?"Stop":"停止",exact:true});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      `child-reply-${locale}-${compact?"touch":"wide"}.png`)});
+    assert(await editor.evaluate(el => el.closest('.rsi-dock-body').getBoundingClientRect().bottom -
+      el.getBoundingClientRect().bottom <= 16), 'side editor stays at the bottom of its pane');
+    await stop.click();
+    assert.deepEqual(await lastCall("cancel"),{target:"sess_child_1", input:{target:{kind:"turn",id:"current"},reason:"user"}});
+    await pane.getByRole("button",{name:locale==="en"?"Quote in main chat":"引用到主对话"}).click();
+    assert.equal(await prompt.inputValue(), "Keep the parent draft");
+    assert.match(await page.locator('.rsi-quote-chip').textContent(),/Review \*\*complete\*\*/);
+    if (!compact) await pane.locator('.rsi-agent-path button').click();
+    await pane.waitFor({state:"detached"});
+    assert.deepEqual(await streamTargets(), ["sess_a"]);
+    if (!compact) {
+      await activity.getByRole('button',{name:"Review",exact:true}).click();
+      const active = page.locator("#rsi-conversation-heading .rsi-agent-path select");
+      await active.selectOption("second");
+      assert.equal(await active.inputValue(),"second");
+      await page.locator("#rsi-conversation-heading .rsi-agent-path button").click();
+      assert.equal(await prompt.inputValue(), "Keep the parent draft");
+    }
   } finally { await page.close(); }
 }

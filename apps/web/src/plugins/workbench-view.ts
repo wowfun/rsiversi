@@ -19,6 +19,7 @@ import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
+import { agentBreadcrumb, type AgentLocation } from "../features/conversation/session-activity.ts";
 import { createChildChat } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import type { SessionMetrics } from "../models/usage.ts";
@@ -293,10 +294,22 @@ export function mountWorkbenchApp(
     openRenameSession(shell, controller, activeSessionId, isCompositionKey);
   }
 
+  let agentLocation: AgentLocation | undefined;
+  function openAgent({agent, siblings}: AgentLocation) {
+    agentLocation = {agent, siblings};
+    void controller.selectSession(agent.sessionId);
+  }
+
   function renderConversationTitle() {
     const summary = activeSummary();
     const title = conversationTitle(summary?.title ?? null, summary?.draftKind);
-    if (summary?.draftKind) {
+    if (agentLocation) {
+      const {agent, siblings} = agentLocation;
+      if (!conversationHeading.firstElementChild?.classList.contains("rsi-agent-path")) {
+        conversationHeading.replaceChildren(agentBreadcrumb(doc, agentLocation,
+          () => void controller.selectSession(agent.parentId), sibling => openAgent({agent:sibling, siblings})));
+      }
+    } else if (summary?.draftKind) {
       if (conversationHeading.firstChild === renameTitle || conversationHeading.textContent !== title) conversationHeading.textContent = title;
     } else {
       if (renameTitle.textContent !== title) renameTitle.textContent = title;
@@ -584,15 +597,22 @@ export function mountWorkbenchApp(
     },
   });
 
-  const childChat = createChildChat(controller, slots, dock, composition.handles["sidebar.chat.conversation"]);
+  const childChat = createChildChat(controller, slots, dock, composition.handles["sidebar.chat.conversation"], text => {
+    quotePreview.addQuote(text);
+    if (dock.store.getSnapshot().isCompactViewport) dock.toggleRight();
+    promptInput.focus();
+  });
   const sessionPanel = createSessionPanel({
     doc,
     slots,
     panelSlots: composition.handles,
-    onSelectSubagent: id => { void controller.selectSession(id); },
+    onSelectSubagent(agent) {
+      openAgent({agent, siblings:panelDetails!.subagents!.byParent.get(agent.parentId)!});
+    },
     onInspectSubagent(agent) {
       const parent = controller.store.getSnapshot().activeSessionId;
-      if (parent) childChat.open(parent, agent, agent.taskName || agent.sessionId);
+      if (parent) childChat.open(parent, agent, agent.taskName || agent.sessionId,
+        panelDetails?.subagents?.byParent.get(agent.parentId));
     },
     onSelectFoldMode: mode => {
       controller.preferences.setDisplay("transcript_view", mode);
@@ -4277,6 +4297,10 @@ export function mountWorkbenchApp(
       views?.dispose();
       views = undefined;
       lineage?.show(false);
+      if (agentLocation) {
+        if (agentLocation.agent.sessionId !== next.activeSessionId) agentLocation = undefined;
+        conversationHeading.replaceChildren();
+      }
       conversationHeading.removeAttribute("title");
       showHeaderActions(undefined);
       sessionPanel.releaseSession();
