@@ -1036,8 +1036,11 @@ refuses unfinished Session/CAS deletions, obtains the same writer lease, uses
 SQLite VACUUM, and reports database-file bytes before and after checkpointing.
 Neither Session purge nor CAS collection promises to shrink the database file.
 
-Ordinary reads use two independently opened, eagerly configured SQLite readers.
-The writer and cold-validation reader retain separate single-slot lanes. Each
+The catalog opens one foreground reader. An overlapping read opens the
+second only when the first is checked out. A failed open leaves the second
+available for a later attempt. The two admission permits cover checkout
+through return, including the connection's single post-operation transaction
+check. The writer and cold-validation reader retain separate single-slot lanes. Each
 blocking job owns its reader, admission slot and Store until actual completion,
 including cancellation of its async waiter. A panic or a connection left outside
 autocommit closes that entire lane's admission and wakes queued callers with Io;

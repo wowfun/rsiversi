@@ -443,7 +443,6 @@ impl StoreInner {
         self.retirement_started.store(retired, Ordering::Release);
         Ok(DatabaseConnections {
             readers: Mutex::new(vec![(0, reader_connection)]),
-            unopened_reader_slots: Mutex::new(vec![1]),
             validation_reader: Mutex::new(None),
             writer: Mutex::new(Some(writer_connection)),
             #[cfg(windows)]
@@ -556,7 +555,6 @@ impl Drop for StoreInner {
 struct DatabaseConnections {
     // Readers close before the final writer, which checkpoints the WAL.
     readers: Mutex<Vec<(usize, Connection)>>,
-    unopened_reader_slots: Mutex<Vec<usize>>,
     validation_reader: Mutex<Option<Connection>>,
     writer: Mutex<Option<Connection>>,
     #[cfg(windows)]
@@ -572,7 +570,8 @@ struct ReaderLease<'a> {
 impl Drop for ReaderLease<'_> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
-            if std::thread::panicking() || !connection.is_autocommit() {
+            // run_connection takes an unhealthy connection before returning.
+            if std::thread::panicking() {
                 self.admission.close();
             } else {
                 match self.readers.lock() {
@@ -838,14 +837,12 @@ impl SqliteStore {
         #[cfg(feature = "test-support")]
         let queued = std::time::Instant::now();
         let permit = admission
-            .clone()
             .acquire_owned()
             .await
             .map_err(|_| StoreError::Io(closed_message.into()))?;
         #[cfg(feature = "test-support")]
         let dispatched = std::time::Instant::now();
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
             #[cfg(feature = "test-support")]
             let measurement = test_support::LaneProbe::start(
                 measurements,
@@ -856,7 +853,7 @@ impl SqliteStore {
             );
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
                 .unwrap_or_else(|_| {
-                    admission.close();
+                    permit.semaphore().close();
                     Err(StoreError::Io("SQLite worker panicked; lane closed".into()))
                 });
             #[cfg(feature = "test-support")]
@@ -897,8 +894,8 @@ impl SqliteStore {
                     if connection.total_changes() != changes {
                         owner.history_write_epoch.fetch_add(1, Ordering::Release);
                     }
-                    if connection.is_autocommit()
-                        && let Some(audit) = owner.reference_audit.get()
+                    if let Some(audit) = owner.reference_audit.get()
+                        && connection.is_autocommit()
                     {
                         audit.after_write(connection, result.is_ok())?;
                     }
@@ -940,30 +937,15 @@ impl SqliteStore {
                         StoreError::Io("SQLite reader pool mutex was poisoned".into())
                     })?
                     .pop();
-                let (slot, connection) = match popped {
-                    Some(pair) => pair,
-                    None => {
-                        let slot = database
-                            .unopened_reader_slots
-                            .lock()
-                            .map_err(|_| {
-                                owner.reader_admission.close();
-                                StoreError::Io("SQLite reader slot mutex was poisoned".into())
-                            })?
-                            .pop()
-                            .ok_or_else(|| {
-                                StoreError::Io("SQLite reader slot has no connection".into())
-                            })?;
-                        match open_reader(&owner.root.join("sessions.sqlite3")) {
-                            Ok(connection) => (slot, connection),
-                            Err(error) => {
-                                if let Ok(mut slots) = database.unopened_reader_slots.lock() {
-                                    slots.push(slot);
-                                }
-                                return Err(error);
-                            }
-                        }
+                let (slot, connection) = if let Some(pair) = popped {
+                    pair
+                } else {
+                    // Two permits cover checkout through return. An empty healthy
+                    // pool means the other worker holds the sole open reader (0).
+                    if owner.reader_admission.is_closed() {
+                        return Err(StoreError::Io("SQLite lane closed".into()));
                     }
+                    (1, open_reader(&owner.root.join("sessions.sqlite3"))?)
                 };
                 let mut lease = ReaderLease {
                     slot,

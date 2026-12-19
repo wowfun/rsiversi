@@ -1,22 +1,32 @@
 use super::*;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn independent_readers_progress_and_cancelled_workers_retain_their_slots() {
-    let root = private_tempdir();
-    let store = SqliteStore::open(root.path()).unwrap();
+pub(super) async fn hold_reader(
+    store: &SqliteStore,
+) -> (
+    std::sync::mpsc::Sender<()>,
+    tokio::task::JoinHandle<Result<()>>,
+) {
     let (entered, started) = tokio::sync::oneshot::channel();
     let (release, blocked) = std::sync::mpsc::channel();
     let owner = store.clone();
-    let first = tokio::spawn(async move {
+    let reader = tokio::spawn(async move {
         owner
             .with_reader(move |_| {
                 entered.send(()).unwrap();
-                blocked.recv().unwrap();
+                blocked.recv_timeout(Duration::from_secs(10)).unwrap();
                 Ok(())
             })
             .await
     });
     started.await.unwrap();
+    (release, reader)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_readers_progress_and_cancelled_workers_retain_their_slots() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (release, first) = hold_reader(&store).await;
     assert_eq!(store.inner.reader_admission.available_permits(), 1);
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -280,19 +290,7 @@ async fn condemned_writer_releases_its_write_transaction_before_store_drop() {
 async fn healthy_concurrent_reader_is_retained_for_ordered_shutdown() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let (entered, started) = tokio::sync::oneshot::channel();
-    let (release, blocked) = std::sync::mpsc::channel();
-    let owner = store.clone();
-    let healthy = tokio::spawn(async move {
-        owner
-            .with_reader(move |_| {
-                entered.send(()).unwrap();
-                blocked.recv().unwrap();
-                Ok(())
-            })
-            .await
-    });
-    started.await.unwrap();
+    let (release, healthy) = hold_reader(&store).await;
     assert!(
         store
             .with_reader(|connection| connection.execute_batch("BEGIN").map_err(sql_error))

@@ -278,6 +278,10 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
         .collect::<Vec<_>>();
     requested.insert(3, b.clone());
     requested.insert(60, a.clone());
+    let (release, first) = admission::hold_reader(&store).await;
+    store.with_reader(|_| Ok(())).await.unwrap();
+    release.send(()).unwrap();
+    first.await.unwrap().unwrap();
     trace_readers(
         &store,
         TraceEventCodes::SQLITE_TRACE_PROFILE,
@@ -302,7 +306,12 @@ async fn activity_summaries_use_one_query_preserve_order_and_do_not_read_headers
         queries, 1,
         "a bounded summary batch needs one metadata query"
     );
-    store.test_catalog().readers.lock().unwrap().reverse();
+    {
+        let mut readers = store.test_catalog().readers.lock().unwrap();
+        assert_eq!(readers.len(), 2, "both readers must be open and traced");
+        assert_ne!(readers[0].0, readers[1].0);
+        readers.reverse();
+    }
     ACTIVITY_STATEMENTS.store(0, Ordering::Relaxed);
     assert_eq!(store.activity_summaries(&requested).await.unwrap(), rows);
     assert_eq!(
