@@ -212,11 +212,10 @@ test("a navigation reply supplies connection ownership until disconnect, includi
     connected:true, close() {}, subscribe() { return () => {}; },
     onStatusChange(fn) { notify = fn; return () => {}; },
     async call(path, req, signal) {
-      if (path.endsWith("/navigation/query/5/read")) {
+      if (path.endsWith("/navigation/query/6/read")) {
         if (!navigation) throw Error("Navigation offline");
         return {entries:[], metadata_revision:"0", next:null, can_archive:managed};
       }
-      if (path.endsWith("/navigation/pinned/5/read")) return {entries:[], metadata_revision:"0"};
       if (path.endsWith("/session/is-host-owner/1/read")) {
         const read = Promise.withResolvers();
         reads.push({target:req.target, signal, resolve:read.resolve});
@@ -1508,7 +1507,7 @@ test("uncertain submissions keep the original message only for matching attachme
 test("a recent-page refresh follows the saved directory without resetting a running turn", async () => {
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
-    call: async path => ({entries: path.includes("/pinned/") ? [] : [{
+    call: async () => ({entries: [{
       session: "sess_a", path: "/original", location: {kind: "local"}, metadata:{title:null},
       working_directory: "/moved/文档", last_activity_ms: "42", workspace:null,
     }], next:null}),
@@ -1578,7 +1577,7 @@ test("an uncertain pin refreshes the directory without replaying or setting a di
         writes.push(request);
         throw new MuxCallError("outcome_unknown", "Reply lost");
       }
-      return {entries:path.includes("/pinned/") ? [{status:"available",entry}] : [], next:null, metadata_revision:"3"};
+      return {pins:[{status:"available",entry}], entries:[], next:null, metadata_revision:"3"};
     },
   });
   await assert.rejects(controller.setSessionPin("pinned", true), /Reply lost/);
@@ -1646,8 +1645,7 @@ test("renaming a loaded pin compares only its displayed title and preserves sele
     onStatusChange:() => () => {},
     async call(path, request) {
       calls.push(path);
-      if (path.includes("/pinned/")) return {metadata_revision:"5",entries:[{status:"available",entry}]};
-      if (path.includes("/query/")) return {metadata_revision:"5",entries:[],next:null};
+      if (path.includes("/query/")) return {metadata_revision:"5",pins:[{status:"available",entry}],entries:[],next:null};
       assert.deepEqual(request,{session:"pinned",expected_title:"First prompt",title:"Renamed"});
       return "applied";
     },
@@ -1657,11 +1655,11 @@ test("renaming a loaded pin compares only its displayed title and preserves sele
   const target = await controller.renameTarget("pinned",signal);
   controller.store.setState(s => ({...s,activeSessionId:"other",activeSummary:{sessionId:"other",title:"Other"}}));
   await controller.renameSession(target,"Renamed");
-  assert.equal(calls.length,3);
-  assert.match(calls[2],/rename\/1\/mutation$/);
+  assert.equal(calls.length,2);
+  assert.match(calls[1],/rename\/1\/mutation$/);
   assert.equal(controller.store.getSnapshot().activeSummary.title,"Other");
   assert.deepEqual(await controller.renameTarget("pinned",signal),{session:"pinned",title:"Renamed"});
-  assert.equal(calls.length,3);
+  assert.equal(calls.length,2);
 });
 
 test("a conversation outside the loaded pages uses exact metadata for renaming", async () => {
@@ -1688,7 +1686,6 @@ test("reloading a peer's title updates the directory and heading without replayi
   const controller = new WorkbenchController({
     onStatusChange:() => () => {},
     async call(path) {
-      if (path.includes("/pinned/")) return {metadata_revision:"1",entries:[]};
       if (path.includes("/query/")) return {metadata_revision:"1",entries:[entry],next:null};
       if (path.includes("/rename/")) return "applied";
       assert.match(path,/summaries\/6\/read$/);
@@ -1719,9 +1716,9 @@ test("loading another page cannot bind an old pin to a newer navigation revision
   const controller = new WorkbenchController({
     onStatusChange:() => () => {},
     async call(path, request) {
-      if (path.includes("/pinned/")) return {metadata_revision:"5",entries:[{status:"available",entry:pin}]};
       if (path.endsWith("/summaries/6/read")) return {metadata_revision:"6",entries:[{...pin,metadata:current}]};
-      return {metadata_revision:"6",entries:[],next:request.after ? null : {token:"second"}};
+      return request.after ? {metadata_revision:"6",entries:[],next:null}
+        : {metadata_revision:"5",pins:[{status:"available",entry:pin}],entries:[],next:{token:"second"}};
     },
   });
   await controller.refreshRecentSessions();
@@ -1738,13 +1735,12 @@ test("title search refreshes the saved directory once on a changed revision", as
   const controller = new WorkbenchController({
     onStatusChange:() => () => {},
     async call(path, request) {
-      if (path.includes("/pinned/")) return {metadata_revision:revision,
-        entries:revision === "2" ? [{status:"available",entry:renamed}] : []};
       if (request.filter.query === "") {
         fullReads++;
         if (waitForRefresh) await waitForRefresh.promise;
       }
       return {metadata_revision:revision, next:null,
+        pins:revision === "2" ? [{status:"available",entry:renamed}] : undefined,
         entries:revision === "1" ? [{...renamed,metadata:{title:"Original",pinned:false}}] : []};
     },
   });
@@ -1773,30 +1769,27 @@ test("navigation paging releases superseded reads and recovers from expired curs
   const tail = Promise.withResolvers();
   const row = session => ({session, last_activity_ms:"42", path:"/project", location:{kind:"local"}, workspace:null, metadata:{title:session}});
   const cursor = {token:"first-cut"};
-  let pinReads = 0;
   let pageReads = 0;
   let tailSignal;
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
     call: async (path, {after}, signal) => {
-      if (path.includes("/pinned/")) {
-        pinReads++;
-        return {entries:[{status:"available",entry:row("pinned")}, {status:"missing"}]};
-      }
+      assert.match(path, /navigation\/query\/6\/read$/);
       pageReads++;
       if (after) {
         if (tailSignal) throw new Error("Cursor expired");
         tailSignal = signal;
         return tail.promise;
       }
-      return {entries:pageReads === 1 ? [] : [row("current")], next:cursor};
+      return {pins:[{status:"available",entry:row("pinned")}, {status:"missing"}],
+        entries:pageReads === 1 ? [] : [row("current")], next:cursor};
     },
   });
   await controller.refreshRecentSessions();
   assert.deepEqual(controller.store.getSnapshot().sessions.map(s => s.sessionId), ["pinned"]);
   const pending = controller.refreshRecentSessions("next");
   await controller.refreshRecentSessions("next");
-  assert.deepEqual([pageReads, pinReads], [2, 1]);
+  assert.equal(pageReads, 2);
   await controller.refreshRecentSessions();
   assert.equal(tailSignal.aborted, true);
   tail.resolve({entries:[row("stale")],next:null});
@@ -1945,7 +1938,7 @@ test("workspace selection distinguishes Host and SSH sessions with the same path
   }));
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
-    call: async path => ({entries: path.includes("/pinned/") ? [] : locations.map((location, index) => ({
+    call: async () => ({entries: locations.map((location, index) => ({
       session:"session" + index, path:"/same", location, metadata:{title:null},
       working_directory:index === 0 ? "/moved" : undefined, last_activity_ms:"42", workspace:null,
     })), next:null}),

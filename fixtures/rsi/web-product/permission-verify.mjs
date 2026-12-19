@@ -106,7 +106,7 @@ try {
   await readOnly.click();
   await selected(page,'read-only');
   assert.equal(await prompt.inputValue(),'Keep this private draft');
-  const shared = await rsiApi(page,protocols.navigation,'navigation','query',5,'read',{
+  const shared = await rsiApi(page,protocols.navigation,'navigation','query',6,'read',{
     filter:{query:'',archived:false,workspace:{kind:'all'}},after:null,
   });
   assert.equal(shared.status,200);

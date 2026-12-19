@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {AttentionStore} from "../src/models/attention-store.ts";
 import {MuxCallError} from "../src/kernel/mux-client.ts";
 
-const path = "/api/v2/rsi-navigation-api/21/attention/";
+const path = "/api/v2/rsi-navigation-api/22/attention/";
 const position = {conversation:{kind:"native", id:"s"}, epoch:"0", sequence:"9"};
 const entry = {position, status:"unread", reading:{manual:false, unseen:true, failed:false}, targets:[]};
 const page = {host_epoch:"live", entries:[entry], truncated:false};

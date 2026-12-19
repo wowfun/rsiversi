@@ -153,7 +153,12 @@ Ordinary pages exclude pinned entries.
 Workspace filters explicitly select all, one registered identity, or unregistered
 Headers. No matching row is not proof of exhaustion when a cursor remains.
 
-Pinned summaries use one bounded Store snapshot for at most 64 exact identities.
+The first page selects up to 64 pins from the same immutable metadata as ordinary
+rows. It reuses activity summaries already in the scanned page and reads any
+remaining identities in one Store batch. Continuations skip pin discovery.
+Both partitions share registration lookups. The activity snapshot suffices for
+unprotected rows with durable Facts. Blank, protected and missing candidates
+require the Store access projection before publication.
 Ordinary and pinned listing authorize immutable Headers and do not decode transcript bodies. Available pins follow the order in which the user pinned them, newest first. Repeat pin requests keep their position. Records written before pin order was retained follow explicit pins in activity and identity order; absent activity retains explicit missing entries only when its immutable Header
 authorizes the caller. Metadata edits continue to check durable existence separately.
 

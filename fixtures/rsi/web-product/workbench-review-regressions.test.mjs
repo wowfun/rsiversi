@@ -916,7 +916,7 @@ const mockMux = {
         [{ name: "notes.txt", path: "646f63732f6e6f7465732e747874", kind: "file" }];
       return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
     }
-    if (path.endsWith("/navigation/query/5/read")) {
+    if (path.endsWith("/navigation/query/6/read")) {
       if (req.filter.query === "") {
         const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
         const can_archive = window.__E2E__?.owner !== false;
@@ -932,12 +932,11 @@ const mockMux = {
       if (req.filter.query !== "older") return {entries: [], next: null};
       return req.after
         ? {entries: [{session: "old-id", path: "/older", metadata: {title: "Older saved conversation"}}], next: null}
-        : {entries: [], next: {token: "next-cut"}};
+        : {entries: [], next: {token: "next-cut"}, pins: [
+            {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
+            {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
+          ]};
     }
-    if (path.endsWith("/navigation/pinned/5/read")) return {entries: req.query === "older" ? [
-      {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
-      {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
-    ] : []};
     if (path.endsWith("/session/run-scheduled-task/1/mutation")) {
       if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
       if (window.holdReminder) await new Promise(resolve => {window.releaseReminder = resolve;});
@@ -4736,7 +4735,7 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.releaseTitleSearch());
     assert.equal(await search.getByRole('button', {name:'Stale conversation'}).count(), 0);
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
-      c.path.endsWith('/navigation/query/5/read') && c.req.filter.query === 'older').map(c => c.req.after)), [null, {token:'next-cut'}]);
+      c.path.endsWith('/navigation/query/6/read') && c.req.filter.query === 'older').map(c => c.req.after)), [null, {token:'next-cut'}]);
     await query.fill('ssnb');
     assert.equal(await search.locator('[data-history="recent"] button').count(), 1);
     assert.equal(await search.locator('[data-history="recent"] button').textContent(), 'Session B');

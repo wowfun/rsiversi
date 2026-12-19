@@ -132,7 +132,9 @@ Navigation keeps at most 16 independently expanded group pages, each with at mos
 64 entries and its own opaque ticket/cursor. Group continuation replaces that
 bounded page; the view identifies continued pages so the document does not imply
 that earlier results are still present. Search/filter replacement releases group
-pages. Pinned rows are a separate complete bounded query.
+pages. The first activity page supplies all matching pins. The workbench keeps
+them while continuing the same filter and metadata revision, including when it
+skips empty ordinary pages.
 
 Unchanged metadata refreshes preserve continued workspace pages and their tickets.
 Newest pages may refresh to include newly durable Sessions; identical results

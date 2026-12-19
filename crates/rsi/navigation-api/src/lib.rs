@@ -166,7 +166,10 @@ pub struct NavigationPage {
     pub metadata_revision: String,
     /// Newest activity key in the selected coordinate scope at this read.
     pub newest: Option<ActivityCursor>,
-    /// At most 64 matches in descending activity order.
+    /// All matching pins on the first page, available in pin order then missing IDs descending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<PinnedEntry>,
+    /// Ordinary matches in descending activity order, up to the requested limit.
     pub entries: Vec<NavigationEntry>,
     /// Actual scanned row count, at most 256.
     pub scanned: u16,
@@ -189,15 +192,6 @@ pub enum PinnedEntry {
         /// Complete metadata for explicit unpinning.
         metadata: SessionMetadata,
     },
-}
-/// All matching pins, independently bounded to 64 records.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PinnedPage {
-    /// Revision shared with ordinary navigation and edits.
-    pub metadata_revision: String,
-    /// Available rows in pin order, then missing IDs descending.
-    pub entries: Vec<PinnedEntry>,
 }
 /// Changes one Session's archive membership, preserving its current title.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -312,8 +306,6 @@ pub fn revision(text: &str) -> Result<u64> {
 pub enum NavigationOperation {
     /// Read one bounded filtered page.
     Query,
-    /// Read every matching pin without attaching a Session.
-    Pinned,
     /// Read complete bounded manual-order membership.
     OrderSeed,
     /// Read exact device-ordered summary identities.
@@ -339,7 +331,6 @@ impl NavigationOperation {
                 "navigation",
                 match self {
                     Self::Query => "query",
-                    Self::Pinned => "pinned",
                     Self::OrderSeed => "order_seed",
                     Self::Summaries => "summaries",
                     Self::Replace => "replace",
@@ -348,8 +339,7 @@ impl NavigationOperation {
                     Self::Pin => "pin",
                 },
                 match self {
-                    Self::Query | Self::Pinned => 5,
-                    Self::Summaries => 6,
+                    Self::Query | Self::Summaries => 6,
                     Self::Archive | Self::Pin | Self::Rename => 1,
                     Self::OrderSeed | Self::Replace => 4,
                 },
@@ -362,28 +352,22 @@ impl NavigationOperation {
             },
             class: OperationClass::Data,
             effect: match self {
-                Self::Query | Self::Pinned | Self::OrderSeed | Self::Summaries => {
-                    OperationEffect::Read
-                }
+                Self::Query | Self::OrderSeed | Self::Summaries => OperationEffect::Read,
                 Self::Replace | Self::Rename | Self::Archive | Self::Pin => {
                     OperationEffect::Mutation
                 }
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Query
-                | Self::Pinned
-                | Self::Replace
-                | Self::Rename
-                | Self::Archive
-                | Self::Pin => 4096,
+                Self::Query | Self::Replace | Self::Rename | Self::Archive | Self::Pin => 4096,
                 Self::Summaries => 32 * 1024,
                 Self::OrderSeed => 128 * 1024,
             },
             maximum_response_bytes: match self {
                 Self::Pin | Self::Rename => 128,
-                // 64 rows with two 16 KiB paths, including JSON control escapes.
-                Self::Query | Self::Pinned | Self::Summaries => 13 * 1024 * 1024,
+                // Two 16 KiB paths per row, including JSON control escapes.
+                Self::Query => rsi_api_protocol::MAXIMUM_API_BYTES, // 256 rows + 64 pins
+                Self::Summaries => 13 * 1024 * 1024,
                 _ => 2 * 1024 * 1024,
             },
         }
@@ -451,22 +435,6 @@ impl NavigationClient {
             &self.api.description().host_epoch,
             max_entries,
         )?;
-        Ok(page)
-    }
-    /// Reads all matching pins, rejecting duplicate, misfiltered or malformed rows.
-    pub async fn pinned(&self, filter: NavigationFilter) -> Result<PinnedPage> {
-        filter.validate()?;
-        let page = match call_json::<_, PinnedPage, Never>(
-            self.api.as_ref(),
-            &NavigationOperation::Pinned.spec(),
-            &filter,
-        )
-        .await?
-        {
-            Ok(value) => value,
-            Err(never) => match never {},
-        };
-        validation::pins(&page, &filter)?;
         Ok(page)
     }
     /// Applies a field-specific archive action without reading or replacing another device's title.

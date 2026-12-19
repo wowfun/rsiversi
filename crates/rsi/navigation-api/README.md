@@ -74,12 +74,15 @@ archived conversations, and null selects both. Default queries remain active-onl
 pins, workspace groups and continuation identity use the same exact filter.
 
 Navigation exposes immutable execution location and activity time.
-Query, pinned and metadata replacement requests have a 4 KiB envelope bound;
+Query and metadata replacement requests have a 4 KiB envelope bound;
 summary batches have 32 KiB and coordinate-bearing order-seed requests 128 KiB.
 The version-1 durable metadata document accepts a missing `pinned` field as false;
 new records always write it. At most 64 records may be pinned. Archiving clears
-pinning in the same revision CAS. Dedicated pinned discovery reads one Store
-snapshot of all selected identities independently of ordinary continuation.
+pinning in the same revision CAS. The first `navigation/query/6` page returns
+matching `pins` at the same metadata revision as `entries`. Pins do not count
+toward the ordinary row limit. Empty pins are omitted, including on continuations
+and archived-only pages. The response fits the 64 MiB API bound even for
+256 ordinary rows and 64 pins with two fully escaped 16 KiB paths each.
 Listings authorize immutable Headers before exposing summaries, coordinates or
 continuations. They do not decode transcript bodies. Unknown protected scopes
 are omitted; exact protected summaries are null without View authority. Pins apply the same

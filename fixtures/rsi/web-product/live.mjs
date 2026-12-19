@@ -267,7 +267,7 @@ try {
   await page.locator('[data-action="search-history"]').click();
   const search = page.locator('search.rsi-history-search');
   const query = search.getByRole('searchbox');
-  const navigation = await rsiApi(page, protocols.navigation, 'navigation', 'query', 5, 'read', {
+  const navigation = await rsiApi(page, protocols.navigation, 'navigation', 'query', 6, 'read', {
     filter:{archived:false, workspace:{kind:'all'}, query:promptTitle}, after:null,
   });
   assert.equal(navigation.status,200,navigation.rawText);

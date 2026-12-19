@@ -46,7 +46,6 @@ fn operation_envelopes_admit_maximal_identifiers_and_escaped_small_requests() {
             NavigationOperation::Query,
             json!({"filter":filter,"after":cursor}),
         ),
-        (NavigationOperation::Pinned, json!(filter)),
         (
             NavigationOperation::Pin,
             json!(PinRequest {
@@ -110,6 +109,7 @@ fn fixture() -> (NavigationPage, NavigationFilter, HostEpoch) {
     (
         NavigationPage {
             can_archive: true,
+            pins: Vec::new(),
             metadata_revision: "1".into(),
             newest: Some(key),
             entries: vec![NavigationEntry {
@@ -148,7 +148,9 @@ fn full_navigation_page_fits_with_escaped_original_and_changed_paths() {
     validation::page(&page, &filter, None, &epoch).unwrap();
     let len = serde_json::to_vec(&page).unwrap().len();
     assert!(len > 12 * 1024 * 1024);
-    assert!(len <= NavigationOperation::Query.spec().maximum_response_bytes);
+    assert!(len <= NavigationOperation::Summaries.spec().maximum_response_bytes);
+    // Up to four ordinary batches and one complete pin set.
+    assert!(5 * len + 64 * 64 <= NavigationOperation::Query.spec().maximum_response_bytes);
 }
 
 #[test]
@@ -198,34 +200,52 @@ fn remote_page_rejects_wrong_scope_order_and_impossible_activity() {
     assert!(validation::page(&valid, &wrong_search, None, &epoch).is_err());
 }
 #[test]
+fn pins_are_unique_across_partitions_and_only_appear_on_the_first_page() {
+    let (mut page, filter, epoch) = fixture();
+    let mut entry = page.entries[0].clone();
+    entry.metadata.pinned = true;
+    page.pins.push(PinnedEntry::Available { entry });
+    assert!(validation::page(&page, &filter, None, &epoch).is_err());
+    page.entries.clear();
+    validation::page(&page, &filter, None, &epoch).unwrap();
+    let cursor = NavigationCursor {
+        filter: filter.clone(),
+        host_epoch: epoch.clone(),
+        metadata_revision: page.metadata_revision.clone(),
+        token: "1".repeat(32),
+        after: None,
+    };
+    assert!(validation::page(&page, &filter, Some(&cursor), &epoch).is_err());
+    page.pins.push(page.pins[0].clone());
+    assert!(validation::page(&page, &filter, None, &epoch).is_err());
+}
+
+#[test]
 fn pins_validate_machine_paths_and_partition_order() {
-    let (mut page, filter, _) = fixture();
+    let (mut page, filter, epoch) = fixture();
     page.entries[0].metadata.pinned = true;
     let mut more_recent = page.entries[0].clone();
     more_recent.session = SessionId::new("later-activity").unwrap();
     more_recent.last_activity_ms = "3".into();
-    let mut pins = PinnedPage {
-        metadata_revision: "1".into(),
-        entries: vec![
-            PinnedEntry::Available {
-                entry: page.entries.remove(0),
-            },
-            PinnedEntry::Available { entry: more_recent },
-        ],
-    };
-    validation::pins(&pins, &filter).unwrap();
-    let PinnedEntry::Available { entry } = &mut pins.entries[0] else {
+    page.pins = vec![
+        PinnedEntry::Available {
+            entry: page.entries.remove(0),
+        },
+        PinnedEntry::Available { entry: more_recent },
+    ];
+    validation::page(&page, &filter, None, &epoch).unwrap();
+    let PinnedEntry::Available { entry } = &mut page.pins[0] else {
         unreachable!()
     };
     entry.path = r"C:\project".into();
-    validation::pins(&pins, &filter).unwrap();
-    let PinnedEntry::Available { entry } = &mut pins.entries[0] else {
+    validation::page(&page, &filter, None, &epoch).unwrap();
+    let PinnedEntry::Available { entry } = &mut page.pins[0] else {
         unreachable!()
     };
     entry.location = rsi_agent_session_protocol::ExecutionLocation::Ssh {
         target: serde_json::from_value(serde_json::json!("a".repeat(32))).unwrap(),
     };
-    assert!(validation::pins(&pins, &filter).is_err());
+    assert!(validation::page(&page, &filter, None, &epoch).is_err());
 }
 
 #[test]

@@ -534,6 +534,7 @@ impl NavigationFeature {
         filter: &NavigationFilter,
         mut page: NavigationPage,
     ) -> Result<(NavigationPage, u32)> {
+        let pins = std::mem::take(&mut page.pins);
         let mut scanned = u32::from(page.scanned);
         while page.entries.is_empty() && scanned < 4096 {
             let Some(next) = page.next.take() else { break };
@@ -544,6 +545,7 @@ impl NavigationFeature {
                 .map_err(error)?;
             scanned += u32::from(page.scanned);
         }
+        page.pins = pins;
         Ok((page, scanned))
     }
     async fn read_group(
@@ -714,91 +716,69 @@ impl NavigationFeature {
         continued: bool,
         opened: Option<GroupRead>,
     ) -> Result<()> {
-        let pins = self.client.pinned(filter.clone()).await.map_err(error)?;
-        if pins.metadata_revision != page.metadata_revision {
-            return Err("Navigation changed during refresh; try again".into());
-        }
         let groups = {
             let mut state = self.state.lock().expect("navigation view poisoned");
-            let mut groups = if filter == state.view.filter {
-                std::mem::take(&mut state.view.groups)
-            } else {
-                std::collections::BTreeMap::new()
-            };
-            let mut refresh = groups
-                .iter()
-                .filter(|(key, group)| {
-                    !group.stale
-                        && !group.continued
-                        && opened.as_ref().is_none_or(|read| &read.key != *key)
-                })
-                .map(|(key, group)| (key.clone(), group.workspace.clone(), filter.clone()))
-                .collect::<Vec<_>>();
-            let changed = page.metadata_revision != state.view.metadata_revision;
-            if changed {
-                for group in groups.values_mut() {
+            let State { view, after } = &mut *state;
+            let changed = page.metadata_revision != view.metadata_revision;
+            if continued && (filter != view.filter || changed) {
+                return Err("Navigation changed during refresh, try again".into());
+            }
+            if changed
+                || filter != view.filter
+                || page.entries != view.entries
+                || page.next != *after
+                || (!continued && page.pins != view.pins)
+                || scanned != view.scanned
+                || view.ticket.is_empty()
+            {
+                view.ticket = rsi_ui::fresh_identity("navigation")?;
+            }
+            if filter != view.filter {
+                view.groups.clear();
+                view.filter = filter;
+            }
+            let mut refresh = Vec::new();
+            for (key, group) in &mut view.groups {
+                if !group.stale
+                    && !group.continued
+                    && opened.as_ref().is_none_or(|read| &read.key != key)
+                {
+                    refresh.push((key.clone(), group.workspace.clone(), view.filter.clone()));
+                }
+                if changed {
                     group.invalidate();
                 }
             }
-            let ticket = if filter == state.view.filter
-                && page.metadata_revision == state.view.metadata_revision
-                && page.entries == state.view.entries
-                && page.next == state.after
-                && pins.entries == state.view.pins
-                && scanned == state.view.scanned
-                && !state.view.ticket.is_empty()
-            {
-                state.view.ticket.clone()
-            } else {
-                rsi_ui::fresh_identity("navigation")?
-            };
-            let mut order = state
-                .view
-                .order
-                .take()
-                .filter(|order| order.seed.metadata_revision == page.metadata_revision);
-            if let Some(order) = &mut order {
-                order.observe_started_turns(page.entries.iter().chain(
-                    pins.entries.iter().filter_map(|pin| match pin {
-                        PinnedEntry::Available { entry } => Some(entry),
-                        PinnedEntry::Missing { .. } => None,
-                    }),
-                ));
+            view.newer_activity = continued && view.newest != page.newest;
+            if !continued {
+                view.newest = page.newest;
+                view.pins = page.pins;
             }
-            let newer_activity = continued && state.view.newest != page.newest;
-            let newest = if continued {
-                state.view.newest.take()
-            } else {
-                page.newest
-            };
-            let attention = state.view.attention.take();
-            let attention_notice = state.view.attention_notice.take();
-            *state = State {
-                view: View {
-                    order,
-                    can_archive: page.can_archive,
-                    newer_activity,
-                    newest,
-                    continued,
-                    attention,
-                    attention_notice,
-                    ticket,
-                    filter,
-                    entries: page.entries,
-                    pins: pins.entries,
-                    groups,
-                    scanned,
-                    more: page.next.is_some(),
-                    metadata_revision: page.metadata_revision,
-                    diagnostic: None,
-                },
-                after: page.next,
-            };
-            if let Some(read) = opened {
-                if read.page.metadata_revision == state.view.metadata_revision {
-                    read.install(&mut state.view, false)?;
+            if let Some(order) = &mut view.order {
+                if order.seed.metadata_revision == page.metadata_revision {
+                    order.observe_started_turns(page.entries.iter().chain(
+                        view.pins.iter().filter_map(|pin| match pin {
+                            PinnedEntry::Available { entry } => Some(entry),
+                            PinnedEntry::Missing { .. } => None,
+                        }),
+                    ));
                 } else {
-                    refresh.push((read.key, read.workspace, state.view.filter.clone()));
+                    view.order = None;
+                }
+            }
+            view.can_archive = page.can_archive;
+            view.continued = continued;
+            view.entries = page.entries;
+            view.scanned = scanned;
+            view.more = page.next.is_some();
+            view.metadata_revision = page.metadata_revision;
+            view.diagnostic = None;
+            *after = page.next;
+            if let Some(read) = opened {
+                if read.page.metadata_revision == view.metadata_revision {
+                    read.install(view, false)?;
+                } else {
+                    refresh.push((read.key, read.workspace, view.filter.clone()));
                 }
             }
             refresh
@@ -1059,7 +1039,7 @@ mod group_tests {
         other_reads: std::sync::atomic::AtomicUsize,
         queries: std::sync::atomic::AtomicUsize,
         replacements: std::sync::atomic::AtomicUsize,
-        race_pins: std::sync::atomic::AtomicBool,
+        fail_query: std::sync::atomic::AtomicBool,
         fail_registered: std::sync::atomic::AtomicBool,
         description: ConnectionDescription,
         operations: Vec<OperationSpec>,
@@ -1136,14 +1116,10 @@ mod group_tests {
                 }
                 let entries = request["sessions"].as_array().unwrap().iter().map(|id|json!({"session":id,"blank":id=="one","created_at_ms":"1","last_activity_ms":"2","location":{"kind":"local"},"path":"/project","workspace":self.summary_workspace.lock().unwrap().clone(),"metadata":{"pinned":false,"archived":false,"title":null}})).collect::<Vec<_>>();
                 json!({"metadata_revision":revision,"entries":entries})
-            } else if operation == &NavigationOperation::Pinned.spec() {
-                let revision = if self.race_pins.load(std::sync::atomic::Ordering::SeqCst) {
-                    "999".to_owned()
-                } else {
-                    revision
-                };
-                json!({"metadata_revision":revision,"entries":[]})
             } else {
+                if self.fail_query.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(ApiError::Unavailable);
+                }
                 let filter = &request["filter"];
                 let group = filter["workspace"]["kind"] != "all";
                 if filter["workspace"]["kind"] == "registered"
@@ -1182,7 +1158,7 @@ mod group_tests {
             other_reads: 0.into(),
             queries: 0.into(),
             replacements: 0.into(),
-            race_pins: false.into(),
+            fail_query: false.into(),
             fail_registered: false.into(),
             description: ConnectionDescription {
                 wire_version: rsi_api_protocol::API_WIRE_VERSION,
@@ -1191,7 +1167,6 @@ mod group_tests {
             },
             operations: [
                 NavigationOperation::Query,
-                NavigationOperation::Pinned,
                 NavigationOperation::Replace,
                 NavigationOperation::OrderSeed,
                 NavigationOperation::Summaries,
@@ -1534,6 +1509,7 @@ mod group_tests {
             .install_page(
                 NavigationFilter::default(),
                 NavigationPage {
+                    pins: Vec::new(),
                     can_archive: true,
                     metadata_revision: "1".into(),
                     newest: None,
@@ -1555,29 +1531,21 @@ mod group_tests {
                 .is_none()
         );
         assert_eq!(current["order"]["ticket"], ticket);
-        for sessions in [
-            vec![SessionId::new("foreign").unwrap()],
-            vec![ids[0].clone(), ids[0].clone()],
+        for (id, sessions) in [
+            (ticket.clone(), vec![SessionId::new("foreign").unwrap()]),
+            (ticket.clone(), vec![ids[0].clone(), ids[0].clone()]),
+            ("stale".into(), ids.clone()),
         ] {
             assert!(
                 owner
                     .command(NavigationCommand::OrderSummaries {
-                        ticket: ticket.clone(),
+                        ticket: id,
                         sessions
                     })
                     .await
                     .is_err()
             );
         }
-        assert!(
-            owner
-                .command(NavigationCommand::OrderSummaries {
-                    ticket: "stale".into(),
-                    sessions: ids.clone()
-                })
-                .await
-                .is_err()
-        );
         api.revision.store(2, std::sync::atomic::Ordering::SeqCst);
         assert!(
             owner
@@ -1792,7 +1760,7 @@ mod group_tests {
     }
 
     #[tokio::test]
-    async fn committed_replacement_survives_refresh_revision_race_without_retry() {
+    async fn committed_replacement_survives_refresh_failure_without_retry() {
         let (api, owner) = fixture();
         owner
             .command(NavigationCommand::Query {
@@ -1802,7 +1770,7 @@ mod group_tests {
             .unwrap();
         let ticket = owner.view()["ticket"].as_str().unwrap().to_owned();
         owner.state.lock().unwrap().view.scanned = 17;
-        api.race_pins
+        api.fail_query
             .store(true, std::sync::atomic::Ordering::SeqCst);
         owner
             .command(NavigationCommand::Replace {
@@ -1843,7 +1811,7 @@ mod group_tests {
             api.replacements.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
-        api.race_pins
+        api.fail_query
             .store(false, std::sync::atomic::Ordering::SeqCst);
         owner
             .command(NavigationCommand::Query {

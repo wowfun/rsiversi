@@ -13,7 +13,6 @@ function firstUse(initialize, sessions = async () => []) {
     async connect() {}, onStatusChange() {}, subscribe() { return () => {}; }, close() {},
     async call(path, request) {
       if (path.includes("/workspace/list/")) return {records:[], next:null};
-      if (path.includes("/navigation/pinned/")) return {entries:[]};
       if (path.includes("/navigation/query/")) return {entries:await sessions(), next:null};
       if (path.includes("/workspace/register/")) return {id:"manual", coordinates:request};
       assert(path.includes("/workspace-default/initialize/"), path);
@@ -522,8 +521,7 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
       if (path === `/api/v2/${SESSION_SURFACES_API}/session-surfaces/read-workspace-text/1/read`) {
         return { path: req.path, text: "hello\n", truncated: false };
       }
-      if (path.endsWith("/navigation/pinned/5/read")) return {entries:[]};
-      if (path.endsWith("/navigation/query/5/read")) {
+      if (path.endsWith("/navigation/query/6/read")) {
         return {entries: [
           {session:"sess_a1", metadata:{title:"A1"}, workspace:wsA, path:"/repo/a", location:{kind:"local"}, last_activity_ms:"45"},
           {session:"sess_b1", metadata:{title:"B1"}, workspace:wsB, path:"/repo/b", location:{kind:"local"}, last_activity_ms:"42"},

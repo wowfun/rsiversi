@@ -128,7 +128,10 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        counts: Counts::default(),
+        counts: Counts {
+            pins: 1,
+            ..Counts::default()
+        },
         revision: 1,
         records: [
             (
@@ -159,6 +162,7 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
         let mut after = None;
         let mut entries = Vec::new();
         loop {
+            let expected_pins = if after.is_some() { 0 } else { pins };
             let page = owner
                 .query(&CallOrigin::Local, filter.clone(), after)
                 .unwrap()
@@ -169,6 +173,7 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
                     .iter()
                     .all(|entry| filter.matches_archive(entry.metadata.archived))
             );
+            assert_eq!(page.pins.len(), expected_pins);
             entries.extend(page.entries);
             after = page.next;
             if after.is_none() {
@@ -182,16 +187,6 @@ async fn archive_selection_includes_both_partitions_only_when_requested() {
                 .filter(|entry| entry.metadata.archived)
                 .count(),
             usize::from(archived != Some(false))
-        );
-        assert_eq!(
-            owner
-                .pinned(CallOrigin::Local, filter)
-                .unwrap()
-                .await
-                .unwrap()
-                .entries
-                .len(),
-            pins
         );
     }
     owner.close().await;
@@ -527,21 +522,21 @@ async fn provisional_members_remain_discoverable_in_pages_pins_and_exact_order()
         .unwrap()
         .await
         .unwrap();
-    let pins = owner
-        .pinned(local.clone(), NavigationFilter::default())
+    let page = owner
+        .query(&local, NavigationFilter::default(), None)
         .unwrap()
         .await
         .unwrap();
     assert!(
-        matches!(&pins.entries[..], [PinnedEntry::Available { entry }] if entry.session == blank && entry.blank)
+        matches!(&page.pins[..], [PinnedEntry::Available { entry }] if entry.session == blank && entry.blank)
     );
     assert!(
         owner
-            .pinned(local.clone(), search)
+            .query(&local, search, None)
             .unwrap()
             .await
             .unwrap()
-            .entries
+            .pins
             .is_empty()
     );
     let seed = owner
@@ -621,7 +616,7 @@ async fn check_membership_lookups(enrolled: bool) {
         .await
         .unwrap();
     assert_eq!(page.entries.len(), 64);
-    let page_reads = store.activity_read_counts();
+    assert_eq!(store.activity_read_counts(), (0, 0, 0));
     assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
     let sessions = page.entries[..3]
         .iter()
@@ -640,13 +635,15 @@ async fn check_membership_lookups(enrolled: bool) {
         }
         document.validate().unwrap();
     }
-    let pins = owner
-        .pinned(CallOrigin::Local, NavigationFilter::default())
+    let page = owner
+        .query(&CallOrigin::Local, NavigationFilter::default(), None)
         .unwrap()
         .await
         .unwrap();
-    assert_eq!(pins.entries.len(), 3);
-    let pin_reads = store.activity_read_counts();
+    assert_eq!(page.pins.len(), 3);
+    assert_eq!(page.entries.len(), 64);
+    assert_eq!(page.scanned, 67);
+    assert_eq!(store.activity_read_counts(), (0, 0, 0));
     assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
     let page = owner
         .summaries(
@@ -667,17 +664,8 @@ async fn check_membership_lookups(enrolled: bool) {
         sessions
     );
     assert_eq!(workspaces.calls.swap(0, SeqCst), usize::from(enrolled));
-    let exact_reads = store.activity_read_counts();
-    // Unprotected non-blank rows in `query` are admitted directly from the activity snapshot
-    // (0 `session_access` reads); `pinned` and `summaries` each issue 1 batched `session_access` read.
-    assert_eq!(
-        [
-            (page_reads.1, page_reads.2),
-            (pin_reads.1, pin_reads.2),
-            (exact_reads.1, exact_reads.2)
-        ],
-        [(0, 0), (1, 0), (2, 0)]
-    );
+    // Only exact summaries read access separately.
+    assert_eq!(store.activity_read_counts(), (0, 1, 0));
     let order = owner
         .order_seed(&CallOrigin::Local, rsi_navigation_api::OrderScope::All)
         .unwrap()
@@ -1166,22 +1154,25 @@ async fn pins_without_authorizable_headers_are_hidden_and_metadata_is_retained()
         .into();
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        counts: Counts::default(),
+        counts: Counts {
+            pins: 3,
+            ..Counts::default()
+        },
         revision: 7,
         records,
     });
-    let pins = owner
-        .pinned(CallOrigin::Local, NavigationFilter::default())
+    let page = owner
+        .query(&CallOrigin::Local, NavigationFilter::default(), None)
         .unwrap()
         .await
         .unwrap();
-    assert_eq!(pins.metadata_revision, "7");
-    assert_eq!(pins.entries.len(), 2);
+    assert_eq!(page.metadata_revision, "7");
+    assert_eq!(page.pins.len(), 2);
     assert!(
-        matches!(&pins.entries[0], PinnedEntry::Available {entry} if entry.session.as_str()=="row-300")
+        matches!(&page.pins[0], PinnedEntry::Available {entry} if entry.session.as_str()=="row-300")
     );
     assert!(
-        matches!(&pins.entries[1], PinnedEntry::Available {entry} if entry.session.as_str()=="row-001")
+        matches!(&page.pins[1], PinnedEntry::Available {entry} if entry.session.as_str()=="row-001")
     );
     assert!(
         owner
@@ -1197,19 +1188,19 @@ async fn pins_without_authorizable_headers_are_hidden_and_metadata_is_retained()
         ..Default::default()
     };
     let unregistered = owner
-        .pinned(CallOrigin::Local, filter.clone())
+        .query(&CallOrigin::Local, filter.clone(), None)
         .unwrap()
         .await
         .unwrap();
-    assert_eq!(unregistered.entries.len(), 2);
+    assert_eq!(unregistered.pins.len(), 2);
     filter.query = "row-001".into();
     assert_eq!(
         owner
-            .pinned(CallOrigin::Local, filter.clone())
+            .query(&CallOrigin::Local, filter.clone(), None)
             .unwrap()
             .await
             .unwrap()
-            .entries
+            .pins
             .len(),
         1
     );
@@ -1283,7 +1274,10 @@ async fn pinned_summaries_preserve_sorted_order_without_attaching_sessions() {
     let owner = owner().await;
     owner.state.lock().unwrap().document = Arc::new(Document {
         workspace_orders: BTreeMap::new(),
-        counts: Counts::default(),
+        counts: Counts {
+            pins: 64,
+            ..Counts::default()
+        },
         revision: 1,
         records: (1..=64)
             .map(|id| {
@@ -1298,13 +1292,13 @@ async fn pinned_summaries_preserve_sorted_order_without_attaching_sessions() {
             })
             .collect(),
     });
-    let pins = owner
-        .pinned(CallOrigin::Local, NavigationFilter::default())
+    let page = owner
+        .query(&CallOrigin::Local, NavigationFilter::default(), None)
         .unwrap()
         .await
         .unwrap();
-    assert_eq!(pins.entries.len(), 64);
-    for (offset, entry) in pins.entries.iter().enumerate() {
+    assert_eq!(page.pins.len(), 64);
+    for (offset, entry) in page.pins.iter().enumerate() {
         assert!(
             matches!(entry, PinnedEntry::Available {entry} if entry.session.as_str() == format!("row-{:03}", 64-offset))
         );
@@ -1497,13 +1491,13 @@ async fn pin_intents_keep_pin_order_and_skip_redundant_writes() {
     );
     assert_eq!(owner.document().revision, 1);
     assert_eq!(pin(&older, true).await.unwrap(), PinOutcome::Applied);
-    let pins = owner
-        .pinned(CallOrigin::Local, NavigationFilter::default())
+    let page = owner
+        .query(&CallOrigin::Local, NavigationFilter::default(), None)
         .unwrap()
         .await
         .unwrap();
     assert!(
-        matches!(&pins.entries[..], [PinnedEntry::Available{entry:a},PinnedEntry::Available{entry:b}] if a.session==older && b.session==newer)
+        matches!(&page.pins[..], [PinnedEntry::Available{entry:a},PinnedEntry::Available{entry:b}] if a.session==older && b.session==newer)
     );
     let mut saved: Document = serde_json::from_value(domain.take_document().unwrap()).unwrap();
     saved.validate().unwrap();
@@ -1910,15 +1904,16 @@ async fn visibility_filters_before_order_capacity_cursors_pins_and_exact_summari
             }
             .into(),
         );
+        document.validate().unwrap();
         state.document = Arc::new(document);
     }
     assert!(
         owner
-            .pinned(origin, NavigationFilter::default())
+            .query(&origin, NavigationFilter::default(), None)
             .unwrap()
             .await
             .unwrap()
-            .entries
+            .pins
             .is_empty()
     );
     owner.close().await;
@@ -2199,15 +2194,19 @@ async fn protected_scope_is_hidden_in_pages_pins_order_membership_and_exact_summ
             }
             .into(),
         )]),
+        counts: Counts {
+            pins: 1,
+            ..Counts::default()
+        },
         ..Default::default()
     });
     assert!(
         owner
-            .pinned(device.clone(), NavigationFilter::default())
+            .query(&device, NavigationFilter::default(), None)
             .unwrap()
             .await
             .unwrap()
-            .entries
+            .pins
             .is_empty()
     );
     owner.state.lock().unwrap().document = Arc::new(Document {

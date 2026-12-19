@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream};
 use rsi_agent_session_protocol::{ExecutionCoordinates, SessionId};
-use rsi_agent_store_protocol::{SessionStore, SessionStoreContract};
+use rsi_agent_store_protocol::{SessionStore, SessionStoreContract, StoreActivityRow};
 use rsi_api_protocol::{
     ApiError, ApiRegistrarContract, CallOrigin, ConnectionDescriptionContract, HostEpoch, Result,
 };
@@ -14,8 +14,7 @@ use rsi_meta::{
 };
 use rsi_navigation_api::{
     ArchiveAction, MetadataReceipt, NavigationCursor, NavigationEntry, NavigationFilter,
-    NavigationPage, PinnedEntry, PinnedPage, SessionMetadata, WorkspaceFilter, matches_query,
-    revision,
+    NavigationPage, PinnedEntry, SessionMetadata, WorkspaceFilter, matches_query, revision,
 };
 use rsi_session_protocol::SessionError;
 use rsi_storage_domain::storage_error;
@@ -83,12 +82,45 @@ impl std::ops::Deref for StoredMetadata {
         &self.metadata
     }
 }
+struct Candidate<'a> {
+    id: &'a SessionId,
+    metadata: &'a StoredMetadata,
+    activity: Option<&'a StoreActivityRow>,
+    // Only ordinary rows advance the activity cursor.
+    index: Option<usize>,
+}
+impl Candidate<'_> {
+    fn needs_access(&self) -> bool {
+        self.activity
+            .is_none_or(|row| row.protected || row.durable_fact_seq == 0)
+    }
+}
 #[derive(Clone, Copy, Debug, Default)]
 struct Counts {
     order_members: usize,
     pins: usize,
 }
 impl Document {
+    fn pins<'a>(&'a self, current: &'a [StoreActivityRow]) -> Vec<Candidate<'a>> {
+        let mut pins = Vec::with_capacity(self.counts.pins);
+        pins.extend(
+            self.records
+                .iter()
+                .filter(|(_, metadata)| metadata.pinned)
+                .map(|(id, metadata)| Candidate {
+                    id,
+                    metadata,
+                    activity: None,
+                    index: None,
+                }),
+        );
+        for row in current {
+            if let Ok(index) = pins.binary_search_by_key(&&row.session_id, |pin| pin.id) {
+                pins[index].activity = Some(row);
+            }
+        }
+        pins
+    }
     fn validate(&mut self) -> Result<()> {
         rsi_counters::observe!(Verification);
         rsi_counters::observe!(Budgets);
@@ -367,6 +399,7 @@ impl Navigation {
                             can_archive,
                             metadata_revision: document.revision.to_string(),
                             newest: None,
+                            pins: Vec::new(),
                             entries: Vec::new(),
                             scanned: 0,
                             next: None,
@@ -412,67 +445,149 @@ impl Navigation {
         let mut scanned = 0;
         let mut last_visible = None;
         let query = filter.query.to_lowercase();
-        let default_metadata = SessionMetadata::default();
-        let candidates = page.sessions.iter().enumerate().filter_map(|(index, row)| {
+        let mut pins =
+            if after.is_none() && document.counts.pins != 0 && filter.matches_archive(false) {
+                document.pins(&page.sessions)
+            } else {
+                Vec::new()
+            };
+        let ids: Vec<_> = pins
+            .iter()
+            .filter(|pin| pin.activity.is_none())
+            .map(|pin| pin.id.clone())
+            .collect();
+        let extra;
+        if !ids.is_empty() {
+            extra = self
+                .store
+                .session_activity_summaries(&ids)
+                .await
+                .map_err(|_| ApiError::Unavailable)?;
+            for (pin, row) in pins
+                .iter_mut()
+                .filter(|pin| pin.activity.is_none())
+                .zip(&extra)
+            {
+                pin.activity = row.as_ref();
+            }
+        }
+        let default_metadata = StoredMetadata::default();
+        let recent = page.sessions.iter().enumerate().filter_map(|(index, row)| {
             let metadata = document
                 .records
                 .get(&row.session_id)
-                .map_or(&default_metadata, |row| &row.metadata);
-            (filter.matches_archive(metadata.archived)
-                && !metadata.pinned
-                && matches_query(
-                    &query,
-                    &row.session_id,
-                    metadata.title.as_deref().or(row.prompt_title.as_deref()),
-                    Some(row.coordinates.path()),
-                ))
-            .then_some(((index, row, metadata), Some(&row.coordinates)))
+                .unwrap_or(&default_metadata);
+            (!metadata.pinned && filter.matches_archive(metadata.archived)).then_some(Candidate {
+                id: &row.session_id,
+                metadata,
+                activity: Some(row),
+                index: Some(index),
+            })
+        });
+        let include_missing =
+            matches!(origin, CallOrigin::Local) && filter.workspace == WorkspaceFilter::All;
+        let candidates = pins.into_iter().chain(recent).filter_map(|candidate| {
+            let coordinates = match candidate.activity {
+                Some(row)
+                    if candidate.index.is_some()
+                        || visibility.locations().contains(row.coordinates.location()) =>
+                {
+                    Some(&row.coordinates)
+                }
+                None if include_missing => None,
+                _ => return None,
+            };
+            matches_query(
+                &query,
+                candidate.id,
+                candidate
+                    .metadata
+                    .title
+                    .as_deref()
+                    .or_else(|| candidate.activity?.prompt_title.as_deref()),
+                coordinates.map(ExecutionCoordinates::path),
+            )
+            .then_some((candidate, coordinates))
         });
         let mut rows = self.workspace_lookups(&document, candidates);
+        let mut missing = Vec::new();
+        let mut available = Vec::new();
         let mut batch = Vec::new();
-        while rsi_counters::observe!(Budgets, entries.len() < max_entries)
-            && scanned < page.sessions.len()
-        {
-            while rsi_counters::observe!(Budgets, batch.len() < max_entries - entries.len()) {
-                let Some(((index, row, metadata), registered)) = rows.next().await else {
+        while rsi_counters::observe!(Budgets, entries.len() < max_entries) {
+            let mut slots = max_entries - entries.len();
+            while slots != 0
+                && rsi_counters::observe!(
+                    Budgets,
+                    batch.len() < rsi_agent_store_protocol::MAXIMUM_SESSIONS_PER_READ
+                )
+            {
+                let Some((candidate, registered)) = rows.next().await else {
                     scanned = page.sessions.len();
                     break;
                 };
-                scanned = index + 1;
-                let workspace = document.membership(registered?, &row.session_id);
+                if let Some(index) = candidate.index {
+                    scanned = index + 1;
+                }
+                let workspace = document.membership(registered?, candidate.id);
                 if filter.workspace.matches(workspace.as_ref()) {
-                    batch.push((row, metadata, workspace));
+                    slots -= usize::from(candidate.index.is_some());
+                    batch.push((candidate, workspace));
                 }
             }
-            // Fast path: unprotected rows with durable Facts need no Header read for
-            // protection leases or before-first-Turn checks.
             let slow_ids: Vec<_> = batch
                 .iter()
-                .filter(|(row, _, _)| row.protected || row.durable_fact_seq == 0)
-                .map(|(row, _, _)| row.session_id.clone())
+                .filter(|(candidate, _)| candidate.needs_access())
+                .map(|(candidate, _)| candidate.id.clone())
                 .collect();
-            let mut slow_grants = if slow_ids.is_empty() {
-                Vec::new().into_iter()
-            } else {
-                self.visible_batch(&slow_ids, &origin, &mut leases)
-                    .await?
-                    .into_iter()
-            };
-            for (row, metadata, workspace) in batch.drain(..) {
-                let grant = if row.protected || row.durable_fact_seq == 0 {
-                    slow_grants.next().flatten().map(|(_, blank)| blank)
+            let mut grants = self
+                .visible_batch(&slow_ids, &origin, &mut leases)
+                .await?
+                .into_iter();
+            for (candidate, workspace) in batch.drain(..) {
+                let blank = if candidate.needs_access() {
+                    let Some((_, blank)) = grants.next().flatten() else {
+                        continue;
+                    };
+                    if blank && !query.is_empty() {
+                        continue;
+                    }
+                    blank
                 } else {
-                    Some(false)
+                    false
                 };
-                if let Some(blank) = grant
-                    && (!blank || query.is_empty())
-                {
+                let Some(row) = candidate.activity else {
+                    missing.push(PinnedEntry::Missing {
+                        session: candidate.id.clone(),
+                        metadata: candidate.metadata.metadata.clone(),
+                    });
+                    continue;
+                };
+                let entry = navigation_entry(row, blank, workspace, candidate.metadata);
+                if candidate.metadata.pinned {
+                    available.push((
+                        (
+                            candidate.metadata.partition_revision,
+                            row.last_activity_ms,
+                            candidate.id,
+                        ),
+                        PinnedEntry::Available { entry },
+                    ));
+                } else {
                     last_visible = Some(row);
-                    entries.push(navigation_entry(row, blank, workspace, metadata));
+                    entries.push(entry);
                 }
+            }
+            if scanned == page.sessions.len() {
+                break;
             }
         }
         drop(rows);
+        available.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        let pins = available
+            .into_iter()
+            .map(|(_, row)| row)
+            .chain(missing.into_iter().rev())
+            .collect();
         let more = scanned < page.sessions.len() || page.has_more;
         let newest = match page.newest {
             Some(key) => {
@@ -502,6 +617,7 @@ impl Navigation {
             newest,
             metadata_revision: document.revision.to_string(),
             entries,
+            pins,
             scanned: u16::try_from(scanned).map_err(|_| ApiError::Unavailable)?,
             next: if more {
                 page.sessions[..scanned]
@@ -576,113 +692,6 @@ impl Navigation {
             })
             .buffered(4)
             .boxed()
-    }
-    /// Reads all pinned summaries with no attach or activity side effects.
-    ///
-    /// # Panics
-    /// Panics if a prior panic poisoned navigation state.
-    pub fn pinned(
-        self: &Arc<Self>,
-        origin: CallOrigin,
-        filter: NavigationFilter,
-    ) -> Result<BoxFuture<'static, Result<PinnedPage>>> {
-        filter.validate()?;
-        let visibility = self.resolver.visibility(&origin)?;
-        self.run_read(move |owner| {
-            Box::pin(async move {
-                owner.domain.ensure_available().map_err(storage_error)?;
-                let document = owner.document();
-                let mut available = Vec::new();
-                let mut leases = Vec::new();
-                let mut missing = Vec::new();
-                let query = filter.query.to_lowercase();
-                let selected = document
-                    .records
-                    .iter()
-                    .filter(|(_, metadata)| {
-                        metadata.pinned && filter.matches_archive(metadata.archived)
-                    })
-                    .collect::<Vec<_>>();
-                let mut ids = selected
-                    .iter()
-                    .map(|(id, _)| (*id).clone())
-                    .collect::<Vec<_>>();
-                let rows = owner
-                    .store
-                    .session_activity_summaries(&ids)
-                    .await
-                    .map_err(|_| ApiError::Unavailable)?;
-                let include_missing =
-                    matches!(origin, CallOrigin::Local) && filter.workspace == WorkspaceFilter::All;
-                let candidates = rows
-                    .iter()
-                    .zip(selected)
-                    .filter(|(row, (id, metadata))| {
-                        let path = match row {
-                            Some(row)
-                                if visibility.locations().contains(row.coordinates.location()) =>
-                            {
-                                Some(row.coordinates.path())
-                            }
-                            None if include_missing => None,
-                            _ => return false,
-                        };
-                        matches_query(
-                            &query,
-                            id,
-                            metadata
-                                .title
-                                .as_deref()
-                                .or_else(|| row.as_ref()?.prompt_title.as_deref()),
-                            path,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                ids.clear();
-                ids.extend(candidates.iter().map(|(_, (id, _))| (*id).clone()));
-                let grants = owner.visible_batch(&ids, &origin, &mut leases).await?;
-                let admitted = candidates.into_iter().zip(grants).filter_map(
-                    |((row, (id, metadata)), grant)| {
-                        let (_, blank) = grant?;
-                        (!blank || query.is_empty()).then(|| {
-                            (
-                                (row, id, metadata, blank),
-                                row.as_ref().map(|row| &row.coordinates),
-                            )
-                        })
-                    },
-                );
-                let mut resolved = owner.workspace_lookups(&document, admitted);
-                while let Some(((row, id, metadata, blank), registered)) = resolved.next().await {
-                    let Some(row) = row else {
-                        missing.push(PinnedEntry::Missing {
-                            session: id.clone(),
-                            metadata: metadata.metadata.clone(),
-                        });
-                        continue;
-                    };
-                    let workspace = document.membership(registered?, id);
-                    if !filter.workspace.matches(workspace.as_ref()) {
-                        continue;
-                    }
-                    available.push((
-                        (metadata.partition_revision, row.last_activity_ms),
-                        id,
-                        PinnedEntry::Available {
-                            entry: navigation_entry(row, blank, workspace, &metadata.metadata),
-                        },
-                    ));
-                }
-                available.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
-                let mut entries: Vec<_> = available.into_iter().map(|(_, _, row)| row).collect();
-                entries.extend(missing.into_iter().rev());
-                finish_scope(&origin, &leases)?;
-                Ok(PinnedPage {
-                    metadata_revision: document.revision.to_string(),
-                    entries,
-                })
-            })
-        })
     }
     fn edit(
         self: &Arc<Self>,

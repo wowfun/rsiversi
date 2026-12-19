@@ -69,7 +69,7 @@ try {
       if (width === 390) await navigation.click();
       const session = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
       const query = async archived => {
-        const response = await rsiApi(page, protocols.navigation, 'navigation', 'query', 5, 'read', {
+        const response = await rsiApi(page, protocols.navigation, 'navigation', 'query', 6, 'read', {
           filter:{query:'', archived, workspace:{kind:'all'}}, after:null,
         });
         assert.equal(response.status, 200);
@@ -99,11 +99,12 @@ try {
       const pinned = page.locator(`[data-pin-session="${session}"].is-pinned`);
       await pinned.waitFor();
       assert(await pinned.evaluate(el => el === document.activeElement));
-      const pins = await rsiApi(page, protocols.navigation, 'navigation', 'pinned', 5, 'read', {
-        query:'', archived:false, workspace:{kind:'all'},
+      const pins = await rsiApi(page, protocols.navigation, 'navigation', 'query', 6, 'read', {
+        filter:{query:'', archived:false, workspace:{kind:'all'}}, after:null,
       });
       assert.equal(pins.status, 200);
-      assert(pins.body.entries.some(row => row.entry?.session === session && row.entry.metadata.title === title));
+      assert(!pins.body.entries.some(row => row.session === session));
+      assert(pins.body.pins.some(row => row.entry?.session === session && row.entry.metadata.title === title));
       await checkRowTargets(pinned, width === 390);
       await page.screenshot({path:join(directory, 'pinned.png')});
       await showFlatSessions(page, session);
@@ -196,7 +197,7 @@ try {
     await page.locator('[data-action="fork-turn"]').first().waitFor();
     const row = page.locator('.rsi-session-item.is-active');
     const id = await row.getAttribute('data-session-id');
-    const response = await rsiApi(page, protocols.navigation, 'navigation', 'query', 5, 'read', {
+    const response = await rsiApi(page, protocols.navigation, 'navigation', 'query', 6, 'read', {
       filter:{query:'', archived:false, workspace:{kind:'all'}}, after:null,
     });
     assert.equal(response.status, 200);

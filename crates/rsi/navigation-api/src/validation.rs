@@ -1,6 +1,6 @@
 use super::{
     ActivityCursor, ApiError, HostEpoch, NavigationCursor, NavigationEntry, NavigationFilter,
-    NavigationPage, PinnedEntry, PinnedPage, Result, WorkspaceFilter, matches_query, revision,
+    NavigationPage, PinnedEntry, Result, WorkspaceFilter, matches_query, revision,
 };
 use rsi_agent_session_protocol::ExecutionCoordinates;
 use std::collections::BTreeSet;
@@ -61,6 +61,8 @@ pub(super) fn page_with_limit(
     if max_entries == 0
         || max_entries > 256
         || page.entries.len() > max_entries
+        || page.pins.len() > 64
+        || (after.is_some() && !page.pins.is_empty())
         || page.scanned > 256
         || usize::from(page.scanned) < page.entries.len()
         || page
@@ -110,18 +112,8 @@ pub(super) fn page_with_limit(
     {
         return Err(ApiError::Invalid("invalid navigation continuation".into()));
     }
-    Ok(())
-}
-
-pub(super) fn pins(page: &PinnedPage, filter: &NavigationFilter) -> Result<()> {
-    revision(&page.metadata_revision)?;
-    if page.entries.len() > 64 {
-        return Err(ApiError::Invalid("too many pinned sessions".into()));
-    }
-    let mut seen = BTreeSet::new();
     let mut missing = None;
-    let query = filter.query.to_lowercase();
-    for row in &page.entries {
+    for row in &page.pins {
         let (id, metadata) = match row {
             PinnedEntry::Available { entry: value } => {
                 entry(value, filter, &query)?;

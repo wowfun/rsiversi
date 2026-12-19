@@ -50,19 +50,6 @@ pub(super) fn register(
             }
         }),
     )?;
-    let pinned_owner = owner.clone();
-    let pinned = registrar.register(
-        NavigationOperation::Pinned.spec(),
-        json_handler(move |context, filter: NavigationFilter| {
-            let owner = pinned_owner.clone();
-            async move {
-                owner
-                    .pinned(context.origin, filter)?
-                    .await
-                    .map(Ok::<_, Never>)
-            }
-        }),
-    )?;
     let seed_owner = owner.clone();
     let seed = registrar.register(
         NavigationOperation::OrderSeed.spec(),
@@ -144,7 +131,5 @@ pub(super) fn register(
             }
         }),
     )?;
-    Ok(vec![
-        query, pinned, seed, summaries, replace, rename, archive, pin,
-    ])
+    Ok(vec![query, seed, summaries, replace, rename, archive, pin])
 }

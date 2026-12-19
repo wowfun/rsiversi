@@ -14,7 +14,7 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-export const NAVIGATION_API = "rsi-navigation-api/21";
+export const NAVIGATION_API = "rsi-navigation-api/22";
 const api = `/api/v2/${NAVIGATION_API}/navigation/`;
 
 export function searchRow(entry: Entry) {
@@ -89,15 +89,19 @@ export async function readConversations(
 ) {
   const filter = {query, archived, workspace:{kind:"all"}};
   const payload = limit === undefined ? {filter, after} : {filter, after, limit};
-  const [page, pins] = await Promise.all([
-    mux.call<{entries: Entry[]; next: object | null; metadata_revision: string; can_archive: boolean}>(api + "query/5/read", payload, signal),
-    after || archived ? undefined : mux.call<{entries: Pin[]; metadata_revision: string}>(api + "pinned/5/read", filter, signal),
-  ]);
-  if (!pins || (!pins.entries.length && pins.metadata_revision === page.metadata_revision)) return page;
-  const entries = pins.entries.flatMap(pin => pin.status === "available" ? [pin.entry] : []);
-  entries.push(...page.entries);
-  const revision = pins.metadata_revision === page.metadata_revision ? page.metadata_revision : null;
-  return {entries, next:page.next, metadata_revision:revision, can_archive:page.can_archive};
+  const page = await mux.call<{
+    entries: Entry[];
+    pins?: Pin[];
+    next: object | null;
+    metadata_revision: string;
+    can_archive: boolean;
+  }>(api + "query/6/read", payload, signal);
+  if (page.pins) {
+    const entries: Entry[] = [];
+    for (const pin of page.pins) if (pin.status === "available") entries.push(pin.entry);
+    page.entries.unshift(...entries);
+  }
+  return page;
 }
 
 export function matchesTitle(title: string, query: string): boolean {

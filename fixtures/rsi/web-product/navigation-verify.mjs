@@ -135,10 +135,10 @@ try {
   }
   const filter = {query:'',archived:false,workspace:{kind:'all'}};
   const recent = await measure(after => rsiApi(page, protocols.session, 'session','recent',11,'read',{after,limit:50}), p => p.sessions.length);
-  const navigation = await measure(after => rsiApi(page, protocols.navigation, 'navigation','query',5,'read',{filter,after}), p => p.entries.length);
-  const pins = await rsiApi(page, protocols.navigation, 'navigation','pinned',5,'read',filter);
-  assert.equal(pins.status, 200, pins.rawText);
-  const pinBytes = Buffer.byteLength(pins.rawText);
+  const navigation = await measure(after => rsiApi(page, protocols.navigation, 'navigation','query',6,'read',{filter,after}), p => {
+    assert.equal(p.pins, undefined);
+    return p.entries.length;
+  });
   assert.equal(navigation.rows, count);
   const discovery = {subscriptions:0, reads:0, snapshots:0};
   page.on('request', request => {
@@ -200,7 +200,7 @@ try {
   assert.equal(service.provider.requests.length, 0);
   await writeBrowserResult(join(report,'result.json'), browser, {platform:process.platform,
     picker:{columns:2, hiddenFilter:true, physicalCreation:true}, first_page:64,total:count,focused:'conversation-00',attached:'conversation-00',provider_requests:0,
-    recent, navigation, pin_bytes:pinBytes, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery});
+    recent, navigation, focus_ring:focusRing, initially_mounted:initiallyMounted, discovery});
   assert.deepEqual(discovery, {subscriptions:1, reads:0, snapshots:1});
 } catch (error) {
   if (page) {
