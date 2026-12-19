@@ -1036,12 +1036,7 @@ impl SessionStore for SqliteStore {
         self.ensure_catalog_validated(session_id).await?;
         let session_id = session_id.clone();
         self.with_reader_named(StoreOperation::Watermarks, move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
-            let page = domain::read_admission(&transaction, &session_id)?;
-            transaction.commit().map_err(sql_error)?;
-            Ok(page)
+            domain::read_admission(connection, &session_id)
         })
         .await
     }

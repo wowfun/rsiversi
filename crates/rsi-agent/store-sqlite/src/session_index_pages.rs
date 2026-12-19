@@ -156,7 +156,7 @@ pub(super) fn decode_index_page(blob: &[u8]) -> Result<((u64, u64, u64, u64), Se
     Ok(((ff, ef, fc, ec), page))
 }
 
-fn hot_max_domain_seq(index: &SessionIndex) -> u64 {
+pub(super) fn hot_max_domain_seq(index: &SessionIndex) -> u64 {
     let mut best = 0_u64;
     for versions in index.domain_versions.values() {
         if let Some(last) = versions.last() {
@@ -1370,213 +1370,285 @@ pub(super) fn turn_domain_usage(
     Ok((records, bytes))
 }
 
-fn query_pages_through_control_desc<T>(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    horizon: u64,
-    mut visit: impl FnMut(&SessionIndexPage) -> Result<ControlFlow<T>>,
-) -> Result<Option<T>> {
-    if index.page_count == 0 || horizon == 0 {
-        return Ok(None);
-    }
-    let page_bounds = verified_page_bounds(index)?;
-    for (pseq, &bounds) in page_bounds.iter().enumerate().rev() {
-        let (_, _, fc, _) = bounds;
-        if fc == 0 || fc > horizon {
-            continue;
-        }
-        super::cold_validation::check()?;
-        let (_, _, page) = query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
-        if let ControlFlow::Break(value) = visit(&page)? {
-            return Ok(Some(value));
-        }
-    }
-    Ok(None)
+fn last_at<T>(entries: &[T], horizon: u64, position: impl Fn(&T) -> u64) -> Option<&T> {
+    let end = entries.partition_point(|entry| position(entry) <= horizon);
+    entries[..end].last()
 }
 
-pub(super) fn read_domain_version_at(
+fn membership_at<'a>(
     connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    id: &str,
+    session: &SessionId,
+    index: &'a SessionIndex,
     horizon: u64,
-) -> Result<Option<StoreDomainHead>> {
-    let mut best_ver: Option<IndexedDomainVersion> = None;
-    if let Some(versions) = index.domain_versions.get(id) {
-        let pos = versions.partition_point(|entry| entry.control_seq <= horizon);
-        if pos > 0 {
-            best_ver = Some(versions[pos - 1]);
-        }
+) -> Result<(u64, Cow<'a, [String]>)> {
+    if let Some((seq, names)) = last_at(&index.domain_memberships, horizon, |entry| entry.0) {
+        return Ok((*seq, Cow::Borrowed(names)));
     }
-    if best_ver.is_none() && index.page_count > 0 {
-        best_ver =
-            query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
-                if let Some(versions) = page.domain_versions.get(id) {
-                    let pos = versions.partition_point(|entry| entry.control_seq <= horizon);
-                    if pos > 0 {
-                        return Ok(ControlFlow::Break(versions[pos - 1]));
-                    }
+    let mut membership = (0, Cow::Borrowed(&[][..]));
+    if horizon != 0 && !index.domain_memberships.is_empty() {
+        stream_index_pages(
+            connection,
+            session,
+            index.page_count,
+            true,
+            |_, _, mut page| {
+                let end = page
+                    .domain_memberships
+                    .partition_point(|entry| entry.0 <= horizon);
+                if end == 0 {
+                    return Ok(ControlFlow::Continue(()));
                 }
-                Ok(ControlFlow::Continue(()))
-            })?;
+                let (seq, names) = page.domain_memberships.swap_remove(end - 1);
+                membership = (seq, Cow::Owned(names));
+                Ok(ControlFlow::Break(()))
+            },
+        )?;
     }
-    let Some(selected) = best_ver else {
-        return Ok(None);
+    Ok(membership)
+}
+
+pub(super) struct DomainCut {
+    pub domain_seq: u64,
+    pub generation: Option<u64>,
+    pub heads: Vec<StoreDomainHead>,
+}
+
+pub(super) fn domain_cut(
+    connection: &Connection,
+    session: &SessionId,
+    index: &SessionIndex,
+    horizon: u64,
+    domain: Option<&str>,
+) -> Result<DomainCut> {
+    let (membership, names) = membership_at(connection, session, index, horizon)?;
+    check_membership(&names)?;
+    let at = |versions: &Vec<IndexedDomainVersion>| {
+        last_at(versions, horizon, |v| v.control_seq).copied()
     };
-
-    let mut latest_rem_seq = 0_u64;
-    if let Some(removals) = index.domain_removals.get(id) {
-        let rpos = removals.partition_point(|&(seq, _)| seq <= horizon);
-        if rpos > 0 {
-            latest_rem_seq = removals[rpos - 1].0;
-        }
-    }
-    if latest_rem_seq == 0 && index.page_count > 0 && selected.control_seq <= index.base_control_seq
-    {
-        if let Some(rseq) =
-            query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
-                if let Some(removals) = page.domain_removals.get(id) {
-                    let rpos = removals.partition_point(|&(seq, _)| seq <= horizon);
-                    if rpos > 0 {
-                        return Ok(ControlFlow::Break(removals[rpos - 1].0));
-                    }
-                }
-                Ok(ControlFlow::Continue(()))
-            })?
-        {
-            latest_rem_seq = rseq;
-        }
-    }
-    if latest_rem_seq > selected.control_seq {
-        return Ok(None);
-    }
-    if selected.control_seq == 0
-        || selected.codec_version == 0
-        || selected.revision == 0
-        || selected.snapshot_bytes == 0
-        || selected.update_index >= MAXIMUM_SESSION_DOMAINS
-    {
-        return Err(StoreError::Corrupt("invalid indexed domain version".into()));
-    }
-    Ok(Some(StoreDomainHead {
-        identity: DomainIdentity::new(id, selected.codec_version)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-        control_seq: selected.control_seq,
-        update_index: selected.update_index,
-        revision: DomainRevision::new(selected.revision),
-        snapshot_bytes: selected.snapshot_bytes,
-    }))
-}
-
-pub(super) fn read_domain_membership_at(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    horizon: u64,
-) -> Result<Option<(u64, Vec<String>)>> {
-    let pos = index
-        .domain_memberships
-        .partition_point(|(seq, _)| *seq <= horizon);
-    let candidate = if pos > 0 {
-        Some(index.domain_memberships[pos - 1].clone())
-    } else if index.page_count > 0 {
-        query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
-            let p = page
-                .domain_memberships
-                .partition_point(|(seq, _)| *seq <= horizon);
-            if p > 0 {
-                return Ok(ControlFlow::Break(page.domain_memberships[p - 1].clone()));
-            }
-            Ok(ControlFlow::Continue(()))
-        })?
+    let mut versions: Vec<_> = names
+        .iter()
+        .map(|name| index.domain_versions.get(name).and_then(at))
+        .collect();
+    let need_generation =
+        domain.is_none() && horizon > 0 && !index.generation_selections.is_empty();
+    let mut generation = if need_generation {
+        last_at(&index.generation_selections, horizon, |&seq| seq).copied()
     } else {
         None
     };
-    let Some((cut, names)) = candidate else {
-        return Ok(None);
-    };
+
+    // Each per-name vector and the generation stream spill ordered prefixes.
+    // A retained entry can move later than its corresponding control.
+    if versions.contains(&None) || (need_generation && generation.is_none()) {
+        stream_index_pages(connection, session, index.page_count, true, |_, _, page| {
+            if need_generation && generation.is_none() {
+                generation = last_at(&page.generation_selections, horizon, |&seq| seq).copied();
+            }
+            for (name, version) in names.iter().zip(&mut versions) {
+                if version.is_none() {
+                    *version = page.domain_versions.get(name).and_then(at);
+                }
+            }
+            if versions.contains(&None) || (need_generation && generation.is_none()) {
+                Ok(ControlFlow::Continue(()))
+            } else {
+                Ok(ControlFlow::Break(()))
+            }
+        })?;
+    }
+
+    project_domain_cut(membership, &names, versions, domain, generation)
+}
+
+fn check_membership(names: &[String]) -> Result<()> {
     if names.len() > MAXIMUM_SESSION_DOMAINS || names.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(StoreError::Corrupt(
             "domain membership is oversized or unordered".into(),
         ));
     }
-    for name in &names {
-        rsi_agent_session_protocol::validate_identifier("domain", name)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    }
-    Ok(Some((cut, names)))
+
+    Ok(())
 }
 
-pub(super) fn read_generation_position_at(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    horizon: u64,
-) -> Result<Option<u64>> {
-    let pos = index
-        .generation_selections
-        .partition_point(|&seq| seq <= horizon);
-    if pos > 0 {
-        return Ok(Some(index.generation_selections[pos - 1]));
-    }
-    query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
-        let p = page
-            .generation_selections
-            .partition_point(|&seq| seq <= horizon);
-        if p > 0 {
-            return Ok(ControlFlow::Break(page.generation_selections[p - 1]));
+pub(super) fn current_domain_cut(index: &SessionIndex, domain: Option<&str>) -> Result<DomainCut> {
+    let (membership, names) = index
+        .domain_memberships
+        .last()
+        .map_or((0, &[][..]), |(seq, names)| (*seq, names.as_slice()));
+    check_membership(names)?;
+    let versions = names.iter().map(|name| {
+        index
+            .domain_versions
+            .get(name)
+            .and_then(|entries| entries.last())
+            .copied()
+    });
+    let generation = if domain.is_none() {
+        index.generation_selections.last().copied()
+    } else {
+        None
+    };
+    project_domain_cut(membership, names, versions, domain, generation)
+}
+
+fn project_domain_cut(
+    membership: u64,
+    names: &[String],
+    versions: impl IntoIterator<Item = Option<IndexedDomainVersion>>,
+    domain: Option<&str>,
+    generation: Option<u64>,
+) -> Result<DomainCut> {
+    // A removal changes membership. Every later update belongs to a name
+    // still present at this cut. An empty initial baseline changes no head.
+    let mut domain_seq = if membership == 1 && names.is_empty() {
+        0
+    } else {
+        membership
+    };
+    let mut heads = Vec::with_capacity(if domain.is_some() { 1 } else { names.len() });
+    for (name, selected) in names.iter().zip(versions) {
+        let selected = selected.ok_or_else(|| {
+            StoreError::Corrupt("domain membership has no selected version".into())
+        })?;
+        domain_seq = domain_seq.max(selected.control_seq);
+        if domain.is_some_and(|id| id != name) {
+            continue;
         }
-        Ok(ControlFlow::Continue(()))
+        if selected.control_seq == 0
+            || selected.codec_version == 0
+            || selected.revision == 0
+            || selected.snapshot_bytes == 0
+            || selected.update_index >= MAXIMUM_SESSION_DOMAINS
+        {
+            return Err(StoreError::Corrupt("invalid indexed domain version".into()));
+        }
+        heads.push(StoreDomainHead {
+            identity: DomainIdentity::new(name.as_str(), selected.codec_version)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            control_seq: selected.control_seq,
+            update_index: selected.update_index,
+            revision: DomainRevision::new(selected.revision),
+            snapshot_bytes: selected.snapshot_bytes,
+        });
+    }
+    Ok(DomainCut {
+        domain_seq,
+        generation,
+        heads,
     })
 }
 
-pub(super) fn max_domain_seq_at(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    horizon: Option<u64>,
-) -> Result<u64> {
-    let Some(cap) = horizon else {
-        // Hot `SessionIndex` always retains the overall `max_domain_seq` entry during spilling!
-        return Ok(hot_max_domain_seq(index));
+#[test]
+fn an_empty_domain_baseline_and_last_removal_have_distinct_watermarks() {
+    let mut index = SessionIndex::default();
+    index.domain_memberships.push((1, Vec::new()));
+    index.generation_selections.push(1);
+    let initial = current_domain_cut(&index, None).unwrap();
+    assert_eq!((initial.domain_seq, initial.generation), (0, Some(1)));
+    index.domain_memberships.push((2, vec!["active".into()]));
+    index.domain_memberships.push((3, Vec::new()));
+    index.domain_removals.insert("active".into(), vec![(3, 1)]);
+    let empty = current_domain_cut(&index, Some("active")).unwrap();
+    assert_eq!(empty.domain_seq, 3);
+    assert_eq!(empty.domain_seq, hot_max_domain_seq(&index));
+    assert!(empty.heads.is_empty());
+}
+
+#[test]
+fn delayed_domain_and_generation_spills_preserve_every_historical_cut() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute("CREATE TABLE session_index_pages (session_id TEXT, page_seq INTEGER, page_blob BLOB, PRIMARY KEY(session_id,page_seq)) WITHOUT ROWID", []).unwrap();
+    let id = SessionId::new("retained-heads").unwrap();
+    let mut hot = SessionIndex::default();
+    let version = |control_seq| IndexedDomainVersion {
+        control_seq,
+        update_index: 0,
+        codec_version: 1,
+        revision: control_seq,
+        snapshot_bytes: 10,
     };
-    let mut best = 0_u64;
-    for versions in index.domain_versions.values() {
-        let pos = versions.partition_point(|entry| entry.control_seq <= cap);
-        if pos > 0 {
-            best = best.max(versions[pos - 1].control_seq);
+    let spill = |index: &mut SessionIndex, count| {
+        index.segments.push(LogSegmentMeta {
+            byte_offset: 0,
+            byte_len: 1,
+            raw_len: 1,
+            first_fact_seq: index.base_fact_seq + 1,
+            facts: vec![FactEntryMeta(1, FactEntryMeta::NO_TURN, 0)],
+            first_control_seq: index.base_control_seq + 1,
+            controls: vec![ControlEntryMeta(0, 1); count],
+        });
+        spill_one_page(&db, &id, index).unwrap();
+    };
+    hot.domain_versions.insert("a".into(), vec![version(1)]);
+    hot.domain_memberships.push((1, vec!["a".into()]));
+    hot.generation_selections.push(2);
+    spill(&mut hot, 2);
+    hot.domain_versions.insert("b".into(), vec![version(3)]);
+    hot.domain_memberships
+        .push((3, vec!["a".into(), "b".into()]));
+    hot.generation_selections.push(4);
+    spill(&mut hot, 2);
+    hot.domain_versions.get_mut("b").unwrap().push(version(5));
+    hot.generation_selections.push(6);
+    spill(&mut hot, 2);
+    hot.domain_versions.get_mut("a").unwrap().push(version(7));
+    hot.generation_selections.push(8);
+    spill(&mut hot, 2);
+    hot.domain_removals.insert("a".into(), vec![(9, 1)]);
+    hot.domain_memberships.push((9, vec!["b".into()]));
+    spill(&mut hot, 1);
+    hot.domain_versions
+        .entry("a".into())
+        .or_default()
+        .push(version(10));
+    hot.domain_memberships
+        .push((10, vec!["a".into(), "b".into()]));
+    // A Fact-only page can receive older metadata when later controls are hot.
+    spill(&mut hot, 0);
+    spill(&mut hot, 1);
+    let full = load_merged_session_index(&db, &id, hot.clone()).unwrap();
+    for horizon in 0..=10 {
+        let expected_a = match horizon {
+            0 | 9 => None,
+            1..=6 => Some(1),
+            7 | 8 => Some(7),
+            _ => Some(10),
+        };
+        let expected_b = match horizon {
+            0..=2 => None,
+            3 | 4 => Some(3),
+            _ => Some(5),
+        };
+        let expected_seq = [0, 1, 1, 3, 3, 5, 5, 7, 7, 9, 10][usize::try_from(horizon).unwrap()];
+        for index in [&full, &hot] {
+            let selected = domain_cut(&db, &id, index, horizon, None).unwrap();
+            assert_eq!(
+                selected.generation,
+                (horizon >= 2).then_some((horizon / 2 * 2).min(8))
+            );
+            assert_eq!(selected.domain_seq, expected_seq, "control {horizon}");
+            let members = selected
+                .heads
+                .iter()
+                .map(|h| (h.identity.id(), h.control_seq))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                members,
+                expected_a
+                    .map(|v| ("a", v))
+                    .into_iter()
+                    .chain(expected_b.map(|v| ("b", v)))
+                    .collect::<Vec<_>>(),
+                "control {horizon}"
+            );
+            for (name, expected) in [("a", expected_a), ("b", expected_b), ("c", None)] {
+                let named = domain_cut(&db, &id, index, horizon, Some(name)).unwrap();
+                assert_eq!(named.domain_seq, expected_seq);
+                assert!(named.generation.is_none());
+                assert_eq!(named.heads.first().map(|v| v.control_seq), expected);
+            }
         }
     }
-    for removals in index.domain_removals.values() {
-        let pos = removals.partition_point(|&(seq, _)| seq <= cap);
-        if pos > 0 {
-            best = best.max(removals[pos - 1].0);
-        }
-    }
-    if best <= index.base_control_seq && index.page_count > 0 && cap > 0 {
-        let _ = query_pages_through_control_desc(connection, session_id, index, cap, |page| {
-            let mut page_best = 0_u64;
-            for versions in page.domain_versions.values() {
-                let pos = versions.partition_point(|entry| entry.control_seq <= cap);
-                if pos > 0 {
-                    page_best = page_best.max(versions[pos - 1].control_seq);
-                }
-            }
-            for removals in page.domain_removals.values() {
-                let pos = removals.partition_point(|&(seq, _)| seq <= cap);
-                if pos > 0 {
-                    page_best = page_best.max(removals[pos - 1].0);
-                }
-            }
-            if page_best > 0 {
-                best = best.max(page_best);
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        })?;
-    }
-    Ok(best)
 }
 
 pub(super) fn find_program<'a>(
@@ -1801,6 +1873,8 @@ pub(super) fn load_merged_session_index(
         || running_ctrl_end != hot.base_control_seq
         || merged.turns.len() != hot.first_turn_ord as usize
         || merged.queue_mutations.len() as u64 != hot.spilled_queue_mutations
+        || (!merged.domain_memberships.is_empty() && hot.domain_memberships.is_empty())
+        || (!merged.generation_selections.is_empty() && hot.generation_selections.is_empty())
     {
         return Err(StoreError::Corrupt(
             "session_index_pages summary disagrees with hot session_index".into(),

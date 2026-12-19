@@ -4362,8 +4362,8 @@ async fn domain_reads_query_only_the_selected_keys_and_reuse_their_common_contro
             HEAD_QUERIES.get(),
             crate::session_log::ADMITTED_CONTROL_DECODES.get()
         ),
-        (1, 0),
-        "admission must not materialize canonical payloads"
+        (0, 0),
+        "admission needs only the Session index"
     );
     let current = store.read_domain_states(&id, None, None).await.unwrap();
     assert_eq!(
@@ -4381,7 +4381,7 @@ async fn domain_reads_query_only_the_selected_keys_and_reuse_their_common_contro
     for (domain_id, horizon, expected_heads, expected_decodes) in [
         (Some("missing"), None, 0, 0),
         (Some("b"), Some(1), 0, 1),
-        (None, None, 1, 1),
+        (None, None, 0, 1),
         (None, Some(1), 0, 1),
     ] {
         HEAD_QUERIES.set(0);

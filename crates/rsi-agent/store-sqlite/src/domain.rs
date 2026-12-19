@@ -5,8 +5,8 @@ use super::catalog_records::{
     split_session_suffix,
 };
 use super::session_index_pages::{
-    PagedIndexCache, find_domain_request, max_domain_seq_at, read_domain_membership_at,
-    read_domain_version_at, read_generation_position_at, turn_domain_usage,
+    DomainCut, PagedIndexCache, current_domain_cut, domain_cut, find_domain_request,
+    hot_max_domain_seq, turn_domain_usage,
 };
 use super::session_log::{
     self, IndexedDomainRequest, IndexedDomainVersion, SessionIndex, SessionLogState,
@@ -91,9 +91,9 @@ pub(super) fn read_executable_generation(
     let cuts = StoreDomainWatermarks {
         fact_seq: state.durable_seq,
         control_seq: state.control_seq,
-        domain_seq: max_domain_seq_at(connection, session, &state.index, None)?,
+        domain_seq: hot_max_domain_seq(&state.index),
     };
-    let pos = read_generation_position_at(connection, session, &state.index, cuts.control_seq)?;
+    let pos = state.index.generation_selections.last().copied();
     let selection = pos
         .map(|seq| {
             let record = session_log::ControlReader::new(root, connection, session).read(
@@ -121,25 +121,6 @@ fn membership_update(
         })
 }
 
-fn historical_heads(
-    connection: &Connection,
-    session: &SessionId,
-    index: &SessionIndex,
-    horizon: u64,
-) -> Result<Vec<StoreDomainHead>> {
-    let Some((_, names)) = read_domain_membership_at(connection, session, index, horizon)? else {
-        return Ok(Vec::new());
-    };
-    names
-        .into_iter()
-        .map(|name| {
-            read_domain_version_at(connection, session, index, &name, horizon)?.ok_or_else(|| {
-                StoreError::Corrupt("domain membership has no selected version".into())
-            })
-        })
-        .collect()
-}
-
 #[test]
 fn historical_membership_work_is_independent_of_lifetime_name_churn() {
     let db = Connection::open_in_memory().unwrap();
@@ -164,7 +145,9 @@ fn historical_membership_work_is_independent_of_lifetime_name_churn() {
             index.domain_memberships.push((seq, vec![id]));
         }
         for horizon in [1, count / 2, count] {
-            let heads = historical_heads(&db, &session, &index, horizon).unwrap();
+            let heads = domain_cut(&db, &session, &index, horizon, None)
+                .unwrap()
+                .heads;
             assert_eq!(heads.len(), 1);
             assert_eq!(heads[0].control_seq, horizon);
         }
@@ -189,8 +172,11 @@ fn named_domain_lookup_does_not_scan_revision_history() {
                 })
                 .collect(),
         );
-        let head = read_domain_version_at(&db, &session, &index, "stable", revisions / 2)
+        index.domain_memberships.push((1, vec!["stable".into()]));
+        let head = domain_cut(&db, &session, &index, revisions / 2, Some("stable"))
             .unwrap()
+            .heads
+            .pop()
             .unwrap();
         assert_eq!(head.control_seq, revisions / 2);
     }
@@ -225,9 +211,15 @@ pub(super) fn read_admission(
     connection: &Connection,
     session: &SessionId,
 ) -> Result<rsi_agent_store_protocol::StoreDomainAdmissionSnapshot> {
+    let state = session_log::load_live_session_log_state(connection, session)?;
+    let cut = current_domain_cut(&state.index, None)?;
     rsi_agent_store_protocol::StoreDomainAdmissionSnapshot::new(
-        read_watermarks(connection, session)?,
-        read_heads(connection, session)?,
+        StoreDomainWatermarks {
+            fact_seq: state.durable_seq,
+            control_seq: state.control_seq,
+            domain_seq: cut.domain_seq,
+        },
+        cut.heads,
     )
 }
 
@@ -239,7 +231,7 @@ pub(super) fn read_watermarks(
     Ok(StoreDomainWatermarks {
         fact_seq: state.durable_seq,
         control_seq: state.control_seq,
-        domain_seq: max_domain_seq_at(connection, session, &state.index, None)?,
+        domain_seq: hot_max_domain_seq(&state.index),
     })
 }
 
@@ -258,26 +250,21 @@ pub(super) fn read_states(
             "domain horizon exceeds current control tail".into(),
         ));
     }
-    let domain_control_seq = max_domain_seq_at(connection, session, &state.index, horizon)?;
-    let mut generation = if domain.is_none() {
-        read_generation_position_at(connection, session, &state.index, selected_control_seq)?
+    let DomainCut {
+        domain_seq: domain_control_seq,
+        mut generation,
+        mut heads,
+    } = if selected_control_seq == durable_control_seq {
+        current_domain_cut(&state.index, domain)?
     } else {
-        None
+        domain_cut(
+            connection,
+            session,
+            &state.index,
+            selected_control_seq,
+            domain,
+        )?
     };
-    let mut heads = match domain {
-        Some(id) => {
-            read_domain_version_at(connection, session, &state.index, id, selected_control_seq)?
-                .into_iter()
-                .collect()
-        }
-        None if selected_control_seq == durable_control_seq => read_heads(connection, session)?,
-        None => historical_heads(connection, session, &state.index, selected_control_seq)?,
-    };
-    if heads.len() > MAXIMUM_SESSION_DOMAINS {
-        return Err(StoreError::Corrupt(
-            "domain head count exceeds its bound".into(),
-        ));
-    }
     let mut states = Vec::with_capacity(heads.len());
     heads.sort_unstable_by_key(|head| head.control_seq);
     let mut heads = heads.into_iter().peekable();

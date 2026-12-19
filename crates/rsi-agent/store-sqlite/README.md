@@ -43,27 +43,31 @@ Fact's Turn ordinal. Offline verification reuses each decoded Fact's checked
 ordinal to verify Turn boundaries and derived indexes in sequence. A structurally valid edit to unindexed
 message text can pass this audit.
 
-Domain reads batch the distinct canonical control positions in one bounded SQL
-query, decoding each control once and retaining only selected snapshots. Both
-current and historical reads preserve domain ordering and reject missing,
-oversized or mismatched canonical records. Retained-state checks stay inside the
+SQLite stores current Domain heads under Session and Domain names. The
+Session index retains the current membership, active versions, generation
+selection and latest Domain change. Current state and revision admission
+use these positions from the same Session row as the watermarks. The
+separate catalog supports discovery across Sessions and replay checks. A later change can move an older
+position to a page that contains newer controls or only Facts. Historical
+reads therefore use each position's own control sequence. They select the
+last membership at the requested cut and resolve the selected names together,
+including a named read only when its name belongs to that membership.
+Every removal changes membership. The latest membership change and latest
+versions of its active names therefore determine the Domain watermark,
+including for a single requested name. An empty baseline at control 1
+changes no head and leaves this watermark at zero. A lookup can stream one
+descending page range for membership and one for versions and the generation,
+independent of the number of selected names. A cold historical cut can
+require examining all pages.
+
+Canonical replay verifies every membership change, including the initial
+possibly empty name set, additions and removals. A removal changes membership
+even when additions leave the count unchanged. This projection stores names
+only. SQLite visits selected canonical controls in sequence order once per
+distinct position shared by heads and the optional generation. It checks the
+control kind and requested identity, rejects missing, oversized or mismatched
+records and returns states in name order. Retained-state checks stay in the
 write transaction so revision admission observes the same state as publication.
-SQLite stores current Domain heads under their Session and Domain names, and
-versions under those names and the control sequence. These composite primary
-keys address both reads and bounded retirement directly. When reading states,
-SQLite visits selected controls in sequence order, decoding once per distinct
-control shared by heads and the optional generation. The returned states
-remain in domain name order. Each resolver checks its canonical control
-kind together with the requested head, generation or request identity.
-Historical membership selects the last bounded name-set projection at its cut,
-then seeks each selected name's latest version. Work is independent of names
-retired before that cut and names introduced later. Canonical control replay
-verifies every membership change and rejects missing or extra projections. This
-derived index contains names only, never a second snapshot payload. The initial
-Domain commit always anchors membership, including an empty name set. Replay
-checks that baseline and subsequent membership changes. A removal always
-changes membership, even when additions leave the count unchanged. Without
-removals only a change in count requires another row.
 For each canonical request, replay checks its control position, originating
 Turn and logical byte count in one indexed lookup.
 
