@@ -2190,7 +2190,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 @media (pointer: coarse) {
   .rsi-message-action,
-  :is(.rsi-entry, .rsi-entry-body, .rsi-entry-actions) > [data-slot] :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
+  :is(.rsi-entry, .rsi-entry-body, .rsi-entry-actions) > [data-slot] :is(.rsi-btn, .rsi-btn-ghost),
+  .rsi-interactions[data-slot] :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
   .rsi-transcript { gap: 8px; }
   .rsi-entry-actions { column-gap: 3px; margin-top: 0; }
 }

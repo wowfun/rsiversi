@@ -418,12 +418,17 @@ export type CommandInput = {
   arguments: unknown;
 };
 
-export async function commandAccepted(mux: MuxClient, target: string, requestId: string, command: string) {
+type CommandOutcome =
+  | { kind: "committed"; control_seq: number }
+  | { kind: "draft_changed"; revision: number };
+type CommandReceipt = { command: string; request_id: string; outcome: CommandOutcome };
+
+export async function readCommandReceipt(mux: MuxClient, target: string, requestId: string, command: string) {
   try {
-    const {body} = await mux.call<{body: {request_id: string; command: string} | null}>(
+    const {body} = await mux.call<{body: CommandReceipt | null}>(
       `/api/v2/${SESSION_API}/session/command-status/1/read`, {target, input: requestId});
-    return body?.request_id === requestId && body.command === command;
-  } catch { return false; }
+    if (body?.request_id === requestId && body.command === command) return body;
+  } catch { return; }
 }
 
 export function sameCommandRevision(a: CommandRevisionWire | null, b: CommandRevisionWire | null) {
@@ -2782,9 +2787,14 @@ export class WorkbenchController {
 
   async dispatchSessionCommand(target: string, input: CommandInput) {
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {target, input});
+      const {body} = await this.mux.call<{body:CommandReceipt}>(
+        `/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {target, input});
+      return body;
     } catch (error) {
-      if (uncertainCommandOutcome(error) && await commandAccepted(this.mux, target, input.request_id, input.command)) return;
+      if (uncertainCommandOutcome(error)) {
+        const receipt = await readCommandReceipt(this.mux, target, input.request_id, input.command);
+        if (receipt) return receipt;
+      }
       throw error;
     }
   }
@@ -2794,6 +2804,7 @@ export class WorkbenchController {
     argument: string | boolean,
     expectedRevision: CommandRevisionWire | null,
     files: readonly PublishedFileRef[] = [],
+    onReceipt?: (target: string, outcome: CommandOutcome) => void,
   ): Promise<boolean> {
     const {activeSessionId, activeWorkspaceId, draft} = this.store.getSnapshot();
     const target = activeSessionId ?? await this.#materializeDraft(activeWorkspaceId ?? undefined, draft);
@@ -2804,8 +2815,9 @@ export class WorkbenchController {
       && sameCommandRevision(retry.revision, revision)
       && retry.files.length === files.length && files.every((file, i) => file === retry.files[i])
       ? retry.requestId : `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`;
+    let receipt: CommandReceipt;
     try {
-      await this.dispatchSessionCommand(target, {
+      receipt = await this.dispatchSessionCommand(target, {
         command, request_id:requestId, expected_revision:revision,
         arguments:files.length ? {text:argument, attachments:files.map(file => ({type:"file", file}))} : argument,
       });
@@ -2830,6 +2842,7 @@ export class WorkbenchController {
         return remaining.length === state.files.length ? state : {...state, files:remaining};
       });
     }
+    onReceipt?.(target, receipt.outcome);
     return true;
   }
 
@@ -3732,7 +3745,7 @@ export class WorkbenchController {
     } catch (err) {
       let confirmed = false;
       if (uncertainCommandOutcome(err)) {
-        confirmed = await commandAccepted(this.mux, target, request.request_id, "rsi.model-selection.command");
+        confirmed = !!await readCommandReceipt(this.mux, target, request.request_id, "rsi.model-selection.command");
       } else {
         if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
         if (current() && err instanceof MuxCallError && err.kind === "domain") {

@@ -675,6 +675,47 @@ export function mountWorkbenchApp(
   let recalledSeq: number | undefined;
   let replacingPrompt = false;
   let submittingCommand: CommandClaim | undefined;
+  let commandView: {outlet?:SlotOutletController} | undefined;
+  function clearCommandView() {
+    const outlet = commandView?.outlet;
+    commandView = undefined;
+    outlet?.dispose();
+    outlet?.element.remove();
+  }
+  function executeSlash({id, name}: Pick<CommandClaim, "id" | "name">, revision: CommandClaim["revision"],
+    argument = "", files?: readonly PublishedFileRef[]) {
+    clearCommandView();
+    const owner = composition.handles["conversation.chat.commandview"];
+    if (!owner || !slots.contributionsFor(owner.name).some(item => item.key === name)) {
+      return controller.executeSessionCommand(id, argument, revision, files);
+    }
+    const pending = {};
+    commandView = pending;
+    return controller.executeSessionCommand(id, argument, revision, files, (target, outcome) => {
+      if (commandView !== pending || slots.activeSessionId !== target || flowSource ||
+        transcript.hidden || controller.store.getSnapshot().viewMode !== "chat") return;
+      const host = doc.createElement("div");
+      host.className = "rsi-interactions";
+      interactionZone.before(host);
+      const outlet = owner.mountOutlet(host, {
+        entryKey:name,
+        props:valid => ({
+          node:{id, name, outcome},
+          dismiss() {
+            if (!valid()) return;
+            clearCommandView();
+            promptInput.focus({preventScroll:true});
+          },
+        }),
+        onSelection(layer) { if (!layer && commandView === pending) clearCommandView(); },
+      });
+      if (commandView === pending) commandView.outlet = outlet;
+      else {
+        outlet.dispose();
+        host.remove();
+      }
+    });
+  }
   function edited() {
     recalledSeq = undefined;
     const state = controller.store.getSnapshot();
@@ -731,7 +772,7 @@ export function mountWorkbenchApp(
     },
     onExecuteBareCommand: (cmd, rev) => {
       if (cmd.id === "rsi.goal.command" && rev) goalBar.openEditor(rev);
-      else void controller.executeSessionCommand(cmd.id, "", rev);
+      else void executeSlash(cmd, rev);
     },
     onEdited: edited,
   });
@@ -1062,7 +1103,7 @@ export function mountWorkbenchApp(
       const text = promptInput.value;
       submittingCommand = claim;
       updateComposer();
-      void controller.executeSessionCommand(claim.id, text.trim(), claim.revision, files).then(accepted => {
+      void executeSlash(claim, claim.revision, text.trim(), files).then(accepted => {
         if (submittingCommand === claim) submittingCommand = undefined;
         if (accepted) {
           if (suggestions.getCommandClaim() === claim) {
@@ -1078,6 +1119,7 @@ export function mountWorkbenchApp(
       chooseDraftDirectory();
       return;
     }
+    clearCommandView();
     const rawText = promptInput.value;
     setDraft("");
     const delivery = submitDelivery(controller.preferences.store.getSnapshot().web,
@@ -3088,6 +3130,7 @@ export function mountWorkbenchApp(
         }
         if (replaced) {
           userTextRenderer.conceal();
+          clearCommandView();
           quotePreview.dismiss();
           durableRows.messages?.show();
           lastDurableTurns = [];
@@ -3112,7 +3155,10 @@ export function mountWorkbenchApp(
     if (transcript.hidden) return;
     const locale = localeStore.getSnapshot();
     const modeChanged = previousTranscriptMode !== state.viewMode;
-    if (modeChanged) quotePreview.dismiss();
+    if (modeChanged) {
+      clearCommandView();
+      quotePreview.dismiss();
+    }
     if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
     if (nativeOffset !== undefined && !flowSource) {
@@ -3219,6 +3265,7 @@ export function mountWorkbenchApp(
     syncStagePanels();
     if (!transcript.hidden) return renderTranscript(false, true);
     userTextRenderer.conceal();
+    clearCommandView();
     quotePreview.dismiss();
     trajectoryTools.hidden = true;
     durableRows.messages?.show();
@@ -3951,6 +3998,7 @@ export function mountWorkbenchApp(
       interactionKey = renderInteractions();
     }
     if (sessionChanged) fileTransfers.cancel();
+    if (next.draft !== prevModel.draft || (sessionChanged && prevModel.activeSessionId)) clearCommandView();
     if ((sessionChanged || next.draft !== prevModel.draft) && modelMenu.matches(":popover-open")) {
       modelMenu.hidePopover();
     }
@@ -4632,6 +4680,7 @@ export function mountWorkbenchApp(
       readingWidth.dispose();
       sessionPanel.dispose();
       turnOutline.dispose();
+      clearCommandView();
       quotePreview.dispose();
       searchableModelPicker.dispose();
       permissionPresets.dispose();

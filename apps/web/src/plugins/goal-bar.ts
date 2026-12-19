@@ -2,7 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import { randomHex, type MuxClient } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { ProjectedGoal, SessionObservations } from "../models/session-observations.ts";
-import { SESSION_API, commandAccepted, uncertainCommandOutcome, type CommandRevisionWire } from "../models/session-store.ts";
+import { SESSION_API, readCommandReceipt, uncertainCommandOutcome, type CommandRevisionWire } from "../models/session-store.ts";
 
 type GoalAction = {action:"edit"; id:string; objective:string; max_rounds?:number}
   | {action:"create"; id:string; objective:string; constraints:string; max_rounds?:number}
@@ -158,7 +158,7 @@ export function createGoalBar(doc: Document, mux: MuxClient, slots: SlotRegistry
       if (pending !== request) return;
       if (uncertainCommandOutcome(error)) {
         uncertain = request;
-        accepted = await commandAccepted(mux, target, request.request_id, "rsi.goal.command");
+        accepted = !!await readCommandReceipt(mux, target, request.request_id, "rsi.goal.command");
       } else uncertain = undefined;
       if (pending === request && !accepted) notice.textContent = error instanceof Error ? error.message : String(error);
     }

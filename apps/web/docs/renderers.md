@@ -309,6 +309,12 @@ and enforce the complete client composition contract:
   Copy and attachments stay with the row. Leaving native Chat or evicting
   a row retires its renderers and conceals revealed values. Imports,
   inherited messages and Trajectory use the native text renderer.
+- A confirmed composer command in native Chat can mount
+  `conversation.chat.commandview` under its name without the slash.
+  `node` contains only the command `id`, `name` and Host `outcome`
+  (`draft_changed` with `revision` or `committed` with `control_seq`).
+  `dismiss()` releases that presentation. Only a matching receipt can
+  recover a lost response. Arguments, request IDs and digests stay private.
 - In the current native Chat, `conversation.chat.node` may present the
   primary body at key `user` or `assistant-step`. A trusted renderer reads
   `kind`, the current `entry` and display `text`, with

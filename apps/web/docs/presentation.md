@@ -161,6 +161,10 @@ without a source time omit the clock. In the device's time zone, today's message
 show hours and minutes, older dates include the month and day, and dates from
 another year include the year. Open transcripts refresh at local midnight.
 
+A command-specific result can appear above the composer after acceptance.
+Dismissing it returns focus to the input. Starting another submission,
+leaving native Chat or switching Session clears it. It adds no history row.
+
 In Chat, adjacent Markdown source lines use one line break. Blank lines
 separate paragraphs. A raw HTML tag at the start of a line introduces
 literal source on that line, without activating embedded Markdown links.

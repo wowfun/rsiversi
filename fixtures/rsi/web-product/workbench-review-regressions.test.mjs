@@ -718,7 +718,9 @@ const mockMux = {
         throw new MuxCallError("outcome_unknown","Reminder receipt unavailable");
       }
       if (window.__E2E__.rejectCommand) throw new Error("The command revision changed");
-      return {target:req.target, body:{command:req.input.command,request_id:req.input.request_id}};
+      if (window.__E2E__.holdReply) await new Promise(resolve => { window.__E2E__.reply = resolve; });
+      return {target:req.target, body:{command:req.input.command,request_id:req.input.request_id,
+        invocation_sha256:"e".repeat(64),outcome:{kind:"committed",control_seq:43}}};
     }
     if (path.endsWith("/session/stop-background-job/1/mutation")) return {target:req.target, body:null};
     if (path.endsWith("/mcp-configuration/status/1/read")) {
@@ -1447,6 +1449,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkCommandResult(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
     await checkReplyImages(context, serverOrigin, locale);
@@ -6228,6 +6231,73 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkCommandResult(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.results=[];
+      env.rejectCommand=true;
+      env.slots.forGeneration("result@1","result").register({
+        slot:"conversation.chat.commandview",id:"result",key:"plan",
+        render(host,ctx) {
+          env.results.push(ctx);
+          const button=document.createElement("button");
+          button.className="rsi-btn-ghost";
+          button.textContent=locale==="en"?"Plan accepted · Dismiss":"已接受计划 · 关闭";
+          button.onclick=ctx.props.dismiss;
+          host.append(button);
+        },
+      });
+    },locale);
+    const prompt=page.locator("textarea[name=prompt]");
+    const selectPlan=async()=>{
+      await prompt.fill("/plan");
+      await page.getByRole("option",{name:/\/plan\b/}).click();
+      await page.locator('[data-command-pill="plan"]').waitFor();
+      await prompt.fill("Review only");
+    };
+    const submit=page.locator('[data-action="send-prompt"]');
+    const result=page.locator('[data-slot="conversation.chat.commandview"] button');
+    await selectPlan();
+    await submit.click();
+    await page.getByText("The command revision changed",{exact:true}).waitFor();
+    assert.equal(await result.count(),0);
+    await page.evaluate(()=>{window.__E2E__.rejectCommand=false;window.__E2E__.controller.clearError();});
+    await submit.click();
+    await result.waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.__E2E__.results.map(r=>r.props.node)),[
+      {id:"rsi.plan-policy.command",name:"plan",outcome:{kind:"committed",control_seq:43}}]);
+    const height=(await result.boundingBox()).height;
+    if (await page.evaluate(()=>navigator.maxTouchPoints>0)) assert(height>=44);
+    await result.focus();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"commands-"+locale+".png")});
+    await result.press("Enter");
+    assert(await prompt.evaluate(el=>document.activeElement===el));
+    assert(!await result.count());
+    await selectPlan();
+    await page.evaluate(()=>{window.__E2E__.holdReply=true;});
+    await submit.click();
+    await page.waitForFunction(()=>!!window.__E2E__.reply);
+    await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      await env.controller.selectSession("sess_b");
+      await env.controller.selectSession("sess_a");
+      env.reply();
+    });
+    await page.evaluate(()=>new Promise(requestAnimationFrame));
+    assert(!await result.count());
+    const counts=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      return [env.results.length,env.results[0].isActionValid(),env.rpcLog.filter(c=>c.path.includes("/command-status/")).length];
+    });
+    assert.deepEqual(counts,[1,false,0]);
+    console.info("command result",JSON.stringify({height,counts}));
   } finally { await page.close(); }
 }
 
