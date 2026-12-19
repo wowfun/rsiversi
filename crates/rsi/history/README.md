@@ -44,7 +44,8 @@ requests, permissions and raw Tool JSON are excluded.
 Malformed source bodies instead leave that source unavailable without advancing
 its confirmed horizon; repairing durable truth belongs to the source owner.
 
-The index has a 1 GiB page ceiling and bounded SQLite VM work. It uses DELETE
+The index has a 1 GiB page ceiling and bounded SQLite VM work. Its single
+connection requests a 2 MiB SQLite page cache. It uses DELETE
 journaling with `PRAGMA synchronous = NORMAL` (rebuildable derived cache) and a compact two-table layout (`state(key, value)` STRICT WITHOUT
 ROWID for generation/revision, catalog scopes and source coverage alongside the
 `documents` FTS5 table, `user_version = 6`, 20 total SQLite columns including

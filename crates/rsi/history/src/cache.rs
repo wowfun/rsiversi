@@ -259,7 +259,7 @@ fn open(path: &Path) -> Result<Connection> {
     )
     .map_err(sql)?;
     budget(&mut connection, CancellationToken::new())?;
-    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-16384;PRAGMA page_size=4096;").map_err(sql)?;
+    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-2048;PRAGMA page_size=4096;").map_err(sql)?;
     connection
         .pragma_update(None, "max_page_count", MAXIMUM_PAGES)
         .map_err(sql)?;
@@ -1047,6 +1047,20 @@ mod tests {
                 .await,
             Err(ApiError::Capacity)
         ));
+    }
+
+    #[test]
+    fn search_connection_limits_cache_without_changing_rollback_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = open(&dir.path().join("index.db")).unwrap();
+        let cache: i64 = connection
+            .query_row("PRAGMA cache_size", [], |row| row.get(0))
+            .unwrap();
+        let journal: String = connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache, -2048);
+        assert_eq!(journal, "delete");
     }
 
     #[test]
