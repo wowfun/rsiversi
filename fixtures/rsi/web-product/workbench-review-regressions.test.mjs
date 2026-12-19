@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkPluginTabs(context, serverOrigin, locale);
     await checkProviderSlots(context, serverOrigin, locale);
     await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
@@ -6341,6 +6342,96 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkPluginTabs(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.tabVisits=[];
+      const scope=env.slots.forGeneration("boards@1","boards");
+      env.addBoard=(id,title,order)=>scope.register({
+        id,title,slot:"plugins.tab",order,
+        render(host,ctx) {
+          env.tabVisits.push(ctx);
+          const board=document.createElement("button");
+          board.className="rsi-btn";
+          board.id="board-open";
+          board.textContent=ctx.props.page??"Sprint";
+          board.onclick=()=>ctx.props.openPage("Issues");
+          host.append(board);
+        },
+      });
+      env.endBoard=env.addBoard("board","Board",10);
+    });
+    const board=page.getByRole("tab",{name:"Board",exact:true});
+    const seen=await board.count();
+    console.info("board tab",seen);
+    assert.equal(seen,1);
+    await installed.focus();
+    await installed.press("End");
+    assert.ok(await board.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.evaluate(()=>window.__E2E__.tabVisits.length),0);
+    await board.press("Enter");
+    const open=page.locator("#board-open");
+    await open.click();
+    assert.equal(await open.textContent(),"Issues");
+    const nav=page.locator(".rsi-plugins-tabs");
+    const placement=await open.evaluate(el=>{
+      const panel=el.closest('[role="tabpanel"]');
+      return document.getElementById(panel.getAttribute("aria-labelledby")).getAttribute("aria-controls")===panel.id;
+    });
+    assert.ok(placement);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"board-"+locale+".png")});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.tabVisits[0].props.openPage("Retired");
+      env.otherBoards=Array.from({length:72},(_,index)=>env.addBoard("rows"+index,"Other "+index,index));
+    });
+    assert.equal(await open.textContent(),"Issues");
+    assert.ok(await nav.evaluate(el=>el.clientHeight<el.scrollHeight&&el.clientWidth>=el.scrollWidth-1));
+    const panel=page.locator('[role="tabpanel"]:visible').filter({has:open});
+    assert.ok(await panel.evaluate(el=>el.clientHeight>100));
+    const back=panel.getByRole("button").first();
+    const named=await back.textContent();
+    console.info("tab destination",named);
+
+    await back.click();
+    assert.equal(await open.textContent(),"Sprint");
+    const writes=await page.evaluate(()=>{
+      const bar=document.querySelector(".rsi-plugins-tabs");
+      const observer=new MutationObserver(()=>{});
+      observer.observe(bar,{subtree:true,attributes:true,attributeFilter:["aria-selected","tabindex"]});
+      bar.querySelector('[data-plugin-tab="installed"]').click();
+      const count=observer.takeRecords().length;
+      observer.disconnect();
+      return count;
+    });
+    console.info("tab writes",writes);
+    assert.ok(writes<=4);
+    assert.equal(named,locale==="en"?"Back to Board":"返回 Board");
+    assert.equal(await open.count(),0);
+    await board.click();
+    await open.focus();
+    await page.evaluate(()=>window.__E2E__.endBoard());
+    assert.equal(await installed.getAttribute("aria-selected"),"true");
+    assert.ok(await installed.evaluate(el=>el===document.activeElement));
+    const retired=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.discardGeneration("boards@1");
+      return [env.tabVisits.length,env.tabVisits.filter(ctx=>ctx.isActionValid()).length];
+    });
+    console.info("board visits",JSON.stringify(retired));
+    assert.deepEqual(retired,[4,0]);
+    assert.equal(await nav.getByRole("tab").count(),5);
+  } finally { await page.close(); }
 }
 
 async function checkProviderSlots(context, origin, locale) {

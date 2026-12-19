@@ -524,6 +524,13 @@ and enforce the complete client composition contract:
   model button for a Session with teamwork enabled. The owner supplies its
   square size in CSS pixels and the accessible state. The icon has no action.
   The button keeps its label, focus and popover when the glyph changes.
+- Each `plugins.tab` entry adds a manually activated tab to Plugins.
+  Its title or ID names the tab. It renders only while selected and
+  receives `page` (initially undefined), `openPage(key)` and `closePage()`.
+  A page names its return tab on Back. Only its current renderer can navigate.
+  Leaving the tab releases the page and its local state. Removing the
+  selected entry returns to Installed. The tab has no installation
+  authority. [Discover](presentation.md) owns that confirmation.
 - Installed uses `plugins.item` for named entries. An entry renders a short
   `summary` and its own `page` unless the plugin supplies a shared
   `plugins.section.detail` renderer keyed by plugin ID. Its `entryId` identifies

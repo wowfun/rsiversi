@@ -4950,7 +4950,16 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex-wrap: wrap;
   gap: 0 12px;
 }
+.rsi-plugins-tabs:has([data-slot="plugins.tab"]:not([hidden])) {
+  max-height: max(88px, 24dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.rsi-plugins-tabs [data-slot="plugins.tab"]:not([hidden]),
+.rsi-plugins-tabs [data-slot="plugins.tab"] > span { display: contents; }
 .rsi-plugins-tabs button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   position: relative;
   min-width: 44px;
   min-height: 44px;

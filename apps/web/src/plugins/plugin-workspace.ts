@@ -5,7 +5,7 @@ import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
+import { createSlotRefresh, type RegisteredSlotContribution, type SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { slotList } from "./slot-list.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -94,7 +94,7 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController, si
 }
 
 const tabs = ["installed", "discover", "workspace", "connectors", "profile"] as const;
-type PluginTab = typeof tabs[number];
+type PluginTab = typeof tabs[number] | RegisteredSlotContribution;
 const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
   subagent: "fork", search: "search", loop: "restore", shell: "terminal", mcp: "plugins", diagnostics: "sliders",
 };
@@ -197,7 +197,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function openSettings(page: PluginPage | RegisteredSlotContribution, entry: HTMLButtonElement) {
     if (page === "mcp") {
       select("connectors");
-      panels.get("connectors")!.querySelector("h2")!.focus();
+      panels.get("connectors")!.panel.querySelector("h2")!.focus();
       return;
     }
     if (settings?.entry === entry) {
@@ -311,7 +311,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }, {signal});
   let workspaceActions: AbortController | undefined;
   let installedPage: HostPluginPage | null = null;
-  const panels = new Map<PluginTab, HTMLElement>();
+  const panels = new Map<PluginTab, {panel: HTMLElement; control: HTMLButtonElement}>();
+  let selected: PluginTab | undefined;
 
   function showInventory(page: HostPluginPage) {
     summary.textContent = t("settings.plugins.hostInventory") + " (" + page.total + ")";
@@ -369,29 +370,69 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
   }
 
-  function select(tab: PluginTab) {
-    notice.hidden = true;
-    for (const button of bar.querySelectorAll<HTMLButtonElement>("button")) {
-      const active = button.dataset.pluginTab === tab;
-      button.setAttribute("aria-selected", String(active));
-      button.tabIndex = active ? 0 : -1;
+  let releaseTab: (() => void) | undefined;
+
+  function mountTabPage(item: RegisteredSlotContribution, panel: HTMLElement) {
+    let page: string | undefined;
+    let stop: (() => void) | undefined;
+    function navigate(next?: string) {
+      if (page === next) return;
+      page = next;
+      render();
+      panel.focus();
     }
-    for (const [name, panel] of panels) {
-      if (name === tab) panel.hidden = false;
-      else if (!panel.hidden) {
-        panel.hidden = true;
-        if (name === "installed") {
-          drag.cancel();
-          settings?.dismiss?.();
-        }
-        if (name === "connectors") connectors?.dismiss?.();
+    const render = createSlotRefresh(() => {
+      stop?.();
+      panel.replaceChildren();
+      panel.scrollTop = 0;
+      if (page !== undefined) {
+        const label = t("plugins.backToTab", {name:item.title || item.id});
+        panel.append(button(label, () => navigate(), "rsi-btn-ghost"));
       }
+      const body = element("div");
+      panel.append(body);
+      stop = slots.mountContribution(item, body, panel.id, active => ({
+        page,
+        openPage(next: string) { if (active()) navigate(next); },
+        closePage() { if (active()) navigate(); },
+      }), "root");
+    });
+    render();
+    return () => {
+      stop?.();
+      panel.replaceChildren();
+    };
+  }
+
+  function select(tab: PluginTab) {
+    const {panel, control} = panels.get(tab)!;
+    notice.hidden = true;
+    if (control.tabIndex !== 0) {
+      const previous = bar.querySelector<HTMLElement>('[tabindex="0"]');
+      if (previous) previous.tabIndex = -1;
+      control.tabIndex = 0;
     }
-    const panel = panels.get(tab)!;
+    if (tab === selected) return;
+    if (selected !== undefined) {
+      const previous = panels.get(selected)!;
+      previous.control.setAttribute("aria-selected", "false");
+      previous.panel.hidden = true;
+      if (selected === "installed") {
+        drag.cancel();
+        settings?.dismiss?.();
+      }
+      if (selected === "connectors") connectors?.dismiss?.();
+      releaseTab?.();
+      releaseTab = undefined;
+    }
+    selected = tab;
+    control.setAttribute("aria-selected", "true");
+    panel.hidden = false;
     if (panel.hasChildNodes()) {
       if (tab === "workspace" && !workspaceActions) updateWorkspace();
       return;
     }
+    if (typeof tab !== "string") releaseTab = mountTabPage(tab, panel);
     if (tab === "installed") panel.append(directory, listSize.divider, overview, detail);
     if (tab === "discover") stopMarket = mountPackageMarket(panel, controller.mux);
     if (tab === "connectors") {
@@ -407,23 +448,51 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     if (tab === "profile") stopProfile = mountPluginProfile(panel, controller.setup);
   }
 
-  for (const tab of tabs) {
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.dataset.pluginTab = tab;
-    button.setAttribute("role", "tab");
-    button.setAttribute("aria-controls", "rsi-plugins-" + tab);
-    button.id = "rsi-plugins-" + tab + "-tab";
-    button.addEventListener("click", () => select(tab), {signal});
-    bar.append(button);
+  function addTab(tab: PluginTab, parent: HTMLElement, key: string) {
+    const control = doc.createElement("button");
+    control.type = "button";
+    control.dataset.pluginTab = key;
+    control.setAttribute("role", "tab");
+    control.setAttribute("aria-selected", "false");
+    control.tabIndex = -1;
+    if (typeof tab === "string") control.addEventListener("click", () => select(tab), {signal});
+    else control.onclick = () => select(tab);
+    parent.append(control);
     const panel = doc.createElement("section");
+    panel.hidden = true;
     panel.tabIndex = 0;
-    panel.id = "rsi-plugins-" + tab;
+    panel.id = "rsi-plugins-" + key;
     panel.setAttribute("role", "tabpanel");
-    panel.setAttribute("aria-labelledby", button.id);
-    panels.set(tab, panel);
+    control.id = panel.id + "-tab";
+    control.setAttribute("aria-controls", panel.id);
+    panel.setAttribute("aria-labelledby", control.id);
+    const view = {control, panel};
+    panels.set(tab, view);
     content.append(panel);
+    return view;
   }
+
+  for (const tab of tabs) addTab(tab, bar, tab);
+  const more = element("span");
+  bar.append(more);
+  let tabId = 0;
+  const showTabs = slotList<true>(more, slots, "plugins.tab", (item, host) => {
+    const {control, panel} = addTab(item, host, "extra-" + ++tabId);
+    control.textContent = item.title || item.id;
+    return () => {
+      control.onclick = null;
+      const focused = control === doc.activeElement || panel.contains(doc.activeElement);
+      if (!panel.hidden && !signal.aborted) select("installed");
+      panels.delete(item);
+      panel.remove();
+      if ((focused || control.tabIndex === 0) && !signal.aborted) {
+        const current = panels.get(selected!)!.control;
+        current.tabIndex = 0;
+        if (focused) current.focus();
+      }
+    };
+  });
+  showTabs(true);
 
   function showWorkspace(panel: HTMLElement) {
     workspaceActions = new AbortController();
@@ -431,7 +500,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   function updateWorkspace() {
-    const panel = panels.get("workspace");
+    const panel = panels.get("workspace")?.panel;
     if (!panel?.hasChildNodes()) return;
     workspaceActions?.abort();
     workspaceActions = undefined;
@@ -466,7 +535,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       button.title = hint.textContent = t("pluginSettings." + page + ".summary");
     }
     filterSettings();
-    for (const button of bar.querySelectorAll("button")) button.textContent = t("plugins." + button.dataset.pluginTab);
+    for (const button of bar.querySelectorAll<HTMLButtonElement>(":scope > button")) button.textContent = t("plugins." + button.dataset.pluginTab);
   }
   labels();
   select("installed");
@@ -508,6 +577,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       connectors?.dispose();
       closeDetail();
       showItems(undefined);
+      releaseTab?.();
+      showTabs(undefined);
       stopLocale();
       container.replaceChildren();
     },

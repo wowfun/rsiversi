@@ -1784,8 +1784,11 @@ tabs. Plugins also opens a main-panel workspace from the sidebar or rail.
 On a compact screen Plugins can open the navigation drawer in place.
 Closing the drawer returns focus to its toggle. Back still returns to the
 conversation. Neither scrolling a long list nor resizing the window hides
-Back. All five tabs remain directly reachable, with distinct selected and
-focused states. Touch controls in the header provide 44 CSS pixels in each
+Back. The five built-in tabs and contributed tabs have distinct selected
+and focused states. Arrow keys move focus. Enter or Space opens a tab.
+Switching updates the previous and current controls. Additional rows
+scroll within the header to keep the selected panel
+reachable. Touch controls in the header provide 44 CSS pixels in each
 dimension.
 
 Installed keeps a list of built-in settings beside the selected page where
