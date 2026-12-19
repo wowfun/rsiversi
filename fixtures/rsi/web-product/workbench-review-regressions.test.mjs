@@ -1446,6 +1446,7 @@ window.__E2E__ = {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkReasoningBody(context, serverOrigin, locale);
     await checkTurnActions(context, serverOrigin, locale);
     await checkMessageActions(context, serverOrigin, locale);
     await checkChatFlow(context, serverOrigin, locale);
@@ -6167,6 +6168,119 @@ async function checkWorkflowSettlement(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkReasoningBody(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.bodies=[];
+      env.installBody=(name,factory)=>{
+        const owner=env.slots.forGeneration(name+"@1",name);
+        const render=(host,ctx)=>{
+          const control=document.createElement("button");
+          control.className="rsi-btn-ghost";
+          control.dataset.body=name;
+          const record={ctx,changes:0};
+          env.bodies.push(record);
+          const show=()=>{control.textContent=ctx.props.text+(ctx.props.running?"…":"");};
+          show();
+          host.append(control);
+          return ctx.props.subscribe(()=>{record.changes++;show();});
+        };
+        if (factory) owner.registerFactory("conversation.chat.reasoning.content",{render});
+        else owner.register({id:name,slot:"conversation.chat.reasoning.body",order:1,render});
+      };
+      env.installBody("default",true);
+      env.controller.preferences.setDisplay("transcript_view","verbose");
+      env.controller.store.setState(s=>({...s,activeSessionRunning:true,liveEntries:[
+        {id:"reply",turnId:"task",role:"assistant",text:"Report",reasoning:"Step 0",streaming:true},
+      ]}));
+    });
+    const details=page.locator('[data-entry-id="reply"] .rsi-reasoning');
+    const summary=details.locator("summary");
+    const body=details.locator(".rsi-reasoning-body");
+    const control=body.locator("[data-body]");
+    const records=()=>page.evaluate(()=>window.__E2E__.bodies.map(({ctx,changes})=>[
+      ctx.sessionId,changes,ctx.isActionValid(),!!ctx.props.text,
+    ]));
+    assert.deepEqual(await records(),[]);
+    await summary.press("Enter");
+    await body.waitFor();
+    assert.equal(await control.count(),1,"expanded reasoning uses the active content factory");
+    assert.equal(await control.innerText(),"Step 0…");
+    await control.focus();
+    await page.evaluate(()=>window.__E2E__.installBody("custom",false));
+    assert.equal(await control.getAttribute("data-body"),"custom");
+    assert(await summary.evaluate(el=>document.activeElement===el));
+    await control.focus();
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      for(let i=1;i<=40;i++) controller.store.setState(s=>({...s,liveEntries:[{...s.liveEntries[0],reasoning:"Step "+i}]}));
+    });
+    assert.equal(await control.innerText(),"Step 40…");
+    assert(await control.evaluate(el=>document.activeElement===el));
+    assert.deepEqual(await records(),[[null,0,false,false],["sess_a",40,true,true]]);
+    const px=await control.evaluate(el=>el.offsetHeight);
+    console.info("reasoning height",px);
+    if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) assert(px>=44);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"reasoning-body-"+locale+".png")});
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("custom@1"));
+    assert.equal(await control.getAttribute("data-body"),"default");
+    assert(await summary.evaluate(el=>document.activeElement===el));
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,
+      entries:[{...s.liveEntries[0],factSeq:2,streaming:false,reasoning:"**Revised**"}],
+      liveEntries:[],activeSessionRunning:false,
+    })));
+    assert.equal(await control.innerText(),"**Revised**");
+    await summary.press("Space");
+    await body.waitFor({state:"detached"});
+    const first=await records();
+    assert.deepEqual(first,[[null,0,false,false],["sess_a",40,false,false],[null,1,false,false]]);
+    await summary.press("Enter");
+    await control.waitFor();
+    await control.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("default@1"));
+    assert.equal(await body.locator("strong").innerText(),"Revised");
+    assert.equal(await details.locator("details").count(),0);
+    assert(await summary.evaluate(el=>document.activeElement===el),"factory unload returns to the disclosure");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.forGeneration("broken@1","broken").registerFactory("conversation.chat.reasoning.content",{
+        render(host,ctx) {
+          env.broken=ctx;
+          host.textContent="stale";
+          return ctx.props.subscribe(()=>{throw Error("content update failed");});
+        },
+      });
+      env.controller.store.setState(s=>({...s,entries:[{...s.entries[0],reasoning:"**Current**"}]}));
+    });
+    const failed=await page.evaluate(()=>[window.__E2E__.broken.isActionValid(),document.querySelector(".rsi-reasoning-body").innerText]);
+    console.info("failed content",JSON.stringify(failed));
+    assert.deepEqual(failed,[false,"Current"]);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("broken@1"));
+    await page.evaluate(()=>window.__E2E__.installBody("late",false));
+    await control.waitFor();
+    const chat=page.locator("#rsi-conversation-transcript");
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      controller.store.setState(s=>({...s,entries:[...s.entries,...Array.from({length:220},(_,i)=>({
+        id:"log"+i,role:"assistant",turnId:"t"+i,text:"Content "+i,
+      }))]}));
+    });
+    await chat.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await details.waitFor({state:"detached"});
+    assert((await records()).every(row=>!row[2]));
+    await chat.evaluate(el=>{el.scrollTop=0;});
+    await control.waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    const expired=await records();
+    assert(expired.every(row=>!row[2]&&!row[3]));
+    console.info("reasoning bodies",JSON.stringify(expired));
+  } finally { await page.close(); }
 }
 
 async function checkTurnActions(context, origin, locale) {

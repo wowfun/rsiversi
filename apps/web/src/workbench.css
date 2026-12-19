@@ -6010,6 +6010,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-reasoning-body > :last-child { margin-block-end: 0; }
 @media (pointer: coarse) {
   .rsi-reasoning summary { min-height: 44px; }
+  .rsi-reasoning-body :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
 }
 
 .rsi-turn-gutter {

@@ -304,7 +304,7 @@ function extendFence(fence: OpenFence, markdown: string): number {
 }
 
 /** Keep completed blocks mounted while the current reply grows. */
-export function streamMarkdown(container: HTMLElement, onCopyCode: CopyText) {
+export function streamMarkdown(container: HTMLElement, onCopyCode?: CopyText) {
   let tail: MarkdownTail | undefined;
   let previous = "";
   return (markdown: string) => {

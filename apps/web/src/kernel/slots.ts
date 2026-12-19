@@ -767,32 +767,48 @@ export class SlotRegistry {
   mountFactory(
     name: FactoryName,
     container: HTMLElement,
-    props?: SlotOutletOptions["props"],
-    localSlots?: Record<string, SlotRenderer>,
-    instanceId = `factory:${name}`,
+    props?: Record<string, unknown> | ((valid: () => boolean, reject?: () => void) => Record<string, unknown>),
+    {localSlots, instanceId = `factory:${name}`, focusOnRemoval}: {
+      localSlots?: Record<string, SlotRenderer>;
+      instanceId?: string;
+      focusOnRemoval?(): void;
+    } = {},
   ): () => void {
     const bucket = this.#factoryBucket(name);
     const group = bucket.outlets ??= new SlotOutlets(this, notify => this.subscribeFactory(name, notify));
-    const scope = () => bucket.entry?.scope ?? CLIENT_FACTORY_CATALOG[name].scope;
+    let failed = false;
+    const override = () => failed ? undefined : bucket.entry;
+    const scope = () => override()?.scope ?? CLIENT_FACTORY_CATALOG[name].scope;
     let disposed = false;
     let release: (() => void) | undefined;
     const refresh = createSlotRefresh(pending => {
+      const restore = release && !disposed && focusOnRemoval && container.contains(container.ownerDocument.activeElement);
       release?.();
       release = undefined;
+      if (restore) focusOnRemoval();
       if (disposed || pending()) return;
-      const registration = bucket.entry ?? (this.#defaults && {pluginId:"workbench", render:this.#defaults[name]});
+      const registration = override() ?? (this.#defaults && {pluginId:"workbench", render:this.#defaults[name]});
       const current = scope();
       if (!registration || (current === "session" && this.#activeSessionId === null)) {
         if (container.firstChild) container.replaceChildren();
         return;
       }
       if (container.hidden) container.hidden = false;
-      release = this.#mountRenderer(registration, container, instanceId, props, current, undefined, localSlots)
+      const input = typeof props === "function" && override()
+        ? (valid: () => boolean) => props(valid, () => {
+          if (!valid()) return;
+          failed = true;
+          group.show(outlet, scope());
+          refresh();
+        })
+        : props;
+      release = this.#mountRenderer(registration, container, instanceId, input, current, undefined, localSlots)
         ?? showUnavailable(container, registration.pluginId);
     });
     const outlet: ObservedOutlet = {
       onEntries() {
         if (disposed) return;
+        failed = false;
         group.show(outlet, scope());
         refresh();
       },

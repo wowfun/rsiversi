@@ -19,7 +19,6 @@ import type { SessionMetrics } from "../models/usage.ts";
 import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
-  reasoningPreview,
   projectFoldedChatItems,
   stepSummary,
   turnOutcome,
@@ -114,6 +113,7 @@ import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
+import { reasoningBlock } from "./reasoning-body.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
@@ -2306,7 +2306,6 @@ export function mountWorkbenchApp(
     showReasoning?: boolean;
     renderedMode?: "chat" | "trajectory";
     renderedLocale?: string;
-    reasoning?: ReturnType<typeof reasoningBlock>;
     bodyEl?: HTMLElement;
     tool?: ReturnType<typeof createToolDisclosure>;
   };
@@ -2371,50 +2370,21 @@ export function mountWorkbenchApp(
     article.prepend(toggle);
   };
 
-  function reasoningBlock(row: TranscriptRow) {
-    const details = doc.createElement("details");
-    details.className = "rsi-reasoning";
-    const summary = doc.createElement("summary");
-    const preview = doc.createElement("span");
-    summary.append(t("message.reasoning"), preview);
-    details.append(summary);
-    let render: ReturnType<typeof streamMarkdown> | undefined;
-    const update = () => {
-      const {reasoning, streaming} = row.entry;
-      if (details.open) {
-        if (!render) {
-          const body = doc.createElement("div");
-          body.className = "rsi-reasoning-body";
-          details.append(body);
-          render = streamMarkdown(body, copyText);
-        }
-        render(reasoning!);
-      } else {
-        if (render) {
-          summary.nextElementSibling!.remove();
-          render = undefined;
-        }
-        const line = reasoningPreview(reasoning!, streaming);
-        if (line !== preview.textContent) preview.textContent = line;
-      }
-      details.classList.toggle("is-streaming", Boolean(streaming));
-    };
-    details.addEventListener("toggle", () => {
-      // A corrected snapshot can remove this disclosure before toggle dispatch.
-      if (details.isConnected) update();
-    });
-    return {details, update};
+  function removeReasoning(row: TranscriptRow) {
+    row.reasoning?.release();
+    row.reasoning?.details.remove();
+    row.reasoning = undefined;
   }
 
   function syncReasoning(row: TranscriptRow, show: boolean) {
     row.showReasoning = show;
     const text = row.entry.reasoning;
     if (!show || !text || !/\S/.test(text)) {
-      row.reasoning?.details.remove();
-      row.reasoning = undefined;
+      removeReasoning(row);
       return;
     }
-    const {details, update} = row.reasoning ??= reasoningBlock(row);
+    const {details, update} = row.reasoning ??= reasoningBlock(
+      row, slots, composition.handles["conversation.chat.reasoning.body"], copyText);
     if (details.parentNode !== row.el) row.el.insertBefore(details, row.bodyEl!);
     update();
   }
@@ -2440,7 +2410,7 @@ export function mountWorkbenchApp(
     row.actions = undefined;
     row.displayText = displayText;
     row.entry = entry;
-    if (localeChanged) row.reasoning = undefined;
+    if (localeChanged) removeReasoning(row);
     row.renderedMode = viewMode;
     row.renderedLocale = localeStore.getSnapshot();
     const chatReply = viewMode === "chat" && entry.role === "assistant" && !entry.previewOnly;
@@ -2478,7 +2448,7 @@ export function mountWorkbenchApp(
         !(toggle ? toggle.getAttribute("aria-expanded") === "true" : expandedOnEviction.has(entry))) {
       const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
       row.hydrated = false;
-      row.reasoning = undefined;
+      removeReasoning(row);
       row.bodyEl = undefined;
       article.replaceChildren();
       addRecordToggle(row, entry, toggle);
@@ -2973,7 +2943,10 @@ export function mountWorkbenchApp(
               if (entry === item.entry) continue;
               item.entry = entry;
               const row = reconciledEntries.get(entry.id);
-              if (row?.el.parentNode) buildOrUpdateArticle(row, entry, mode, false, item.showReasoning);
+              if (row?.el.parentNode) {
+                buildOrUpdateArticle(row, entry, mode, false, item.showReasoning);
+                messages?.render(row);
+              }
             }
             if (layoutOpts?.anchorToEnd && virtualList.isVirtualized()) transcript.scrollTop = transcript.scrollHeight;
             return historyItems.length + replies.length;

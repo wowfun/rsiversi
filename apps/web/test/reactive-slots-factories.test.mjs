@@ -1295,7 +1295,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
       factoryEvents.push("ctx:menu");
     } },
     "conversation.approval.card": { title: "Run shell", summary: "ls", onDecision: d => factoryEvents.push(`appr:${d}`) },
-    "conversation.chat.reasoning.content": { title: "Thought", text: "Step 1", open: true },
+    "conversation.chat.reasoning.content": { text: "**Step 1**" },
     "conversation.chat.user.content": { text: "Hello user" },
     "conversation.content": { emptyText: "Ready" },
     "conversation.images.content": { images: [{ src: "blob:1", alt: "img1" }], onOpen: i => factoryEvents.push(`img:${i}`) },
@@ -1332,6 +1332,10 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     const unmount = slots.mountFactory(name, host, samplePropsByFactory[name]);
     assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
 
+    if (name === "conversation.chat.reasoning.content") {
+      assert.equal(host.find(el => el.tagName === "STRONG").textContent, "Step 1");
+      assert(!host.find(el => el.tagName === "DETAILS"));
+    }
     if (name === "plugins.detail.shell") {
       assert.equal(host.find(el => el.tagName === "H2").textContent, "Build tools");
       assert.equal(host.find(el => el.tagName === "DT").textContent, "Name");
@@ -1374,6 +1378,35 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
     assert.equal(slots.hasFactory(name), false);
   }
+});
+
+test("a failed live factory hands just its own mount to the current default", () => {
+  const slots = new SlotRegistry();
+  const comp = installWorkbenchComposition(slots);
+  const doc = createMiniDocument();
+  const [a,b] = [doc.createElement("div"),doc.createElement("div")];
+  const name = "conversation.chat.reasoning.content";
+  const register = label => slots.registerFactory(name, {
+    pluginId:label,render(host) { host.textContent = label; },
+  });
+  let text = "**Earlier**";
+  let reject;
+  register("first");
+  const stop = slots.mountFactory(name, a, (_valid, fail) => {
+    reject=fail;
+    return {text};
+  });
+  const peer = slots.mountFactory(name, b);
+  const retired=reject;
+  text="**Latest**";
+  retired();
+  assert.equal(a.find(el=>el.tagName==="STRONG").textContent,"Latest");
+  assert.equal(b.textContent,"first");
+  register("later");
+  retired();
+  assert.equal(a.textContent,"later");
+  assert.equal(b.textContent,"later");
+  stop();peer();comp.dispose();
 });
 
 test("a factory occurrence follows late registration, replacement, and generation loss", () => {

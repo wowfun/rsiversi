@@ -1,3 +1,5 @@
+import { streamMarkdown } from "./markdown.ts";
+import type { CopyText } from "../features/conversation/copy-button.ts";
 import { workspaceToast } from "./archive-session.ts";
 import { icon } from "../primitives/icon.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
@@ -196,23 +198,12 @@ const sharedFactories = {
     return withCleanup(disposers);
   },
 
-  "conversation.chat.reasoning.content": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const details = doc.createElement("details");
-    details.className = "rsi-reasoning-fold";
-    details.dataset.factory = "conversation.chat.reasoning.content";
-    details.open = asBoolean(ctx.props?.open);
-    const summary = doc.createElement("summary");
-    summary.textContent = asString(ctx.props?.title, "Reasoning");
-    const body = doc.createElement("div");
-    body.className = "rsi-reasoning-body";
-    if (!mountLocalSlot(ctx, "body", body, disposers)) {
-      body.textContent = asString(ctx.props?.text);
-    }
-    details.append(summary, body);
-    container.replaceChildren(details);
-    return withCleanup(disposers);
+  "conversation.chat.reasoning.content": (container, {props}) => {
+    const data = props as {text: string; copyCode?: CopyText; subscribe?(listener: () => void): () => void};
+    const render = streamMarkdown(container, data.copyCode);
+    const update = () => render(data.text);
+    update();
+    return data.subscribe?.(update);
   },
 
   "conversation.chat.user.content": (container, ctx) => {

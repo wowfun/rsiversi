@@ -36,6 +36,12 @@ control has already released its host. Later disposal leaves that host alone.
 Mounted factories follow the current definition and its Session scope.
 A replacement or unload retires its controls and callbacks immediately.
 The workbench provides defaults for names without an active plugin definition.
+For live inputs the factory props callback can reject a failing override at
+that occurrence. The default reads the latest value. Peer occurrences stay
+mounted and a new registration can take over. An expired reject is inert.
+An occurrence with a stable owner can provide `focusOnRemoval` alongside
+`localSlots` and `instanceId` in the mount options. Replacing a focused
+reasoning renderer returns focus to the disclosure summary.
 Installing defaults does not overwrite an active definition. On unload the
 default renders again if available. Cleanup runs before the next mount,
 including when a renderer changes its own definition. Occurrences of the
@@ -274,6 +280,16 @@ and enforce the complete client composition contract:
   retiring a generation release the affected renderers. When a focused
   surface retires, move focus into its replacement. Use 44 pixel touch
   targets for its buttons.
+- Opening a reasoning disclosure in native Chat mounts
+  `conversation.chat.reasoning.body` for that Session. The outer disclosure
+  owns the localized summary and expanded state. Its default body mounts
+  the root `conversation.chat.reasoning.content` factory, which also works
+  with just `text` outside a Session. The body provides `rawText`. Both
+  renderers read `text` and `running` and may subscribe to corrections and
+  settlement with `subscribe(listener)`. Read the properties again when
+  notified. They expire on replacement, collapse, row eviction or leaving
+  Chat. The default content renders safe Markdown with code copy. Standard
+  buttons in the body retain a minimum 44 px touch target.
 - `conversation.chat.turnTail` adds controls to the end of a finished
   Session turn. Its `turn` gives the stable `id` and visible `number`.
   `seq` identifies the final recorded answer or, when no answer was

@@ -7,6 +7,12 @@ export interface MessageRow {
   el: HTMLElement;
   entry: ConversationEntry;
   turnNumber?: number;
+  reasoning?: {
+    details: HTMLDetailsElement;
+    update(): void;
+    release(): void;
+    setChat(active: boolean): void;
+  };
   actions?: HTMLElement;
   extra?: SlotOutletController;
   before?: SlotOutletController;
@@ -28,6 +34,11 @@ function remove(row: MessageRow, key: "extra" | "before") {
 }
 
 export function releaseMessage(row: MessageRow) {
+  row.reasoning?.setChat(false);
+  clearActions(row);
+}
+
+function clearActions(row: MessageRow) {
   remove(row, "extra");
   remove(row, "before");
 }
@@ -109,7 +120,7 @@ export function createMessageSlots(
   function update(row: MessageRow) {
     const {entry, actions, el} = row;
     if (!actions || !entry.factSeq || entry.imported || entry.streaming || !row.turnNumber) {
-      releaseMessage(row);
+      clearActions(row);
       return;
     }
     const author = entry.role === "user";
@@ -144,8 +155,9 @@ export function createMessageSlots(
   function refresh() {
     for (const row of rows.values()) {
       if (!row.el.parentNode) continue;
-      if (visible) update(row);
-      else releaseMessage(row);
+      row.reasoning?.setChat(visible);
+      if (visible && enabled) update(row);
+      else clearActions(row);
     }
   }
   return {
@@ -159,9 +171,10 @@ export function createMessageSlots(
       if (visible === next) return;
       visible = next;
       for (const {outlet} of mounted.values()) outlet.show(next);
-      if (enabled) refresh();
+      refresh();
     },
     render(row: MessageRow) {
+      row.reasoning?.setChat(visible);
       if (enabled && visible) update(row);
     },
     dispose() {
