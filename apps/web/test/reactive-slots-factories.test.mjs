@@ -270,6 +270,7 @@ test("client slots and factories preserve their rendering contracts", () => {
   assert.deepEqual(byScope, { root: 70, session: 69, "session-maybe": 5 });
 
   assert.deepEqual(CLIENT_SLOT_CATALOG["sidebar.workspaces.header.action"], {kind: "list", scope: "root"});
+  assert.deepEqual(CLIENT_SLOT_CATALOG["settings.trigger"], {kind: "single", scope: "root", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.workspace.mark"], {kind: "list", scope: "session", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.hero.headline"], {kind: "hoc", scope: "root", inline: true});
   assert.deepEqual(CLIENT_SLOT_CATALOG["conversation.input.model.teamIcon"], {kind: "single", scope: "session", inline: true});

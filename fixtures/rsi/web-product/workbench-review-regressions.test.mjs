@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
     await checkProviderLifetime(context, serverOrigin, locale);
@@ -6337,6 +6338,86 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkSettingsLauncher(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1120,height:840});
+    await page.goto(origin+"/workbench");
+    const builtin=page.locator('[data-action="open-settings"]');
+    await builtin.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.entrances=[];
+      const owner=env.slots.forGeneration("launch@1","launch");
+      env.replaceLauncher=slot=>owner.register({slot,id:slot,render(host,ctx) {
+        env.entrances.push({slot,ctx});
+        const trigger=slot==="settings.trigger";
+        const item=document.createElement(trigger?"span":"button");
+        item.textContent=ctx.props.wide?"Preferences":"P";
+        item.dataset.entrance=slot;
+        if (!trigger) {
+          item.className="rsi-btn-ghost";
+          item.setAttribute("aria-label","Preferences");
+          item.onclick=()=>ctx.props.openSettings("remote");
+        }
+        host.append(item);
+      }});
+      env.replaceLauncher("settings.trigger");
+    });
+    const visible=()=>page.evaluate(()=>window.__E2E__.entrances.filter(({ctx})=>ctx.isActionValid()).map(({slot,ctx})=>[slot,ctx.props.wide]));
+    const state=await visible();
+    console.info("settings trigger",JSON.stringify(state));
+    assert.deepEqual(state,[["settings.trigger",true]]);
+    assert.equal(await builtin.getAttribute("aria-haspopup"),"dialog");
+    assert.equal(await builtin.getAttribute("aria-expanded"),"false");
+    assert.equal(await builtin.locator('[data-entrance]').evaluate(el=>el.parentElement.tagName),"SPAN");
+    assert.equal(await builtin.getAttribute("aria-label"),locale==="en"?"Settings":"设置");
+    const shortcut=await builtin.getAttribute("aria-keyshortcuts");
+    if (await page.evaluate(()=>/Windows/.test(navigator.userAgent))) assert.equal(shortcut,"Control+,");
+    await builtin.click();
+    assert.equal(await builtin.getAttribute("aria-expanded"),"true");
+    await page.keyboard.press("Escape");
+    await page.evaluate(()=>{const env=window.__E2E__;env.restore=env.replaceLauncher("settings.launcher");});
+    const launcher=page.locator('[data-entrance="settings.launcher"]');
+    assert.deepEqual(await visible(),[["settings.launcher",true]]);
+    await launcher.click();
+    const selected=page.locator('[data-settings-tab="remote"][aria-selected="true"]');
+    await selected.waitFor();
+    const launched=await page.evaluate(()=>{
+      const {props}=window.__E2E__.entrances.at(-1).ctx;
+      return [props.settingsOpen,props.settingsShortcut??null];
+    });
+    assert.deepEqual(launched,[true,shortcut]);
+    await page.keyboard.press("Escape");
+    assert(await launcher.evaluate(el=>el===document.activeElement));
+    await page.setViewportSize({width:1023,height:840});
+    await launcher.filter({hasText:/^P$/}).waitFor();
+    assert.deepEqual(await visible(),[["settings.launcher",false]]);
+    const size=await launcher.evaluate(el=>[el.offsetWidth,el.offsetHeight,matchMedia("(pointer:coarse)").matches]);
+    console.info("rail launcher",JSON.stringify(size));
+    if(size[2]) assert(size[0]>=44&&size[1]>=44);
+    await page.evaluate(()=>{const env=window.__E2E__;env.restoreOuter=env.replaceLauncher("sidebar.settings");});
+    assert.deepEqual(await visible(),[["sidebar.settings",false]]);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      for(const {ctx} of env.entrances) ctx.props.openSettings?.("models");
+      env.restoreOuter();
+    });
+    assert.equal(await page.locator("dialog.rsi-modal").count(),0);
+    await page.evaluate(()=>window.__E2E__.restore());
+    assert.deepEqual(await visible(),[["settings.trigger",false]]);
+    await page.setViewportSize({width:390,height:844});
+    await builtin.waitFor({state:"detached"});
+    assert.deepEqual(await visible(),[]);
+    await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await builtin.waitFor();
+    assert.deepEqual(await visible(),[["settings.trigger",true]]);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("launch@1"));
+    assert.equal(await builtin.locator('[data-icon="settings"]').count(),1);
+    console.info("settings shortcut",JSON.stringify(launched));
+  } finally { await page.close(); }
 }
 
 async function checkRemoteSections(context, origin, locale) {

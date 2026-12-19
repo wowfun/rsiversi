@@ -5,6 +5,7 @@ import { createFileActions, renderPresentedFiles, type PresentedFilesView } from
 import { mountPresentations } from "./presentations.ts";
 import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
+import { createSettingsLauncher } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
 import { workspaceSwitcher } from "./workspace-switcher.ts";
@@ -181,7 +182,7 @@ export function mountWorkbenchApp(
   const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440, windowMenu);
   if (browserFeatureEnabled) dock.resetBrowserTabs(loadBrowserCheckpoints(browserOrigin));
 
-  let settingsOpener: "configure-models" | "model-options" | "open-settings" | "application-menu" = "open-settings";
+  let settingsOpener: "configure-models" | "model-options" | "open-settings" | "application-menu" | HTMLElement = "open-settings";
   let modelScope: "session" | "turn" | "default" = "session";
 
   const shell = doc.createElement("div");
@@ -469,16 +470,9 @@ export function mountWorkbenchApp(
   const footerOutlet = doc.createElement("div");
   const showFooterSlots = slotList<boolean>(footerOutlet, slots, "sidebar.footer.action",
     (item, host, wide) => slots.mountContribution(item, host, `footer:${item.pluginId}:${item.id}`, {wide}, "root"));
-  const settingsBtn = doc.createElement("button");
-  settingsBtn.type = "button";
-  settingsBtn.className = "rsi-btn-ghost rsi-full";
-  settingsBtn.dataset.action = "open-settings";
-  settingsBtn.onclick = openSettings;
-  const settingsLabel = doc.createTextNode("");
-  settingsBtn.append(icon(doc, "settings"), settingsLabel);
-  const expandedSidebar = {wide: true};
-  const railSidebar = {wide: false};
-  const settingsSlot = singleRootSlot(composition.handles, "sidebar.settings", doc.createElement("div"), settingsBtn, expandedSidebar);
+  const expandedSidebar = {wide:true};
+  const railSidebar = {wide:false};
+  const settingsSlot = createSettingsLauncher(doc, composition.handles, openSettings, focusMain);
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
     pluginTabs.clear();
@@ -1222,8 +1216,10 @@ export function mountWorkbenchApp(
     if (panelArea.hidden) promptInput.focus();
     else panelArea.querySelector<HTMLElement>("h1")?.focus();
   }
-  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, composition.handles, () => {
-    const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
+  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, composition.handles, settingsSlot.button, () => {
+    const opener = typeof settingsOpener === "string"
+      ? shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`) : settingsOpener;
+    settingsOpener = "open-settings";
     if (opener?.checkVisibility()) opener.focus();
     else focusMain();
   });
@@ -1320,9 +1316,9 @@ export function mountWorkbenchApp(
       promptInput.focus();
     } else openWorkspacePicker(shell, controller, "create", bridge, sidebarDirectory);
   }
-  function openSettings() {
-    settingsOpener = "open-settings";
-    settingsDialog.open();
+  function openSettings(section?: string, opener?: HTMLElement) {
+    settingsOpener = opener ?? "open-settings";
+    settingsDialog.open(section);
   }
   const sidebarDirectory = composition.handles["sidebar.workspaces.directoryFlow"];
   const workspaceAdd = workspaceHeaderActions(shell, controller, slots, startSessionIn,
@@ -1336,6 +1332,7 @@ export function mountWorkbenchApp(
   function localizeShortcutButtons() {
     searchBtn.setAttribute("aria-label", t("history.title"));
     workspaceAdd.add.setAttribute("aria-label", t("workspace.add"));
+    settingsSlot.localize();
     shortcuts.localizeButtons();
   }
   const sidebarScroll = doc.createElement("div");
@@ -1656,15 +1653,12 @@ export function mountWorkbenchApp(
     if (leftAside.hidden) {
       placeHeaderSessionButton();
       showFooterSlots(undefined);
-      settingsSlot.show(false);
+      settingsSlot.show();
       sidebarMark.show(false);
       sidebarName.show(false);
       return;
     }
 
-    settingsBtn.title = t("nav.settings");
-    settingsBtn.setAttribute("aria-label", settingsBtn.title);
-    settingsLabel.data = rail ? "" : settingsBtn.title;
     const footer = doc.createElement("div");
     footer.className = "rsi-sidebar-footer";
     footer.append(footerOutlet, settingsSlot.element);
@@ -1676,7 +1670,7 @@ export function mountWorkbenchApp(
       }
       railToggle.prepend(sidebarMark.element);
       leftAside.append(railToggle, newAction?.element ?? newBtn, panels.root, directoryHost, footer);
-      settingsSlot.show(true, railSidebar);
+      settingsSlot.show(false);
       showFooterSlots(false);
       sidebarName.show(false);
       sidebarMark.show(true);
@@ -1700,7 +1694,7 @@ export function mountWorkbenchApp(
     sidebarScroll.replaceChildren(panels.root, directorySection);
     leftAside.append(brandBar, newAction?.element ?? newBtn, sidebarScroll, footer);
     showDirectory(!historySearch);
-    settingsSlot.show(true, expandedSidebar);
+    settingsSlot.show(true);
     showFooterSlots(true);
     sidebarMark.show(true);
     sidebarName.show(true);
@@ -4481,6 +4475,7 @@ export function mountWorkbenchApp(
     });
     shortcuts.register({
       id: "open-settings",
+      button: settingsSlot.button,
       group: "application",
       label: () => t("shortcuts.settings"),
       defaults: desktopAndWebWinMac("Mod+Comma", "Mod+Comma"),
@@ -4735,6 +4730,7 @@ export function mountWorkbenchApp(
       preset.dispose();
       suggestions.dispose();
       settingsDialog.close();
+      settingsSlot.dispose();
       removePluginSettingsLink();
       removePresetSettings?.();
       childChat.close();

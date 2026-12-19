@@ -49,7 +49,7 @@ interface ProviderEditorDraft {
 }
 
 export interface SettingsDialogController {
-  open(tab?: SettingsTabId): void;
+  open(section?: string): void;
   close(): void;
   handleKeyDown(event: KeyboardEvent): void;
   rerender(tab?: SettingsTabId): void;
@@ -135,6 +135,7 @@ export function createSettingsDialogController(
   controller: WorkbenchController,
   slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"],
+  launcher: HTMLButtonElement,
   onAfterClose?: () => void,
 ): SettingsDialogController {
   let view: ReturnType<typeof createView> | undefined;
@@ -176,6 +177,7 @@ export function createSettingsDialogController(
     clearDiscovery();
     pendingDelete = null;
     localValidationError = null;
+    launcher.ariaExpanded = "false";
     dialogEl.close();
     dialogEl.remove();
     releaseSection?.();
@@ -1289,7 +1291,8 @@ export function createSettingsDialogController(
     open(tab = "general") {
       const current = view ??= createView();
       unsubscribeSections ??= slots.subscribe("settings.section", () => rerender(true));
-      activeTab = tab;
+      activeTab = tab === "general" || tab === "models" ? tab
+        : slots.contributionsFor("settings.section").find(section => section.id === tab) ?? "general";
       localValidationError = null;
       rerender();
       for (const label of current.labels) {
@@ -1306,6 +1309,7 @@ export function createSettingsDialogController(
       else {
         selected.autofocus = true;
         current.dialogEl.showModal();
+        launcher.ariaExpanded = "true";
       }
     },
     close,

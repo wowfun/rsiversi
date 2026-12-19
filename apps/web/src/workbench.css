@@ -502,7 +502,9 @@ pre,
 
 .is-rail .rsi-sidebar-footer { align-items: center; padding: 0; border: 0; }
 [data-slot="sidebar.footer.action"]:not([hidden]) { display: grid; gap: 6px; }
-[data-slot="sidebar.settings"], [data-slot="sidebar.settings"] > div { display: contents; }
+[data-slot="sidebar.settings"], [data-slot="sidebar.settings"] > div,
+[data-slot="settings.launcher"] > div, [data-slot="settings.trigger"],
+[data-slot="settings.trigger"] > span { display: contents; }
 [data-slot="sidebar.session.action"] { display: contents; }
 .rsi-pane-left :is(button:has(.rsi-icon), button:has(> [data-slot="sidebar.panellist"])) {
   display: inline-flex;
@@ -1894,7 +1896,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-pane-left > button,
   .rsi-pane-left .rsi-panel-list button,
   .rsi-pane-left button.rsi-new-session,
-  .rsi-pane-left .rsi-sidebar-footer .rsi-btn-ghost[data-action],
+  .rsi-pane-left .rsi-sidebar-footer :is(.rsi-btn-ghost[data-action], [data-slot="sidebar.settings"] button),
   .rsi-workspace-actions, .rsi-workspace-actions > button, .rsi-workspace-actions fieldset button {
     min-width: 44px;
     min-height: 44px;

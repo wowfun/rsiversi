@@ -118,7 +118,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "settings.remoteConnection.extensions": slot("list", "root"),
   "settings.section": slot("list", "root"),
   "settings.section.icon": slot("list", "root", true),
-  "settings.trigger": slot("single", "root"),
+  "settings.trigger": slot("single", "root", true),
   "shell.bottom": slot("single", "root"),
   "shell.leading": slot("single", "root"),
   "shell.overlay": slot("list", "root"),

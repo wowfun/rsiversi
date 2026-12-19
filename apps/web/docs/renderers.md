@@ -802,8 +802,20 @@ and enforce the complete client composition contract:
 The single root slot `sidebar.settings` shows the winning settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
 sidebar switches between expanded and rail width. Closing the compact drawer
-releases the launcher. The built-in Settings button returns when the last
-contribution leaves. The Settings keyboard command remains available.
+releases the launcher. The Settings keyboard command remains available.
+The default sidebar content hosts the single root `settings.launcher`.
+It receives `wide`, live `settingsOpen`, the current `settingsShortcut`
+when bound, and `openSettings(sectionId?)`. The built-in tab IDs take
+precedence over matching plugin IDs. Other IDs open the first matching
+section, falling back to General. Closing returns focus to a surviving
+launcher.
+
+With no launcher override, `settings.trigger` can replace the decorative
+inline content of the Settings button for its current width. The native
+button owns its accessible name, dialog state and keyboard hint. A
+replacement higher in this hierarchy retires the lower controls and their
+callbacks until it leaves. Settings launchers on a touch rail or in
+the drawer provide targets at least 44 CSS pixels in both directions.
 
 General Settings renders the ordered root list `settings.general.group`.
 Each group supplies its visible heading and body. The Preferences group hosts

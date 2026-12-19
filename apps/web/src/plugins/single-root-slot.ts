@@ -1,7 +1,7 @@
 import type { SlotOutletOptions } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
-type SingleRootSlot = "sidebar.toggle.badge" | "sidebar.brand.name" | "sidebar.brand.mark" | "sidebar.settings"
+type SingleRootSlot = "sidebar.toggle.badge" | "sidebar.brand.name" | "sidebar.brand.mark"
   | "conversation.hero.brand.mark" | "shell.leading" | "shell.bottom" | "settings.header" | "settings.close";
 
 export function singleRootSlot(
