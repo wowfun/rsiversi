@@ -288,9 +288,8 @@ try {
   const savedConversation = search.locator('[data-history="recent"] button[data-session-id]').filter({hasText:pinnedTitle});
   await savedConversation.waitFor({timeout:10000});
   assert.equal(await savedConversation.getAttribute('data-session-id'), target);
-  await page.locator('.rsi-session-item').getByText(pinnedTitle, {exact:true}).waitFor({state:'attached'});
-  const conversationHeading = page.getByRole('heading', {level:1, name:pinnedTitle});
-  assert.equal(await page.locator('#rsi-conversation-heading').textContent(), pinnedTitle);
+  const conversationHeading = page.getByRole('heading', {level:1, name:pinnedTitle, exact:true});
+  await conversationHeading.waitFor();
   await page.screenshot({path:join(report,'live-saved-conversation.png')});
   await query.fill(pinnedTitle);
   assert.deepEqual(await search.locator('[data-history="recent"] button[data-session-id]').allTextContents(), [pinnedTitle]);
@@ -309,7 +308,10 @@ try {
   await page.screenshot({path:join(report,'live-history.png'),fullPage:true});
   await query.press('Escape');
   await search.waitFor({state:'detached'});
-  await page.locator('.rsi-session-item').getByText(pinnedTitle, {exact:true}).waitFor();
+  const selected = page.locator('.rsi-session-item[aria-current="page"]');
+  await selected.getByText(pinnedTitle, {exact:true}).waitFor();
+  assert.equal(await selected.getAttribute('data-session-id'), target);
+  await page.locator(`[data-pin-session="${target}"].is-pinned`).waitFor({state:'attached'});
   const originalViewport = page.viewportSize();
   await page.setViewportSize({width:390,height:844});
   await conversationHeading.waitFor();

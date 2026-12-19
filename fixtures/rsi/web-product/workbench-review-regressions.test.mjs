@@ -4596,6 +4596,8 @@ window.__E2E__ = {
     })));
     await query.fill('renamed during search');
     assert.deepEqual(await search.locator('[data-history="recent"] button').allTextContents(), ['Renamed during search']);
+    const sessionOpener = page.locator('.rsi-session-item[data-session-id="sess_b"]');
+    assert.equal(await sessionOpener.count(), 0);
     assert.equal(await addWorkspaceControl.evaluate(button => button.isConnected), false);
     await query.press('Enter');
     await search.getByText('indexed excerpt', {exact: true}).waitFor();
@@ -4626,7 +4628,7 @@ window.__E2E__ = {
     await addWorkspaceControl.dispose();
     assert.deepEqual(pageErrors, []);
 
-    const sessionOpener = page.locator('.rsi-session-item[data-session-id="sess_b"]');
+    assert.equal(await sessionOpener.textContent(), 'Renamed during search');
     const checkSidebarFocus = async row => {
       assert(await row.evaluate(el => {
         const box = el.getBoundingClientRect();

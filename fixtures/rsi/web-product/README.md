@@ -217,9 +217,12 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   [server envelopes](../../../crates/rsi-api/protocol/README.md) from Text
   frames. Binary server messages carry attachment chunks only.
   It binds the displayed answer to its settled Turn and effect, then
-  reads feedback by the exact Fact sequence. It verifies the resulting
-  file bytes, assistant response, absence of fixture-provider traffic
-  and sign-out.
+  reads feedback by the exact Fact sequence. When the Host renames and
+  pins the Session during [sidebar search](../../../apps/web/docs/presentation.md),
+  the search result and conversation heading show the new title. After
+  Escape restores the directory, the selected row must identify the same
+  Session with that title and a pin. The scenario also verifies the file
+  bytes, assistant response, absence of fixture-provider traffic and sign-out.
 - The opt-in `live-action-cards.mjs` scenario requests a small Markdown
   page from the configured model. It checks the original answer text, a
   user-selected placement, a stale second client, restart and undo. The
