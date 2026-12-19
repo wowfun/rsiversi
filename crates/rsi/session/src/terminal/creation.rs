@@ -15,6 +15,7 @@ pub(super) enum Receipt {
         size: Size,
         shell: String,
         title: Option<String>,
+        agent: Option<std::sync::Weak<super::agent::Authority>>,
         attachment: Attachment,
     },
     ClosingAllocation,
@@ -49,6 +50,15 @@ fn trimmed_title(title: String) -> String {
 }
 
 impl super::Registry {
+    pub(super) fn session_creations<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> impl Iterator<Item = (&'a Identity, &'a Receipt)> {
+        self.creations
+            .range((session.clone(), None, String::new())..)
+            .take_while(move |((id, _, _), _)| id == session)
+    }
+
     fn reserve_creation(
         &mut self,
         identity: &Identity,
@@ -133,9 +143,8 @@ impl Terminals {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(state
-            .creations
-            .iter()
-            .filter(|((id, principal, _), _)| id == session && principal.as_ref() == owner)
+            .session_creations(session)
+            .filter(|((_, principal, _), _)| principal.as_ref() == owner)
             .filter_map(|((_, _, key), receipt)| {
                 let Receipt::Issued {
                     shell,
@@ -187,6 +196,7 @@ impl Terminals {
         shell: String,
         title: Option<String>,
         launch: TerminalLaunch,
+        agent: Option<std::sync::Weak<super::agent::Authority>>,
     ) -> Result<Reply> {
         let scope = {
             let mut state = self.running()?;
@@ -201,11 +211,15 @@ impl Terminals {
         rsi_counters::observe!(Locking);
         let _mutation = scope.entry.mutation.lock().await;
         rsi_counters::observe!(Locking);
-        let prior = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .reserve_creation(&identity, size, &shell)?;
+        let prior = {
+            let mut state = self.running()?;
+            if let Some(existing) = state.creations.get(&identity)
+                && (agent.is_some() || matches!(existing, Receipt::Issued { agent: Some(_), .. }))
+            {
+                return Err(SessionError::TerminalKeyRetired);
+            }
+            state.reserve_creation(&identity, size, &shell)?
+        };
         if let Some(issued) = prior {
             if matches!(
                 scope.entry.scope.phase(&issued.terminal.id)?,
@@ -220,9 +234,16 @@ impl Terminals {
             }
             return Err(SessionError::TerminalKeyRetired);
         }
+        let creator = if agent.is_some() {
+            rsi_pty_protocol::Creator::Agent
+        } else {
+            rsi_pty_protocol::Creator::Manual
+        };
         let result = match launch {
-            TerminalLaunch::Native(spec) => scope.entry.scope.create(spec).await,
-            TerminalLaunch::Execution(spec) => scope.entry.scope.create_execution(spec).await,
+            TerminalLaunch::Native(spec) => scope.entry.scope.create(spec, creator).await,
+            TerminalLaunch::Execution(spec) => {
+                scope.entry.scope.create_execution(spec, creator).await
+            }
         };
         rsi_counters::observe!(Locking);
         let mut state = self
@@ -245,6 +266,7 @@ impl Terminals {
                     size,
                     shell,
                     title: title.map(trimmed_title),
+                    agent,
                     attachment: issued.clone(),
                 };
                 Ok(Reply::Attached(issued))

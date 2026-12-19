@@ -1283,9 +1283,12 @@ actual OS sandbox
 `Bubblewrap` sandboxes), a
 `+` shell selector populated from
 `session/terminal-shells/1/read`, inline tab renaming (`1..=120` chars via
-`session/terminal/4/mutation` `rename`), read-only / **Take control**
+`session/terminal/5/mutation` `rename`), read-only / **Take control**
 controller-epoch transfer and a clean screen reset after slow-follower
-recovery. Only an attached writer may send input. Accept a write only for
+recovery. Show **Return to agent** only on a live writer with a positive
+`can_hand_back` takeover receipt. The confirmation explains that the
+foreground program can receive the Agent's input. A successful return
+makes the user read-only. Only an attached writer may send input. Accept a write only for
 the selected Session, controller epoch and sequence, then continue from the
 acknowledged byte prefix. An unconfirmed write leaves output running and
 input read-only until **Take control** succeeds. Drop queued bytes from

@@ -427,10 +427,17 @@ mismatched receipt is uncertain and cannot authorize a retry.
 Clients validate operation-specific terminal, attachment, stream, controller and
 input receipt coordinates before exposing replies. Unsupported terminal policy
 and native failures retain the bounded typed terminal error taxonomy.
-Terminal control v4 supports closing by caller creation key and returns a
+Terminal control v5 supports closing by caller creation key and returns a
 Done receipt after cleanup. Terminal control and output carry the actual
 process sandbox mode in each terminal status. Earlier clients must negotiate a matching Session API rather
 than treating an unconfined manual terminal as the Agent's restricted sandbox.
+
+In Session API 79 a successful takeover can advertise `can_hand_back`.
+The `hand_back` operation identifies the terminal, current user attachment
+and controller epoch. Its reply is the new terminal status with a later
+epoch and Agent control. The caller supplies neither a destination nor a
+claim about the process policy. Agent creation and the reserved controller
+are unavailable through the wire. See the [Session checks](../session/README.md).
 
 `mutate-queue` is a Data mutation with an 8 MiB request and 8 KiB reply ceiling;
 `queue-mutation-status` is a Control read with 8 KiB bounds. Both use the existing

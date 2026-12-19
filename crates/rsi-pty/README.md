@@ -24,6 +24,13 @@ or CAN/SUB cancellation; the byte cap bounds memory, not that duration.
 Screen reconstruction covers the supported
 ANSI/VT100 visible screen and input modes, not arbitrary xterm application state.
 
+Only a trusted Local opener chooses an Agent origin. Its reserved attachment
+is held by the original executor. Manual controllers cannot adopt that
+identity. `HandBack` takes the current human controller's attachment and
+epoch. The PTY returns control only to the original attached Agent, while
+running and free of pending input and resize. Both transfers advance the
+epoch and restart input sequencing. Losing the Agent seat is permanent.
+
 The creator controls input; additional attachments begin read-only. Explicit
 takeover increments a controller epoch. Stale writes, resize and detach cannot
 affect a newer controller. Serialized input uses sequence identities and bounded

@@ -129,6 +129,35 @@ pub trait AttachmentLease: std::fmt::Debug + Send + Sync {
     /// Original native attachment receipt.
     fn receipt(&self) -> &Attachment;
 }
+/// Trusted executor request. Neither the origin nor the stop token are wire values.
+#[derive(Debug)]
+pub struct AgentRequest {
+    /// Unique creation key for this executor's shell.
+    pub key: String,
+    /// Shell selected from the target's catalog.
+    pub shell: Option<String>,
+    /// Initial tab title.
+    pub title: String,
+    /// Initial screen dimensions.
+    pub size: Size,
+    /// Executor policy including the invocation's delegated ceiling.
+    pub sandbox: rsi_sandbox::SandboxMode,
+    /// Cancellation of the owning executor withdraws input authority.
+    pub stopped: tokio_util::sync::CancellationToken,
+}
+
+/// Original local controller. Dropping this lease permanently releases the Agent seat.
+#[async_trait::async_trait]
+pub trait AgentTerminal: std::fmt::Debug + Send + Sync {
+    /// Current terminal state, including controller and current input epoch.
+    fn status(&self) -> crate::Result<Terminal>;
+    /// Reads the output even during a user's takeover.
+    fn output(&self) -> TerminalOutputStream;
+    /// Writes only at the exact observed epoch. Partial and uncertain receipts retain their normal meaning.
+    async fn input(&self, epoch: u64, sequence: u64, bytes: Vec<u8>)
+    -> crate::Result<InputReceipt>;
+}
+
 /// A Session selects its manual shell and policy; callers may pick only from discovered shells.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -165,11 +194,52 @@ pub enum Request {
     },
 }
 
+fn validate_create(
+    key: &str,
+    size: Size,
+    shell: Option<&str>,
+    title: Option<&str>,
+) -> rsi_pty_protocol::Result<()> {
+    validate_key(key)?;
+    size.validate()?;
+    if let Some(shell) = shell {
+        validate_shell_selector(shell)?;
+    }
+    if let Some(title) = title {
+        normalize_title(title)?;
+    }
+    Ok(())
+}
+
+impl AgentRequest {
+    /// Checks the same selection and allocation bounds as manual creation.
+    pub fn validate(&self) -> rsi_pty_protocol::Result<()> {
+        validate_create(
+            &self.key,
+            self.size,
+            self.shell.as_deref(),
+            Some(&self.title),
+        )
+    }
+}
+
 impl Request {
     /// Validates domain framing before dispatch.
     pub fn validate(&self) -> rsi_pty_protocol::Result<()> {
         match self {
-            Self::Operate { operation } => operation.validate(),
+            Self::Operate { operation } => {
+                if let Operation::Input { attachment, .. }
+                | Operation::Resize { attachment, .. }
+                | Operation::Read { attachment, .. }
+                | Operation::Takeover { attachment, .. }
+                | Operation::HandBack { attachment, .. }
+                | Operation::Detach { attachment, .. } = operation
+                    && attachment == rsi_pty_protocol::AGENT_ATTACHMENT
+                {
+                    return Err(PtyError::StaleController);
+                }
+                operation.validate()
+            }
             Self::CloseKey { key } => validate_key(key),
             Self::Rename { key, title } => {
                 validate_key(key)?;
@@ -181,17 +251,7 @@ impl Request {
                 size,
                 shell,
                 title,
-            } => {
-                validate_key(key)?;
-                size.validate()?;
-                if let Some(shell) = shell {
-                    validate_shell_selector(shell)?;
-                }
-                if let Some(title) = title {
-                    normalize_title(title)?;
-                }
-                Ok(())
-            }
+            } => validate_create(key, *size, shell.as_deref(), title.as_deref()),
         }
     }
     /// Byte-array input has its own bounded data admission.
@@ -220,7 +280,8 @@ impl Request {
         reply.validate()?;
         let valid = match (self, reply) {
             (Self::Create { size, .. }, Reply::Attached(value)) => {
-                value.terminal.size == *size
+                value.id != rsi_pty_protocol::AGENT_ATTACHMENT
+                    && value.terminal.size == *size
                     && value.terminal.controller.as_deref() == Some(&value.id)
                     && matches!(value.terminal.phase, Phase::Running)
             }
@@ -230,7 +291,8 @@ impl Request {
                 },
                 Reply::Attached(value),
             ) => {
-                value.terminal.id == *terminal
+                value.id != rsi_pty_protocol::AGENT_ATTACHMENT
+                    && value.terminal.id == *terminal
                     && value.terminal.controller.as_deref() != Some(&value.id)
             }
             (
@@ -281,6 +343,20 @@ impl Request {
                 },
                 Reply::Terminal(value),
             ) => value.id == *terminal && value.controller.as_deref() == Some(attachment),
+            (
+                Self::Operate {
+                    operation:
+                        Operation::HandBack {
+                            terminal, epoch, ..
+                        },
+                },
+                Reply::Terminal(value),
+            ) => {
+                value.id == *terminal
+                    && value.controller.as_deref() == Some(rsi_pty_protocol::AGENT_ATTACHMENT)
+                    && epoch.checked_add(1) == Some(value.controller_epoch)
+                    && matches!(value.phase, Phase::Running)
+            }
             (
                 Self::Operate {
                     operation:
@@ -340,7 +416,43 @@ mod tests {
             phase: Phase::Running,
             controller: Some("writer".into()),
             controller_epoch: 3,
+            can_hand_back: false,
         }
+    }
+
+    #[test]
+    fn hand_back_requires_a_user_epoch_and_a_receipt_for_the_original_executor() {
+        let hand_back = |attachment: &str, epoch| Request::Operate {
+            operation: Operation::HandBack {
+                terminal: "pty".into(),
+                attachment: attachment.into(),
+                epoch,
+            },
+        };
+        let agent = rsi_pty_protocol::AGENT_ATTACHMENT;
+        assert!(hand_back(agent, 2).validate().is_err());
+        assert!(hand_back("writer", 0).validate().is_err());
+        let request = hand_back("writer", 2);
+        request.validate().unwrap();
+        let mut status = terminal();
+        assert!(
+            request
+                .validate_reply(&Reply::Terminal(status.clone()))
+                .is_err()
+        );
+        status.controller = Some(agent.into());
+        request
+            .validate_reply(&Reply::Terminal(status.clone()))
+            .unwrap();
+        for epoch in [1, 3, u64::MAX] {
+            assert!(
+                hand_back("writer", epoch)
+                    .validate_reply(&Reply::Terminal(status.clone()))
+                    .is_err()
+            );
+        }
+        status.can_hand_back = true;
+        assert!(request.validate_reply(&Reply::Terminal(status)).is_err());
     }
 
     #[test]

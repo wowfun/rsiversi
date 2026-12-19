@@ -1039,10 +1039,10 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
           type: "input", value: {epoch, sequence, result: {state: "accepted", bytes: bytes.length}},
         }};
       }
-      if (path.includes("session/terminal/4/mutation") && payload.input.type === "close_key") {
+      if (path.includes("session/terminal/5/mutation") && payload.input.type === "close_key") {
         return {target: payload.target, body: {type: "done"}};
       }
-      if (path.includes("session/terminal/4/mutation") && payload.input.type === "create") {
+      if (path.includes("session/terminal/5/mutation") && payload.input.type === "create") {
         assert.deepEqual(payload.input.size, { columns: 80, rows: 24 });
         return {
           target: payload.target,

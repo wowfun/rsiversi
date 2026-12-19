@@ -494,7 +494,7 @@ do not renumber the hunk or fetch the file again.
 Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,
-`session/terminal/4/mutation`, `session/terminal-input/2/mutation`, and
+`session/terminal/5/mutation`, `session/terminal-input/2/mutation`, and
 `session/terminal-output/5/stream` under the [Session API](../../../crates/rsi/session-api/README.md).
 Input uses the Session API's raw binary format, one write at a time per
 terminal. Only an acknowledged prefix advances the cursor. Reconnecting

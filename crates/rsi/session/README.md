@@ -410,8 +410,8 @@ materialized only for the public Header response.
 
 Live terminals are retained by one registry owned by the Session service
 generation. Creation checks the persisted Header and freezes its authorization;
-subsequent operations use the typed live scope without Store reads or Header
-fingerprints. Creation revalidates its canonical workspace and requests a
+ordinary manual input, output and resize use the typed live scope without Store
+reads or Header fingerprints. Creation revalidates its canonical workspace and requests a
 PTY plan for the selected program. Local Unix shells receive fixed PATH,
 workspace HOME, SHELL, TERM, LANG and disabled HISTFILE. SSH shells receive
 target account HOME and the target's fixed program environment. Neither
@@ -435,6 +435,23 @@ execution location and sandbox mode, and the UI labels full access as current-us
 permissions. Session
 Agent settings and execution-tool authorization are never changed by terminal
 creation. SSH terminals retain their target's restricted Bash policy.
+The trusted Local `open_agent_terminal` creates a distinct Agent binding.
+Only its original live executor can use its private controller. It can read
+the terminal during user takeover. Cancellation or release permanently
+withdraws the Agent's input authority while leaving the user's shell alive.
+The existing keyed creation receipt identifies the original owner and
+workspace without adding a durable record. A manual creation key cannot
+replay an Agent attachment.
+
+At launch and before a return, the actual OS sandbox must fit both the
+executor's request and the current Session permission, including a parent's
+delegated limit. A Windows user shell cannot return to a restricted Agent.
+A takeover hint uses the live binding. Returning control rechecks the
+original executor, current working coordinates, permission and execution
+provider. The PTY then atomically tests the [transfer preconditions](../../rsi-pty/README.md).
+Agent writes require current mutation authority, a sufficient sandbox ceiling
+and the issuing provider. They address an already running process, so they
+do not resolve its launch directory again.
 Retiring this service retires all scopes even while detached handles remain.
 The registry neither pins an Agent composition nor writes terminal state to Store.
 Closing the last terminal releases its empty scope after admitted operations finish;

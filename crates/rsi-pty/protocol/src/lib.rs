@@ -91,6 +91,18 @@ pub enum Phase {
     /// Native settlement failed.
     Failed,
 }
+/// The trusted opener selects the initial controller role.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Creator {
+    /// A normal client attachment.
+    Manual,
+    /// The sole executor seat for this terminal.
+    Agent,
+}
+
+/// Reserved per-terminal controller role. Remote requests cannot use this seat.
+pub const AGENT_ATTACHMENT: &str = "agent";
+
 /// Bounded terminal status, with no native path or environment payload.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +119,9 @@ pub struct Terminal {
     pub controller: Option<String>,
     /// Current controller authority epoch.
     pub controller_epoch: u64,
+    /// A takeover receipt can offer return to the original live executor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_hand_back: bool,
 }
 /// New attachment with a separately bounded snapshot stream.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -226,6 +241,11 @@ pub enum Operation {
         terminal: String,
         attachment: String,
     },
+    HandBack {
+        terminal: String,
+        attachment: String,
+        epoch: u64,
+    },
     Resize {
         terminal: String,
         attachment: String,
@@ -256,7 +276,9 @@ impl Operation {
                 positive(*epoch)?;
                 positive(*sequence)?;
             }
-            Self::Resize { epoch, .. } | Self::Detach { epoch, .. } => positive(*epoch)?,
+            Self::HandBack { epoch, .. }
+            | Self::Resize { epoch, .. }
+            | Self::Detach { epoch, .. } => positive(*epoch)?,
             _ => {}
         }
         match self {
@@ -272,6 +294,11 @@ impl Operation {
             | Self::Takeover {
                 terminal,
                 attachment,
+            }
+            | Self::HandBack {
+                terminal,
+                attachment,
+                ..
             }
             | Self::Detach {
                 terminal,
@@ -380,6 +407,15 @@ impl Terminal {
         if let Some(id) = &self.controller {
             identifier(id)?;
         }
+        if self.can_hand_back
+            && (!matches!(self.phase, Phase::Running)
+                || self
+                    .controller
+                    .as_deref()
+                    .is_none_or(|id| id == AGENT_ATTACHMENT))
+        {
+            return Err(PtyError::Invalid("invalid hand-back status".into()));
+        }
         Ok(())
     }
 }
@@ -407,12 +443,19 @@ pub trait PtyScope: fmt::Debug + Send + Sync + 'static {
     fn is_empty(&self) -> bool;
     /// Looks up a single retained shell without attaching or listing other terminals.
     fn phase(&self, terminal: &str) -> Result<Option<Phase>>;
+    /// Looks up a single live controller and epoch without polling the output stream.
+    fn status(&self, terminal: &str) -> Result<Terminal>;
     /// Creates a shell only from the exact product-authenticated confined plan.
-    async fn create(&self, spec: rsi_process::PtyProcessSpec) -> Result<Attachment>;
+    async fn create(
+        &self,
+        spec: rsi_process::PtyProcessSpec,
+        creator: Creator,
+    ) -> Result<Attachment>;
     /// Creates a terminal through one exact location-bound opaque plan.
     async fn create_execution(
         &self,
         spec: rsi_process::PtyProcessSpec<rsi_execution::PreparedProcess>,
+        creator: Creator,
     ) -> Result<Attachment>;
     /// Follows validated read coordinates on this scope without retaining it between pages.
     fn output(

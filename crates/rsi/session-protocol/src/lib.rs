@@ -951,6 +951,16 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         )
         .into())
     }
+    /// Opens a local executor's private controller. Remote handles do not confer this authority.
+    async fn open_agent_terminal(
+        self: Arc<Self>,
+        _request: terminal::AgentRequest,
+    ) -> Result<Box<dyn terminal::AgentTerminal>> {
+        Err(
+            terminal::PtyError::Unavailable("Agent terminals require a local Session".into())
+                .into(),
+        )
+    }
     /// Operates a live terminal bound to this persisted Session and frozen workspace policy.
     async fn borrow_terminal(
         &self,

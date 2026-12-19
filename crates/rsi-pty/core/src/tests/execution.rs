@@ -123,7 +123,10 @@ async fn scope_uses_current_attachment_caller_and_never_retargets_an_old_termina
     let gate_a = Arc::new(Gate::default());
     let creator = provider_a.lease(gate_a.clone()).unwrap();
     let current = provider_a.lease(Arc::new(Gate::default())).unwrap();
-    let created = scope.create_execution(plan(&creator).await).await.unwrap();
+    let created = scope
+        .create_execution(plan(&creator).await, rsi_pty_protocol::Creator::Manual)
+        .await
+        .unwrap();
     gate_a.0.store(true, Ordering::SeqCst);
     let Reply::Attached(attached) = scope
         .execute(Operation::Attach {

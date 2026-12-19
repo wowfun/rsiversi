@@ -128,6 +128,7 @@ fn fixture_with_process(
                 phase: Phase::Running,
                 controller: Some("writer".into()),
                 controller_epoch: 1,
+                can_hand_back: false,
             },
             followers: BTreeMap::from([(
                 "writer".into(),
@@ -709,7 +710,8 @@ async fn streaming_bursts_share_a_page_and_a_short_tail_is_not_stranded() {
         term.feed(chunk.as_bytes()).unwrap();
         assert!(futures_util::poll!(&mut next).is_pending());
     }
-    term.feed(&vec![b'y'; MAXIMUM_OUTPUT_PAGE_BYTES - 8192]).unwrap();
+    term.feed(&vec![b'y'; MAXIMUM_OUTPUT_PAGE_BYTES - 8192])
+        .unwrap();
     let full = next.await.unwrap();
     assert_eq!(full.text.len(), MAXIMUM_OUTPUT_PAGE_BYTES);
     assert!(full.text.starts_with(&chunk.repeat(2)));
@@ -861,9 +863,10 @@ async fn create_without_runtime_fails_before_native_spawn_or_reservation() {
     let before = term.shared.screens.available_permits();
     let caller = scope.clone();
     assert!(matches!(
-        std::thread::spawn(
-            move || futures_util::FutureExt::now_or_never(caller.create(spec)).unwrap()
+        std::thread::spawn(move || futures_util::FutureExt::now_or_never(
+            caller.create(spec, Creator::Manual)
         )
+        .unwrap())
         .join()
         .unwrap(),
         Err(PtyError::Unavailable(_))
@@ -1090,7 +1093,7 @@ async fn slow_spawn_releases_registry_locks_and_retirement_owns_its_child() {
     drop(term);
     lock(&scope.inner).retired = false;
     let caller = scope.clone();
-    let spawning = tokio::spawn(async move { caller.create(spawn_spec()).await });
+    let spawning = tokio::spawn(async move { caller.create(spawn_spec(), Creator::Manual).await });
     entered.notified().await;
     assert!(scope.inner.try_lock().is_ok(), "spawn holds its scope lock");
     assert!(
@@ -1372,7 +1375,7 @@ async fn cancelled_create_waiter_does_not_release_the_inflight_child_during_reti
     scope.close_all(false).await.unwrap();
     drop(term);
     let caller = scope.clone();
-    let creating = tokio::spawn(async move { caller.create(spawn_spec()).await });
+    let creating = tokio::spawn(async move { caller.create(spawn_spec(), Creator::Manual).await });
     entered.notified().await;
     creating.abort();
     assert!(creating.await.unwrap_err().is_cancelled());
@@ -1404,7 +1407,7 @@ async fn admitted_creation_panic_is_unknown_and_releases_capacity_without_replay
     let (scope, term, _) = fixture_with_process(Some(provider.clone()));
     let before = term.shared.slots.available_permits();
     assert_eq!(
-        scope.create(spawn_spec()).await,
+        scope.create(spawn_spec(), Creator::Manual).await,
         Err(PtyError::OutcomeUnknown)
     );
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
@@ -1504,5 +1507,99 @@ async fn lazy_parser_defers_live_emulation_until_attach_or_resize() {
         assert!(state.unparsed.is_empty());
         assert!(state.parser.screen().contents().contains("AFTER-ATTACH"));
     }
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn hand_back_fences_the_human_epoch_and_requires_a_live_agent_without_pending_input() {
+    let (scope, term, process) = fixture();
+    let human = term.attach().unwrap();
+    let takeover = Operation::Takeover {
+        terminal: "pty".into(),
+        attachment: human.id.clone(),
+    };
+    let give = |epoch| Operation::HandBack {
+        terminal: "pty".into(),
+        attachment: human.id.clone(),
+        epoch,
+    };
+    let Reply::Terminal(manual) = op(&scope, takeover.clone()).await.unwrap() else {
+        panic!()
+    };
+    assert!(!manual.can_hand_back);
+    assert!(op(&scope, give(manual.controller_epoch)).await.is_err());
+    {
+        let mut state = lock(&term.inner);
+        let writer = state.followers.remove("writer").unwrap();
+        state.followers.insert(AGENT_ATTACHMENT.into(), writer);
+        state.status.controller = Some(AGENT_ATTACHMENT.into());
+    }
+    let Reply::Terminal(user) = op(&scope, takeover.clone()).await.unwrap() else {
+        panic!()
+    };
+    assert!(user.can_hand_back);
+    let epoch = user.controller_epoch;
+    assert_eq!(
+        op(&scope, give(epoch - 1)).await,
+        Err(PtyError::StaleController)
+    );
+    process.hold.store(true, Ordering::Release);
+    let writer = scope.clone();
+    let input = Operation::Input {
+        terminal: "pty".into(),
+        attachment: human.id.clone(),
+        epoch,
+        sequence: 1,
+        bytes: b"once".to_vec(),
+    };
+    let pending = tokio::spawn(async move { op(&writer, input).await });
+    process.entered.notified().await;
+    assert_eq!(op(&scope, give(epoch)).await, Err(PtyError::Capacity));
+    process.release.notify_one();
+    pending.await.unwrap().unwrap();
+    let Reply::Terminal(restored) = op(&scope, give(epoch)).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(restored.controller.as_deref(), Some(AGENT_ATTACHMENT));
+    assert!(!restored.can_hand_back);
+    assert_eq!(restored.controller_epoch, epoch + 1);
+    assert_eq!(
+        op(&scope, give(epoch)).await,
+        Err(PtyError::StaleController)
+    );
+    assert_eq!(
+        op(
+            &scope,
+            Operation::Input {
+                terminal: "pty".into(),
+                attachment: human.id.clone(),
+                epoch,
+                sequence: 2,
+                bytes: b"old".to_vec()
+            }
+        )
+        .await
+        .unwrap_err(),
+        PtyError::StaleController
+    );
+    process.hold.store(false, Ordering::Release);
+    op(
+        &scope,
+        Operation::Input {
+            terminal: "pty".into(),
+            attachment: AGENT_ATTACHMENT.into(),
+            epoch: epoch + 1,
+            sequence: 1,
+            bytes: b"back".to_vec(),
+        },
+    )
+    .await
+    .unwrap();
+    let Reply::Terminal(next) = op(&scope, takeover).await.unwrap() else {
+        panic!()
+    };
+    scope.release_attachment("pty", AGENT_ATTACHMENT);
+    assert!(op(&scope, give(next.controller_epoch)).await.is_err());
+    assert_eq!(lock(&process.writes).as_slice(), [b"once", b"back"]);
     scope.retire().await.unwrap();
 }

@@ -1,7 +1,7 @@
 //! Controller epochs and input receipts remain authoritative in Rust.
 use super::{
-    Arc, Digest, InputReceipt, InputState, Operation, Phase, PtyError, RECEIPTS, Record, Reply,
-    Result, Scope, Sha256, Term, TermState, Terminal, lock, unavailable,
+    AGENT_ATTACHMENT, Arc, Digest, InputReceipt, InputState, Operation, Phase, PtyError, RECEIPTS,
+    Record, Reply, Result, Scope, Sha256, Term, TermState, Terminal, lock, unavailable,
 };
 impl Scope {
     pub(super) async fn dispatch(
@@ -51,8 +51,17 @@ impl Scope {
                 terminal,
                 attachment,
             } => Ok(Reply::Terminal(
-                self.term(&terminal)?.takeover(&attachment)?,
+                self.term(&terminal)?.transfer(&attachment, None)?,
             )),
+            Operation::HandBack {
+                terminal,
+                attachment,
+                epoch,
+            } => {
+                let term = self.term(&terminal)?;
+                let _view = term.process.view(lease.as_ref()).map_err(super::native)?;
+                Ok(Reply::Terminal(term.transfer(&attachment, Some(epoch))?))
+            }
             Operation::Resize {
                 terminal,
                 attachment,
@@ -101,9 +110,18 @@ impl Term {
         }
         Ok(())
     }
-    fn takeover(&self, attachment: &str) -> Result<Terminal> {
+    fn transfer(&self, attachment: &str, return_epoch: Option<u64>) -> Result<Terminal> {
+        if attachment == AGENT_ATTACHMENT {
+            return Err(PtyError::StaleController);
+        }
         let mut state = lock(&self.inner);
-        if !state.followers.contains_key(attachment)
+        let destination = if let Some(epoch) = return_epoch {
+            Self::controller(&state, attachment, epoch)?;
+            AGENT_ATTACHMENT
+        } else {
+            attachment
+        };
+        if !state.followers.contains_key(destination)
             || !matches!(state.status.phase, Phase::Running)
         {
             return Err(unavailable());
@@ -116,9 +134,11 @@ impl Term {
             .controller_epoch
             .checked_add(1)
             .ok_or(PtyError::Capacity)?;
-        state.status.controller = Some(attachment.into());
+        state.status.controller = Some(destination.into());
         state.next_input = 1;
-        let status = state.status.clone();
+        let mut status = state.status.clone();
+        status.can_hand_back =
+            return_epoch.is_none() && state.followers.contains_key(AGENT_ATTACHMENT);
         drop(state);
         self.changed.notify_waiters();
         Ok(status)

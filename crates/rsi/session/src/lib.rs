@@ -1618,6 +1618,12 @@ impl SessionHandle for LocalSessionHandle {
     async fn wait_terminal_closed(&self, key: &str) -> Result<()> {
         self.read_until_retired(self.wait_for_terminal(key)).await
     }
+    async fn open_agent_terminal(
+        self: Arc<Self>,
+        request: rsi_session_protocol::terminal::AgentRequest,
+    ) -> Result<Box<dyn rsi_session_protocol::terminal::AgentTerminal>> {
+        self.open_agent_shell(request).await
+    }
     async fn borrow_terminal(
         &self,
         request: rsi_session_protocol::terminal::Request,

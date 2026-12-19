@@ -961,6 +961,7 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
             phase: Phase::Running,
             controller: None,
             controller_epoch: 1,
+            can_hand_back: false,
         },
         attachment: "view".into(),
         stream_epoch: 1,
@@ -1071,6 +1072,7 @@ async fn terminal_catalog_and_rename_validate_wire_contract() {
                 phase: Phase::Running,
                 controller: Some("writer".into()),
                 controller_epoch: 1,
+                can_hand_back: false,
             },
         }],
     };

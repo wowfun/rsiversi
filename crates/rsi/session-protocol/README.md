@@ -611,6 +611,12 @@ and bounded cache policy belong to Session.
 
 ## Live Session terminals
 
+A trusted local Agent holds an exclusive controller lease from the
+[Session service](../session/README.md). Clients can take control and
+explicitly return it through `HandBack`. The `agent` role is reserved.
+Manual operations cannot select it as their own attachment. The process
+stays alive when the lease is dropped.
+
 A create carries a caller-generated key of 1–128 ASCII letters, digits,
 hyphens or underscores. Its scope is the service generation, Session and
 caller identity. Repeating an open key with the same initial dimensions

@@ -3,6 +3,12 @@
 Terminal status includes the Sandbox mode actually used to create the process;
 consumers must not infer it from an Agent's settings or the browser's platform.
 
+`Creator::Agent` reserves the `agent` controller within this terminal.
+The marker identifies a role and is never a client input credential.
+A takeover receipt may indicate `can_hand_back` while that seat is live.
+Session authorization can narrow the hint. The [transfer rules](../README.md)
+are checked again on the operation itself.
+
 Typed live terminal scope, bounded operation and attachment contracts. Scope
 possession is trusted in-process authority. Product adapters authenticate and
 narrow Session targets before using it. No type here is a durable Session record.

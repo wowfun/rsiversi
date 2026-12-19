@@ -253,7 +253,7 @@ async fn policy(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) -> serde_
         .clone()
 }
 
-async fn edit(
+pub(super) async fn edit(
     handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
     command: &str,
     id: &str,

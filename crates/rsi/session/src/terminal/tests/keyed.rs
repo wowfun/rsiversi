@@ -68,8 +68,16 @@ async fn replay_and_rename_look_up_only_the_issued_terminal() {
         rows: 24,
         columns: 80,
     };
-    let create =
-        || registry.create_keyed(key.clone(), size, String::from("bash"), None, launch(size));
+    let create = || {
+        registry.create_keyed(
+            key.clone(),
+            size,
+            String::from("bash"),
+            None,
+            launch(size),
+            None,
+        )
+    };
     provider.release.notify_one();
     let issued = create().await.unwrap();
     assert_eq!(create().await.unwrap(), issued);
@@ -144,6 +152,7 @@ async fn close_during_allocation_rejects_original_duplicate_and_late_creates() {
             String::from("bash"),
             Some(String::from("Build")),
             launch(size),
+            None,
         )
     };
     let original = create();

@@ -1300,12 +1300,27 @@ const mockMux = {
         cwd:"/workspace",shells:[
           {id:"bash",label:"Bash",program:"bash",arguments:[],is_default:true},
           {id:"zsh",label:"Zsh",program:"zsh",arguments:[],is_default:false},
-        ],bindings:[]}};
+        ],bindings:window.__E2E__.agentShell ? [{key:"executor",shell:"bash",title:"Build",terminal:window.__E2E__.agentShell.terminal}] : []}};
     }
-    if (path.includes("session/terminal/4/mutation") && req.input.type === "create") {
+    if (path.includes("session/terminal/5/mutation") && req.input.type === "create") {
       const terminal = {id:req.input.key, size:req.input.size, phase:{state:"running"}, controller:"view-a",
         controller_epoch:1, sandbox:"danger-full-access"};
       return {target:req.target, body:{type:"attached", value:{terminal, id:"view-a", stream_epoch:1}}};
+    }
+    if (path.includes("session/terminal/5/mutation") && req.input.type === "operate" && window.__E2E__.agentShell) {
+      const operation = req.input.operation;
+      if (operation.type === "attach") {
+        return {target:req.target, body:{type:"attached",
+          value:{terminal:window.__E2E__.agentShell.terminal, id:"view-a", stream_epoch:1}}};
+      }
+      if (operation.type === "takeover" || operation.type === "hand_back") {
+        const agent = window.__E2E__.agentShell;
+        const returning = operation.type === "hand_back";
+        if (returning) agent.returned.push(operation.epoch);
+        return {target:req.target, body:{type:"terminal", value:{id:operation.terminal,
+          phase:{state:"running"},controller:returning ? "agent" : operation.attachment,
+          controller_epoch:++agent.epoch, can_hand_back:!returning}}};
+      }
     }
     return {};
   },
@@ -1521,6 +1536,7 @@ window.__E2E__ = {
       await tab.goto(serverOrigin+"/workbench");
       await tab.waitForFunction(()=>Boolean(window.__E2E__));
       await checkSavedApproval(tab,locale,compact);
+      await checkTerminalReturn(tab,locale,compact);
       await owner.close();
     }
     await checkSidebarWidth(context,serverOrigin);
@@ -8974,7 +8990,7 @@ async function checkInspectorBodies(context, origin, locale) {
     const clickTab=key=>page.locator('[data-dock-strip-tab="'+key+'"]').click();
     const rpc=()=>page.evaluate(()=>{
       const calls=window.__E2E__.rpcLog;
-      return ["/files/tree/1/read","/session/terminal/4/mutation","/session/terminal-shells/1/read"]
+      return ["/files/tree/1/read","/session/terminal/5/mutation","/session/terminal-shells/1/read"]
         .map(tail=>calls.filter(c=>c.path.endsWith(tail)).length);
     });
     await native("files").waitFor();
@@ -17414,7 +17430,7 @@ async function checkSidebarWidth(context,origin) {
     const start = page.locator(".rsi-inspector-start");
     await start.waitFor({timeout:3000});
     const reads = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(({path})=>
-      ["/files/tree/1/read","/session/terminal/4/mutation","/session/terminal-shells/1/read"].some(route=>path.endsWith(route))).length);
+      ["/files/tree/1/read","/session/terminal/5/mutation","/session/terminal-shells/1/read"].some(route=>path.endsWith(route))).length);
     assert.equal(await reads(),0);
     await start.locator('[data-guide=more]').press("Enter");
     await page.locator('[data-menu-action=tasks]').waitFor({timeout:2000});
@@ -17890,4 +17906,37 @@ async function checkSavedApproval(page, locale, compact) {
     ["rsi.permission.auto-review",true,revision],
     ["rsi.permission.remember",{action:"forget",scope},revision],
   ]);
+}
+
+async function checkTerminalReturn(page,locale,compact) {
+  await page.evaluate(()=>window.__E2E__.agentShell = {epoch:1,returned:[], terminal:{
+    id:"agent-build", size:{columns:80,rows:24}, phase:{state:"running"}, controller:"agent",
+    controller_epoch:1, sandbox:"workspace-write",
+  }});
+  await chooseConversationAction(page,'button[data-dock-tab="terminal"]');
+  const take = page.locator('[data-action=takeover-terminal]');
+  const handBack = page.locator('[data-action=hand-back-terminal]');
+  const confirm = page.locator('[data-action=confirm-hand-back]');
+  const report = async name => {
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      [name,locale,compact ? "touch" : "wide"].join("-")+".png")});
+  };
+  await take.waitFor();
+  assert(!await handBack.isVisible());
+  await take.click();
+  await handBack.waitFor();
+  assert.equal(await handBack.innerText(),locale === 'en' ? 'Return to agent' : '交还给智能体');
+  await report("terminal-return");
+  await handBack.click();
+  await confirm.waitFor();
+  assert(await page.locator("dialog[open] button[value=cancel]").evaluate(el=>el===document.activeElement));
+  await report("terminal-confirm");
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({state:"hidden"});
+  assert(await handBack.evaluate(el=>el===document.activeElement));
+  await handBack.press("Enter");
+  await confirm.click();
+  await take.waitFor();
+  assert(!await handBack.isVisible());
+  assert.deepEqual(await page.evaluate(()=>window.__E2E__.agentShell.returned),[2]);
 }

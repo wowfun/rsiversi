@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_process::{PtyProcess, PtyProcessContract, PtyProcessSpec};
 use rsi_pty_protocol::{
-    Attachment, InputReceipt, InputState, MAXIMUM_ATTACHMENTS, MAXIMUM_FOLLOWER_BYTES,
-    MAXIMUM_OUTPUT_PAGE_BYTES, MAXIMUM_TERMINALS, Operation, OutputPage, Phase, PtyError,
-    PtyProvider, PtyProviderContract, PtyScope, Reply, Result, Size, Terminal,
+    AGENT_ATTACHMENT, Attachment, Creator, InputReceipt, InputState, MAXIMUM_ATTACHMENTS,
+    MAXIMUM_FOLLOWER_BYTES, MAXIMUM_OUTPUT_PAGE_BYTES, MAXIMUM_TERMINALS, Operation, OutputPage,
+    Phase, PtyError, PtyProvider, PtyProviderContract, PtyScope, Reply, Result, Size, Terminal,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -384,14 +384,18 @@ impl PtyScope for Scope {
             .get(terminal)
             .map(|term| lock(&term.inner).status.phase.clone()))
     }
-    async fn create(&self, spec: PtyProcessSpec) -> Result<Attachment> {
-        self.create_launch(Launch::Native(spec)).await
+    fn status(&self, terminal: &str) -> Result<Terminal> {
+        Ok(lock(&self.term(terminal)?.inner).status.clone())
+    }
+    async fn create(&self, spec: PtyProcessSpec, creator: Creator) -> Result<Attachment> {
+        self.create_launch(Launch::Native(spec), creator).await
     }
     async fn create_execution(
         &self,
         spec: PtyProcessSpec<rsi_execution::PreparedProcess>,
+        creator: Creator,
     ) -> Result<Attachment> {
-        self.create_launch(Launch::Execution(spec)).await
+        self.create_launch(Launch::Execution(spec), creator).await
     }
     fn output(
         &self,
@@ -433,16 +437,16 @@ impl PtyScope for Scope {
     }
 }
 impl Scope {
-    async fn create_launch(&self, spec: Launch) -> Result<Attachment> {
+    async fn create_launch(&self, spec: Launch, creator: Creator) -> Result<Attachment> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| PtyError::Unavailable("Tokio runtime is unavailable".into()))?;
         let scope = self.self_weak.upgrade().ok_or_else(unavailable)?;
         runtime
-            .spawn(async move { scope.create_owned(spec).await })
+            .spawn(async move { scope.create_owned(spec, creator).await })
             .await
             .map_err(|_| PtyError::OutcomeUnknown)?
     }
-    async fn create_owned(&self, spec: Launch) -> Result<Attachment> {
+    async fn create_owned(&self, spec: Launch, creator: Creator) -> Result<Attachment> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| PtyError::Unavailable("Tokio runtime is unavailable".into()))?;
         spec.validate().map_err(native)?;
@@ -479,7 +483,10 @@ impl Scope {
             result => result?,
         };
         let id = self.shared.id("pty")?;
-        let attachment = self.shared.id("view")?;
+        let attachment = match creator {
+            Creator::Manual => self.shared.id("view")?,
+            Creator::Agent => AGENT_ATTACHMENT.to_owned(),
+        };
         let status = Terminal {
             sandbox: spec.sandbox(),
             id: id.clone(),
@@ -487,6 +494,7 @@ impl Scope {
             phase: Phase::Running,
             controller: Some(attachment.clone()),
             controller_epoch: 1,
+            can_hand_back: false,
         };
         let process = spec
             .spawn(self.shared.processes.as_ref())

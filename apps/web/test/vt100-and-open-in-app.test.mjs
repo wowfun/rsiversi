@@ -525,6 +525,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   let nextTermSeq = 1;
   let inputReply;
   let epoch = 1;
+  let eligible = false;
 
   const fakeMux = {
     connected: true,
@@ -566,7 +567,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
           },
         };
       }
-      if (path.includes(`${SESSION_API}/session/terminal/4/mutation`)) {
+      if (path.includes(`${SESSION_API}/session/terminal/5/mutation`)) {
         const input = payload.input;
         if (input.type === "create") {
           const id = `pty-${nextTermSeq++}`;
@@ -592,7 +593,9 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
         if (input.type === "rename" || input.type === "close_key") {
           return { target: payload.target, body: { type: "done" } };
         }
-        if (input.type === "operate" && input.operation.type === "takeover") {
+        if (input.type === "operate" && ["takeover", "hand_back"].includes(input.operation.type)) {
+          const returning = input.operation.type === "hand_back";
+          if (returning) assert.equal(input.operation.epoch, epoch);
           return {
             target: payload.target,
             body: {
@@ -602,7 +605,8 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
                 sandbox: "workspace-write",
                 size: { rows: 24, columns: 80 },
                 phase: { state: "running" },
-                controller: input.operation.attachment,
+                controller: returning ? "agent" : input.operation.attachment,
+                can_hand_back: eligible && !returning,
                 controller_epoch: ++epoch,
               },
             },
@@ -711,6 +715,29 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   snap = controller.store.getSnapshot();
   assert.equal(snap.terminalTabs[1].hasControl, true);
   assert.equal(snap.terminalTabs[1].notice, null);
+
+  assert.equal(snap.terminalTabs[1].handBackEpoch, null);
+  assert.equal(await controller.handBackTerminal(tab2Key, epoch), false);
+  eligible = true;
+  assert(await controller.takeoverTerminal());
+  const writer = controller.store.getSnapshot().terminalTabs[1];
+  assert.equal(writer.handBackEpoch, epoch);
+  const before = calls.length;
+  assert.equal(await controller.handBackTerminal(tab2Key, epoch - 1), false);
+  assert.equal(calls.length, before, "do not dispatch from stale confirmation");
+  assert.deepEqual(await Promise.all([
+    controller.handBackTerminal(tab2Key, epoch),
+    controller.handBackTerminal(tab2Key, epoch),
+    controller.sendTerminalBytes(bytes),
+  ]), [true, false, false]);
+  assert.equal(calls.length, before + 1);
+  assert.deepEqual(calls.at(-1).payload.input.operation, {
+    type: "hand_back", terminal: "pty-2", attachment: "att-pty-2", epoch: writer.handBackEpoch,
+  });
+  assert.equal(controller.store.getSnapshot().terminalTabs[1].hasControl, false);
+  assert.equal(controller.store.getSnapshot().terminalTabs[1].handBackEpoch, null);
+  assert(await controller.takeoverTerminal());
+  eligible = false;
 
   // Query the first shell while the second has focus.
   let cursor = 0;
@@ -923,7 +950,7 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
           },
         };
       }
-      if (path.includes(`${SESSION_API}/session/terminal/4/mutation`)) {
+      if (path.includes(`${SESSION_API}/session/terminal/5/mutation`)) {
         const input = payload.input;
         if (input.type === "create") {
           return {

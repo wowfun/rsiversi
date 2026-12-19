@@ -421,7 +421,8 @@ impl Operation {
             Self::SurfaceObserve => 7,
             Self::Interactions | Self::Questions => 3,
             Self::Cancel | Self::TerminalOutput => 5,
-            Self::Terminal | Self::MessageStatus => 4,
+            Self::Terminal => 5,
+            Self::MessageStatus => 4,
             Self::Create => 12,
             Self::ConversationHistory => 14,
             Self::ScheduledTasks | Self::ScheduledTasksObserve => 4,
@@ -969,7 +970,7 @@ mod terminal_admission_tests {
         assert_eq!(spec.class, OperationClass::Subscription);
         assert_eq!(spec.effect, OperationEffect::Read);
         assert_eq!(spec.id.version(), 5);
-        assert_eq!(Operation::Terminal.spec().id.version(), 4);
+        assert_eq!(Operation::Terminal.spec().id.version(), 5);
         let input = Operation::TerminalInput.spec();
         assert_eq!(input.id.version(), 2);
         assert_eq!(input.encoding, RequestEncoding::Binary);

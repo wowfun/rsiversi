@@ -49,23 +49,12 @@ impl LocalSessionService {
             handle.lifecycle.check()?;
             let header = state.header()?.clone();
             let selection = if read_permission {
-                let page;
-                let snapshot = if let HandleState::Fresh(draft) = &*state {
-                    draft.baseline().initial_state(SessionPermission::DOMAIN)
+                if let HandleState::Fresh(draft) = &*state {
+                    selection(draft.baseline().initial_state(SessionPermission::DOMAIN))?
                 } else {
                     drop(state);
-                    page = handle
-                        .store
-                        .read_domain_states(session_id, None, Some(SessionPermission::DOMAIN))
-                        .await
-                        .map_err(map_store_error)?;
-                    page.states.first().map(|state| &state.snapshot)
-                };
-                snapshot
-                    .map(SessionPermission::from_snapshot)
-                    .transpose()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))?
-                    .flatten()
+                    handle.persisted_permission().await?
+                }
             } else {
                 None
             };
@@ -84,4 +73,25 @@ impl LocalSessionService {
         );
         Ok((lease, selection))
     }
+}
+
+impl super::LocalSessionHandle {
+    pub(super) async fn persisted_permission(&self) -> Result<Option<SessionPermission>> {
+        let page = self
+            .store
+            .read_domain_states(&self.session_id, None, Some(SessionPermission::DOMAIN))
+            .await
+            .map_err(map_store_error)?;
+        selection(page.states.first().map(|state| &state.snapshot))
+    }
+}
+
+fn selection(
+    snapshot: Option<&rsi_agent_session_protocol::DomainSnapshot>,
+) -> Result<Option<SessionPermission>> {
+    snapshot
+        .map(SessionPermission::from_snapshot)
+        .transpose()
+        .map_err(|error| SessionError::Invalid(error.to_string()))
+        .map(Option::flatten)
 }

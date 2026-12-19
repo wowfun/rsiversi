@@ -45,11 +45,9 @@ pub(super) fn decode(input: &[u8]) -> Result<HandleRequest<Request>> {
         sequence: u64::from_be_bytes(prefix[12..].try_into().expect("fixed sequence")),
         bytes: bytes.to_vec(),
     };
-    operation.validate().map_err(|_| invalid())?;
-    Ok(HandleRequest {
-        target,
-        input: Request::Operate { operation },
-    })
+    let input = Request::Operate { operation };
+    input.validate().map_err(|_| invalid())?;
+    Ok(HandleRequest { target, input })
 }
 
 // The Session client validates the PTY operation before selecting this codec.
@@ -164,6 +162,10 @@ mod tests {
             invalid[index] = value;
             assert!(decode(&invalid).is_err());
         }
+        let mut forged = frame[..22].to_vec();
+        forged[3] = 5;
+        forged.extend_from_slice(b"agent\r");
+        assert!(decode(&forged).is_err());
         let mut oversized = frame.to_vec();
         oversized.resize(frame.len() + MAXIMUM_INPUT_BYTES, 0);
         assert!(decode(&oversized).is_err());

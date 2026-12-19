@@ -2,6 +2,7 @@
 use super::{Arc, LocalSessionHandle, PathBuf, Result, SessionError, SessionId, StoreError};
 use rsi_pty_protocol::{PtyProvider, PtyScope};
 use rsi_session_protocol::terminal::{Operation, PtyError, Reply, Request, ShellOption};
+mod agent;
 mod creation;
 use std::{
     collections::BTreeMap,
@@ -326,27 +327,13 @@ impl LocalSessionHandle {
                 shell,
                 title,
             } => {
-                let header = self.header_snapshot().await?;
-                let persisted =
-                    self.store
-                        .header(&self.session_id)
-                        .await
-                        .map_err(|error| match error {
-                            StoreError::NotFound(_) => {
-                                unavailable("persist this Session before opening a terminal")
-                            }
-                            error => SessionError::Backend(error.to_string()),
-                        })?;
-                if persisted != *header {
-                    return Err(unavailable("Session Header is no longer current"));
-                }
-                let (shell, launch) = self
-                    .prepare_terminal(terminals, &header, size, shell.as_deref())
+                let (shell, launch, _) = self
+                    .prepare_terminal(terminals, size, shell.as_deref(), None)
                     .await?;
                 let (terminals, identity) = binding(key);
                 settle_keyed(guards, async move {
                     terminals
-                        .create_keyed(identity, size, shell, title, launch)
+                        .create_keyed(identity, size, shell, title, launch, None)
                         .await
                 })
                 .await
@@ -363,27 +350,37 @@ impl LocalSessionHandle {
                 settle_keyed(guards, async move { terminals.close_keyed(identity).await }).await
             }
             Request::Operate { operation } => {
-                let execution = if matches!(
-                    operation,
-                    Operation::Input { .. } | Operation::Resize { .. }
-                ) {
-                    self.execution_lease()?
-                } else {
-                    None
+                let execution = match &operation {
+                    Operation::HandBack { terminal, .. } => {
+                        terminals
+                            .authorize_return(&self.session_id, terminal)
+                            .await?
+                    }
+                    Operation::Input { .. } | Operation::Resize { .. } => self.execution_lease()?,
+                    _ => None,
                 };
-                terminals
+                let mut reply = terminals
                     .operate(&self.session_id, operation, execution)
-                    .await
+                    .await?;
+                if let Reply::Terminal(status) = &mut reply
+                    && status.can_hand_back
+                {
+                    status.can_hand_back = terminals
+                        .authorize_return(&self.session_id, &status.id)
+                        .await
+                        .is_ok();
+                }
+                Ok(reply)
             }
         }
     }
 }
 
 // Keep admission and Session activity until the mutation settles, even if its caller leaves.
-async fn settle_keyed(
+async fn settle_keyed<T: Send + 'static>(
     guards: impl Send + 'static,
-    mutation: impl Future<Output = Result<Reply>> + Send + 'static,
-) -> Result<Reply> {
+    mutation: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
     tokio::runtime::Handle::try_current()
         .map_err(|_| unavailable("terminal creation keys require a runtime"))?
         .spawn(async move {
@@ -402,17 +399,38 @@ impl LocalSessionHandle {
     async fn prepare_terminal(
         &self,
         terminals: &Terminals,
-        header: &super::SessionHeader,
         size: rsi_pty_protocol::Size,
         requested_shell: Option<&str>,
-    ) -> Result<(String, TerminalLaunch)> {
+        agent: Option<rsi_sandbox::SandboxMode>,
+    ) -> Result<(String, TerminalLaunch, rsi_execution::ExecutionCoordinates)> {
+        let header = self.header_snapshot().await?;
+        let persisted = self
+            .store
+            .header(&self.session_id)
+            .await
+            .map_err(|error| match error {
+                StoreError::NotFound(_) => {
+                    unavailable("persist this Session before opening a terminal")
+                }
+                error => SessionError::Backend(error.to_string()),
+            })?;
+        if persisted != *header {
+            return Err(unavailable("Session Header is no longer current"));
+        }
         let lease = self.execution_lease()?;
-        let coordinates = self.validate_workspace(header, lease.as_ref()).await?;
+        let coordinates = self.validate_workspace(&header, lease.as_ref()).await?;
         let workspace = PathBuf::from(coordinates.path());
         let local = lease.as_ref().is_none_or(|lease| {
             *lease.binding().location() == rsi_execution::ExecutionLocation::Local
         });
-        let mode = terminal_mode(local, header.settings().sandbox())?;
+        let mode = if let Some(requested) = agent {
+            let ceiling = self.agent_ceiling(requested, &header).await?;
+            let mode = terminal_mode(local, ceiling)?;
+            agent::check_sandbox(mode, ceiling)?;
+            mode
+        } else {
+            terminal_mode(local, header.settings().sandbox())?
+        };
         let shell = manual_shell(local, &workspace, requested_shell)?;
         let shell_id = shell.id;
         let environment = shell.environment;
@@ -449,6 +467,7 @@ impl LocalSessionHandle {
                     size: size.native(),
                     termination_grace_ms: 250,
                 }),
+                coordinates,
             ))
         } else {
             let process = terminals
@@ -468,6 +487,7 @@ impl LocalSessionHandle {
                     size: size.native(),
                     termination_grace_ms: 250,
                 }),
+                coordinates,
             ))
         }
     }
@@ -912,6 +932,22 @@ mod tests {
     }
 
     #[test]
+    fn agent_terminal_must_fit_the_actual_process_sandbox() {
+        use rsi_sandbox::SandboxMode::{DangerFullAccess, ReadOnly, WorkspaceWrite};
+        for (i, actual) in [ReadOnly, WorkspaceWrite, DangerFullAccess]
+            .into_iter()
+            .enumerate()
+        {
+            for (j, ceiling) in [ReadOnly, WorkspaceWrite, DangerFullAccess]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(agent::check_sandbox(actual, ceiling).is_ok(), i <= j);
+            }
+        }
+    }
+
+    #[test]
     fn manual_terminal_policy_is_local_to_the_target() {
         use rsi_sandbox::SandboxMode;
         for agent in [
@@ -989,6 +1025,7 @@ mod tests {
         async fn create_execution(
             &self,
             _: rsi_process::PtyProcessSpec<rsi_execution::PreparedProcess>,
+            _: rsi_pty_protocol::Creator,
         ) -> rsi_pty_protocol::Result<rsi_pty_protocol::Attachment> {
             unreachable!()
         }
@@ -1005,9 +1042,13 @@ mod tests {
         fn phase(&self, id: &str) -> rsi_pty_protocol::Result<Option<rsi_pty_protocol::Phase>> {
             Ok((id == "shell" && !self.is_empty()).then_some(rsi_pty_protocol::Phase::Running))
         }
+        fn status(&self, _: &str) -> rsi_pty_protocol::Result<rsi_pty_protocol::Terminal> {
+            unreachable!()
+        }
         async fn create(
             &self,
             spec: rsi_process::PtyProcessSpec,
+            _: rsi_pty_protocol::Creator,
         ) -> rsi_pty_protocol::Result<rsi_pty_protocol::Attachment> {
             self.release.notified().await;
             assert!(self.empty.swap(false, Ordering::AcqRel));
@@ -1022,6 +1063,7 @@ mod tests {
                     phase: rsi_pty_protocol::Phase::Running,
                     controller: Some("writer".into()),
                     controller_epoch: 1,
+                    can_hand_back: false,
                 },
                 id: "writer".into(),
                 stream_epoch: 1,

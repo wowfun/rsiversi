@@ -509,6 +509,7 @@ export interface TerminalTabView {
   phase: TerminalPhase;
   sandbox: SandboxMode;
   hasControl: boolean;
+  handBackEpoch: number | null;
   notice: string | null;
 }
 
@@ -560,7 +561,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/78";
+export const SESSION_API = "rsi-session-api/79";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -814,6 +815,7 @@ interface ActiveTerminalBinding {
   phase: TerminalPhase;
   sandbox: SandboxMode;
   hasControl: boolean;
+  canHandBack: boolean;
   epoch: number;
   streamEpoch: number;
   cursor: number;
@@ -3272,7 +3274,7 @@ export class WorkbenchController {
   }
 
   #detachTerminal(tab: ActiveTerminalBinding): void {
-    void this.mux.call(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+    void this.mux.call(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, {
       target: tab.sessionId,
       input: { type: "operate", operation: {
         type: "detach", terminal: tab.terminalId, attachment: tab.attachmentId, epoch: tab.epoch,
@@ -3297,6 +3299,7 @@ export class WorkbenchController {
       phase: tab.phase,
       sandbox: tab.sandbox,
       hasControl: tab.hasControl,
+      handBackEpoch: tab.canHandBack && tab.hasControl && !tab.interrupted && tab.phase.state === "running" ? tab.epoch : null,
       interrupted: tab.interrupted,
       notice: tab.notice,
     }));
@@ -3392,7 +3395,7 @@ export class WorkbenchController {
           phase: TerminalPhase;
         };
       }};
-    }>(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, { target, input });
+    }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, { target, input });
     const attached = reply.body?.value;
     const terminal = attached?.terminal;
     if (reply.target !== target || reply.body?.type !== "attached" ||
@@ -3421,6 +3424,7 @@ export class WorkbenchController {
       phase: terminal.phase,
       sandbox: terminal.sandbox,
       hasControl: terminal.phase.state === "running" && terminal.controller === attached.id,
+      canHandBack: false,
       epoch: terminal.controller_epoch,
       streamEpoch: attached.stream_epoch,
       cursor: 0,
@@ -3499,7 +3503,7 @@ export class WorkbenchController {
     const trimmed = title.trim();
     if (!tab || !trimmed || trimmed.length > 120) return false;
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, {
         target: tab.sessionId,
         input: { type: "rename", key, title: trimmed },
       });
@@ -3518,11 +3522,22 @@ export class WorkbenchController {
     return run;
   }
 
-  async takeoverTerminal(key?: string): Promise<boolean> {
+  takeoverTerminal(key?: string): Promise<boolean> {
+    return this.#transferTerminal(key);
+  }
+
+  handBackTerminal(key: string, epoch: number): Promise<boolean> {
+    return this.#transferTerminal(key, epoch);
+  }
+
+  async #transferTerminal(key?: string, handBackEpoch?: number): Promise<boolean> {
     const tab = this.#activeTerminal(key);
     if (!tab) return false;
     return this.#enqueueTerminalControl(tab, async () => {
       if (!this.#terminals.includes(tab)) return false;
+      const returning = handBackEpoch !== undefined;
+      if (returning && (tab !== this.#activeTerminal() || !tab.canHandBack || !tab.hasControl ||
+          tab.interrupted || tab.epoch !== handBackEpoch || tab.phase.state !== "running")) return false;
       try {
         const { body } = await this.mux.call<{
           body: {
@@ -3531,16 +3546,17 @@ export class WorkbenchController {
               id: string;
               controller?: string | null;
               controller_epoch: number;
+              can_hand_back?: boolean;
               phase?: TerminalPhase;
               sandbox?: SandboxMode;
             };
           };
-        }>(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+        }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, {
           target: tab.sessionId,
           input: {
             type: "operate",
             operation: {
-              type: "takeover",
+              ...(returning ? { type: "hand_back", epoch: handBackEpoch } : { type: "takeover" }),
               terminal: tab.terminalId,
               attachment: tab.attachmentId,
             },
@@ -3548,18 +3564,29 @@ export class WorkbenchController {
         });
         const updated = body?.value;
         if (body?.type !== "terminal" || !updated || updated.id !== tab.terminalId ||
-            !Number.isSafeInteger(updated.controller_epoch) || updated.controller_epoch <= tab.epoch) {
-          throw new Error("Invalid terminal takeover reply");
+            !Number.isSafeInteger(updated.controller_epoch) || updated.controller_epoch <= tab.epoch ||
+            updated.controller !== (returning ? "agent" : tab.attachmentId) ||
+            (returning && updated.controller_epoch !== handBackEpoch + 1)) {
+          throw new Error("Invalid terminal transfer reply");
         }
         tab.epoch = updated.controller_epoch;
         tab.sequence = 1;
-        tab.hasControl = updated.controller === tab.attachmentId;
+        tab.hasControl = !returning;
+        tab.canHandBack = updated.can_hand_back === true;
         tab.notice = null;
         if (updated.phase) tab.phase = updated.phase;
         if (updated.sandbox) tab.sandbox = updated.sandbox;
         this.#syncTerminalState();
-        return tab.hasControl;
+        return true;
       } catch (err) {
+        if (!this.#terminals.includes(tab)) return false;
+        if (returning) {
+          const denied = err instanceof MuxCallError && err.kind === "domain";
+          const reason = denied ? (err.detail as { error?: { type?: string } } | null)?.error?.type : null;
+          if (!denied || reason === "stale_controller" || reason === "outcome_unknown") tab.hasControl = false;
+          if (reason !== "capacity") tab.canHandBack = false;
+          this.#syncTerminalState();
+        }
         this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
         return false;
       }
@@ -3586,7 +3613,7 @@ export class WorkbenchController {
       try {
         const { body } = await this.mux.call<{
           body: { type: "terminal"; value: { size?: { columns: number; rows: number } } };
-        }>(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+        }>(`/api/v2/${SESSION_API}/session/terminal/5/mutation`, {
           target: tab.sessionId,
           input: {
             type: "operate",
@@ -3814,7 +3841,7 @@ export class WorkbenchController {
 
   async #closeTerminalKey(target: string, key: string): Promise<void> {
     const reply = await this.mux.call<{ target: string; body: { type: string } }>(
-      `/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+      `/api/v2/${SESSION_API}/session/terminal/5/mutation`, {
         target, input: { type: "close_key", key },
       });
     if (reply.target !== target || reply.body?.type !== "done") throw new Error(t("terminal.closeUnknown"));

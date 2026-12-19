@@ -1,6 +1,7 @@
 // Multi-tab interactive VT100 terminal pane with shell picker, inline tab rename,
 // honest Local/SSH & OS sandbox badges, read-only / Take control takeover, and direct input.
 
+import { showConfirmation } from "../composer/confirmation.ts";
 import { icon } from "../../primitives/icon.ts";
 import { t } from "../../kernel/i18n.ts";
 import {
@@ -115,6 +116,30 @@ export function mountTerminalPane(
     void controller.takeoverTerminal();
   });
 
+  const handBackBtn = doc.createElement("button");
+  handBackBtn.type = "button";
+  handBackBtn.className = "rsi-btn";
+  handBackBtn.dataset.action = "hand-back-terminal";
+  handBackBtn.textContent = t("terminal.handBack");
+  let pending: { dialog: HTMLDialogElement; key: string; epoch: number; session: string | null } | undefined;
+  handBackBtn.addEventListener("click", () => {
+    const state = controller.store.getSnapshot();
+    const tab = state.terminalTabs.find(tab => tab.key === state.activeTerminalKey);
+    if (pending || tab?.handBackEpoch == null) return;
+    const epoch = tab.handBackEpoch;
+    const dialog = showConfirmation(doc, {
+      action: "confirm-hand-back",
+      title: t("terminal.handBackTitle"),
+      message: t("terminal.handBackHint"),
+      confirm: t("terminal.handBack"),
+    }, confirmed => {
+      if (pending?.dialog !== dialog) return;
+      pending = undefined;
+      if (confirmed) void controller.handBackTerminal(tab.key, epoch);
+    });
+    pending = { dialog, key: tab.key, epoch, session: state.activeSessionId };
+  });
+
   const reconnect = doc.createElement("button");
   reconnect.type = "button";
   reconnect.className = "rsi-btn";
@@ -129,7 +154,7 @@ export function mountTerminalPane(
   details.append(locationBadge, sandboxBadge, authorityEl, find);
   const recovery = doc.createElement("div");
   recovery.className = "rsi-terminal-recovery";
-  recovery.append(takeoverBtn, reconnect);
+  recovery.append(takeoverBtn, handBackBtn, reconnect);
 
   // Unconfirmed input / recovery notice banner.
   const noticeEl = doc.createElement("div");
@@ -410,7 +435,13 @@ export function mountTerminalPane(
       takeoverBtn.hidden = true;
       reconnect.disabled = !state.connected;
     }
-    recovery.hidden = !activeTab || (activeTab.phase.state === "running" && takeoverBtn.hidden && reconnect.hidden);
+    handBackBtn.hidden = activeTab?.handBackEpoch == null;
+    if (pending && (state.activeSessionId !== pending.session || activeTab?.key !== pending.key ||
+        activeTab.handBackEpoch !== pending.epoch)) {
+      pending.dialog.close();
+      pending = undefined;
+    }
+    recovery.hidden = !activeTab || (activeTab.phase.state === "running" && takeoverBtn.hidden && handBackBtn.hidden && reconnect.hidden);
     const authorityOwner = recovery.hidden ? details : recovery;
     if (authorityEl.parentNode !== authorityOwner) {
       authorityOwner.insertBefore(authorityEl, recovery.hidden ? find : takeoverBtn);
@@ -435,6 +466,8 @@ export function mountTerminalPane(
     sync,
     fit: viewport.measure,
     dispose() {
+      pending?.dialog.close();
+      pending = undefined;
       unsubScreen();
       viewport.dispose();
     },
