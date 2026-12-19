@@ -185,7 +185,7 @@ pub struct MuxRawFrame<'a> {
     /// Non-zero caller-selected logical call or stream identifier.
     pub mux_id: u32,
     /// Raw UTF-8 JSON slice, untouched by intermediate JSON re-encoders.
-    pub json: &'a [u8],
+    pub json: &'a str,
     /// Raw binary slice.
     pub binary: &'a [u8],
 }
@@ -571,11 +571,8 @@ pub fn decode_mux_frame(bytes: &[u8]) -> Result<MuxRawFrame<'_>> {
     }
     let json = &bytes[MUX_HEADER_BYTES..json_end];
     rsi_counters::observe!(Encoding);
-    if std::str::from_utf8(json).is_err() {
-        return Err(ApiError::Invalid(
-            "mux JSON slice must be valid UTF-8".into(),
-        ));
-    }
+    let json = std::str::from_utf8(json)
+        .map_err(|_| ApiError::Invalid("mux JSON slice must be valid UTF-8".into()))?;
     Ok(MuxRawFrame {
         kind,
         mux_id,
@@ -702,7 +699,11 @@ mod tests {
         let decoded_bin = decode_mux_frame(&encoded_bin).unwrap();
         assert_eq!(decoded_bin.kind, MuxFrameKind::ReplyOk);
         assert_eq!(decoded_bin.mux_id, 42);
-        assert_eq!(decoded_bin.json, raw_json.as_bytes());
+        assert_eq!(decoded_bin.json, raw_json);
+        let invalid = encode_mux_frame(MuxFrameKind::OpenCall, 1, &[0xff], &[]).unwrap();
+        assert!(decode_mux_frame(&invalid).is_err());
+        let opaque = encode_mux_frame(MuxFrameKind::OpenCall, 1, b"{}", &[0xff]).unwrap();
+        assert_eq!(decode_mux_frame(&opaque).unwrap().binary, &[0xff]);
         assert_eq!(decoded_bin.binary, raw_bin);
     }
 }

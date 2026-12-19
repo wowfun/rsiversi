@@ -52,13 +52,15 @@ impl ByteBudget {
     /// Acquires ownership before allocation; it never waits while holding input.
     pub fn reserve(&self, bytes: usize) -> Result<ByteReservation> {
         rsi_counters::observe!(Budgets);
-        self.0
-            .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|next| rsi_counters::observe!(Budgets, *next <= self.0.limit))
-            })
-            .map_err(|_| ApiError::Capacity)?;
+        if bytes != 0 {
+            self.0
+                .used
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                    used.checked_add(bytes)
+                        .filter(|next| rsi_counters::observe!(Budgets, *next <= self.0.limit))
+                })
+                .map_err(|_| ApiError::Capacity)?;
+        }
         Ok(ByteReservation {
             budget: Some(self.clone()),
             bytes,
@@ -222,7 +224,9 @@ impl ByteReservation {
         if bytes > self.bytes {
             return Err(ApiError::Invalid("cannot grow a byte reservation".into()));
         }
-        if let Some(budget) = &self.budget {
+        if bytes < self.bytes
+            && let Some(budget) = &self.budget
+        {
             budget
                 .0
                 .used
@@ -261,31 +265,23 @@ impl ByteReservation {
             None,
         ))
     }
-    /// Encodes within an already admitted maximum in a single pass, then retains its exact byte charge.
-    pub fn encode<T: Serialize + ?Sized>(mut self, value: &T) -> Result<RetainedBytes> {
+    /// Encodes in a single pass under the original reservation and retains the allocated capacity.
+    pub fn encode<T: Serialize + ?Sized>(self, value: &T) -> Result<RetainedBytes> {
         let mut writer = Encoder {
             bytes: Vec::new(),
             maximum: self.bytes,
-            peak_capacity: 0,
         };
         rsi_counters::observe!(Serialization);
         serde_json::to_writer(&mut writer, value)
             .map_err(|error| ApiError::Invalid(error.to_string()))?;
-        rsi_counters::observe!(Budgets);
-        if writer.peak_capacity > self.bytes {
-            return Err(ApiError::Capacity);
-        }
-        writer.bytes.shrink_to_fit();
-        self.shrink(writer.bytes.capacity())?;
-        let capacity = writer.bytes.capacity();
-        Ok(RetainedBytes(
-            Bytes::from_owner(BufferOwner {
-                data: writer.bytes,
-                _reservation: self,
-            }),
-            capacity,
-            None,
-        ))
+        compact(&mut writer.bytes);
+        self.retain_vec(writer.bytes)
+    }
+}
+
+fn compact(data: &mut Vec<u8>) {
+    if data.capacity() - data.len() > 4096.max(data.len() / 4) {
+        data.shrink_to_fit();
     }
 }
 
@@ -400,24 +396,31 @@ impl ByteReceiver {
             None,
         )
     }
-    /// Releases unused allocation before handing off a completed variable-length body.
+    /// Trims excessive slack before handing off a completed variable-length body.
     ///
     /// The maximum reservation covers compaction; only the remaining capacity is
     /// transferred. This accounts retained storage, not allocator-internal RSS peaks.
     pub fn finish_compact(mut self) -> Result<RetainedBytes> {
-        self.data.shrink_to_fit();
+        compact(&mut self.data);
         self.reservation.shrink(self.data.capacity())?;
         Ok(self.finish())
     }
     /// Moves completed storage to a new owner after acquiring its bounded admission.
     /// Source ownership remains held during compaction and destination admission.
     pub fn finish_into(mut self, destination: &ByteBudget) -> Result<RetainedBytes> {
-        self.data.shrink_to_fit();
-        let reservation = destination.reserve(self.data.capacity())?;
-        let mut reservation = reservation;
-        reservation
-            .retention
-            .clone_from(&self.reservation.retention);
+        compact(&mut self.data);
+        let capacity = self.data.capacity();
+        let mut reservation = match destination.reserve(capacity) {
+            Ok(reservation) => reservation,
+            Err(ApiError::Capacity) if capacity > self.data.len() => {
+                // A smaller receiving pool can still accept the exact payload.
+                let mut exact = destination.reserve(self.data.len())?;
+                exact.retention = self.reservation.retention.take();
+                return exact.copy(&self.data);
+            }
+            Err(error) => return Err(error),
+        };
+        reservation.retention = self.reservation.retention.take();
         self.reservation = reservation;
         Ok(self.finish())
     }
@@ -426,7 +429,9 @@ impl ByteReceiver {
 impl Drop for ByteReservation {
     fn drop(&mut self) {
         rsi_counters::observe!(Budgets);
-        if let Some(budget) = &self.budget {
+        if self.bytes != 0
+            && let Some(budget) = &self.budget
+        {
             budget.0.used.fetch_sub(self.bytes, Ordering::AcqRel);
         }
     }
@@ -584,7 +589,6 @@ impl Write for AccumulatorWriter {
 struct Encoder {
     bytes: Vec<u8>,
     maximum: usize,
-    peak_capacity: usize,
 }
 impl Write for Encoder {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -607,7 +611,6 @@ impl Write for Encoder {
             self.bytes.reserve_exact(target_cap - self.bytes.len());
         }
         self.bytes.extend_from_slice(bytes);
-        self.peak_capacity = self.peak_capacity.max(self.bytes.capacity());
         debug_assert!(self.bytes.capacity() <= self.maximum);
         Ok(bytes.len())
     }

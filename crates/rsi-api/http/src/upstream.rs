@@ -60,7 +60,7 @@ pub struct ApplicationRequestContext {
     /// True when the authenticated device matches the configured browser owner.
     pub is_owner: bool,
     /// Canonical public origin configured on the listener, if remote TCP.
-    pub public_origin: Option<String>,
+    pub public_origin: Option<Arc<crate::AssetOrigin>>,
     /// Accepted TCP socket peer address, if remote TCP.
     pub peer: Option<SocketAddr>,
     /// Cancelled when the owning application generation retires.
@@ -708,7 +708,11 @@ impl ApplicationUpstream {
         if let crate::access::Access::Remote { policy, .. } = &state.access {
             parts.headers.insert(
                 "x-rsi-upstream-origin",
-                policy.origin.parse().map_err(|_| ApiError::Unavailable)?,
+                policy
+                    .origin
+                    .as_str()
+                    .parse()
+                    .map_err(|_| ApiError::Unavailable)?,
             );
             let peer = peer.ok_or(ApiError::Unavailable)?;
             parts.headers.insert(

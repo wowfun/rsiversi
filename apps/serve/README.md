@@ -18,7 +18,8 @@ uploads, and optional [`PluginHttpIngress`](../../crates/rsi/plugin-host/README.
 (`/plugins-http/...`) directly inside `rsi` / `rsi.exe` using the open `<assets>/document/`
 tree, a regular `workbench.tree` archive file or a leased `workbench` payload.
 The graph owns bounded file admission and any deferred reads. Serve passes the
-archive path directly. If the selected Web
+archive path directly. Workbench responses use the listener's admitted origin
+and static response policy. Request headers cannot choose a fallback origin. If the selected Web
 source has neither an explicit custom `rsi.web.application` owning `/document`
 nor a workbench asset tree, listener activation fails before issuing
 launch tickets or reporting ready. Native HTTP, WebSocket and plugin-forwarded

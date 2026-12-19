@@ -416,16 +416,6 @@ impl ApplicationHandler for PluginIngressOnlyHandler {
     }
 }
 
-fn resolve_document_origin(context: &ApplicationRequestContext, headers: &HeaderMap) -> String {
-    if let Some(origin) = &context.public_origin {
-        return origin.clone();
-    }
-    if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        return format!("http://{host}");
-    }
-    "http://127.0.0.1".into()
-}
-
 #[async_trait]
 impl rsi_api_http::BrowserSessionBootstrap for WorkbenchDocumentHandler {
     async fn bootstrap_data(
@@ -492,7 +482,10 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
                 .expect("constant 308"));
         }
 
-        let origin = resolve_document_origin(&context, &parts.headers);
+        let origin = context
+            .public_origin
+            .as_deref()
+            .ok_or(ApiError::Unavailable)?;
         let index = path == "/document/" || path == "/document/index.html";
         let asset = if index {
             Some(self.graph.document_html()?)
@@ -514,7 +507,7 @@ impl ApplicationHandler for WorkbenchDocumentHandler {
                 .into_bytes()
                 .slice(PREFERENCES_TAG.len()..)
         });
-        let mut resp = http_asset_response(asset, &parts.headers, &origin)?;
+        let mut resp = http_asset_response(asset, &parts.headers, origin)?;
         if let Some(suffix) = suffix
             && let Some(settings) = self.context.lookup_local::<SettingsAccessContract>()
             && let Ok(snapshot) = settings.read("rsi.client").await

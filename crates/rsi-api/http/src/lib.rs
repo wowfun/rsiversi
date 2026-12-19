@@ -13,7 +13,7 @@ pub use bootstrap::{
 mod assets;
 mod upstream;
 pub use assets::{
-    AssetType, DocumentPolicy, HttpAsset, HttpAssets, HttpAssetsContract,
+    AssetOrigin, AssetType, DocumentPolicy, HttpAsset, HttpAssets, HttpAssetsContract,
     response as http_asset_response,
 };
 pub use upstream::{

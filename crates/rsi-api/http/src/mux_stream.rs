@@ -572,9 +572,9 @@ impl<'a> MuxSession<'a> {
         Ok(())
     }
 
-    fn grant_credit(&self, mux_id: u32, json: &[u8]) -> Result<()> {
+    fn grant_credit(&self, mux_id: u32, json: &str) -> Result<()> {
         rsi_counters::observe!(Serialization);
-        let header: MuxCreditHeader = serde_json::from_slice(json)
+        let header: MuxCreditHeader = serde_json::from_str(json)
             .map_err(|_| ApiError::Invalid("invalid GrantCredit header".into()))?;
         if header.credits == 0 {
             return Err(ApiError::Invalid(
@@ -625,9 +625,7 @@ impl<'a> MuxSession<'a> {
             }
             MuxClientTextFrame::CallFinish { mux_id } => self.finish_call(mux_id).await,
             MuxClientTextFrame::AbortPending { mux_id } => self.abort_pending(mux_id).await,
-            MuxClientTextFrame::GrantCredit { mux_id, json } => {
-                self.grant_credit(mux_id, json.as_bytes())
-            }
+            MuxClientTextFrame::GrantCredit { mux_id, json } => self.grant_credit(mux_id, json),
             MuxClientTextFrame::CloseStream { mux_id } => {
                 self.close_stream(mux_id);
                 Ok(())
@@ -640,7 +638,7 @@ impl<'a> MuxSession<'a> {
         match frame.kind {
             MuxFrameKind::OpenCall => {
                 rsi_counters::observe!(Serialization);
-                let Ok(header) = serde_json::from_slice::<MuxCallHeader>(frame.json) else {
+                let Ok(header) = serde_json::from_str::<MuxCallHeader>(frame.json) else {
                     self.send_reply_error(
                         None,
                         frame.mux_id,
@@ -654,7 +652,7 @@ impl<'a> MuxSession<'a> {
             }
             MuxFrameKind::BeginCall => {
                 rsi_counters::observe!(Serialization);
-                let Ok(header) = serde_json::from_slice::<MuxBeginHeader>(frame.json) else {
+                let Ok(header) = serde_json::from_str::<MuxBeginHeader>(frame.json) else {
                     self.send_reply_error(
                         None,
                         frame.mux_id,

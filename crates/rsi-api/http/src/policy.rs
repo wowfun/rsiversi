@@ -53,7 +53,7 @@ pub struct HttpConfig {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Policy {
-    pub origin: String,
+    pub origin: std::sync::Arc<crate::AssetOrigin>,
     pub authority: String,
     pub secure: bool,
     pub cookie_name: String,
@@ -136,10 +136,10 @@ fn browser_authority_uses_the_bound_socket_or_the_validated_frontend() {
         ("127.0.0.1:8080", "http://127.0.0.1:8080"),
     ] {
         let address = address.parse().unwrap();
-        assert_eq!(Policy::loopback(address, None).origin, expected);
+        assert_eq!(Policy::loopback(address, None).origin.as_str(), expected);
         let frontend = LoopbackBrowserOrigin::new("http://[::1]:8888".into()).unwrap();
         assert_eq!(
-            Policy::loopback(address, Some(&frontend)).origin,
+            Policy::loopback(address, Some(&frontend)).origin.as_str(),
             frontend.as_str()
         );
     }
@@ -165,7 +165,10 @@ impl Policy {
     pub(crate) fn new(authority: &str, secure: bool) -> Self {
         use sha2::{Digest, Sha256};
         Self {
-            origin: format!("{}://{authority}", if secure { "https" } else { "http" }),
+            origin: std::sync::Arc::new(crate::AssetOrigin::admitted(format!(
+                "{}://{authority}",
+                if secure { "https" } else { "http" }
+            ))),
             authority: authority.into(),
             secure,
             cookie_name: format!(
@@ -197,7 +200,7 @@ impl Policy {
         } else if host != Some(self.authority.as_str()) {
             return Err(ApiError::Unauthorized);
         }
-        if one(headers, "origin")?.is_some_and(|origin| origin != self.origin) {
+        if one(headers, "origin")?.is_some_and(|origin| origin != self.origin.as_str()) {
             return Err(ApiError::Unauthorized);
         }
         Ok(())

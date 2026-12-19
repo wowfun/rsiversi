@@ -49,6 +49,10 @@ impl LocalHttpService {
                 asset_deliveries: Arc::new(Semaphore::new(8)),
                 diagnostics: crate::HttpDiagnostics::default(),
                 dispatch,
+                identity_headers: crate::server::IdentityHeaders::new(
+                    &description.endpoint_id,
+                    &description.host_epoch,
+                ),
                 endpoint: description.endpoint_id.clone(),
                 epoch: description.host_epoch.clone(),
                 access: Access::Local(compatibility),

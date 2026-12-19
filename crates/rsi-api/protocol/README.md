@@ -30,9 +30,9 @@ Domains that carry exact unsigned 64-bit coordinates as JSON strings share
 to 9 followed by ASCII digits, up to `18446744073709551615`. Each domain
 applies its own narrower range and reports its own input error.
 
-A completed ByteReceiver transfers its allocation between budgets by compacting
-unused capacity and acquiring the destination lease before releasing the source
-lease. Rejection releases the unfinished transfer. A separately bounded producer
+A completed ByteReceiver acquires the destination lease before releasing
+the source lease. When only the payload fits, it copies into the smaller
+admitted allocation. Rejection releases the unfinished transfer. A separately bounded producer
 can move its existing vector into a reservation covering its full capacity.
 Immutable clones and slices retain the destination lease until their last owner drops.
 
@@ -59,7 +59,9 @@ and raw binary attachment (`BinaryChunk` `0x8a`) delivery, the 13-byte binary
 client frame header (`[1B kind][4B mux_id][4B json_len][4B bin_len][json][bin]`)
 for raw binary request payloads, pre-dispatch `AbortPending`, `CloseStream`, and
 pull-credit frames (`64`-item initial window, `128`-item ceiling), preserving
-exact raw UTF-8 JSON bytes without intermediate re-encoding. The server encoder
+exact raw UTF-8 JSON bytes without intermediate re-encoding. Decoding the
+binary header returns its validated JSON as a borrowed string and leaves
+attachment bytes untyped. The server encoder
 validates the envelope once and yields Text then Binary parts on demand. Even
 an empty payload has one Text header. Chunk boundaries preserve UTF-8 scalars.
 `StreamingUploadContract`
@@ -85,15 +87,16 @@ Finite response capacity distinguishes already reserved storage from measured
 read delivery. Splitting binary parts reduces the remaining whole-response
 ceiling; each part acquires its shared byte charge before copying. Transport
 receivers explicitly reserve the ceiling before receiving unknown-length data.
-Receivers may compact a completed allocation before transferring it: the maximum
-reservation remains held while unused storage is released, then shrinks to the
-remaining capacity. Retained slices never release capacity still allocated.
+Completed JSON and receiver buffers trim spare bytes only when they exceed
+both 4,096 bytes and one quarter of the payload length. The reservation stays
+held through compaction and always covers the actual remaining capacity.
+Retained slices never release capacity still allocated.
 For payloads whose length is not declared, ByteAccumulator admits storage as
 fragments arrive, before copying or growing its allocation. Each accumulator has
 an operation maximum; all partial accumulators share their receiving budget.
 Growth may reserve spare capacity within those bounds and falls back to the exact
 required capacity when the shared pool cannot admit that spare space. Completion
-compacts storage in its receiving budget or transfers it to an explicit retention budget. These bounds
+retains storage in its receiving budget or transfers it to an explicit retention budget. These bounds
 account storage capacity, not allocator-internal reallocation peaks.
 
 Operation identity is a validated domain/name pair and positive version. It does

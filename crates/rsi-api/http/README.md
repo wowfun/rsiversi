@@ -72,7 +72,11 @@ operations. At most eight asset deliveries exist per listener, retaining their
 slot through HTTP/2 buffering and flush. Asset bytes retain their provider's
 immutable budget lease. The asynchronous provider resolves any cold files inside
 that slot. HTTP never opens paths or copies the response payload.
-Responses use a closed MIME set, no-store, nosniff and a same-origin CSP permitting
+A listener precomputes the default static asset CSP from its admitted origin
+and the endpoint and epoch headers from its fixed identities. Only assets with
+the default policy share that CSP. Other documents keep their exact frame,
+sandbox and style settings. Responses use a closed MIME set, no-store,
+nosniff and a same-origin CSP permitting
 WASM compilation but no inline or remote scripts. The provider owns bundle input
 validation, aggregate retention and retirement.
 `TrustedExtensionApplication` is an explicit document-wide policy for installed
@@ -230,6 +234,10 @@ release them. There is no reconnect or replay. The handshake/input deadline is
 subscriptions have no read deadline. TLS browser traffic continues to require
 HTTP/2 for single-stream subscriptions and does not use the legacy `rsi-stream-v1`
 loopback-only transport.
+
+Mux control metadata borrows the protocol decoder's validated UTF-8 text.
+Binary attachments remain opaque and JSON carried in an attachment has its own
+input check.
 
 `/api/v2/mux` upgrades an authenticated browser WebSocket over both loopback HTTP/1.1
 (`ws://`) and production TLS (`wss://`, via HTTP/1.1 ALPN upgrade or HTTP/2 Extended

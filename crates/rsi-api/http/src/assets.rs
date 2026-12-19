@@ -1,5 +1,5 @@
 use crate::server::{Body, full};
-use http::{HeaderMap, Response};
+use http::{HeaderMap, HeaderValue, Response};
 use rsi_api_protocol::{ApiError, Result, RetainedBytes};
 use rsi_meta::LocalContract;
 use std::fmt;
@@ -125,6 +125,10 @@ impl DocumentPolicy {
         {
             return Err(ApiError::Invalid("invalid document origin".into()));
         }
+        self.for_origin(origin)
+    }
+
+    fn for_origin(&self, origin: &str) -> Result<String> {
         match self {
             Self::Application {
                 frame_paths,
@@ -208,6 +212,39 @@ impl DocumentPolicy {
     }
 }
 
+/// Listener-owned public origin and its most common static response policy.
+#[derive(Debug)]
+pub struct AssetOrigin {
+    origin: String,
+    static_csp: HeaderValue,
+}
+
+impl AssetOrigin {
+    pub(crate) fn admitted(origin: String) -> Self {
+        let static_csp = DocumentPolicy::default()
+            .for_origin(&origin)
+            .expect("default asset policy has no frame paths")
+            .parse()
+            .expect("listener has a valid authority");
+        Self { origin, static_csp }
+    }
+
+    /// The configured canonical scheme and authority.
+    pub fn as_str(&self) -> &str {
+        &self.origin
+    }
+
+    fn csp(&self, policy: &DocumentPolicy) -> Result<HeaderValue> {
+        if *policy == DocumentPolicy::default() {
+            return Ok(self.static_csp.clone());
+        }
+        policy
+            .for_origin(self.as_str())?
+            .parse()
+            .map_err(|_| ApiError::Invalid("invalid document policy".into()))
+    }
+}
+
 /// Immutable application bytes with their owning retention lease.
 #[derive(Clone, Debug)]
 pub struct HttpAsset {
@@ -240,7 +277,7 @@ impl LocalContract for HttpAssetsContract {
 pub fn response(
     asset: Option<HttpAsset>,
     headers: &HeaderMap,
-    origin: &str,
+    origin: &AssetOrigin,
 ) -> Result<Response<Body>> {
     if headers.contains_key("range") {
         return Err(ApiError::Invalid(
@@ -253,23 +290,46 @@ pub fn response(
             .body(full(bytes::Bytes::new()))
             .expect("constant response"));
     };
+    respond(asset.kind, &asset.policy, origin, asset.bytes.into_bytes())
+}
+
+pub(crate) fn respond(
+    kind: AssetType,
+    policy: &DocumentPolicy,
+    origin: &AssetOrigin,
+    bytes: bytes::Bytes,
+) -> Result<Response<Body>> {
     Ok(Response::builder()
         .status(200)
-        .header("content-type", asset.kind.mime())
-        .header("content-length", asset.bytes.len())
-        .header(
-            "content-security-policy",
-            asset.policy.content_security_policy(origin)?,
-        )
-        .header("referrer-policy", asset.policy.referrer_policy())
+        .header("content-type", kind.mime())
+        .header("content-length", bytes.len())
+        .header("content-security-policy", origin.csp(policy)?)
+        .header("referrer-policy", policy.referrer_policy())
         .header("x-content-type-options", "nosniff")
-        .body(full(asset.bytes.into_bytes()))
+        .body(full(bytes))
         .expect("constant asset headers"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn static_policy_is_shared_per_origin_without_replacing_document_rules() {
+        let origin = AssetOrigin::admitted("http://127.0.0.1:8787".into());
+        let a = origin.csp(&DocumentPolicy::default()).unwrap();
+        let b = origin.csp(&DocumentPolicy::default()).unwrap();
+        assert_eq!(a.as_bytes().as_ptr(), b.as_bytes().as_ptr());
+        assert!(a.to_str().unwrap().contains("ws://127.0.0.1:8787"));
+        let preview = origin.csp(&DocumentPolicy::SandboxLocalPreview).unwrap();
+        assert_ne!(a, preview);
+        assert!(
+            preview
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors http://127.0.0.1:8787")
+        );
+    }
+
     #[test]
     fn trusted_extension_styles_do_not_relax_scripts_or_the_default_policy() {
         let policy = DocumentPolicy::TrustedExtensionApplication {

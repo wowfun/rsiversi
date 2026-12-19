@@ -204,7 +204,7 @@ fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_number
     let single_encoded = budget.encode(&single_pass, 128).unwrap();
     assert_eq!(single_pass.0.load(Ordering::SeqCst), 1);
     assert_eq!(single_encoded.as_bytes(), br#""a""#);
-    assert_eq!(budget.used(), 3);
+    assert_eq!(budget.used(), single_encoded.allocation_weight());
     drop(single_encoded);
     assert_eq!(budget.used(), 0);
 
@@ -216,7 +216,8 @@ fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_number
     let many_small: Vec<u8> = (0..95).collect();
     let many_bytes = budget.encode(&many_small, 300).unwrap();
     assert_eq!(many_bytes.len(), 276);
-    assert_eq!(budget.used(), many_bytes.len());
+    assert_eq!(budget.used(), 300);
+    assert_eq!(budget.used(), many_bytes.allocation_weight());
     drop(many_bytes);
     assert_eq!(budget.used(), 0);
 
@@ -229,9 +230,9 @@ fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_number
         serde_json::from_slice::<serde_json::Value>(bytes.as_bytes()).unwrap(),
         value
     );
-    assert_eq!(budget.used(), bytes.len());
+    assert_eq!(budget.used(), bytes.allocation_weight());
     assert!(budget.encode(&"too large", 2).is_err());
-    assert_eq!(budget.used(), bytes.len());
+    assert_eq!(budget.used(), bytes.allocation_weight());
     drop(bytes);
     assert_eq!(budget.used(), 0);
 }
@@ -335,12 +336,12 @@ fn failed_transfer_releases_source_but_preserves_existing_destination_owners() {
 }
 
 #[test]
-fn pre_reserved_encoding_releases_unused_upper_bound_before_allocation() {
+fn pre_reserved_encoding_keeps_small_slack_charged() {
     let budget = ByteBudget::new(128).unwrap();
     let reserved = budget.reserve(128).unwrap();
     let encoded = reserved.encode(&true).unwrap();
     assert_eq!(encoded.as_bytes(), b"true");
-    assert_eq!(budget.used(), 4);
+    assert_eq!(budget.used(), 128);
     drop(encoded);
     assert_eq!(budget.used(), 0);
 }
@@ -583,4 +584,22 @@ fn newly_attached_guards_do_not_follow_existing_siblings() {
     assert_eq!(budget.used(), 1);
     drop(sibling);
     assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn compaction_requires_more_than_four_kib_and_one_quarter_of_the_payload() {
+    for (len, spare, trimmed) in [
+        (20, 4096, false),
+        (20, 4097, true),
+        (32_768, 8192, false),
+        (32_768, 8193, true),
+    ] {
+        let budget = ByteBudget::new(len + spare).unwrap();
+        let mut receiver = budget.reserve(len + spare).unwrap().receive();
+        receiver.append(&vec![7; len]).unwrap();
+        let bytes = receiver.finish_compact().unwrap();
+        assert_eq!(bytes.len(), len);
+        assert_eq!(budget.used(), if trimmed { len } else { len + spare });
+        assert_eq!(bytes.allocation_weight(), budget.used());
+    }
 }

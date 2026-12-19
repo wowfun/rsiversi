@@ -53,7 +53,23 @@ pub struct HttpServices {
 }
 
 #[derive(Debug)]
+pub(crate) struct IdentityHeaders {
+    endpoint: http::HeaderValue,
+    epoch: http::HeaderValue,
+}
+
+impl IdentityHeaders {
+    pub(crate) fn new(endpoint: &EndpointId, epoch: &HostEpoch) -> Self {
+        Self {
+            endpoint: endpoint.as_str().parse().expect("validated endpoint"),
+            epoch: epoch.as_str().parse().expect("validated epoch"),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct State {
+    pub identity_headers: IdentityHeaders,
     pub assets: Option<Arc<dyn crate::HttpAssets>>,
     pub upstream: Option<Arc<crate::ApplicationRoutes>>,
     pub bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
@@ -201,6 +217,7 @@ impl HttpServer {
                 asset_deliveries: Arc::new(Semaphore::new(8)),
                 diagnostics: crate::HttpDiagnostics::default(),
                 dispatch: services.dispatch,
+                identity_headers: IdentityHeaders::new(&services.endpoint, &services.epoch),
                 endpoint: services.endpoint,
                 epoch: services.epoch,
                 access: Access::Remote {
@@ -234,7 +251,7 @@ impl HttpServer {
         if self.state.assets.is_some()
             && let Access::Remote { policy, .. } = &self.state.access
         {
-            self.state.pairing = Some(service.listen(policy.origin.clone()));
+            self.state.pairing = Some(service.listen(policy.origin.as_str().to_owned()));
         }
     }
 
@@ -581,14 +598,8 @@ impl State {
             "x-rsi-wire-version",
             http::HeaderValue::from(rsi_api_protocol::API_WIRE_VERSION),
         );
-        headers.insert(
-            "x-rsi-endpoint-id",
-            self.endpoint.as_str().parse().expect("validated identity"),
-        );
-        headers.insert(
-            "x-rsi-host-epoch",
-            self.epoch.as_str().parse().expect("validated identity"),
-        );
+        headers.insert("x-rsi-endpoint-id", self.identity_headers.endpoint.clone());
+        headers.insert("x-rsi-host-epoch", self.identity_headers.epoch.clone());
         response
     }
 
@@ -619,7 +630,7 @@ impl State {
                 .map_err(|_| ApiError::Capacity)?;
             connection.admit(rsi_api_protocol::ApiAdmission::new(Arc::new(permit)));
             let origin = match &self.access {
-                crate::access::Access::Remote { policy, .. } => policy.origin.as_str(),
+                crate::access::Access::Remote { policy, .. } => policy.origin.as_ref(),
                 #[cfg(any(unix, windows))]
                 crate::access::Access::Local(_) => return Err(ApiError::Unauthorized),
             };
@@ -864,7 +875,7 @@ pub(crate) fn full(bytes: Bytes) -> Body {
 fn render_authenticated_root_document(
     asset: &crate::HttpAsset,
     headers: &http::HeaderMap,
-    origin: &str,
+    origin: &crate::AssetOrigin,
     payload: &crate::BrowserBootstrapData,
 ) -> Result<Response<Body>> {
     const SCRIPT_OPEN: &str =
@@ -905,19 +916,7 @@ fn render_authenticated_root_document(
     rendered.push_str(&json[start..]);
     rendered.push_str(SCRIPT_CLOSE);
     rendered.push_str(rest);
-    let body_bytes = Bytes::from(rendered);
-    Ok(Response::builder()
-        .status(200)
-        .header("content-type", asset.kind.mime())
-        .header("content-length", body_bytes.len())
-        .header(
-            "content-security-policy",
-            asset.policy.content_security_policy(origin)?,
-        )
-        .header("referrer-policy", asset.policy.referrer_policy())
-        .header("x-content-type-options", "nosniff")
-        .body(full(body_bytes))
-        .expect("constant authenticated root headers"))
+    crate::assets::respond(asset.kind, &asset.policy, origin, Bytes::from(rendered))
 }
 fn reply(message: ApiMessage) -> Response<Body> {
     let length = message.json.len()

@@ -144,6 +144,7 @@ async fn verify() {
         asset_deliveries: Arc::new(Semaphore::new(8)),
         diagnostics: crate::HttpDiagnostics::default(),
         dispatch: registry.clone(),
+        identity_headers: super::IdentityHeaders::new(&endpoint, &epoch),
         endpoint,
         epoch,
         access: Access::Remote {
