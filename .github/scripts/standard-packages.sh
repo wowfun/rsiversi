@@ -19,7 +19,6 @@ RSI_STANDARD_PACKAGE_ARGS=(
   -p rsi-host-control
   -p rsi-desktop-bridge
   -p rsi-packages
-  -p rsi-plugin-host
   -p rsi-installation
   -p rsi-uninstall
   -p rsi-goal

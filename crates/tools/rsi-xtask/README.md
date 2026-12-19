@@ -94,7 +94,9 @@ line and message order. Root instructions have a 400-word budget; descendant
 instructions have 300 words. A reasoned, path-specific override is the last resort.
 
 Every Cargo package requires a sibling README with exactly one level-one heading
-matching its package name and a nonempty prose paragraph. Application directories
+matching its package name and a nonempty prose paragraph. The workspace's
+standalone `crates/rsi-counters` package owns both its namespace and package
+documentation at its root. Application directories
 also require a README. Product namespaces own their governance files; root and
 collection boundaries must exist. Product docs use the supported cookbook,
 postmortem, subsystems and user subdirectories. Standalone Cargo fixtures live
@@ -204,9 +206,11 @@ assets in `RSI_VERIFY_BUNDLE_DIR`, it scans every JSON key and string field
 (`file`, `sourceRoot`, `sources`, `names`, `sourcesContent`, and any extra
 fields) while skipping numeric Base64-VLQ `"mappings"` coordinate deltas,
 falling back to raw line scanning if a `.map` file is not valid Source Map v3
-JSON. Legal third-party license
-attributions and the paired parity-benchmark harness entrypoints remain
-explicitly allowlisted.
+JSON. The only file exceptions in tracked source are the Web attribution
+notice and the paired fixture's checkout and launch entry points. The scanner
+itself, Agent Notes and the root lockfile are structural exceptions. Deleted
+working-tree paths have no current source to scan. Published Web assets receive
+no source exceptions, including file names, notices and Source Maps.
 
 `cargo xtask verify-lockfiles` discovers tracked and nonignored untracked
 manifests and lockfiles present in the working tree, so additions and deletions

@@ -19,7 +19,9 @@ it emits a partial list before failing. Desktop acquires sandbox policy after
 building its distributions and restores it after the dependent native probes.
 
 Workflow steps source `standard-packages.sh` and pass its Bash array as quoted
-arguments to Cargo. Package patterns are Cargo selectors, not shell globs.
+arguments to Cargo alongside the explicit plugin Host selector. The Linux
+job exercises the real extension transport and provider field mappings in
+that package. Cargo expands the quoted package patterns.
 Jobs that use `rg` for test discovery install ripgrep explicitly on Linux.
 
 Windows resident-Host tests run compiled artifacts through an ephemeral scheduled

@@ -732,7 +732,7 @@ jobs:
         if: ${{ !cancelled() && steps.native_setup.outcome == 'success' }}
         run: |
           source "$GITHUB_WORKSPACE/.github/scripts/standard-packages.sh"
-          cargo clippy --locked "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets -- -D warnings
+          cargo clippy --locked -p rsi-plugin-host "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets -- -D warnings
         timeout-minutes: 20
       - name: Check independent terminal presentation
         if: ${{ !cancelled() && steps.native_setup.outcome == 'success' }}
@@ -748,7 +748,7 @@ jobs:
         run: |
           cargo build --locked -p rsi-uninstall
           source "$GITHUB_WORKSPACE/.github/scripts/standard-packages.sh"
-          cargo test --locked "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets --no-run
+          cargo test --locked -p rsi-plugin-host "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets --no-run
         timeout-minutes: 20
       - name: Exercise standard rsi on Linux
         if: ${{ !cancelled() && steps.native_setup.outcome == 'success' && steps.standard_build.outcome == 'success' && runner.os == 'Linux' }}
@@ -757,7 +757,7 @@ jobs:
         run: |
           source "$GITHUB_WORKSPACE/.github/scripts/sandbox-policy.sh" full
           source "$GITHUB_WORKSPACE/.github/scripts/standard-packages.sh"
-          cargo test --locked "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets --no-fail-fast
+          cargo test --locked -p rsi-plugin-host "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets --no-fail-fast
           cargo test --locked -p rsi --test session_service terminals::uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged_and_retire -- --ignored --exact --list | rg --fixed-strings --line-regexp 'terminals::uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged_and_retire: test'
           cargo test --locked -p rsi --test session_service terminals::uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged_and_retire -- --ignored --exact
         timeout-minutes: 35
@@ -840,7 +840,7 @@ jobs:
           RSI_TUI_PTY_REPORT: ${{ runner.temp }}/rsi-pty-evidence
         run: |
           source "$GITHUB_WORKSPACE/.github/scripts/standard-packages.sh"
-          cargo test --locked "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets --no-fail-fast
+          cargo test --locked -p rsi-plugin-host "${RSI_STANDARD_PACKAGE_ARGS[@]}" --all-targets --no-fail-fast
         timeout-minutes: 20
 
       - name: Preserve source addon acceptance evidence

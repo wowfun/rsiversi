@@ -37,20 +37,14 @@ pub fn run(root: &Path) -> Result<(), String> {
 
 const COUPLING_ALLOWLIST: &[&str] = &[
     "apps/web/THIRD_PARTY_NOTICES.md",
-    "crates/rsi-meta/README.md",
-    "fixtures/rsi/parity-bench/shell-process.mjs",
     "fixtures/rsi/parity-bench/run.py",
-    "vendor/pulldown-cmark/LICENSE-DSH",
-    "vendor/pulldown-cmark/README.md",
-    "vendor/pulldown-cmark/src/conversation.rs",
+    "fixtures/rsi/parity-bench/shell-process.mjs",
 ];
 
 fn is_coupling_exempt(rel_path: &str) -> bool {
     rel_path == "Cargo.lock"
-        || rel_path == ".github/workflows/rsi-integration.yml"
         || rel_path == "crates/tools/rsi-xtask/src/architecture.rs"
         || rel_path.starts_with(".agents/notes/")
-        || rel_path.starts_with("crates/rsi-agent/store-sqlite/tests/fixtures/persistence/")
         || COUPLING_ALLOWLIST.contains(&rel_path)
 }
 
@@ -210,6 +204,12 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
         if is_coupling_exempt(&rel) {
             continue;
         }
+        let full = root.join(&rel);
+        let metadata = match fs::symlink_metadata(&full) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{rel}: failed to inspect tracked path: {error}")),
+        };
         if let Some(token) = contains_forbidden_coupling_token(&rel) {
             errors.push(format!(
                 "{rel}: path contains unallowlisted external coupling token `{token}`"
@@ -219,9 +219,8 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
         if is_binary_asset_path(&rel) {
             continue;
         }
-        let full = root.join(&rel);
         bytes.clear();
-        if full.is_symlink() {
+        if metadata.is_symlink() {
             let target = fs::read_link(&full)
                 .map_err(|e| format!("{rel}: failed to read tracked link: {e}"))?;
             bytes.extend_from_slice(target.as_os_str().as_encoded_bytes());
@@ -277,13 +276,13 @@ fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), Strin
     files.sort();
     let mut bytes = Vec::new();
     for rel in files {
-        if rel.ends_with("THIRD_PARTY_NOTICES.md") || is_binary_asset_path(&rel) {
-            continue;
-        }
         if let Some(token) = contains_forbidden_coupling_token(&rel) {
             errors.push(format!(
                 "bundle/{rel}: path contains forbidden coupling token `{token}`"
             ));
+            continue;
+        }
+        if is_binary_asset_path(&rel) {
             continue;
         }
         let full = bundle.join(&rel);
@@ -337,7 +336,9 @@ fn scan_sourcemap_v3(content: &str) -> Option<Option<String>> {
                 .lines()
                 .find_map(contains_forbidden_coupling_token)
                 .map(str::to_owned),
-            serde_json::Value::Array(items) => items.iter().find_map(|item| walk_value(item, false)),
+            serde_json::Value::Array(items) => {
+                items.iter().find_map(|item| walk_value(item, false))
+            }
             serde_json::Value::Object(map) => {
                 for (key, val) in map {
                     if let Some(token) = contains_forbidden_coupling_token(key) {
@@ -352,7 +353,8 @@ fn scan_sourcemap_v3(content: &str) -> Option<Option<String>> {
                             for section in sections {
                                 if let Some(obj) = section.as_object() {
                                     for (skey, sval) in obj {
-                                        if let Some(token) = contains_forbidden_coupling_token(skey) {
+                                        if let Some(token) = contains_forbidden_coupling_token(skey)
+                                        {
                                             return Some(token.to_owned());
                                         }
                                         let child_is_map = skey == "map"
@@ -599,6 +601,26 @@ fn dependencies(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counter_command_and_descriptor_have_no_default_feature() {
+        for manifest in [
+            include_str!("../../../rsi/host-control/Cargo.toml"),
+            include_str!("../../../../apps/serve/Cargo.toml"),
+            include_str!("../../../../apps/cli/Cargo.toml"),
+            include_str!("../../../../apps/desktop/Cargo.toml"),
+        ] {
+            let manifest = toml::from_str::<toml::Table>(manifest).unwrap();
+            let features = manifest["features"].as_table().unwrap();
+            assert!(features.contains_key("parity-counters"));
+            assert!(features.get("default").is_none_or(|v| {
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| !item.as_str().unwrap().ends_with("parity-counters"))
+            }));
+        }
+    }
     #[cfg(unix)]
     #[test]
     fn rejects_reverse_edges_through_a_symlinked_application_root() {
@@ -816,7 +838,10 @@ mod tests {
         symlink("local", root.path().join("directory")).unwrap();
         symlink("local/ignored", root.path().join("file")).unwrap();
         symlink("missing", root.path().join("absent")).unwrap();
-        git(&["add", "--", "directory", "file", "absent"]);
+        let retired = root.path().join("retired-dsh.md");
+        fs::write(&retired, "dsh").unwrap();
+        git(&["add", "--", "directory", "file", "absent", "retired-dsh.md"]);
+        fs::remove_file(retired).unwrap();
         let mut errors = Vec::new();
         check_external_coupling(root.path(), &mut errors).unwrap();
         assert!(errors.is_empty(), "{errors:?}");
@@ -831,26 +856,48 @@ mod tests {
     }
 
     #[test]
+    fn coupling_exceptions_have_closed_membership() {
+        assert_eq!(
+            COUPLING_ALLOWLIST,
+            &[
+                "apps/web/THIRD_PARTY_NOTICES.md",
+                "fixtures/rsi/parity-bench/run.py",
+                "fixtures/rsi/parity-bench/shell-process.mjs",
+            ]
+        );
+        for path in [
+            "Cargo.lock",
+            "crates/tools/rsi-xtask/src/architecture.rs",
+            ".agents/notes/topic.md",
+        ] {
+            assert!(is_coupling_exempt(path), "{path}");
+        }
+        for path in [
+            ".github/workflows/rsi-integration.yml",
+            "crates/rsi-agent/store-sqlite/tests/fixtures/persistence/example",
+            "crates/rsi-meta/README.md",
+            "vendor/pulldown-cmark/src/conversation.rs",
+            "vendor/pulldown-cmark/LICENSE-DSH",
+            "vendor/pulldown-cmark/README.md",
+            ".agents/notes.md",
+            "other/Cargo.lock",
+            "fixtures/rsi/parity-bench/process_family.py",
+            "fixtures/rsi/parity-bench/session-storage.mjs",
+        ] {
+            assert!(!is_coupling_exempt(path), "{path}");
+        }
+    }
+
+    #[test]
     fn rejects_unallowlisted_dsh_or_cordis_coupling_and_permits_allowlist() {
-        assert!(is_coupling_exempt("fixtures/rsi/parity-bench/run.py"));
-        assert!(is_coupling_exempt(
-            "fixtures/rsi/parity-bench/shell-process.mjs"
-        ));
-        assert!(!is_coupling_exempt(
-            "fixtures/rsi/parity-bench/process_family.py"
-        ));
-        assert!(!is_coupling_exempt(
-            "fixtures/rsi/parity-bench/session-storage.mjs"
-        ));
         let root = tempfile::tempdir().unwrap();
-        fs::create_dir_all(root.path().join("crates/rsi-meta")).unwrap();
         fs::create_dir_all(root.path().join("crates/product/core/src")).unwrap();
         fs::create_dir_all(root.path().join("apps/web")).unwrap();
         fs::write(root.path().join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
         // Allowlisted file + normal English word containing `dsh` substring ("handshake") pass.
         fs::write(
-            root.path().join("crates/rsi-meta/README.md"),
-            "Cordis architectural lineage.\n",
+            root.path().join("apps/web/THIRD_PARTY_NOTICES.md"),
+            "DeepSeek Harness attribution.\n",
         )
         .unwrap();
         fs::write(
@@ -920,7 +967,7 @@ mod tests {
         .unwrap();
         fs::write(
             bundle.path().join("THIRD_PARTY_NOTICES.md"),
-            "Adapts credential matcher from DeepSeek Harness.\n",
+            "Copyright (c) 2026 DeepSeek\n",
         )
         .unwrap();
         let mut errors = Vec::new();
@@ -935,6 +982,21 @@ mod tests {
         check_bundle_dir(bundle.path(), &mut errors).unwrap();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("workbench.css:1"));
+    }
+
+    #[test]
+    fn published_names_and_notices_do_not_inherit_source_exceptions() {
+        let bundle = tempfile::tempdir().unwrap();
+        fs::write(
+            bundle.path().join("THIRD_PARTY_NOTICES.md"),
+            "DeepSeek Harness",
+        )
+        .unwrap();
+        fs::write(bundle.path().join("other-THIRD_PARTY_NOTICES.md"), "dsh").unwrap();
+        fs::write(bundle.path().join("dsh.png"), [0]).unwrap();
+        let mut errors = Vec::new();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert_eq!(errors.len(), 3, "{errors:?}");
     }
 
     #[test]

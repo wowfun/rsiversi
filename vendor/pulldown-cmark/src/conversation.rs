@@ -1,4 +1,4 @@
-//! Conversation-specific destination and emphasis rules. See LICENSE-DSH.
+//! Conversation-specific destination and emphasis rules. See LICENSE-CONVERSATION.
 use icu_properties::{
     props::{GeneralCategory, GeneralCategoryGroup as Group, Script},
     script::ScriptWithExtensions,

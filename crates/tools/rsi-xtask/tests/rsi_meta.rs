@@ -1253,6 +1253,9 @@ fn ci_standard_package_selection_is_shared_without_shell_glob_expansion() {
         assert!(
             command.contains("source \"$GITHUB_WORKSPACE/.github/scripts/standard-packages.sh\"")
         );
+        if name == "Exercise standard rsi on Linux" {
+            assert!(command.contains("cargo test --locked -p rsi-plugin-host "));
+        }
         assert!(command.contains("\"${RSI_STANDARD_PACKAGE_ARGS[@]}\""));
     }
 }

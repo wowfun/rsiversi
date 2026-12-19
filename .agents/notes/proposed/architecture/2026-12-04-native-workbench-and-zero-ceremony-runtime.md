@@ -16,6 +16,19 @@ Let the owner of an external input perform admission once. Reuse admitted
 values and buffers until the operation finishes. Keep session selection,
 focus, in-flight actions and plugin retirement observable across live updates.
 
+A release baseline exposes the fixed cost of the engine and distinguishes it
+from work the application can remove. Keep full family observations so a
+shared browser floor cannot hide the cost of the resident Host. Count
+operations separately with the [paired observation boundary](../../../../fixtures/rsi/parity-bench/ceremony-spec.md).
+Equivalent work can move from browser code to a worker or a typed decoder.
+Losing that participant makes an apparent improvement untrustworthy.
+
+Follow each interaction from intent through the owning protocol to the
+state visible after a reconnect. A local unread indicator, for example,
+cannot establish which completion was actually displayed or what a second
+client should see. This approach exposes missing ownership before more
+views depend on it.
+
 ## Alternatives considered
 
 Embedding the reference application would require another plugin runtime and a

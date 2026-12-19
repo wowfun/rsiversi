@@ -304,3 +304,9 @@ cause the supposedly retained preparation to be refused. Observing the actual
 publication channel avoids that competing mutation. Client tests cover both
 abandonment positions; the native helper test separately proves that real plan
 destruction releases all twenty slots and permits a process to run.
+
+The standard native selection names the plugin Host directly. The real
+transport and provider-field cases travel with the product on every push.
+A separate dispatch requiring a revision of another repository makes this
+evidence depend on publication order and leaves ordinary changes unchecked.
+Package compatibility outside this repository remains with the package owner.

@@ -135,6 +135,6 @@ Default Web, Desktop, Serve, CLI, TUI, Headless, and ACP runs execute against on
 native Rust service stack with zero `node` child processes when no external
 plugin is enabled, zero browser WASM linear memory, and zero IndexedDB draft
 storage. `cargo xtask verify-architecture` enforces zero DSH or Cordis coupling
-across the repository outside the six documented interop and MIT license
-attribution files, while companion `rsiversi-dsh` verifies full third-party
-plugin compatibility across all seven public entrypoints.
+within the [source and bundle boundaries](../../../../crates/tools/rsi-xtask/README.md).
+Native CI exercises the real plugin transport with the product. External
+packages own their release and compatibility testing.

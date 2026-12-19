@@ -14,6 +14,8 @@ pull unrelated local content into a tracked-source decision.
 The [architecture check](../../../../crates/tools/rsi-xtask/README.md)
 treats the link's spelling as the tracked source. This matches what Git records
 and keeps the scan independent of whether the linked file or directory exists.
+Removing the link itself removes its text from the working tree. Checking
+the path with link metadata distinguishes those cases without following it.
 Manifest ownership still follows in-repository source directories because it
 needs to resolve actual Cargo paths.
 
