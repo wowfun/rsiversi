@@ -131,8 +131,16 @@ button. Pressing that button again closes the menu. A menu stays within
 the viewport and scrolls when necessary, including after an open menu
 receives more content. Resizing keeps the menu open and its focused
 item in view.
-Arrow keys, Home and End move among enabled choices. Tab closes the
-menu and continues from the trigger. Removing the row retires its menu. Files offer original-byte Download, Save As when the
+Up, Down, Home and End move among enabled choices in the current menu.
+A submenu opens with a click, Enter or Right. Hover can open an adjacent
+submenu on a pointing device. With insufficient space to either side,
+a child page replaces the parent and includes Back. Left or Escape in the
+child returns focus to its parent item. A second Escape dismisses the menu.
+Tab closes both levels and continues from the trigger. Removing the row
+retires its menu.
+
+Files group New File and New Folder under New in this folder. Directory
+rows keep both actions at the top level. Files offer original-byte Download, Save As when the
 browser can choose a destination, and Copy Image for raster files when
 the clipboard accepts image items. Save As asks for the destination
 before reading. Cancellation is silent. Errors appear in the Files pane,

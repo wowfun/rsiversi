@@ -92,8 +92,44 @@ async function checkFilePrompts(browser, origin, locale) {
     const nested = page.getByRole('button', {name:path.slice(5), exact:true});
     assert.equal((await nested.boundingBox()).height, (await folder.boundingBox()).height);
     assert.equal(await nested.getAttribute('title'), path.slice(5));
-    const actions = page.locator(".rsi-context-menu");
+    const actions = page.locator(".rsi-context-menu:not(.rsi-submenu)");
     const focused = control => control.evaluate(el => el === document.activeElement);
+    const newAction = actions.locator('[data-menu-action=new]');
+    const child = page.locator('.rsi-submenu');
+    const back = child.locator('[data-menu-back]');
+    const first = child.locator('[data-menu-action=new-file]');
+    await opener.tap();
+    await newAction.tap();
+    await first.waitFor();
+    assert(await actions.isHidden() && await back.isVisible() && await focused(first));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"file-subpage-"+locale+".png")});
+    await back.tap();
+    assert(await focused(newAction));
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('End');
+    assert(await focused(child.locator('[data-menu-action=new-folder]')));
+    await page.keyboard.press('ArrowLeft');
+    assert(await focused(newAction));
+    await page.keyboard.press('Enter');
+    assert(await focused(first));
+    await page.setViewportSize({width:1340,height:800});
+    await actions.waitFor();
+    assert(await focused(first) && await back.isHidden());
+    const mainRect = await actions.boundingBox();
+    const subRect = await child.boundingBox();
+    assert(subRect.x+subRect.width <= mainRect.x || subRect.x >= mainRect.x+mainRect.width);
+    const openerRect = await opener.boundingBox();
+    assert(openerRect.x >= mainRect.x && openerRect.x <= mainRect.x+mainRect.width);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"file-submenu-"+locale+".png")});
+    await page.keyboard.press("Escape");
+    assert(await focused(newAction));
+    if (await page.evaluate(() => matchMedia("(any-hover: hover)").matches)) await newAction.hover();
+    else await newAction.tap();
+    await child.waitFor();
+    await first.click();
+    const createField = page.locator('.rsi-file-inline-form').getByRole('textbox');
+    assert.equal(await createField.inputValue(),'docs/');
+    await createField.press('Escape');
     await page.setViewportSize({width:320,height:240});
     await opener.click();
     await page.keyboard.press("End");
@@ -1428,6 +1464,7 @@ window.__E2E__ = {
     await checkSidebarWidth(context,serverOrigin);
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
+    await checkMenuHover(context,serverOrigin);
     await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
     await checkCompactMacLayout(context,serverOrigin,locale);
@@ -17661,5 +17698,42 @@ async function checkDirectoryColumns(context, origin, locale) {
     assert(await picker.isVisible());
     assert.deepEqual((await calls()).slice(2),[{location:{kind:'ssh',target:'build'},request:{parent:'/srv',name:'uncertain'}}]);
     await page.keyboard.press('Escape');
+  } finally { await page.close(); }
+}
+
+async function checkMenuHover(context,origin) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1040,height:730});
+    await page.goto(origin+'/workbench');
+    await page.evaluate(async () => {
+      const {createContextMenu} = await import('/document/assets/primitives/context-menu.js');
+      const trigger = document.createElement('button');
+      trigger.setAttribute('aria-label','Preview options');
+      trigger.id = 'test-trigger';
+      const menu = createContextMenu(document);
+      trigger.onclick = () => menu.open(trigger, [
+        {id:'download',label:'Download',onSelect() {}},
+        {id:'choose',label:'Format',children:[
+          {id:'a',label:'Unavailable',disabled:true,onSelect() {}},
+          {id:'b',label:'Markdown',onSelect() {window.chosen = true;}},
+        ]},
+      ]);
+      document.body.append(trigger);
+      trigger.click();
+    });
+    const parent = page.locator('[data-menu-action=choose]');
+    const sub = page.locator('.rsi-submenu');
+    await parent.hover();
+    await sub.waitFor();
+    assert.equal(await parent.getAttribute('aria-expanded'),'true');
+    await page.locator('[data-menu-action=b]').hover();
+    await page.locator('[data-menu-action=b]').click();
+    assert(await page.evaluate(() => window.chosen && document.activeElement.id === 'test-trigger'));
+    await page.locator('#test-trigger').evaluate(el=>el.click());
+    await parent.press('ArrowRight');
+    assert(await page.locator('[data-menu-action=b]').evaluate(el=>el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('.rsi-context-menu:popover-open').count(),0);
   } finally { await page.close(); }
 }

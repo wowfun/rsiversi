@@ -527,14 +527,14 @@ export function mountWorkspaceFiles(
     const path = workspacePathText(entry.path);
     if (path !== null) {
       const parent = entry.kind === "directory" ? path : parentDirOf(path);
-      for (const kind of ["file", "directory"] as const) {
-        items.push({
-          id: kind === "file" ? "new-file" : "new-folder",
-          label: t(kind === "file" ? "files.newFile" : "files.newFolder"),
-          disabled: blocked,
-          onSelect: () => promptChange({kind, parent}),
-        });
-      }
+      const create = (["file", "directory"] as const).map(kind => ({
+        id: kind === "file" ? "new-file" : "new-folder",
+        label: t(kind === "file" ? "files.newFile" : "files.newFolder"),
+        disabled: blocked,
+        onSelect: () => promptChange({kind, parent}),
+      }));
+      if (entry.kind === "file") items.push({id:"new",label:t("files.newHere"),disabled:blocked,children:create});
+      else items.push(...create);
       items.push({
         id: "rename",
         label: t("files.rename"),

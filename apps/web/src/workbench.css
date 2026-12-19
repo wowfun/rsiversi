@@ -1179,7 +1179,11 @@ pre,
 .rsi-context-menu [role="menuitem"]:hover:not(:disabled),
 .rsi-context-menu [role="menuitem"]:focus-visible { background: var(--rsi-surface-muted); }
 .rsi-context-menu [role="menuitem"]:disabled { opacity: 0.45; cursor: not-allowed; }
-.rsi-context-menu-item.is-danger { color: var(--rsi-danger-ink); }
+.rsi-context-menu[data-child-page] { visibility: hidden; }
+.rsi-context-menu [aria-haspopup="menu"] { -webkit-tap-highlight-color: transparent; }
+.rsi-context-menu [role="menuitem"]:is(:active,[aria-expanded="true"]) { background: var(--rsi-surface-muted); }
+.rsi-context-menu [aria-haspopup="menu"] > .rsi-icon { margin-inline-start: auto; transform: rotate(-90deg); }
+.rsi-context-menu .rsi-context-menu-item.is-danger { color: var(--rsi-danger-ink); }
 
 .rsi-dock-body {
   padding: 12px;

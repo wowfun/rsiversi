@@ -1,12 +1,16 @@
+import { t } from "../kernel/i18n.ts";
+import { icon } from "./icon.ts";
 import { moveMenuFocus } from "./menu-navigation.ts";
 
-export interface ContextAction {
+interface MenuItem {
   readonly id: string;
   readonly label: string;
   readonly disabled?: boolean;
   readonly danger?: boolean;
-  readonly onSelect: () => void | Promise<void>;
 }
+
+type Command = MenuItem & {readonly onSelect: () => void | Promise<void>};
+export type ContextAction = Command | (MenuItem & {readonly children: readonly Command[]});
 
 export function isMenuKey(event: KeyboardEvent) {
   return (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey)
@@ -14,14 +18,24 @@ export function isMenuKey(event: KeyboardEvent) {
 }
 
 export function createContextMenu(doc: Document) {
-  const menu = doc.createElement("div");
-  menu.className = "rsi-context-menu";
-  // The opening right-button release can light-dismiss an auto popover in Firefox.
-  menu.popover = "manual";
-  menu.tabIndex = -1;
-  menu.setAttribute("role", "menu");
+  const win = doc.defaultView!;
+  const menu = panel();
   let opener: HTMLElement | undefined;
+  let atPointer = false;
   let release: (() => void) | undefined;
+  let child: {popup: HTMLElement; parent: HTMLButtonElement; back: HTMLButtonElement} | undefined;
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function panel() {
+    const popup = doc.createElement("div");
+    popup.className = "rsi-context-menu";
+    // The opening right-button release can light-dismiss an auto popover in Firefox.
+    popup.popover = "manual";
+    popup.tabIndex = -1;
+    popup.setAttribute("role", "menu");
+    popup.onkeydown = onKey;
+    return popup;
+  }
 
   function close() {
     if (opener) menu.hidePopover();
@@ -31,34 +45,133 @@ export function createContextMenu(doc: Document) {
     close();
     trigger?.focus({preventScroll:true});
   }
+  function hideChild(restore = false) {
+    clearTimeout(hoverTimer);
+    if (!child) return;
+    const {parent, popup} = child;
+    child = undefined;
+    delete menu.dataset.childPage;
+    parent.setAttribute("aria-expanded", "false");
+    popup.remove();
+    if (restore) parent.focus({preventScroll:true});
+  }
+  function position(popup: HTMLElement, x: number, y: number) {
+    popup.style.setProperty("--menu-x", x + "px");
+    popup.style.setProperty("--menu-y", y + "px");
+  }
+  function placeChild(hover = false) {
+    const {popup, parent, back} = child!;
+    const box = menu.getBoundingClientRect();
+    const width = popup.offsetWidth;
+    const right = box.right + 4;
+    const left = box.left - width - 4;
+    const x = right + width <= win.innerWidth - 8 ? right : left;
+    if (x < 8) {
+      if (hover) return hideChild();
+      menu.dataset.childPage = "";
+      back.hidden = false;
+      position(popup, box.left, box.top);
+    } else {
+      delete menu.dataset.childPage;
+      if (doc.activeElement === back) firstCommand(popup).focus();
+      back.hidden = true;
+      position(popup, x, parent.getBoundingClientRect().top - 4);
+    }
+  }
+  function anchor(trigger: HTMLElement) {
+    const rect = trigger.getBoundingClientRect();
+    position(menu, rect.left, rect.bottom + 4);
+  }
   function keepFocusVisible() {
+    if (!atPointer && opener) anchor(opener);
+    if (child) placeChild();
     const active = doc.activeElement;
-    if (active && menu.contains(active)) active.scrollIntoView({block:"nearest", inline:"nearest"});
+    if (active && (menu.contains(active) || child?.popup.contains(active))) {
+      active.scrollIntoView({block:"nearest", inline:"nearest"});
+    }
   }
   function outside(event: Event) {
     const node = event.target as Node;
-    if (!menu.contains(node) && !opener!.contains(node)) close();
+    if (!menu.contains(node) && !child?.popup.contains(node) && !opener!.contains(node)) close();
   }
   menu.addEventListener("beforetoggle", event => {
     if (event.newState !== "closed") return;
-    doc.defaultView!.removeEventListener("resize", keepFocusVisible);
+    hideChild();
+    win.removeEventListener("resize", keepFocusVisible);
     doc.removeEventListener("pointerdown", outside, true);
     doc.removeEventListener("focusin", outside, true);
     if (opener!.hasAttribute("aria-haspopup")) opener!.setAttribute("aria-expanded", "false");
     opener = undefined;
-    menu.onclick = null;
+    menu.onclick = menu.onpointerover = menu.onpointerleave = null;
     release?.();
     release = undefined;
     menu.replaceChildren();
   });
-  menu.onkeydown = event => {
+  function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
-    if (event.key === "Escape" || event.key === "Tab") {
-      if (event.key === "Escape") event.preventDefault();
+    if (event.key === "Tab" || event.key === "Escape" || event.key === "ArrowLeft" && child) {
+      if (event.key !== "Tab") event.preventDefault();
       event.stopPropagation();
-      dismiss();
-    } else moveMenuFocus(event);
-  };
+      if (event.key !== "Tab" && child) hideChild(true);
+      else dismiss();
+    } else if (event.key === "ArrowRight" && (event.target as HTMLElement).ariaHasPopup === "menu") {
+      event.preventDefault();
+      (event.target as HTMLElement).click();
+    } else {
+      if (event.currentTarget === menu) hideChild();
+      moveMenuFocus(event);
+    }
+  }
+
+  function choice(action: MenuItem) {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = action.danger ? "rsi-context-menu-item is-danger" : "rsi-context-menu-item";
+    button.setAttribute("role", "menuitem");
+    button.dataset.menuAction = action.id;
+    button.textContent = action.label;
+    if (action.disabled) button.disabled = true;
+    if ("children" in action) {
+      button.setAttribute("aria-haspopup", "menu");
+      button.setAttribute("aria-expanded", "false");
+      button.append(icon(doc, "chevron-down"));
+    }
+    return button;
+  }
+  const firstCommand = (popup: HTMLElement) =>
+    popup.querySelector<HTMLButtonElement>("button:enabled:not([hidden]):not([data-menu-back])") ?? popup;
+
+  function showChild(parent: HTMLButtonElement, commands: readonly Command[], hover: boolean) {
+    clearTimeout(hoverTimer);
+    if (child?.parent !== parent) {
+      hideChild();
+      const popup = panel();
+      popup.classList.add("rsi-submenu");
+      popup.setAttribute("aria-label", parent.textContent);
+      const back = choice({id:"back",label:t("workspace.back")});
+      delete back.dataset.menuAction;
+      back.dataset.menuBack = "";
+      back.hidden = true;
+      back.prepend(icon(doc,"back"));
+      back.onclick = () => hideChild(true);
+      popup.append(back, ...commands.map(choice));
+      popup.onclick = event => {
+        const item = (event.target as Element).closest<HTMLButtonElement>("[data-menu-action]");
+        if (item && popup === child?.popup) {
+          const action = commands.find(command => command.id === item.dataset.menuAction)!;
+          dismiss();
+          void action.onSelect();
+        }
+      };
+      popup.onpointerenter = () => clearTimeout(hoverTimer);
+      doc.body.append(popup);
+      popup.showPopover();
+      child = {popup, parent, back};
+      parent.setAttribute("aria-expanded","true");
+      placeChild(hover);
+    }
+    if (!hover && child) firstCommand(child.popup).focus();
+  }
 
   function open(trigger: HTMLElement, actions: readonly ContextAction[], point?: MouseEvent,
     mount?: (host: HTMLElement, dismiss: () => void) => () => void) {
@@ -68,23 +181,27 @@ export function createContextMenu(doc: Document) {
     opener = trigger;
     if (trigger.hasAttribute("aria-haspopup")) trigger.setAttribute("aria-expanded", "true");
     menu.setAttribute("aria-label", trigger.getAttribute("aria-label") || trigger.title);
-    for (const action of actions) {
-      const button = doc.createElement("button");
-      button.type = "button";
-      button.className = action.danger ? "rsi-context-menu-item is-danger" : "rsi-context-menu-item";
-      button.setAttribute("role", "menuitem");
-      button.dataset.menuAction = action.id;
-      button.textContent = action.label;
-      if (action.disabled) button.disabled = true;
-      menu.append(button);
-    }
-    menu.onclick = event => {
+    menu.append(...actions.map(choice));
+    function select(event: MouseEvent, hover: boolean) {
       const item = (event.target as Element).closest<HTMLButtonElement>("[data-menu-action]");
-      if (item?.parentElement !== menu) return;
+      if (item?.parentElement !== menu || item.disabled) return;
       const action = actions.find(action => action.id === item.dataset.menuAction)!;
-      dismiss();
-      void action.onSelect();
-    };
+      if ("children" in action) showChild(item, action.children, hover);
+      else if (hover) hideChild();
+      else {
+        dismiss();
+        void action.onSelect();
+      }
+    }
+    menu.onclick = event => select(event, false);
+    if (actions.some(action => "children" in action)) {
+      menu.onpointerover = event => {
+        if (event.pointerType === "touch" || !win.matchMedia("(any-hover: hover)").matches) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => select(event, true), 140);
+      };
+      menu.onpointerleave = () => clearTimeout(hoverTimer);
+    }
     if (!menu.isConnected) doc.body.append(menu);
     menu.showPopover();
     if (mount) {
@@ -92,13 +209,13 @@ export function createContextMenu(doc: Document) {
       if (!opener) return cleanup();
       release = cleanup;
     }
-    const rect = point && (point.clientX || point.clientY) ? null : trigger.getBoundingClientRect();
-    menu.style.setProperty("--menu-x", (rect ? rect.left : point!.clientX) + "px");
-    menu.style.setProperty("--menu-y", (rect ? rect.bottom + 4 : point!.clientY) + "px");
-    doc.defaultView!.addEventListener("resize", keepFocusVisible);
+    atPointer = Boolean(point && (point.clientX || point.clientY));
+    if (atPointer) position(menu, point!.clientX, point!.clientY);
+    else anchor(trigger);
+    win.addEventListener("resize", keepFocusVisible);
     doc.addEventListener("pointerdown", outside, true);
     doc.addEventListener("focusin", outside, true);
-    (menu.querySelector<HTMLButtonElement>("button:enabled") ?? menu).focus();
+    firstCommand(menu).focus();
   }
 
   return {open, close, get opener() { return opener; }, dispose() { close(); menu.remove(); }};
