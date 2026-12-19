@@ -1,3 +1,4 @@
+import { sharedEntryCount, type EntryList } from "../../models/conversation-entries.ts";
 import { durationLabel } from "../../primitives/duration.ts";
 import { isCount, type TurnUsagePart, type TokenCounts } from "../../models/usage.ts";
 import { t, turnFailureReason } from "../../kernel/i18n.ts";
@@ -110,7 +111,7 @@ export function reasoningPreview(text: string, streaming = false): string {
   return compactSnippet(line.replaceAll("**", ""), 140);
 }
 
-const singleArrayCache = new WeakMap<readonly ConversationEntry[], AssembledTurn[]>();
+const singleArrayCache = new WeakMap<EntryList, AssembledTurn[]>();
 
 function beginsTurn(previous: Pick<AssembledTurn, "turnId" | "body">, entry: ConversationEntry) {
   if (entry.notice?.kind === "compact_command" || previous.body[0]?.notice?.kind === "compact_command") return true;
@@ -119,8 +120,8 @@ function beginsTurn(previous: Pick<AssembledTurn, "turnId" | "body">, entry: Con
     : entry.role === "user" && previous.body.length > 0;
 }
 export function assembleConversationTurns(
-  entries: readonly ConversationEntry[],
-  previous?: readonly ConversationEntry[],
+  entries: EntryList,
+  previous?: EntryList,
 ): AssembledTurn[] {
   const cached = singleArrayCache.get(entries);
   if (cached) return cached;
@@ -128,9 +129,8 @@ export function assembleConversationTurns(
   let turns: AssembledTurn[];
   let start = 0;
   const prior = previous && singleArrayCache.get(previous);
-  if (previous && prior?.length && previous[0] === entries[0]) {
-    let same = 1;
-    while (same < previous.length && previous[same] === entries[same]) same++;
+  const same = previous && prior?.length ? sharedEntryCount(previous, entries) : 0;
+  if (same && previous && prior) {
     if (same === previous.length && same === entries.length) {
       singleArrayCache.set(entries, prior);
       return prior;
@@ -141,7 +141,7 @@ export function assembleConversationTurns(
     start = previous.length;
     while (keep) {
       const turn = prior[keep - 1]!;
-      if (start <= same && (start === entries.length || beginsTurn(turn, entries[start]!))) break;
+      if (start <= same && (start === entries.length || beginsTurn(turn, entries.at(start)!))) break;
       start -= turn.userEntries.length + turn.body.length;
       keep--;
     }
@@ -241,7 +241,7 @@ export function assembleConversationTurns(
   };
 
   for (let index = start; index < entries.length; index++) {
-    const entry = entries[index]!;
+    const entry = entries.at(index)!;
     if (current && beginsTurn(current, entry)) flush();
     current ??= {turnId:entry.turnId, userEntries:[], body:[]};
     current.turnId ??= entry.turnId;

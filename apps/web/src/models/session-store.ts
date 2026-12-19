@@ -1,3 +1,4 @@
+import { appendEntry, flatEntries, prependEntries, transcript, type EntryList } from "./conversation-entries.ts";
 import { AttentionStore } from "./attention-store.ts";
 import { emptyQueue, queueControl, removeQueued, restoredQueue, submitting, type InputQueue, type QueueSlot } from "./input-queue.ts";
 import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnEnd, type TurnUsagePage } from "./usage.ts";
@@ -515,7 +516,7 @@ export interface WorkbenchModelState {
   earlierHistoryBefore: number | InheritedCursor | null;
   inheritedEntries: ConversationEntry[];
   loadingEarlierHistory: boolean;
-  entries: ConversationEntry[];
+  entries: EntryList;
   liveEntries: ConversationEntry[];
   liveSurfaces: PublishedSurfaceWire[];
   workspacePluginsSupported: boolean;
@@ -1895,7 +1896,7 @@ export class WorkbenchController {
       page = await read;
       if (seq !== this.#selectionSeq) return;
       const current = this.store.getSnapshot();
-      const pending = bindingPending && current.entries.length ? current.entries.slice() : undefined;
+      const pending = bindingPending && current.entries.length ? Array.from(current.entries) : undefined;
       this.#includePageUsage(page);
       if (page.durableControlSeq > 0) this.#observeControlRevision(page.durableControlSeq);
       const entries = page.entries.map(row => {
@@ -1921,7 +1922,7 @@ export class WorkbenchController {
       const labels = page.durableSeq ? this.#publishedLabels(current.activeSummary) : undefined;
       this.store.setState(s => ({
         ...s, ...resolved, ...labels,
-        historyLoaded:true, entries, queue:page.queue,
+        historyLoaded:true, entries:transcript(entries), queue:page.queue,
         earlierHistoryBefore:page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning:running, lastTerminalTurn:page.lastTerminalTurn,
         completedThrough:page.lastTerminalTurn ? page.durableSeq : undefined,
@@ -2061,12 +2062,8 @@ export class WorkbenchController {
                     let entries = s.entries;
                     if (entry) {
                       const pending = signals.messageId && `optimistic-${signals.messageId}`;
-                      const optimisticIndex = pending ? entries.findIndex(current => current.id === pending) : -1;
-                      if (optimisticIndex < 0) entries = [...entries, entry];
-                      else {
-                        entries = entries.slice();
-                        entries[optimisticIndex] = entry;
-                      }
+                      const index = pending ? entries.findLastIndex(current => current.id === pending) : -1;
+                      entries = index < 0 ? appendEntry(entries, entry) : entries.with(index, entry);
                     }
                     return {
                       ...s, ...published, liveEntries, entries,
@@ -2317,19 +2314,19 @@ export class WorkbenchController {
       const older = page.entries.map(historyEntry);
       const intents = page.unmatchedToolIntents;
       this.store.setState(s => {
-        const merged = older.length || intents.length ? older.concat(s.entries) : s.entries;
+        let merged = prependEntries(older, s.entries);
         if (intents.length) {
           for (const intent of intents) rememberTool(this.#pendingTools, intent);
           let remaining = intents.length;
           for (let i = older.length; i < merged.length; i++) {
-            const entry = merged[i]!;
+            const entry = merged.at(i)!;
             if (entry.role !== "tool" || entry.intentSeq !== undefined || !entry.turnId || !entry.effectId) continue;
             const intent = takeTool(this.#pendingTools, entry.turnId, entry.effectId);
             if (!intent) continue;
-            merged[i] = {
+            merged = merged.with(i, {
               ...entry, toolName:intent.name, intentSeq:intent.intent_seq, subcall:intent.subcall,
               historicalSurface:entry.isError ? undefined : intent.historical_surface,
-            };
+            });
             if (--remaining === 0) break;
           }
           for (const {turn_id} of intents) {
@@ -2549,9 +2546,9 @@ export class WorkbenchController {
         if (s.activeSessionRunning || s.queue.items.length) {
           return {...s, queue:submitting(s.queue, messageId, label)};
         }
-        return {...s, entries:[...s.entries, {
+        return {...s, entries:appendEntry(s.entries, {
           id:optimisticId, role:"user", text:label, ...(attachments.length && {files:attachments}),
-        }]};
+        })};
       });
     }
 
@@ -2573,7 +2570,7 @@ export class WorkbenchController {
       this.store.setState(s => ({
         ...s,
         queue: removeQueued(s.queue, messageId),
-        entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
+        entries: transcript(flatEntries(s.entries).filter(e => e.id !== optimisticId)), lastError: draft.error,
       }));
       if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);
     }
@@ -3053,12 +3050,12 @@ export class WorkbenchController {
     const publish = (head: SavedAnswerFeedback | null) => {
       if (!currentSession()) return;
       this.store.setState(state => {
-        const index = state.entries.findIndex(item => item.id === id);
-        const current = state.entries[index];
+        const index = state.entries.findLastIndex(item => item.id === id);
+        if (index < 0) return state;
+        const current = state.entries.at(index)!;
         const rating = head?.value.rating;
-        if (!current || (current.rating === rating && current.feedbackVersion === head?.version)) return state;
-        const entries = state.entries.slice();
-        entries[index] = { ...current, rating, feedbackVersion: head?.version };
+        if (current.rating === rating && current.feedbackVersion === head?.version) return state;
+        const entries = state.entries.with(index, { ...current, rating, feedbackVersion: head?.version });
         return { ...state, entries };
       });
     };

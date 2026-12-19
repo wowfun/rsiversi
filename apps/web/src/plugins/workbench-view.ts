@@ -1,3 +1,4 @@
+import { flatEntries, type EntryList } from "../models/conversation-entries.ts";
 import { createTrajectoryView, matchesTrajectory, mountRecord } from "../features/conversation/trajectory-view.ts";
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
@@ -1103,15 +1104,15 @@ export function mountWorkbenchApp(
     const value = promptInput.value;
     if (!activeSessionId || draft.submitting || promptInput.selectionStart !== value.length ||
         promptInput.selectionEnd !== value.length || (recalledSeq === undefined && (value !== "" || !older))) return false;
-    const start = recalledSeq === undefined ? entries.length : entries.findIndex(row => row.factSeq === recalledSeq);
+    const start = recalledSeq === undefined ? entries.length : entries.findLastIndex(row => row.factSeq === recalledSeq);
     if (start < 0) return false;
-    const current = entries[start];
+    const current = entries.at(start);
     const currentText = current?.promptText ?? current?.text;
     const step = older ? -1 : 1;
     let text = "";
     let seq: number | undefined;
     for (let i = start + step; i >= 0 && i < entries.length; i += step) {
-      const row = entries[i]!;
+      const row = entries.at(i)!;
       if (row.role !== "user" || row.factSeq === undefined) continue;
       const prompt = row.promptText ?? row.text;
       if (prompt === currentText || !/\S/.test(prompt)) continue;
@@ -2766,7 +2767,7 @@ export function mountWorkbenchApp(
       }
       reconciledEntries.clear();
     };
-    let previous: ConversationEntry[] | undefined;
+    let previous: EntryList | undefined;
     let liveSource: ConversationEntry[] | undefined;
     let replies: Extract<FoldedChatItem, {kind:"entry"}>[] = [];
     let previousFoldRev = -1;
@@ -2895,14 +2896,14 @@ export function mountWorkbenchApp(
     }) : undefined;
 
     const projectItems = (
-      entries: ConversationEntry[],
+      entries: EntryList,
       mode: "chat" | "trajectory",
     ): readonly TranscriptItem[] => {
       const policy = currentFoldingPolicy();
       root.classList.toggle("rsi-compact-work", mode === "chat" && policy.viewMode === "compact");
       if (mode === "trajectory") {
         lastTurns = [];
-        return trajectory!.project(entries, !ownHistory, lastRunning, activeQuery);
+        return trajectory!.project(flatEntries(entries), !ownHistory, lastRunning, activeQuery);
       }
       const previousTurns = lastTurns;
       lastTurns = assembleConversationTurns(entries, previous);
@@ -3152,7 +3153,7 @@ export function mountWorkbenchApp(
     return {
       root, messages,
       render(
-        entries: ConversationEntry[],
+        entries: EntryList,
         mode: "chat" | "trajectory",
         modeChanged: boolean,
         localeChanged: boolean,
@@ -3293,7 +3294,7 @@ export function mountWorkbenchApp(
 
   function flowSnapshot(state: WorkbenchModelState) {
     return {
-      entries:state.entries, inheritedEntries:state.inheritedEntries, liveEntries:state.liveEntries,
+      entries:flatEntries(state.entries), inheritedEntries:state.inheritedEntries, liveEntries:state.liveEntries,
       pendingInputs:state.queue.items, cwd:sessionCwd(state),
     };
   }
@@ -4440,7 +4441,7 @@ export function mountWorkbenchApp(
       if (!sessionChanged && !prepended && prevModel.historyLoaded && next.entries.length > prevModel.entries.length &&
           !dock.store.getSnapshot().isCompactViewport) {
         for (let i = next.entries.length - 1; i >= prevModel.entries.length; i--) {
-          const plan = writtenPlan(next.entries[i]!);
+          const plan = writtenPlan(next.entries.at(i)!);
           if (plan) {
             openHistoryDocument({type:"plan", seq:plan.seq});
             break;
@@ -4450,7 +4451,7 @@ export function mountWorkbenchApp(
     }
     if (flowSource) {
       const previous = flowSource.get();
-      if (previous.entries !== next.entries || previous.inheritedEntries !== next.inheritedEntries ||
+      if (prevModel.entries !== next.entries || previous.inheritedEntries !== next.inheritedEntries ||
           previous.liveEntries !== next.liveEntries || previous.pendingInputs !== next.queue.items ||
           previous.cwd !== sessionCwd(next)) {
         const source = flowSource;

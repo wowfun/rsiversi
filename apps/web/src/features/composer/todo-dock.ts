@@ -72,8 +72,8 @@ function tasks(entry: ConversationEntry) {
 
 export function previousTodos(entry:ConversationEntry, state:WorkbenchModelState) {
   const list = state.entries;
-  for (let i = list.lastIndexOf(entry) - 1; i >= 0; i--) {
-    const prior = tasks(list[i]!);
+  for (let i = list.findLastIndex(row => row === entry) - 1; i >= 0; i--) {
+    const prior = tasks(list.at(i)!);
     if (prior) return prior;
   }
   return state.earlierHistoryBefore ? null : undefined;

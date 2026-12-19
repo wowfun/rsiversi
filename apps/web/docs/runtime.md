@@ -177,6 +177,13 @@ Changing the selection aborts the read and discards late replies.
 Display converts each row directly to an entry, using the human message ID only
 to reconcile the corresponding optimistic send. A fork lookup that needs
 only the terminal Turn and pagination cursor creates no display entries.
+The local transcript publishes immutable snapshots. Beyond 128 rows, appends
+reuse completed pages and replace only the tail. Loading older history and
+editing a rating or optimistic row preserve unaffected pages. Chat can skip an
+identical page prefix when assembling Turns. A mounted flow renderer still
+receives read-only arrays. Loading an earlier page or leaving Chat can require
+a new projection, without modifying any snapshot still held by a reader.
+
 The selected attachment merges Turn usage at the same cut as its transcript. Earlier pages can complete a partial Turn. Live settlements
 extend the same counts without a second history read. The controller's
 monotonic `usageVersion` advances with changes to that window. Detailed
