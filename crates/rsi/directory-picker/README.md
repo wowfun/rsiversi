@@ -44,7 +44,10 @@ use the already resolved parent and are materialized as absolute paths only
 in the output window. Windows checks the native component independently.
 Unix resolves links before selection so a broken link cannot displace a
 valid directory. Only retained links need a separate physical target.
-The encoded reply bound applies to this name window.
+Apply the [encoded limit](../directory-picker-api/README.md) to this window.
+Skip the counting writer while the string lengths prove the window fits.
+If the proof runs out, measure the existing prefix once and count subsequent
+rows up to the same encoded cutoff.
 When a listing opens the captured
 home itself, its home and current path use the same physical resolution.
 

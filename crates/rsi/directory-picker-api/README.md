@@ -56,6 +56,10 @@ Paths may use Unix roots or Windows local drive roots. Windows physical replies
 use `C:/` roots and forward slashes; breadcrumbs exclude the root. Validation is
 independent of the client platform. Reply validation compares borrowed path
 components and enforces the encoded size limit without buffering a second copy.
+For bounded paths, breadcrumbs and row counts, the request path and entry
+string lengths can prove the entire listing fits even with maximal JSON escaping.
+This sufficient bound is shared with the producer. Crossing it triggers
+exact measurement and does not itself reject or truncate a listing.
 UNC and device namespaces are outside this
 contract. The native owner also validates its platform grammar and filesystem.
 

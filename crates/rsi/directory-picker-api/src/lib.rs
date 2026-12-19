@@ -21,6 +21,13 @@ pub const MAXIMUM_ENTRIES: usize = 1000;
 pub const MAXIMUM_PATH: usize = 16 * 1024;
 /// Component limit in Unix UTF-8 bytes or Windows UTF-16 code units.
 pub const MAXIMUM_NAME: usize = 255;
+/// A structurally valid window fits if the requested path plus all entry
+/// names and paths use at most this many UTF-8 bytes. Compact JSON adds
+/// at most 128 fixed bytes, 64 per entry (including commas) and 3 per
+/// breadcrumb. Each byte of string data escapes to at most six bytes.
+/// Reserve three full paths for the parent, home and breadcrumb text.
+pub const GUARANTEED_LISTING_TEXT: usize =
+    (MAXIMUM_REPLY - 128 - 64 * MAXIMUM_ENTRIES - 3 * MAXIMUM_PATH) / 6 - 3 * MAXIMUM_PATH;
 /// Known domain failures, distinct from transport uncertainty.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -282,6 +289,7 @@ impl Listing {
         {
             return Err(Failure::Invalid);
         }
+        let mut text = self.requested.as_ref().map_or(0, String::len);
         let mut previous: Option<&str> = None;
         for entry in &self.entries {
             // Unix filenames may include backslashes; only creation forbids them.
@@ -298,7 +306,11 @@ impl Listing {
             if !entry.symlink && !is_child_path(&entry.path, &self.path, &entry.name) {
                 return Err(Failure::Invalid);
             }
+            text += entry.name.len() + entry.path.len();
             previous = Some(&entry.name);
+        }
+        if text <= GUARANTEED_LISTING_TEXT {
+            return Ok(());
         }
         measure_json(self, MAXIMUM_REPLY)
             .map(|_| ())
@@ -691,6 +703,41 @@ mod tests {
             assert!(!is_child_path(&format!("{root}nested/{name}"), root, name));
             assert!(!is_child_path(&path, root, "other"));
         }
+    }
+    #[test]
+    fn guaranteed_window_covers_json_escaping_and_all_separators() {
+        let mut value = listing();
+        let text = "\u{1}";
+        value.path = format!("/{}", text.repeat(MAXIMUM_PATH - 1));
+        value.home = Some(value.path.clone());
+        value.requested = Some(value.path.clone());
+        value.breadcrumbs = path_components(&value.path);
+        let mut left = GUARANTEED_LISTING_TEXT - MAXIMUM_PATH;
+        value.entries = (0..MAXIMUM_ENTRIES)
+            .map(|index| {
+                let length = left / (MAXIMUM_ENTRIES - index);
+                let name = format!("{index:04}");
+                let path = format!("/{}", text.repeat(length - name.len() - 1));
+                left -= length;
+                Entry {
+                    name,
+                    path,
+                    hidden: false,
+                    symlink: true,
+                }
+            })
+            .collect();
+        let request = ListRequest {
+            path: value.requested.clone(),
+        };
+        assert_eq!(left, 0);
+        assert_eq!(value.validate(&request), Ok(()));
+        assert!(serde_json::to_vec(&value).unwrap().len() <= MAXIMUM_REPLY);
+        value.path = format!("{}x", "/\u{1}".repeat(MAXIMUM_PATH / 2 - 1));
+        value.breadcrumbs = path_components(&value.path);
+        value.entries[0].path.push('\\');
+        assert_eq!(value.validate(&request), Ok(()));
+        assert!(serde_json::to_vec(&value).unwrap().len() <= MAXIMUM_REPLY);
     }
     #[test]
     fn remote_window_accepts_the_last_encoded_byte() {

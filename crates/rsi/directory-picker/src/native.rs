@@ -1,7 +1,7 @@
 use rsi_api_protocol::measure_json;
 use rsi_directory_picker_api::{
-    CreateRequest, Created, Entry, Failure, ListRequest, Listing, MAXIMUM_ENTRIES, MAXIMUM_PATH,
-    MAXIMUM_REPLY, Result, validate_path,
+    CreateRequest, Created, Entry, Failure, GUARANTEED_LISTING_TEXT, ListRequest, Listing,
+    MAXIMUM_ENTRIES, MAXIMUM_PATH, MAXIMUM_REPLY, Result, validate_path,
 };
 use rsi_files_native_fs::{
     Directory as Dir, create_workspace_directory_no_follow, open_absolute_directory_no_follow,
@@ -305,7 +305,8 @@ pub(super) fn list(
     };
     let entries = window(&directory, &mut listing, &stop)?;
     identity(&directory, &canonical)?;
-    let mut bytes = measure_json(&listing, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?;
+    let mut text = listing.requested.as_ref().map_or(0, String::len);
+    let mut encoded = None;
     listing.entries.reserve_exact(entries.len());
     for (name, link) in entries {
         let symlink = link.is_some();
@@ -324,11 +325,20 @@ pub(super) fn list(
             path,
             symlink,
         };
-        bytes += usize::from(!listing.entries.is_empty())
-            + measure_json(&row, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?;
-        if bytes > MAXIMUM_REPLY {
-            listing.truncated = true;
-            break;
+        if encoded.is_none() {
+            text += row.name.len() + row.path.len();
+            if text > GUARANTEED_LISTING_TEXT {
+                encoded =
+                    Some(measure_json(&listing, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?);
+            }
+        }
+        if let Some(bytes) = &mut encoded {
+            *bytes += usize::from(!listing.entries.is_empty())
+                + measure_json(&row, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?;
+            if *bytes > MAXIMUM_REPLY {
+                listing.truncated = true;
+                break;
+            }
         }
         listing.entries.push(row);
     }
