@@ -13,7 +13,7 @@ async fn repeating_chat(
         requests.len()
     };
     if index > 3 {
-        return chat().await;
+        return chat();
     }
     let call = serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":format!("repeat-{index}"),"type":"function","function":{"name":"job_list","arguments":"{}"}}]},"finish_reason":null}]});
     let finish = serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});

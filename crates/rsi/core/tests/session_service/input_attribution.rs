@@ -111,7 +111,7 @@ async fn recording_fixture(
                 "/v1/chat/completions",
                 post(move |Json(body): Json<serde_json::Value>| {
                     requests.lock().unwrap().push(body);
-                    chat()
+                    async { chat() }
                 }),
             ),
         )

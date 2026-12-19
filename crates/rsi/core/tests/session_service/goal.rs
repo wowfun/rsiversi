@@ -248,10 +248,10 @@ async fn draft_goal_drives_exact_allocations_and_restart_reads_do_not_arm() {
 }
 
 async fn reporting_chat(Json(request): Json<serde_json::Value>) -> Response {
-    report_response(request, "complete", "The fixed fixture result was checked").await
+    report_response(&request, "complete", "The fixed fixture result was checked")
 }
 
-async fn report_response(request: serde_json::Value, kind: &str, evidence: &str) -> Response {
+fn report_response(request: &serde_json::Value, kind: &str, evidence: &str) -> Response {
     // ExclusiveFinal orders the Tool batch; the provider still closes the Turn.
     if request["messages"]
         .as_array()
@@ -259,7 +259,7 @@ async fn report_response(request: serde_json::Value, kind: &str, evidence: &str)
         .iter()
         .any(|message| message["role"] == "tool")
     {
-        return chat().await;
+        return chat();
     }
     let arguments =
         serde_json::json!({"goal_id":"test-goal","kind":kind,"evidence":evidence}).to_string();
@@ -307,7 +307,7 @@ async fn a_maximum_escaped_blocker_survives_host_restart() {
     let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
     let provider = tokio::spawn(async move {
         let route = post(|Json(request)| async move {
-            report_response(request, "blocked", &"\\".repeat(4096)).await
+            report_response(&request, "blocked", &"\\".repeat(4096))
         });
         axum::serve(listener, Router::new().route("/v1/chat/completions", route))
             .await
@@ -354,7 +354,7 @@ async fn workflow_chat(Json(request): Json<serde_json::Value>) -> Response {
         .iter()
         .any(|message| message["role"] == "tool")
     {
-        return chat().await;
+        return chat();
     }
     let arguments = serde_json::json!({"script":"return {goalWorkflow: 42};"}).to_string();
     let call = serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"goal-workflow","type":"function","function":{"name":"run_workflow","arguments":arguments}}]},"finish_reason":null}]});
@@ -451,7 +451,7 @@ async fn gated_chat(State(gate): State<Arc<Gate>>, _: Bytes) -> Response {
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     gate.entered.notify_one();
     gate.release.notified().await;
-    chat().await
+    chat()
 }
 
 async fn gated() -> (Fixture, Arc<Gate>, tokio::task::JoinHandle<()>) {

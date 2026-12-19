@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 struct Provider(Mutex<Option<(String, Value)>>);
 async fn response(State(provider): State<Arc<Provider>>, Json(_request): Json<Value>) -> Response {
     let Some((id, arguments)) = provider.0.lock().unwrap().take() else {
-        return chat().await;
+        return chat();
     };
     let call = json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":"external_agent","arguments":arguments.to_string()}}]},"finish_reason":null}]});
     let finish = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});

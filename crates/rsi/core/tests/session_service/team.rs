@@ -36,7 +36,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
     };
     if child {
         if messages.iter().any(|m| m["role"] == "tool") {
-            return chat().await;
+            return chat();
         }
         // Both started child Turns see the same revision before either claim can commit.
         tokio::time::timeout(Duration::from_secs(5), provider.members.wait())
@@ -54,7 +54,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
     if let Some((name, args)) = call {
         tool_response(&id, name, &args)
     } else {
-        chat().await
+        chat()
     }
 }
 

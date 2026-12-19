@@ -23,7 +23,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
         format!("workbench-call-{}", requests.len())
     };
     let Some((name, arguments)) = call else {
-        return chat().await;
+        return chat();
     };
     tool_response(&call_id, name, &arguments)
 }

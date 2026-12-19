@@ -1,6 +1,7 @@
 //! Loopback chat providers consume a complete request before counting a call,
 //! opening a test gate, or returning a response. Handlers that ignore the JSON
-//! use Axum's bounded byte extractor so a partial upload cannot advance the script.
+//! extract bounded Bytes before building even a fixed response, so a partial
+//! upload cannot advance the script.
 #![cfg(target_os = "linux")]
 #[path = "support/product.rs"]
 mod product;
@@ -368,7 +369,7 @@ fn tool_response(call_id: &str, name: &str, arguments: &serde_json::Value) -> Re
         .unwrap()
 }
 
-async fn chat() -> Response {
+fn chat() -> Response {
     let body = concat!(
         "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}\n\n",
@@ -387,7 +388,7 @@ async fn provider() -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().route("/v1/chat/completions", post(|_: Bytes| chat())),
+            Router::new().route("/v1/chat/completions", post(|_: Bytes| async { chat() })),
         )
         .await
         .unwrap();
@@ -400,7 +401,7 @@ async fn capturing_chat(
     Json(request): Json<serde_json::Value>,
 ) -> Response {
     requests.lock().unwrap().push(request);
-    chat().await
+    chat()
 }
 
 async fn capturing_provider() -> (

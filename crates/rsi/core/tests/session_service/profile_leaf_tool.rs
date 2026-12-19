@@ -15,7 +15,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(body): Json<Value>)
     };
     let call = provider.calls.lock().unwrap().pop_front().flatten();
     let Some(call) = call else {
-        return super::super::chat().await;
+        return super::super::chat();
     };
     let call = json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":format!("leaf-{number}"),"type":"function","function":{"name":"host_profile","arguments":call.to_string()}}]},"finish_reason":null}]});
     let finish = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});

@@ -162,7 +162,7 @@ async fn evidence_matches_actual_request_reuses_original_sections_and_survives_r
         "/v1/chat/completions",
         post(move |Json(body): Json<serde_json::Value>| {
             captured.lock().unwrap().push(body);
-            async { chat().await }
+            async { chat() }
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -367,7 +367,7 @@ async fn request_evidence_above_former_turn_budget_is_retained_and_dispatches_on
         "/v1/chat/completions",
         post(move |_: Bytes| {
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            async { chat().await }
+            async { chat() }
         }),
     );
     let server = tokio::spawn(async move {

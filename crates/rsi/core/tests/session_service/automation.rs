@@ -56,7 +56,7 @@ async fn respond(
                 )))
                 .unwrap();
         }
-        _ => return chat().await,
+        _ => return chat(),
     };
     let call = json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":format!("call-{index}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":null}]});
     let finish = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}});

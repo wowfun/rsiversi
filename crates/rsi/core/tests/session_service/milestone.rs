@@ -19,7 +19,7 @@ async fn response(State(provider): State<Arc<Provider>>, Json(request): Json<Val
         format!("milestone-{}", requests.len())
     };
     let Some((name, arguments)) = provider.next_tool.lock().unwrap().take() else {
-        return chat().await;
+        return chat();
     };
     tool_response(&call_id, &name, &arguments)
 }
