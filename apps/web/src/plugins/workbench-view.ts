@@ -125,7 +125,7 @@ import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { reasoningBlock } from "./reasoning-body.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
-import { openMessageFeedback } from "./message-feedback.ts";
+import { openFeedback } from "./message-feedback.ts";
 import { transcriptClocks } from "./message-clock.ts";
 import {
   createSessionSurfacesCoordinator,
@@ -773,6 +773,8 @@ export function mountWorkbenchApp(
         modelButton.click();
       } else if (builtin === "permission") {
         permissionPresets.button.click();
+      } else if (builtin === "feedback") {
+        openFeedback(root,controller,promptInput);
       } else if (builtin === "compact") {
         void controller.compactActiveSession();
       } else if (builtin === "clear") {
@@ -1122,6 +1124,13 @@ export function mountWorkbenchApp(
         }
         updateComposer();
       });
+      return;
+    }
+    if (promptInput.value.trim() === "/feedback") {
+      if (state.activeSessionId) {
+        setDraft("");
+        openFeedback(root,controller,promptInput);
+      } else controller.store.setState(s=>({...s,lastError:t("feedback.selectSession")}));
       return;
     }
     if (!state.activeSessionId && !state.activeWorkspaceId) {
@@ -2087,6 +2096,16 @@ export function mountWorkbenchApp(
     const { activeSessionId } = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     if (activeSessionId) {
+      const feedback = doc.createElement("button");
+      feedback.type = "button";
+      feedback.className = "rsi-btn-ghost";
+      feedback.dataset.action = "session-feedback";
+      feedback.textContent = t("composer.command.feedback");
+      feedback.onclick = ()=>{
+        dockToggles.hidePopover();
+        openFeedback(root,controller,tools);
+      };
+      dockToggles.append(feedback);
       for (const { button, label } of exportActions) {
         button.textContent = `${t("view.export")} (${label})`;
         dockToggles.appendChild(button);
@@ -2647,7 +2666,7 @@ export function mountWorkbenchApp(
           ["negative", "thumb-down", "feedback.unhelpful"],
         ] as const) {
           const selected = entry.rating === rating;
-          const button = messageAction(glyph, t(label), () => openMessageFeedback(root, controller, article, entry, rating));
+          const button = messageAction(glyph, t(label), () => openFeedback(root, controller, article, {entry,rating}));
           button.setAttribute("aria-pressed", String(selected));
           actions.append(button);
         }
@@ -4234,7 +4253,10 @@ export function mountWorkbenchApp(
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
       interactionKey = interactions.render();
     }
-    if (sessionChanged) fileTransfers.cancel();
+    if (sessionChanged) {
+      fileTransfers.cancel();
+      composerCard.querySelector(".rsi-feedback-toast")?.remove();
+    }
     if (next.draft !== prevModel.draft || (sessionChanged && prevModel.activeSessionId)) clearCommandView();
     if ((sessionChanged || next.draft !== prevModel.draft) && modelMenu.matches(":popover-open")) {
       modelMenu.hidePopover();

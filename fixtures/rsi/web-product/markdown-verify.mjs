@@ -6,7 +6,7 @@ import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
   connectWithDeviceReceipt, fixtureDefaultWorkspace, isSessionSettled,
-  launchBrowserOptions, writeBrowserResult,
+  launchBrowserOptions, writeBrowserResult, protocols, rsiApi,
 } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -69,6 +69,7 @@ try {
   assert.equal(await formulas.locator('mfrac').count(), 1);
   assert.equal(imports, 1);
   await page.screenshot({path:join(report, 'formulas.png')});
+  const sessionFeedback = await checkSessionFeedback(page);
   const links = ordinary.locator('button.rsi-md-file');
   const reads = documentReads;
   await links.filter({hasText:"line 4900"}).click();
@@ -96,8 +97,51 @@ try {
   await page.screenshot({path:join(report, 'workspace-link.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', sessionFeedback, ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }
+}
+
+async function checkSessionFeedback(page) {
+  const target = await page.locator(".rsi-session-item.is-active").getAttribute("data-session-id");
+  const human = page.locator(".rsi-entry-user");
+  const messages = await human.count();
+  const editor = page.locator("textarea[name=prompt]");
+  const dialog = page.locator("dialog.rsi-feedback");
+  await editor.fill("/feedback");
+  await page.locator("[data-trigger-kind=command]").filter({hasText:"/feedback"}).click();
+  await dialog.waitFor();
+  assert.equal(await editor.inputValue(),"");
+  const buttons = dialog.locator('button[aria-pressed]');
+  assert.equal(await buttons.count(),7);
+  const chip = dialog.locator("button[value=service-stability]");
+  await chip.click();
+  await chip.click();
+  assert.equal(await chip.getAttribute("aria-pressed"),"false");
+  await chip.click();
+  await dialog.getByRole("textbox").fill("  Reliable opening  ");
+  await page.screenshot({path:join(report,"session-feedback.png")});
+  await dialog.locator('button[type="submit"]').click();
+  await page.locator(".rsi-feedback-toast").waitFor();
+  await dialog.waitFor({state:"detached"});
+  const response = await rsiApi(page,protocols.session,"session","plugin-record-segment",1,"read",{
+    target,input:{producer:"rsi.feedback", first:0},
+  });
+  assert.equal(response.status,200);
+  const {records} = response.body.body;
+  assert.equal(records.length,1);
+  assert.equal(records[0].kind,"feedback/record");
+  assert(records[0].fact_anchor > 0);
+  assert.deepEqual(records[0].payload,{category:"service-stability",text:"Reliable opening"});
+  await editor.fill("Draft to keep");
+  await page.locator("[data-action=conversation-actions]").click();
+  await page.locator("[data-action=session-feedback]").click();
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state:"detached"});
+  assert.equal(await editor.inputValue(),"Draft to keep");
+  await editor.fill("");
+  assert.equal(await human.count(),messages);
+  return {records:records.length,anchor:records[0].fact_anchor,category:records[0].payload.category,messages};
 }

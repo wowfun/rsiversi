@@ -31,7 +31,7 @@ export interface CommandClaim {
   revision: CommandRevisionWire | null;
 }
 
-type Builtin = "file" | "model" | "permission" | "compact" | "clear";
+type Builtin = "feedback" | "file" | "model" | "permission" | "compact" | "clear";
 type ActiveTrigger = DetectedTrigger & { launched?: true };
 
 function sameTrigger(a: DetectedTrigger, b: DetectedTrigger) {
@@ -692,9 +692,9 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
           revision: hostResult.revision,
         });
       }
-      for (const name of ["file", "model", "compact", "clear"] as const) {
+      for (const name of ["file", "model", "feedback", "compact", "clear"] as const) {
         if (seen.has(name) || (name === "file" && detected.launched)) continue;
-        if (name === "compact" && !options.getSessionDirectory().activeSessionId) continue;
+        if ((name === "compact" || name === "feedback") && !options.getSessionDirectory().activeSessionId) continue;
         if (name === "model" && !options.canOpenPicker("model")) continue;
         seen.add(name);
         const option = builtin(name);

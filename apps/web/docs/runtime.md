@@ -252,6 +252,13 @@ for the attached Session. It displays only the returned human catalog.
 Closing the trigger cancels unfinished work and releases the catalog.
 A command remains usable while discovery is pending or unavailable.
 
+Answer feedback keeps its per-Fact version check. Session feedback uses
+one append to the [Session plugin records](../../../crates/rsi/session-api/README.md)
+for producer `rsi.feedback` at the latest observed Fact. No read or
+checkpoint is needed. Explicitly retrying an unchanged submission uses
+the same request and ID. Session feedback never submits conversation
+text, attachments or references. Both dialogs retire on a session switch.
+
 A session reference belongs to the originating composer draft from the
 moment it is selected. Pending and captured sources share the message limit
 of four distinct sessions. Capture preserves selection order, regardless of

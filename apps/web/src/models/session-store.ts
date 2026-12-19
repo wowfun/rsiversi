@@ -2861,6 +2861,18 @@ export class WorkbenchController {
     };
   }
 
+  prepareSessionFeedback(target:string, category:AnswerFeedback["category"], text:string) {
+    const input = {
+      producer:"rsi.feedback", request_id:randomHex(),
+      records:[{kind:"feedback/record",fact_anchor:this.#observedFactSeq,payload:{category,text:text.trim() || undefined}}],
+    };
+    return async () => {
+      const result = await this.mux.call<{target:string;body:{status:"committed"|"conflict"}}>(
+        `/api/v2/${SESSION_API}/session/append-plugin-records/1/mutation`, {target,input});
+      if (result.target !== target || result.body.status !== "committed") throw Error(t("feedback.unconfirmed"));
+    };
+  }
+
   feedbackFor({ id, factSeq }: Pick<ConversationEntry, "id" | "factSeq">) {
     const { activeSessionId } = this.store.getSnapshot();
     if (!activeSessionId || !factSeq) return null;

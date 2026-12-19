@@ -827,8 +827,13 @@ Earlier message actions appear on hover or keyboard focus. Touch screens and
 the newest message of each role keep their actions visible. Feedback controls
 expose their selected state to assistive technology.
 Opening a rating reads that answer's current saved feedback. The operator
-can submit a rating alone or include a category and an optional note. The
-dialog preserves nonblank notes verbatim. Selecting the displayed rating
+can submit a rating alone or include a category and an optional note.
+The seven category buttons expose selection with `aria-pressed`. Choosing
+the current category again clears it. A bare `/feedback` or Give feedback
+in the header action menu opens the same form for the selected session
+without rating a reply. A brief status over the composer acknowledges
+a recorded submission. Failures leave the open form editable. The
+dialog preserves nonblank message notes verbatim. Selecting the displayed rating
 again retracts it. A concurrent edit shows the current result and leaves
 the operator's draft available for review. Switching sessions closes the
 dialog and keeps late replies scoped to their original answer.

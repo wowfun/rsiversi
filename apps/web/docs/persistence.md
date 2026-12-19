@@ -60,6 +60,11 @@ Disconnect, workspace change and disposal release the local URLs. An upload
 finishing later still belongs to its original draft and cannot repopulate
 the released previews.
 
+Only explicit submission saves feedback. Session feedback appends one
+`feedback/record` to the owning Session with the selected category and
+trimmed comment when provided. Unsaved edits and acknowledgements stay
+in the open document. See [runtime](runtime.md) for retry behavior.
+
 Presentation-only layout and transcript view preferences live in browser-local
 `localStorage` (zero Host disk allocation, zero SQLite columns, zero OPFS locks):
 

@@ -4,39 +4,65 @@ import {
   type FeedbackRating, type SavedAnswerFeedback, type WorkbenchController,
 } from "../models/session-store.ts";
 
-export function openMessageFeedback(root: HTMLElement, controller: WorkbenchController,
-  article: HTMLElement, entry: ConversationEntry, rating: FeedbackRating) {
-  const editor = controller.feedbackFor(entry);
-  if (!editor) return;
+function acknowledge(root:HTMLElement, removed:boolean) {
+  root.querySelector(".rsi-feedback-toast")?.remove();
+  const notice = root.ownerDocument.createElement("div");
+  notice.className = "rsi-feedback-toast";
+  notice.setAttribute("role","status");
+  (root.querySelector(".rsi-composer") ?? root).append(notice);
+  notice.textContent = t(removed ? "feedback.retracted" : "feedback.sent");
+  setTimeout(()=>notice.remove(),2800);
+}
+
+export function openFeedback(root:HTMLElement, controller:WorkbenchController, opener:HTMLElement,
+  answer?:{entry:ConversationEntry; rating:FeedbackRating}) {
+  const session = controller.store.getSnapshot().activeSessionId;
+  const editor = answer && controller.feedbackFor(answer.entry);
+  if (!session || answer && !editor) return;
+  const current = () => editor ? editor.currentSession() : controller.store.getSnapshot().activeSessionId === session;
   const doc = root.ownerDocument;
   const dialog = doc.createElement("dialog");
   dialog.className = "rsi-feedback";
   const form = doc.createElement("form");
   const title = doc.createElement("h2");
   title.id = "rsi-feedback-title";
-  title.textContent = t(rating === "positive" ? "feedback.positiveTitle" : "feedback.negativeTitle");
-  dialog.setAttribute("aria-labelledby", title.id);
+  title.textContent = t(!answer ? "feedback.sessionTitle" :
+    answer.rating === "positive" ? "feedback.positiveTitle" : "feedback.negativeTitle");
+  dialog.setAttribute("aria-labelledby",title.id);
+
   const fields = doc.createElement("fieldset");
-  const categoryLabel = doc.createElement("label");
-  categoryLabel.textContent = t("feedback.reason");
-  const category = doc.createElement("select");
-  category.className = "rsi-select";
-  for (const value of ["", ...feedbackCategories]) {
-    const option = doc.createElement("option");
-    option.value = value;
-    option.textContent = t(value ? `feedback.${value}` : "feedback.noCategory");
-    category.append(option);
+  const categories = doc.createElement("div");
+  categories.setAttribute("role","group");
+  categories.setAttribute("aria-label",t("feedback.reason"));
+  let selected:AnswerFeedback["category"];
+  let send:ReturnType<WorkbenchController["prepareSessionFeedback"]> | undefined;
+  function choose(category:AnswerFeedback["category"]) {
+    selected = category;
+    send = undefined;
+    for (const chip of categories.children) {
+      chip.setAttribute("aria-pressed",String((chip as HTMLButtonElement).value === category));
+    }
   }
-  categoryLabel.append(category);
-  const noteLabel = doc.createElement("label");
-  noteLabel.textContent = t("feedback.note");
+  for (const value of feedbackCategories) {
+    const chip = doc.createElement("button");
+    chip.type = "button";
+    chip.className = "rsi-btn-ghost";
+    chip.value = value;
+    chip.textContent = t(`feedback.${value}`);
+    chip.setAttribute("aria-pressed","false");
+    chip.onclick = () => choose(value === selected ? undefined : value);
+    categories.append(chip);
+  }
+  const label = doc.createElement("label");
+  label.textContent = t("feedback.note");
   const note = doc.createElement("textarea");
   note.rows = 3;
   note.className = "rsi-input";
-  noteLabel.append(note);
-  fields.append(categoryLabel, noteLabel);
+  note.oninput = () => { send = undefined; };
+  label.append(note);
+  fields.append(categories,label);
   const status = doc.createElement("div");
-  status.setAttribute("role", "status");
+  status.setAttribute("role","status");
   const footer = doc.createElement("footer");
   const cancel = doc.createElement("button");
   cancel.type = "button";
@@ -47,66 +73,77 @@ export function openMessageFeedback(root: HTMLElement, controller: WorkbenchCont
   submit.type = "submit";
   submit.className = "rsi-btn";
   submit.textContent = t("feedback.submit");
-  footer.append(cancel, submit);
-  form.append(title, fields, status, footer);
+  footer.append(cancel,submit);
+  form.append(title,fields,status,footer);
   dialog.append(form);
   root.append(dialog);
 
-  let loaded = false;
+  let loaded = !answer;
   let head: SavedAnswerFeedback | null = null;
-  const busy = (pending: boolean) => {
+  function busy(pending:boolean) {
     fields.disabled = pending || !loaded;
     submit.disabled = pending;
-    dialog.setAttribute("aria-busy", String(pending));
-  };
-  const save = async (value: AnswerFeedback | null) => {
-    const result = await editor.change(head, value);
-    if (!dialog.open || !result) return;
-    head = result.current;
-    if (result.status === "saved") dialog.close();
-    else {
-      const label = head ? (head.value.rating === "positive" ? "feedback.helpful" : "feedback.unhelpful") : "feedback.unrated";
-      status.textContent = t("feedback.conflict", { rating: t(label) });
-    }
-  };
-  const update = async () => {
+    dialog.setAttribute("aria-busy",String(pending));
+  }
+  function done(removed = false) {
+    if (!dialog.open || !current()) return;
+    dialog.close();
+    acknowledge(root,removed);
+  }
+  async function update() {
+    if (submit.disabled) return;
     busy(true);
     status.textContent = "";
     try {
+      if (!answer || !editor) {
+        send ??= controller.prepareSessionFeedback(session!,selected,note.value);
+        await send();
+        done();
+        return;
+      }
+      const {entry,rating} = answer;
+      let value:AnswerFeedback | null = null;
       if (!loaded) {
         head = await editor.read();
-        if (!dialog.open || !editor.currentSession()) return;
+        if (!dialog.open || !current()) return;
         loaded = true;
         submit.textContent = t("feedback.submit");
-        if (head?.value.rating === rating) {
-          category.value = head.value.category ?? "";
-          note.value = head.value.note ?? "";
-          if (entry.rating === rating && entry.feedbackVersion === head.version) {
-            await save(null);
-          }
-        }
+        if (head?.value.rating !== rating) return;
+        choose(head.value.category);
+        note.value = head.value.note ?? "";
+        if (entry.rating !== rating || entry.feedbackVersion !== head.version) return;
       } else {
-        const reason = feedbackCategories.find(value => value === category.value);
-        await save({ rating, ...(reason && { category: reason }),
-          ...(note.value.trim() && { note: note.value }) });
+        value = {rating,...(selected && {category:selected}),...(note.value.trim() && {note:note.value})};
+      }
+      const result = await editor.change(head,value);
+      if (!dialog.open || !result) return;
+      head = result.current;
+      if (result.status === "saved") done(!value);
+      else {
+        const key = head ? (head.value.rating === "positive" ? "feedback.helpful" : "feedback.unhelpful") : "feedback.unrated";
+        status.textContent = t("feedback.conflict",{rating:t(key)});
       }
     } catch (error) {
-      status.textContent = String(error instanceof Error ? error.message : error);
+      status.textContent = error instanceof Error ? error.message : String(error);
       if (!loaded) submit.textContent = t("feedback.retry");
     } finally {
       busy(false);
     }
-  };
+  }
   form.onsubmit = event => { event.preventDefault(); void update(); };
   const unsubscribe = controller.store.subscribe(() => {
-    if (!editor.currentSession() && dialog.open) dialog.close();
+    if (!current() && dialog.open) dialog.close();
   });
-  dialog.addEventListener("close", () => {
+  dialog.addEventListener("close",()=>{
     unsubscribe();
     dialog.remove();
-    const glyph = rating === "positive" ? "thumb-up" : "thumb-down";
-    if (editor.currentSession()) article.querySelector<HTMLElement>(`[data-message-action="${glyph}"]`)?.focus();
-  }, { once: true });
+    if (!current()) return;
+    if (!answer) opener.focus({preventScroll:true});
+    else {
+      const glyph = answer.rating === "positive" ? "thumb-up" : "thumb-down";
+      opener.querySelector<HTMLElement>(`[data-message-action="${glyph}"]`)?.focus();
+    }
+  },{once:true});
   dialog.showModal();
-  void update();
+  if (answer) void update();
 }

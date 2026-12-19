@@ -14929,7 +14929,11 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   assert.equal(await rating.getAttribute('aria-pressed'), 'false');
   await rating.click();
   const dialog = page.locator('dialog.rsi-feedback');
-  await dialog.getByRole('combobox').selectOption('task-result');
+  const chips = dialog.getByRole('group').locator('button[aria-pressed]');
+  assert.equal(await chips.count(),7);
+  const task = dialog.locator('button[value="task-result"]');
+  await task.click();
+  assert.equal(await task.getAttribute("aria-pressed"),"true");
   await dialog.getByRole('textbox').fill('  Reviewed 界  ');
   if (process.env.RSI_WEB_REPORT) {
     await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -14940,6 +14944,7 @@ async function checkAnswerActions(page, locale, crossMidnight = false) {
   assert.deepEqual(await page.evaluate(() => window.__E2E__.feedback.value),
     {rating:'positive', category:'task-result', note:'  Reviewed 界  '});
   assert.equal(await rating.getAttribute('aria-pressed'), 'true');
+  await page.locator(".rsi-feedback-toast").waitFor();
   assert(await rating.evaluate(button => button === document.activeElement));
   const copy = last.getByRole('button', { name: locale === 'en' ? 'Copy message' : '复制消息' });
   await copy.click();

@@ -877,6 +877,10 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
         // Simulate transport still down so messageId is retained for idempotent retry!
         throw new MuxCallError("disconnected", "Still offline");
       }
+      if (path.includes("session/append-plugin-records")) {
+        if (calls.filter(call=>call.path===path).length === 1) throw new MuxCallError("outcome_unknown","Reply lost");
+        return {target:payload.target,body:{status:"committed"}};
+      }
       if (path.includes("session/change-message-feedback")) {
         if (feedbackOutcomeMode === "conflict") {
           return {
@@ -985,6 +989,14 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
   const assistantEntry = controller.store.getSnapshot().entries.find(e => e.effectId === "eff-1");
   assert.equal(assistantEntry?.rating, "negative");
   assert.equal(assistantEntry?.feedbackVersion, 9);
+  const write = controller.prepareSessionFeedback(controller.store.getSnapshot().activeSessionId, "other","  header  ");
+  await assert.rejects(write(), /Reply lost/);
+  await write();
+  const saved = calls.filter(call=>call.path.includes("session/append-plugin-records"));
+  assert.equal(saved.length,2);
+  assert.deepEqual(saved[0].payload,saved[1].payload);
+  assert.deepEqual(saved[1].payload.input.records[0].payload,{category:"other",text:"header"});
+  assert(!("checkpoint" in saved[0].payload.input));
   await controller.selectSession("another");
   assert.equal(await editor.change(conflict.current, null), null);
 });

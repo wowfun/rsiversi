@@ -17,7 +17,10 @@ With the same inputs, `node markdown-verify.mjs` follows real replies
 through the installed launcher. Ordinary Markdown incurs no formula module
 request. Settled formulas share one local module and render accessible
 MathML. The check also covers CJK emphasis, task lists, diff highlighting,
-inert HTML and a workspace link.
+inert HTML and a workspace link. The same session records feedback from
+the slash menu. Read the plugin segment back, compare the exact note and
+category and verify the conversation gains no human message. The header
+also opens the form without disturbing the draft.
 
 This fixture suite exercises the shipped zero-WASM static launcher (`/`),
 the repository-owned Web workbench (`/document/` over `WebModuleGraph`),

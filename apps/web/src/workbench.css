@@ -5096,7 +5096,39 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-feedback form, .rsi-feedback fieldset, .rsi-feedback label { display: grid; gap: 8px; }
 .rsi-feedback fieldset { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }
 .rsi-feedback h2 { margin: 0 0 8px; }
+.rsi-feedback [role="group"] { display: flex; flex-wrap: wrap; gap: 6px; }
+.rsi-feedback button[aria-pressed] {
+  font-size: 13px;
+  min-height: 32px;
+  border-radius: 18px;
+  border: 1px solid var(--rsi-border);
+  padding: 4px 11px;
+  white-space: normal;
+}
+.rsi-feedback button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--rsi-accent) 10%, transparent);
+  border-color: var(--rsi-accent-ink);
+  color: var(--rsi-accent-ink);
+  font-weight: 600;
+}
+.rsi-feedback-toast {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--rsi-text);
+  color: var(--rsi-surface);
+  border-radius: 18px;
+  padding: 7px 14px;
+  width: max-content;
+  max-width: 100%;
+  pointer-events: none;
+  font-size: 13px;
+}
 .rsi-feedback textarea { resize: vertical; }
+@media (pointer: coarse) {
+  .rsi-feedback button, .rsi-feedback button[aria-pressed] { min-height: 44px; }
+}
 .rsi-feedback footer { display: flex; justify-content: flex-end; gap: 8px; }
 .rsi-feedback button[type="submit"] { background: var(--rsi-accent-ink); color: var(--rsi-accent-fg); }
 .rsi-feedback [role="status"]:empty { display: none; }
