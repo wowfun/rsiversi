@@ -6,9 +6,8 @@ import {
   MuxCallError,
   MuxClient,
   MuxFrameKind,
-  decodeJsonPayload,
   decodeMuxFrame,
-  encodeJsonPayload,
+  randomHex,
   sha256Hex,
 } from "../src/kernel/mux-client.ts";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
@@ -485,6 +484,11 @@ test("catalog enumeration stops when a continued page repeats its cursor", async
   assert.deepEqual(setup.store.getSnapshot().configuredModels,[]);
 });
 
+test("request identifiers encode each random byte as two lowercase hex digits", () => {
+  assert.match(randomHex(),/^[0-9a-f]{32}$/);
+  assert.match(randomHex(5),/^[0-9a-f]{10}$/);
+});
+
 test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS work without page reload", async () => {
   for (const sample of ["", "abc", "RSIversi live capability 🚀\n".repeat(50)]) {
     const raw = Buffer.from(sample, "utf8");
@@ -569,7 +573,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
   assert.equal(slots.contributionsFor("conversation.composer.toolbar").length, 0);
 });
 
-test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never replays generation_retired or outcome_unknown", async () => {
+test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays generation_retired or outcome_unknown", async () => {
   const origFetch = globalThis.fetch;
   const seenEpochs = [];
   const bodies = [];
@@ -852,10 +856,6 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
     connect: async () => {},
     close: () => {},
     subscribe: () => () => {},
-    callRaw: async (_path, payload) => ({
-      jsonBytes: new TextEncoder().encode(JSON.stringify({ session_id: payload.session_id })),
-      binaryBytes: new Uint8Array(0),
-    }),
     call: async (path, payload) => {
       calls.push({ path, payload });
       if (path.includes("models/list/1")) {
@@ -1122,10 +1122,6 @@ test("session exports buffer Blob chunks synchronously and await native and brow
     bootstrapIdentity: async () => ({ deviceId: "dev-exp", hostEpoch: "ep-exp" }),
     connect: async () => {},
     close: () => {},
-    callRaw: async () => ({
-      jsonBytes: new TextEncoder().encode('{"session_id":"sess_exp"}'),
-      binaryBytes: new Uint8Array(0),
-    }),
     call: async () => ({}),
     subscribe: (path, _payload, handlers) => {
       if (path.includes("session/export/2/stream")) {
@@ -1452,10 +1448,6 @@ test("outcome_unknown status reconciliation treats { target, body: null } envelo
     connect: async () => {},
     close: () => {},
     subscribe: () => () => {},
-    callRaw: async (_path, req) => ({
-      jsonBytes: new TextEncoder().encode(JSON.stringify({ session_id: req.session_id })),
-      binaryBytes: new Uint8Array(0),
-    }),
     call: async path => {
       if (path.includes("session/model-selection/1")) {
         return { body: {
@@ -1521,4 +1513,25 @@ test("a failed desktop close hook vetoes its attempt and a later request can clo
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
   }
+});
+
+test("HTTP JSON uses the response text once, including no-body replies and domain failures", async t => {
+  const decoded = [];
+  t.mock.method(globalThis, "fetch", async path => ({
+    ok:path !== "/domain",
+    status:path === "/domain" ? 422 : 200,
+    text:async () => {
+      decoded.push(path);
+      if (path === "/lost/mutation") throw new Error("stream cut");
+      if (path === "/domain") return '{"reason":"重试"}';
+      return path === "/empty" ? "" : '{"greeting":"你好"}';
+    },
+    arrayBuffer:() => assert.fail("unexpected byte copy"),
+  }));
+  const mux = new MuxClient();
+  assert.deepEqual(await mux.httpCall("/read",{},undefined,false),{greeting:"你好"});
+  assert.equal(await mux.httpCall("/empty",{},undefined,false),null);
+  await assert.rejects(mux.httpCall("/domain",{},undefined,false), {kind:"domain",detail:{reason:"重试"}});
+  await assert.rejects(mux.httpCall("/lost/mutation",{},undefined,false), {kind:"outcome_unknown"});
+  assert.deepEqual(decoded,["/read","/empty","/domain","/lost/mutation"]);
 });

@@ -29,7 +29,6 @@ test("interpolateSurfaceTemplate and executeSurfaceAction interpolate bounded fi
     onStatusChange: () => () => {},
     connect: async () => {},
     close: () => {},
-    callRaw: async () => ({ jsonBytes: new Uint8Array(0), binaryBytes: new Uint8Array(0) }),
     call: async (path, req) => {
       diffCalls.push({ path, req });
       return {};
@@ -85,7 +84,6 @@ test("interpolateSurfaceTemplate and executeSurfaceAction interpolate bounded fi
 test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on cold historical sessions while projecting historicalSurface summaries, and re-subscribes after draft materialization", async () => {
   let materialized = false;
   const surfaceSubscriptions = [];
-  const encoder = new TextEncoder();
 
   const mockMux = {
     connected: true,
@@ -96,15 +94,6 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
     },
     async connect() {},
     close() {},
-    async callRaw(path, req) {
-      if (path.includes("/session/attach/")) {
-        return {
-          jsonBytes: encoder.encode(JSON.stringify({ session_id: req.session_id })),
-          binaryBytes: new Uint8Array(0),
-        };
-      }
-      return { jsonBytes: new Uint8Array(0), binaryBytes: new Uint8Array(0) };
-    },
     async call(path, req) {
       if (path.includes("/session/submit/")) {
         materialized = true;
@@ -337,7 +326,6 @@ test("closing or unmounting a focused surface restores keyboard focus and invali
     onStatusChange: () => () => {},
     connect: async () => {},
     close: () => {},
-    callRaw: async () => ({ jsonBytes: new Uint8Array(0), binaryBytes: new Uint8Array(0) }),
     call: async () => ({}),
     subscribe: () => () => {},
   });

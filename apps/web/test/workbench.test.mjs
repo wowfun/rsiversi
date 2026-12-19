@@ -798,8 +798,7 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
     subscribe: () => () => {},
     callRaw: async (path, payload) => {
       calls.push({ path, payload });
-      const bytes = new TextEncoder().encode(JSON.stringify({ session_id: payload.session_id }));
-      return { jsonBytes: bytes, binaryBytes: new Uint8Array(0) };
+      throw Error("Unexpected raw request");
     },
     call: async (path, payload) => {
       calls.push({ path, payload });
@@ -1014,10 +1013,6 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
     bootstrapIdentity: async () => ({ deviceId: "dev-pty", hostEpoch: "epoch-pty" }),
     connect: async () => {},
     close: () => {},
-    callRaw: async (_path, payload) => ({
-      jsonBytes: new TextEncoder().encode(JSON.stringify({ session_id: payload.session_id })),
-      binaryBytes: new Uint8Array(0),
-    }),
     subscribe: (path, payload, handlers) => {
       subRequests.push({ path, payload, handlers });
       if (path.includes("session/terminal-output")) {
@@ -1421,7 +1416,7 @@ test("a lost submit receipt recovers the accepted conversation in one history re
     const controller = new WorkbenchController({
       onStatusChange: () => () => {},
       close() {},
-      callRaw: async path => { calls.push(path); return {jsonBytes: new Uint8Array()}; },
+      callRaw: async path => { calls.push(path); throw Error("Unexpected raw request"); },
       async call(path, {target, input}) {
         calls.push(path);
         if (path.includes("/submit/")) {

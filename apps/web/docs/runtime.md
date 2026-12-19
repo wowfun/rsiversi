@@ -143,9 +143,9 @@ queues later frames. A sink failure or unsubscribe discards queued data.
 Receiving a terminal frame immediately stops credit grants while earlier
 items finish in order. The [credit window](../../../crates/rsi-api/http/README.md)
 counts completed items. End-handler failures reach the error handler once.
-Calls, subscriptions and raw
-file replies use the same JSON decoder. It accepts the text envelope directly
-or decodes the HTTP bytes, leaving binary attachments untouched.
+Calls, subscriptions and raw file replies parse their JSON text once.
+HTTP JSON responses use Fetch's text decoder, including error details.
+Only binary attachments and outbound binary requests need byte views.
 
 The HTTP transport supplies serialized JSON directly to Fetch. For a caller
 that supplies encoded bytes, it snapshots the selected byte range once so a
@@ -218,7 +218,9 @@ claim ahead of the observed Fact cursor starts the running indication in
 the same update that removes its queue item. The Fact supplies the row.
 A late claim for a Fact already seen cannot restart the Turn. The
 document retains no separate queue journal and requests a missing message body
-only on demand. Pagination follows the server's `next_before_seq` even
+only on demand. Replacement and withdrawal compare the operation, slot,
+expected message and independently computed request fingerprint against
+the receipt, including a receipt recovered by status lookup. Pagination follows the server's `next_before_seq` even
 across a fully filtered page. A tool intent can precede
 that cut or a backward page boundary. Its name and historical surface summary
 follow the matching Turn and effect into its result. Earlier pages can
@@ -332,6 +334,9 @@ denied write.
 
 Session exports (`session/export/2`) check the source, contiguous UTF-8 byte
 offsets, final length and EOF before closing the sink or releasing a download.
+The UTF-8 byte length of each encoded chunk feeds the offset and browser
+limit checks. The same bytes go to the sink. JSON envelope lengths include
+escaping and framing and cannot measure the exported payload.
 The export action opens the browser's available `showSaveFilePicker` on the
 user's click and saves the conversation selected at that click, including
 when the user changes conversations while choosing a file. Each chunk

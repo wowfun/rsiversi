@@ -463,22 +463,6 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
     async ensureHostEpoch() {
       return "epoch_ws";
     },
-    async callRaw(_path, req) {
-      const wsForSess = req?.session_id === "sess_b1" ? wsB : wsA;
-      const cwdForSess = req?.session_id === "sess_b1" ? "/repo/b" : "/repo/a";
-      return {
-        jsonBytes: new TextEncoder().encode(
-          JSON.stringify({
-            header: {
-              session_id: req?.session_id,
-              workspace_id: wsForSess,
-              working_directory: cwdForSess,
-            },
-          }),
-        ),
-        binaryBytes: new Uint8Array(0),
-      };
-    },
     async call(path, req, signal) {
       calls.push({ path, req, signal });
       if (path.includes("workspace-plugins/load/")) {

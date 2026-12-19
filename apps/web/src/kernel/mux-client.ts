@@ -39,43 +39,32 @@ export type MuxFrameKindByte = (typeof MuxFrameKind)[keyof typeof MuxFrameKind];
 export interface DecodedMuxFrame {
   kind: MuxFrameKindByte;
   muxId: number;
-  jsonText?: string;
   jsonBytes: Uint8Array;
   binaryBytes: Uint8Array<ArrayBuffer>;
 }
 
-type MuxPayload = Pick<DecodedMuxFrame, "jsonText" | "jsonBytes" | "binaryBytes">;
+interface MuxPayload {
+  jsonText: string;
+  binaryBytes: Uint8Array<ArrayBuffer>;
+}
+
+interface ReceivedFrame extends MuxPayload {
+  kind: MuxFrameKindByte;
+  muxId: number;
+}
 
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const emptyPayload = new Uint8Array(0);
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const input = bytes.buffer instanceof ArrayBuffer
     ? bytes as Uint8Array<ArrayBuffer>
     : new Uint8Array(bytes);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
-  let hex = "";
-  for (let i = 0; i < digest.length; i += 1) {
-    hex += digest[i]!.toString(16).padStart(2, "0");
-  }
-  return hex;
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", input)).toHex();
 }
 
 export function randomHex(byteCount = 16): string {
-  const bytes = new Uint8Array(byteCount);
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < byteCount; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += bytes[i]!.toString(16).padStart(2, "0");
-  }
-  return out;
+  return crypto.getRandomValues(new Uint8Array(byteCount)).toHex();
 }
 
 export function encodeMuxFrame(
@@ -126,20 +115,8 @@ export function encodeJsonPayload(payload: unknown): Uint8Array {
   return utf8Encoder.encode(JSON.stringify(payload === undefined ? {} : payload));
 }
 
-export function decodeJsonPayload<T = unknown>(bytes: Uint8Array): T {
-  const text = utf8Decoder.decode(bytes);
-  return JSON.parse(text) as T;
-}
-
-export function parseFrameJson<T = unknown>(frame: Pick<DecodedMuxFrame, "jsonText" | "jsonBytes">): T {
-  if (frame.jsonText !== undefined) {
-    return (frame.jsonText.length ? JSON.parse(frame.jsonText) : null) as T;
-  }
-  return (frame.jsonBytes.byteLength ? decodeJsonPayload<T>(frame.jsonBytes) : null) as T;
-}
-
-function hasFrameJson(frame: DecodedMuxFrame): boolean {
-  return frame.jsonText !== undefined ? frame.jsonText.length > 0 : frame.jsonBytes.byteLength > 0;
+export function parseFrameJson<T = unknown>({jsonText}: Pick<MuxPayload, "jsonText">): T {
+  return (jsonText ? JSON.parse(jsonText) : null) as T;
 }
 
 export class MuxCallError extends Error {
@@ -182,7 +159,7 @@ interface PendingCall extends PendingReply {
 
 interface ActiveStream extends PendingReply {
   deliveredSinceReplenish: number;
-  queued?: DecodedMuxFrame[];
+  queued?: ReceivedFrame[];
   closed: boolean;
   handlers: MuxSubscriptionHandlers<unknown>;
 }
@@ -463,7 +440,7 @@ export class MuxClient {
     jsonText: string,
   ): void {
     if (binaryLen === 0) {
-      this.#handleFrame(op, {kind, muxId, jsonText, jsonBytes: emptyPayload, binaryBytes: emptyPayload});
+      this.#handleFrame(op, {kind, muxId, jsonText, binaryBytes: emptyPayload});
       return;
     }
     if (!Number.isInteger(binaryLen) || binaryLen < 0) return;
@@ -497,7 +474,6 @@ export class MuxClient {
       kind: pending.kind,
       muxId,
       jsonText: pending.jsonText,
-      jsonBytes: emptyPayload,
       binaryBytes,
     });
   }
@@ -529,20 +505,16 @@ export class MuxClient {
     stream.handlers.onError?.(streamError(err));
   }
 
-  #handleFrame(op: Operation, frame: DecodedMuxFrame): void {
+  #handleFrame(op: Operation, frame: ReceivedFrame): void {
     if (!("handlers" in op)) {
       const pending = op;
       this.#operations.delete(frame.muxId);
       pending.detachAbort?.();
       if (frame.kind === MuxFrameKind.ReplyOk) {
-        pending.resolve({
-          jsonText: frame.jsonText,
-          jsonBytes: frame.jsonBytes,
-          binaryBytes: frame.binaryBytes,
-        });
+        pending.resolve(frame);
       } else if (frame.kind === MuxFrameKind.ReplyDomainError) {
         this.diagnostics?.record("domain");
-        const detail = hasFrameJson(frame) ? parseFrameJson<Record<string, unknown>>(frame) : null;
+        const detail = parseFrameJson<Record<string, unknown> | null>(frame);
         const msg =
           typeof detail?.message === "string"
             ? detail.message
@@ -561,7 +533,7 @@ export class MuxClient {
           ),
         );
       } else {
-        const detail = hasFrameJson(frame) ? parseFrameJson<{ code?: string }>(frame) : {};
+        const detail = parseFrameJson<{ code?: string } | null>(frame);
         const code = detail?.code ?? "api_error";
         this.diagnostics?.record(code === "outcome_unknown" ? "outcome_unknown" : "api");
         pending.reject(
@@ -580,7 +552,7 @@ export class MuxClient {
     else this.#deliverStream(op, frame);
   }
 
-  #deliverStream(stream: ActiveStream, frame?: DecodedMuxFrame): void {
+  #deliverStream(stream: ActiveStream, frame?: ReceivedFrame): void {
     while (frame && !stream.closed) {
       const {muxId, kind} = frame;
       if (kind !== MuxFrameKind.StreamItem) {
@@ -647,8 +619,8 @@ export class MuxClient {
     if (signal?.aborted) throw new MuxCallError("api", "Call aborted");
     const isMutation = path.endsWith("/mutation");
     if (!this.connected) {
-      const jsonBytes = await this.httpCallRaw(path, payload, signal, true, isMutation);
-      return { jsonBytes, binaryBytes: emptyPayload };
+      const jsonText = await this.#httpText(path, payload, signal, true, isMutation);
+      return { jsonText, binaryBytes: emptyPayload };
     }
     return new Promise((resolve, reject) => {
       const entry: PendingCall = {isMutation, resolve, reject};
@@ -690,19 +662,19 @@ export class MuxClient {
     return () => { this.#stopStream(muxId, entry); };
   }
 
-  async httpCallRaw(
+  async #httpText(
     path: string,
     payload: unknown = {},
     signal?: AbortSignal,
     includeEpoch = true,
     isMutation = path.endsWith("/mutation"),
-  ): Promise<Uint8Array> {
+  ): Promise<string> {
     const body = payload instanceof Blob ? payload
       : payload instanceof Uint8Array ? new Uint8Array(payload) : JSON.stringify(payload);
     if (includeEpoch && !this.#hostEpoch) {
       await this.ensureHostEpoch(signal);
     }
-    const sendOnce = async (): Promise<{ res: Response; rawBuf: Uint8Array; parsed: unknown }> => {
+    const sendOnce = async () => {
       const headers: Record<string, string> = {
         "content-type": typeof body === "string" ? "application/json" : "application/octet-stream",
         "x-rsi-csrf": "1",
@@ -713,6 +685,7 @@ export class MuxClient {
         headers["x-rsi-host-epoch"] = this.#hostEpoch;
       }
       let res: Response;
+      let text: string;
       try {
         res = await fetch(path, {
           method: "POST",
@@ -721,6 +694,7 @@ export class MuxClient {
           body,
           signal,
         });
+        text = await res.text();
       } catch (err) {
         if (signal?.aborted) {
           throw new MuxCallError("api", "Call aborted", err);
@@ -733,16 +707,12 @@ export class MuxClient {
           err,
         );
       }
-      const rawBuf = new Uint8Array(await res.arrayBuffer());
       let parsed: unknown = null;
-      if (!res.ok && rawBuf.byteLength > 0) {
-        try {
-          parsed = decodeJsonPayload(rawBuf);
-        } catch {
-          parsed = utf8Decoder.decode(rawBuf);
-        }
+      if (!res.ok && text) {
+        try { parsed = JSON.parse(text); }
+        catch { parsed = text; }
       }
-      return { res, rawBuf, parsed };
+      return { res, text, parsed };
     };
 
     let attempt = await sendOnce();
@@ -779,7 +749,7 @@ export class MuxClient {
         attempt.parsed,
       );
     }
-    return attempt.rawBuf;
+    return attempt.text;
   }
 
   async httpCall<T = unknown>(
@@ -788,8 +758,8 @@ export class MuxClient {
     signal?: AbortSignal,
     includeEpoch = true,
   ): Promise<T> {
-    const rawBuf = await this.httpCallRaw(path, payload, signal, includeEpoch);
-    return (rawBuf.byteLength ? decodeJsonPayload<T>(rawBuf) : null) as T;
+    const text = await this.#httpText(path, payload, signal, includeEpoch);
+    return (text ? JSON.parse(text) : null) as T;
   }
 
   close(): void {

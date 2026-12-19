@@ -5,6 +5,7 @@ import { blockLabel, type InputQueue, type QueueBlock, type QueueSlot } from "..
 import { SESSION_API } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 
+const encoder = new TextEncoder();
 const api = "/api/v2/" + SESSION_API + "/session/";
 
 type Receipt = {
@@ -32,7 +33,7 @@ async function change(mux: MuxClient, target: string, row: QueueSlot, replacemen
   }
   if (!receipt || receipt.operation_id !== input.operation_id || receipt.slot_id !== row.slot_id ||
       receipt.expected_message_id !== row.message_id || receipt.request_fingerprint !==
-        await sha256Hex(new TextEncoder().encode("rsi.queue-mutation.v1\0" + JSON.stringify(input)))) {
+        await sha256Hex(encoder.encode("rsi.queue-mutation.v1\0" + JSON.stringify(input)))) {
     throw new Error(t("queue.unknown"));
   }
   const outcome = receipt.outcome;

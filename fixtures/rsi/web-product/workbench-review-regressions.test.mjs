@@ -729,20 +729,13 @@ const mockMux = {
       const image = path.endsWith("/workspace-image/1/read");
       const preview = !image && window.__E2E__.nextPreview?.();
       return {
-        jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : {mime:"text/plain",version:preview?.version ?? "first"})),
+        jsonText: JSON.stringify(image ? "image/svg+xml" : {mime:"text/plain",version:preview?.version ?? "first"}),
         binaryBytes: new TextEncoder().encode(image
           ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>'
           : preview?.body ?? window.__E2E__.fileBody ?? '<strong>Workspace 文本</strong>'),
       };
     }
-    const ws = req?.session_id === "sess_b" ? wsB : wsA;
-    const cwd = req?.session_id === "sess_b" ? "/repo/b" : "/repo/a";
-    return {
-      jsonBytes: new TextEncoder().encode(JSON.stringify({
-        header: { session_id: req?.session_id, workspace_id: ws, working_directory: cwd },
-      })),
-      binaryBytes: new Uint8Array(0),
-    };
+    throw Error("Unexpected binary request " + path);
   },
   async call(path, req, signal) {
     if (path.includes("/session/reference-capture/")) {
