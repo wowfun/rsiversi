@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::{
     collections::BTreeMap,
     sync::{
-        LazyLock, Mutex, Weak,
+        Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Instant,
 };
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(any(unix, windows))]
@@ -24,10 +24,8 @@ mod platform;
 #[path = "unsupported.rs"]
 mod platform;
 
-static JOBS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(MAXIMUM_FILE_JOBS)));
-static TOKENS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(MAXIMUM_FILE_TOKENS)));
+static JOBS: Semaphore = Semaphore::const_new(MAXIMUM_FILE_JOBS);
+static TOKENS: Semaphore = Semaphore::const_new(MAXIMUM_FILE_TOKENS);
 static TOKEN_OWNERS: Mutex<TokenOwners> = Mutex::new(TokenOwners {
     owners: BTreeMap::new(),
     next_expiry: None,
@@ -38,7 +36,7 @@ static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 struct Resource {
     binding: FilesBinding,
     expires: Instant,
-    _permit: OwnedSemaphorePermit,
+    _permit: SemaphorePermit<'static>,
     data: platform::Resource,
 }
 #[derive(Debug, Default)]
@@ -57,11 +55,7 @@ struct Owner {
 #[derive(Debug)]
 struct Job {
     owner: Arc<Owner>,
-    _permit: OwnedSemaphorePermit,
-}
-enum JobAdmission {
-    Immediate,
-    Wait,
+    _permit: SemaphorePermit<'static>,
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -112,25 +106,19 @@ impl LocalFiles {
             drained.await;
         }
     }
-    async fn acquire(
-        &self,
-        admission: JobAdmission,
-        cancellation: &CancellationToken,
-    ) -> Result<Job> {
+    async fn acquire(&self, cancellation: &CancellationToken) -> Result<Job> {
         if cancellation.is_cancelled() || self.owner.stopped.is_cancelled() {
             return Err(FilesError::Cancelled);
         }
-        let permit = match Arc::clone(&JOBS).try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) if matches!(admission, JobAdmission::Immediate) => {
-                return Err(FilesError::Capacity);
-            }
-            Err(_) => tokio::select! {
+        let permit = if let Ok(permit) = JOBS.try_acquire() {
+            permit
+        } else {
+            tokio::select! {
                 biased;
                 () = cancellation.cancelled() => return Err(FilesError::Cancelled),
                 () = self.owner.stopped.cancelled() => return Err(FilesError::Cancelled),
-                permit = Arc::clone(&JOBS).acquire_owned() => permit.map_err(|_| FilesError::Cancelled)?,
-            },
+                permit = JOBS.acquire() => permit.map_err(|_| FilesError::Cancelled)?,
+            }
         };
         let mut state = self
             .owner
@@ -148,11 +136,10 @@ impl LocalFiles {
     }
     async fn run<T: Send + 'static>(
         &self,
-        admission: JobAdmission,
         cancellation: CancellationToken,
         operation: impl FnOnce(CancellationToken) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let job = self.acquire(admission, &cancellation).await?;
+        let job = self.acquire(&cancellation).await?;
         let stopped = cancellation.child_token();
         let _on_drop = stopped.clone().drop_guard();
         let result = tokio::task::spawn_blocking(move || {
@@ -234,18 +221,15 @@ impl TokenOwners {
     }
 }
 
-fn token_slot() -> Result<OwnedSemaphorePermit> {
-    if let Ok(permit) = TOKENS.clone().try_acquire_owned() {
+fn token_slot() -> Result<SemaphorePermit<'static>> {
+    if let Ok(permit) = TOKENS.try_acquire() {
         return Ok(permit);
     }
     let mut registry = TOKEN_OWNERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     registry.reclaim(Instant::now());
-    TOKENS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| FilesError::Capacity)
+    TOKENS.try_acquire().map_err(|_| FilesError::Capacity)
 }
 
 fn check(cancellation: &CancellationToken) -> Result<()> {
@@ -264,7 +248,7 @@ impl Files for LocalFiles {
         maximum: usize,
         cancellation: CancellationToken,
     ) -> Result<rsi_files_protocol::WorkspaceFile> {
-        self.run(JobAdmission::Immediate, cancellation, move |stop| {
+        self.run(cancellation, move |stop| {
             platform::read_workspace_file(&binding, path, maximum, &stop)
         })
         .await
@@ -276,7 +260,7 @@ impl Files for LocalFiles {
         maximum: usize,
         cancellation: CancellationToken,
     ) -> Result<Vec<u8>> {
-        self.run(JobAdmission::Immediate, cancellation, move |stop| {
+        self.run(cancellation, move |stop| {
             platform::read_host_file(&binding, &path, maximum, &stop)
         })
         .await
@@ -286,7 +270,7 @@ impl Files for LocalFiles {
         request: rsi_files_protocol::PathRead,
         cancellation: CancellationToken,
     ) -> Result<rsi_files_protocol::PathPage> {
-        self.run(JobAdmission::Wait, cancellation, move |stopped| {
+        self.run(cancellation, move |stopped| {
             platform::read_path(&request, &stopped)
         })
         .await
@@ -314,16 +298,12 @@ impl Files for LocalFiles {
         cancellation: CancellationToken,
     ) -> Result<OpenedFile> {
         let (binding, data, permit) = self
-            .run(
-                JobAdmission::Immediate,
-                cancellation.clone(),
-                move |stopped| {
-                    let permit = token_slot()?;
-                    let data = platform::open(&binding, path, kind, &stopped)?;
-                    check(&stopped)?;
-                    Ok((binding, data, permit))
-                },
-            )
+            .run(cancellation.clone(), move |stopped| {
+                let permit = token_slot()?;
+                let data = platform::open(&binding, path, kind, &stopped)?;
+                check(&stopped)?;
+                Ok((binding, data, permit))
+            })
             .await?;
         check(&cancellation)?;
         let mut registry = TOKEN_OWNERS
@@ -377,7 +357,7 @@ impl Files for LocalFiles {
             return Err(FilesError::Invalid);
         }
         let resource = self.resource(&binding, &token)?;
-        self.run(JobAdmission::Immediate, cancellation, move |stopped| {
+        self.run(cancellation, move |stopped| {
             resource.data.read(offset, maximum, &stopped)
         })
         .await
@@ -394,7 +374,7 @@ impl Files for LocalFiles {
             return Err(FilesError::Invalid);
         }
         let resource = self.resource(&binding, &token)?;
-        self.run(JobAdmission::Immediate, cancellation, move |stopped| {
+        self.run(cancellation, move |stopped| {
             resource.data.list(offset, maximum, &stopped)
         })
         .await
@@ -429,8 +409,7 @@ mod tests {
         use rsi_files_protocol::{PathRead, ReadPage, ReadPath};
         let _serial = SERIAL.lock().await;
         let lanes = JOBS
-            .clone()
-            .acquire_many_owned(u32::try_from(MAXIMUM_FILE_JOBS).unwrap())
+            .acquire_many(u32::try_from(MAXIMUM_FILE_JOBS).unwrap())
             .await
             .unwrap();
         let temporary = tempfile::tempdir().unwrap();
@@ -449,12 +428,26 @@ mod tests {
         let first = files.read_path(request.clone(), cancel.clone());
         let second = retiring.read_path(request.clone(), CancellationToken::new());
         let third = files.read_path(request, CancellationToken::new());
-        tokio::pin!(first, second, third);
+        let binding = FilesBinding::new(
+            FilesCaller::default(),
+            "query",
+            "test",
+            temporary.path().to_owned(),
+        )
+        .unwrap();
+        let workspace = files.read_workspace_file(
+            binding,
+            RelativePath::new(b"file").unwrap(),
+            128,
+            CancellationToken::new(),
+        );
+        tokio::pin!(first, second, third, workspace);
         tokio::select! {
             biased;
             result = &mut first => panic!("read ran without a lane: {result:?}"),
             result = &mut second => panic!("read ran without a lane: {result:?}"),
             result = &mut third => panic!("read ran without a lane: {result:?}"),
+            result = &mut workspace => panic!("workspace ignored job saturation: {result:?}"),
             () = std::future::ready(()) => {}
         }
         cancel.cancel();
@@ -466,6 +459,7 @@ mod tests {
             panic!("expected file")
         };
         assert_eq!(page.bytes.as_ref(), b"abc");
+        assert_eq!(workspace.await.unwrap().bytes, b"abc");
     }
 
     #[cfg(any(unix, windows))]
@@ -595,16 +589,12 @@ mod tests {
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             let waiter = tokio::spawn(async move {
                 service
-                    .run(
-                        JobAdmission::Immediate,
-                        CancellationToken::new(),
-                        move |stopped| {
-                            entered_tx.send(()).unwrap();
-                            release_rx.recv().unwrap();
-                            assert!(stopped.is_cancelled());
-                            Ok(())
-                        },
-                    )
+                    .run(CancellationToken::new(), move |stopped| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        assert!(stopped.is_cancelled());
+                        Ok(())
+                    })
                     .await
             });
             entered_rx.await.unwrap();
@@ -612,11 +602,14 @@ mod tests {
             assert!(waiter.await.unwrap_err().is_cancelled());
             releases.push(release_tx);
         }
-        assert!(matches!(
-            new.acquire(JobAdmission::Immediate, &CancellationToken::new())
-                .await,
-            Err(FilesError::Capacity)
-        ));
+        let cancel = CancellationToken::new();
+        let next = new.acquire(&cancel);
+        tokio::pin!(next);
+        tokio::select! {
+            biased;
+            result = &mut next => panic!("started while all earlier jobs were running: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
         let closing = old.clone();
         let close = tokio::spawn(async move {
             closing.close().await;
@@ -629,8 +622,7 @@ mod tests {
         assert!(!drain.is_finished());
         assert_eq!(old.owner.state.lock().unwrap().jobs, MAXIMUM_FILE_JOBS);
         assert!(matches!(
-            old.acquire(JobAdmission::Immediate, &CancellationToken::new())
-                .await,
+            old.acquire(&CancellationToken::new()).await,
             Err(FilesError::Cancelled)
         ));
         for release in releases {
@@ -645,10 +637,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(old.owner.state.lock().unwrap().jobs, 0);
-        let permit = new
-            .acquire(JobAdmission::Immediate, &CancellationToken::new())
-            .await
-            .unwrap();
+        let permit = next.await.unwrap();
         drop(permit);
         new.close().await;
     }

@@ -19,6 +19,9 @@ namespace and owns its handles; process-wide job/token permits survive waiter
 cancellation and generation retirement. Cleanup closes admission, cancels jobs,
 withdraws retained tokens and waits for actual blocking work to finish.
 Only the final job exiting during shutdown wakes drain waiters.
+All local reads share [the same cancellable admission](../protocol/README.md).
+A waiting operation retains its caller's arguments and any already selected
+token. It occupies no blocking thread.
 Token publication assigns a sequence and a fixed expiry together, so expired
 entries form a prefix of each owner's ordered tokens. Local continuation and
 release remove that prefix. A free token slot needs no cross-generation scan.
