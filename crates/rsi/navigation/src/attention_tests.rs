@@ -346,6 +346,39 @@ async fn maximum_width_sparse_attention_fits_without_dropping_targets() {
 }
 
 #[tokio::test]
+async fn seven_maximally_escaped_approvals_fit_a_full_attention_page() {
+    use rsi_session_protocol::ActivityRequest;
+    let owner = fixture();
+    let rows = (0..MAXIMUM_ENTRIES)
+        .map(|index| {
+            let mut row = pending(index, 0);
+            row.requests.truncate(usize::from(index < 7));
+            if let Some(ActivityRequest::Approval { request, .. }) = row.requests.first_mut() {
+                *request = "\0".repeat(4096);
+            }
+            row
+        })
+        .collect();
+    let mut entries = owner.residents(rows, Vec::new()).unwrap();
+    for row in &mut entries {
+        row.position.sequence = u64::MAX.to_string();
+    }
+    assert!(page_fits(&entries));
+    let page = owner.page(entries, false).unwrap();
+    page.validate().unwrap();
+    assert!(!page.truncated);
+    assert_eq!(page.entries.len(), MAXIMUM_ENTRIES);
+    assert_eq!(
+        page.entries
+            .iter()
+            .map(|row| row.targets.len())
+            .sum::<usize>(),
+        7
+    );
+    assert!(serde_json::to_vec(&page).unwrap().len() <= MAXIMUM_PAGE_BYTES);
+}
+
+#[tokio::test]
 async fn approval_targets_preserve_composite_ids_and_a_prefix_of_an_oversized_first_row() {
     use rsi_session_protocol::ActivityRequest;
     let mut row = pending(1, 0);

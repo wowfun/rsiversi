@@ -122,6 +122,35 @@ fn native_entry(
     }
 }
 
+// Sorted pages put every interaction first. Native Session and Turn IDs are
+// unescaped ASCII, wider than ACP IDs and generations. The fixed allowances
+// cover the envelope, row fields (including both decimal cursors), target
+// tags and separators. Only opaque request IDs may expand sixfold in JSON.
+fn page_fits(entries: &[Entry]) -> bool {
+    use rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
+    use rsi_session_protocol::ActivityRequest::{Approval, Question};
+
+    let mut bytes = 128 + entries.len() * (320 + MAXIMUM_AGENT_IDENTIFIER_BYTES);
+    for entry in entries
+        .iter()
+        .take_while(|row| row.status == Status::Waiting)
+    {
+        for target in &entry.targets {
+            let request = match target {
+                Target::Native {
+                    request: Approval { request, .. } | Question { request, .. },
+                }
+                | Target::External { request, .. } => request,
+            };
+            bytes += 128 + MAXIMUM_AGENT_IDENTIFIER_BYTES + 6 * request.len();
+        }
+        if bytes > MAXIMUM_PAGE_BYTES {
+            return false;
+        }
+    }
+    true
+}
+
 fn fitting_prefix<T: serde::Serialize>(items: &[T], mut remaining: usize, complete: bool) -> usize {
     for (index, item) in items.iter().enumerate() {
         // A complete page ends with `false`, one byte longer than `true`.
@@ -301,11 +330,7 @@ impl Attention {
             entries: Vec::new(),
             truncated: true,
         };
-        // Even 136 maximum-width identities with no targets fit. Waiting rows sort first.
-        if entries
-            .first()
-            .is_some_and(|entry| entry.status == Status::Waiting)
-        {
+        if !page_fits(&entries) {
             let room = MAXIMUM_PAGE_BYTES - measure_json(&page, MAXIMUM_PAGE_BYTES)?;
             let keep = fitting_prefix(&entries, room, !truncated);
             if keep == 0 {

@@ -66,9 +66,10 @@ starts on first poll and retires on abandonment or shutdown. An accepted mark
 settles even if its caller disconnects. Neither operation hydrates a Session. The live feed coalesces reading changes and
 rechecks visibility before publishing each replacement. Cold reminders are
 resolved in batches of 64. The page retains the first authorized entries in
-priority and identity order across resident and cold Sessions. Pages without
-targets fit by construction. For dense pages the Host counts the actual envelope
-and whole rows, including separators. The [attention contract](../navigation-api/README.md) covers the case where the first row alone exceeds the limit. It also samples
+priority and identity order across resident and cold Sessions. The Host
+uses the bounded identity widths and pending request lengths to skip JSON
+measurement when the whole page fits even under maximum escaping. Only exact
+encoded sizes may cause a cut, including the envelope and separators. The [attention contract](../navigation-api/README.md) covers the case where the first row alone exceeds the limit. It also samples
 the other activity owners for changes in running work, access or human interaction.
 
 Storage failures use the [Domain API projection](../../rsi-storage/domain/README.md).
