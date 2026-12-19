@@ -2715,6 +2715,7 @@ export function mountWorkbenchApp(
         const query = activeQuery;
         return query ? entries.filter(entry => matchesTrajectory(entry, query)) : entries;
       }
+      const previousTurns = lastTurns;
       lastTurns = assembleConversationTurns(entries, previous);
       const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
       const focused = doc.activeElement?.closest<HTMLElement>(".rsi-reasoning");
@@ -2722,9 +2723,12 @@ export function mountWorkbenchApp(
         const turn = focused.parentElement!.dataset.turnId;
         if (turn) manualDisclosures.set("turn:" + turn, true);
       }
-      return projectFoldedChatItems(lastTurns, policy, manualDisclosures, lastRunning,
-        detailed ? turn => controller.turnUsage(turn) : undefined,
-        ownHistory ? turn => controller.canOfferAction(turn) : undefined, messages?.hasTurnControls());
+      return projectFoldedChatItems(lastTurns, policy, manualDisclosures, {
+        previous:previousTurns, lastTurnRunning:lastRunning,
+        turnUsage:detailed ? turn => controller.turnUsage(turn) : undefined,
+        canOfferAction:ownHistory ? turn => controller.canOfferAction(turn) : undefined,
+        turnControls:messages?.hasTurnControls(),
+      });
     };
 
     const renderTurnFoldEl = (

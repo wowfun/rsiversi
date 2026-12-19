@@ -1273,7 +1273,7 @@ test("work details distinguish running and historical groups and preserve every 
   ].map(row => ({...row,turnId:"first"}));
   const turns = assembleConversationTurns(rows);
   const project = (viewMode, running, foldedReplies = "all", overrides = new Map()) =>
-    projectFoldedChatItems(turns, {viewMode, collapseTiming:"completion", foldedReplies}, overrides, running);
+    projectFoldedChatItems(turns, {viewMode, collapseTiming:"completion", foldedReplies}, overrides, {lastTurnRunning:running});
   const ids = items => items.filter(i => i.kind === "entry").map(i => i.key);
   for (const mode of ["compact","standard","detailed"]) {
     const settled = project(mode,false);
@@ -1320,7 +1320,7 @@ test("an interleaved human message keeps its position with one visible Turn and 
   assert.deepEqual(items.filter(row=>row.tail?.compare).map(row=>row.key), ["answer"]);
   const running = projectFoldedChatItems(assembleConversationTurns(entries.slice(0,3)), {
     viewMode:"detailed",collapseTiming:"completion",foldedReplies:"all",
-  },new Map(),true);
+  },new Map(),{lastTurnRunning:true});
   assert.deepEqual(running.map(row=>row.key), ["start","explain","read"]);
 });
 
@@ -1350,12 +1350,36 @@ test("settled turns project each successfully presented file once with its lates
     record("unknown", "one", "64", "", false, 2), record("two", "two", "65", "Later"),
   ]);
   const policy = {viewMode:"standard", collapseTiming:"completion", foldedReplies:"all"};
-  const project = running => projectFoldedChatItems(turns, policy, new Map(), running);
+  const project = running => projectFoldedChatItems(turns, policy, new Map(), {lastTurnRunning:running});
   const cards = items => items.filter(row => row.kind === "turn-tail").map(row => row.tail.files);
   const earlier = [{path:"61",description:"Final"},{path:"62",description:"Second"}];
   assert.deepEqual(cards(project(true)), [earlier]);
   assert.deepEqual(cards(project(false)), [earlier, [{path:"65",description:"Later"}]]);
   assert.equal(project(true).find(row => row.kind === "turn-fold" && row.turnNumber === 2).isStreaming, true);
+});
+
+test("projection reuses settled rows only within the same folding boundary", () => {
+  const policy = {viewMode:"standard",collapseTiming:"next-input",foldedReplies:"final"};
+  const entries = Array.from({length:2},(_,i)=>[
+    {id:i+"q",role:"user",turnId:"t"+i,text:"Question"},
+    {id:i+"s",role:"assistant",turnId:"t"+i,text:"Step"},
+    {id:i+"a",role:"assistant",turnId:"t"+i,text:"Done"},
+  ]).flat();
+  const previous = assembleConversationTurns(entries);
+  const earlier = projectFoldedChatItems(previous, policy, new Map());
+  const next = assembleConversationTurns([...entries,{id:"next",role:"user",turnId:"third",text:"More"}],entries);
+  const rows = projectFoldedChatItems(next, policy, new Map(), {previous});
+  assert.equal(rows[0],earlier[0]);
+  assert.equal(rows.find(item=>item.key==="0a"),earlier.find(item=>item.key==="0a"));
+  assert.equal(earlier.some(item=>item.key==="1s"),true);
+  assert.equal(rows.some(item=>item.key==="1s"),false);
+  assert.deepEqual(rows,projectFoldedChatItems(next.slice(),policy,new Map()));
+  const manual = projectFoldedChatItems(next,policy,new Map([["turn:t0",true]]),{previous});
+  assert(manual.some(item=>item.key==="0s"));
+  const detailed = projectFoldedChatItems(next,policy,new Map(),{
+    previous,turnUsage:()=>({input_tokens:1,output_tokens:2}),
+  });
+  assert.equal(detailed.find(item=>item.key==="0a").tail.tokens.output_tokens,2);
 });
 
 test("history updates reuse the exact prefix of intact turns", () => {
@@ -1394,8 +1418,8 @@ test("turn controls reuse a finished answer and do not change the plain projecti
     {id:"a",role:"assistant",turnId:"a",factSeq:2,text:"Yes"},
     {id:"next",role:"user",turnId:"b",factSeq:3,text:"Next"},
   ]);
-  const project = (running, controls) => projectFoldedChatItems(turns, policy, new Map(), running,
-    undefined, undefined, controls);
+  const project = (running, controls) => projectFoldedChatItems(turns, policy, new Map(),
+    {lastTurnRunning:running,turnControls:controls});
   const plain = project(false, false);
   assert.equal(plain.some(row=>row.tail),false);
   const withActions = project(false, true);
@@ -1413,7 +1437,7 @@ test("a closed turn keeps its files and actions with the last reply or in one st
     toolResult:{value:{presented:{version:1, files:[{path_hex:"61",description:"Report"}]}}}};
   const reply = {id:"reply", role:"assistant", turnId:"work", text:"Done"};
   const project = (entries, running = false) =>
-    projectFoldedChatItems(assembleConversationTurns(entries), policy, new Map(), running, () => tokens);
+    projectFoldedChatItems(assembleConversationTurns(entries), policy, new Map(), {lastTurnRunning:running,turnUsage:()=>tokens});
   const complete = project([tool, reply]);
   assert.deepEqual(complete.map(row => row.kind), ["turn-fold","entry"]);
   const tail = complete.at(-1).tail;

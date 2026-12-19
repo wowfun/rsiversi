@@ -25,7 +25,7 @@ test("only an assistant answer offers an action and Copy retains the exact sourc
   const second = entry(offer, {id:"assistant-2",factSeq:6});
   const turns = assembleConversationTurns([first,second]);
   const display = (enabled, running = false, viewMode = "standard") =>
-    projectFoldedChatItems(turns, {...policy,viewMode}, new Map(), running, undefined, () => enabled);
+    projectFoldedChatItems(turns, {...policy,viewMode}, new Map(), {lastTurnRunning:running,canOfferAction:()=>enabled});
   for (const row of display(false)) {
     assert.notEqual(row.kind, "action-card");
     assert.equal(row.displayText, undefined);
@@ -40,7 +40,7 @@ test("only an assistant answer offers an action and Copy retains the exact sourc
     assert.equal(items.find(x => x.entry === second).displayText,undefined);
   }
   assert.equal(display(false).some(row => row.kind === "action-card"),false);
-  const folded = projectFoldedChatItems(turns,{...policy,foldedReplies:"final"}, new Map(), false, undefined, () => true);
+  const folded = projectFoldedChatItems(turns,{...policy,foldedReplies:"final"}, new Map(), {canOfferAction:()=>true});
   assert.equal(folded.some(row => row.entry === first),false);
   assert.deepEqual(folded.filter(row => row.kind === "action-card").map(row => row.card.answer),[4]);
 });

@@ -269,10 +269,13 @@ export function projectFoldedChatItems(
   turns: readonly AssembledTurn[],
   policy: FoldingPolicy,
   manualDisclosures: ReadonlyMap<string, boolean>,
-  lastTurnRunning = false,
-  turnUsage?: (turnId: string) => TokenCounts | undefined,
-  canOfferAction?: (turnId: string) => boolean,
-  turnControls = false,
+  {previous, lastTurnRunning = false, turnUsage, canOfferAction, turnControls}: {
+    previous?: readonly AssembledTurn[];
+    lastTurnRunning?: boolean;
+    turnUsage?(turnId: string): TokenCounts | undefined;
+    canOfferAction?(turnId: string): boolean;
+    turnControls?: boolean;
+  } = {},
 ): readonly FoldedChatItem[] {
   // Mutable observation state lives outside the memoized transcript.
   let canCache = manualDisclosures.size === 0 && !turnUsage;
@@ -285,11 +288,24 @@ export function projectFoldedChatItems(
   }
 
   const isVerbose = policy.viewMode === "verbose";
-  const delayFrom = policy.collapseTiming === "next-input" && !isVerbose
-    ? Math.max(0, turns.findLastIndex(turn => turn.userEntries.length > 0 || turn.interleaved)) : turns.length;
+  const foldBoundary = (list: readonly AssembledTurn[]) => policy.collapseTiming === "next-input" && !isVerbose
+    ? Math.max(0, list.findLastIndex(turn => turn.userEntries.length > 0 || turn.interleaved)) : list.length;
+  const delayFrom = foldBoundary(turns);
   const items: FoldedChatItem[] = [];
+  const prior = canCache && previous && projectedCache.get(previous)?.get(policyKey);
+  let first = 0;
+  if (prior && previous) {
+    // A new input can close the preceding turn without changing its entries.
+    const end = Math.min(delayFrom, foldBoundary(previous),
+      Math.min(turns.length, previous.length) - Number(lastTurnRunning));
+    while (first < end && turns[first] === previous[first]) first++;
+    for (const row of prior) {
+      if ((row.kind === "turn-tail" ? row.tail.turnNumber : row.turnNumber) > first) break;
+      items.push(row);
+    }
+  }
 
-  for (let idx = 0; idx < turns.length; idx++) {
+  for (let idx = first; idx < turns.length; idx++) {
     const turn = turns[idx]!;
     const isLastTurn = idx === turns.length - 1;
 
