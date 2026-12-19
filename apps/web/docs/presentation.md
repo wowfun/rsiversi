@@ -1836,8 +1836,11 @@ catalog, focus moves to Add source.
 Discover shows the selected packages and
 lets the owner choose a signed repository, search an authenticated listing
 locally and review the package and source before installation. One row per
-package combines its installation status and available actions. Installed
-packages absent from the source remain removable. Matching digests identify
+package combines its installation status and available actions. Loading
+more installed packages filters only the new rows against the current
+query. Focus goes to the first new matching action, then Load more or
+Refresh if there is none. Installed packages absent from the source remain
+removable. Matching digests identify
 an installed package. A differing digest is a replacement,
 without assuming a newer version. A source selection
 lasts until the service restarts. Removal identifies the exact installed

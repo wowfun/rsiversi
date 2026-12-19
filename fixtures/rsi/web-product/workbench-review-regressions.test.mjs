@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkMarketPages(context, serverOrigin, locale);
     await checkAddActions(context, serverOrigin, locale);
     await checkPluginRows(context, serverOrigin, locale);
     await checkPluginSubjects(context, serverOrigin, locale);
@@ -6346,6 +6347,58 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkMarketPages(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,mux=env.controller.mux;
+      const call=mux.call.bind(mux);
+      env.pagesRead=0;
+      mux.call=(path,...args)=>{
+        if (!path.includes("/package-market/status/")) return call(path,...args);
+        const start=32*env.pagesRead++;
+        return Promise.resolve({
+          more:start<64,listing:null,default_source:null,
+          installed:Array.from({length:32},(_,i)=>({name:"tool-"+(start+i),digest:"fixture"})),
+        });
+      };
+    });
+    const market=page.locator("#rsi-plugins-discover");
+    await page.locator('[data-plugin-tab="discover"]').click();
+    const search=market.locator(".rsi-market > input"),more=market.locator(".rsi-market > button");
+    await search.fill(" TOOL-6 ");
+    const visible=market.locator("[data-package]:visible");
+    assert.equal(await visible.count(),1);
+    await market.locator("[data-package]").evaluateAll(nodes=>{
+      const env=window.__E2E__;
+      env.scans=0;
+      for (const row of nodes) {
+        const dataset=row.dataset;
+        Object.defineProperty(row,"dataset",{get(){ ++env.scans; return dataset; }});
+      }
+    });
+    await more.click();
+    const reads=await page.evaluate(()=>window.__E2E__.scans);
+    console.info("old package reads",reads);
+    assert.equal(reads,0);
+    assert.equal(await visible.count(),5);
+    assert.equal(await market.locator("[data-package] button:focus").evaluate(el=>el.closest("[data-package]").dataset.package),"tool-60");
+    await search.fill("missing");
+    await more.click();
+    assert.equal(await visible.count(),0);
+    assert.ok(await market.locator(".rsi-market-header button:focus").count());
+    await search.clear();
+    assert.equal(await visible.count(),96);
+    assert.equal(await page.evaluate(()=>window.__E2E__.pagesRead),3);
+  } finally { await page.close(); }
 }
 
 async function checkAddActions(context,origin,locale) {

@@ -140,19 +140,24 @@ export function mountPackageMarket(
     return node;
   }
 
-  function filter() {
+  function filter(from: number) {
     const query = search.value.trim().toLowerCase();
-    let found = false;
-    for (const node of offers.children) {
-      const entry = node as HTMLElement;
-      entry.hidden = !entry.dataset.package!.includes(query);
-      if (!entry.hidden) found = true;
+    const rows = offers.children;
+    let first: HTMLElement | undefined;
+    for (let i = from; i < rows.length; i++) {
+      const entry = rows[i] as HTMLElement;
+      const hide = !!query && !entry.dataset.package!.includes(query);
+      if (entry.hidden !== hide) entry.hidden = hide;
+      if (!hide) first ??= entry;
     }
-    search.hidden = !offers.childElementCount;
-    empty.hidden = found || !intro.hidden;
-    empty.textContent = t(offers.childElementCount ? "market.noMatches" : state?.listing ? "market.incompatible" : "market.empty");
+    if (!from) {
+      search.hidden = !rows.length;
+      empty.textContent = t(rows.length ? "market.noMatches" : state?.listing ? "market.incompatible" : "market.empty");
+    }
+    if (!from || first) empty.hidden = !!first || !intro.hidden;
+    return first;
   }
-  search.addEventListener("input", filter, {signal:lifetime.signal});
+  search.addEventListener("input", () => filter(0), {signal:lifetime.signal});
 
   function draw(selection: Selection) {
     const listing = selection.listing;
@@ -168,6 +173,7 @@ export function mountPackageMarket(
       }
     }
     appendPackages(selection.installed);
+    filter(0);
     more.hidden = !selection.more;
   }
 
@@ -175,7 +181,6 @@ export function mountPackageMarket(
     for (const item of items) {
       if (!listed.has(item.name)) offers.append(row(item, item.digest));
     }
-    filter();
   }
 
   async function request(operation: Operation, body: { name?: string; after?: string; listing?: string; url?: string; public_key?: string }, initial = false) {
@@ -197,7 +202,7 @@ export function mountPackageMarket(
         const next = offers.childElementCount;
         appendPackages(selection.installed);
         more.hidden = !selection.more;
-        const added = offers.querySelector<HTMLButtonElement>(`:scope > :nth-child(n+${next+1}):not([hidden]) button`);
+        const added = filter(next)?.querySelector("button");
         (added ?? (selection.more ? more : refresh)).focus();
         return;
       }
