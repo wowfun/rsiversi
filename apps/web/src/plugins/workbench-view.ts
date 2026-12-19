@@ -2,7 +2,7 @@ import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
 import { renderPresentedFiles } from "../features/conversation/presented-files.ts";
-import { tabList } from "../primitives/tab-list.ts";
+import { createInspectorTabs } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
@@ -3358,102 +3358,10 @@ export function mountWorkbenchApp(
     if (saved) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
   }
 
-  let syncPluginButtons: (() => void) | undefined;
-  function buildDockTabs(dockState: DockLayoutState) {
-    const strip = tabList(doc, "manual");
-    strip.className = "rsi-dock-tablist";
-    strip.setAttribute("aria-label", t("dock.tabs"));
-    strip.dataset.dockTablist = "true";
-
-    const addTabButton = (tab: RightDockTab, label: string) => {
-      const isSelected = rightDockTabEquals(dockState.rightTab, tab);
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", String(isSelected));
-      btn.tabIndex = isSelected ? 0 : -1;
-      if (isSelected) {
-        btn.id = "rsi-inspector-selected";
-        btn.setAttribute("aria-controls", "rsi-inspector-content");
-      }
-      btn.dataset.dockStripTab = rightDockTabDatasetValue(tab);
-      btn.className = "rsi-dock-tab";
-      btn.title = label;
-      btn.textContent = truncateDockTabTitle(label);
-      if (btn.textContent !== label) btn.setAttribute("aria-label", label);
-      btn.addEventListener("click", event => {
-        if (isSelected) {
-          strip.closest<HTMLElement>("[popover]")?.hidePopover();
-          return;
-        }
-        dock.selectRightTab(tab);
-        if (event.detail === 0) doc.getElementById("rsi-inspector-selected")?.focus();
-        activateInspectorTab(tab, true);
-      });
-      strip.append(btn);
-      if (tab.kind === "browser") {
-        btn.addEventListener("auxclick", event => {
-          if (event.button !== 1) return;
-          event.preventDefault();
-          closeAndForgetBrowserTab(tab.id);
-        });
-        const close = iconButton("close", `${t("dock.closeTab")}: ${label}`, () => {
-          closeAndForgetBrowserTab(tab.id);
-          doc.getElementById("rsi-inspector-selected")?.focus();
-        });
-        close.className = "rsi-dock-tab-close";
-        close.dataset.closeBrowserTab = tab.id;
-        strip.append(close);
-      }
-      return btn;
-    };
-
-    for (const tab of BUILTIN_RIGHT_DOCK_TABS) addTabButton({kind:"builtin", tab}, t(`dock.${tab}`));
-    for (const {id, target} of dockState.browserTabs) {
-      addTabButton({kind:"browser", id}, target?.title ?? t("dock.browser"));
-    }
-    const lastNative = strip.lastElementChild!;
-    const buttons = new Map<string, HTMLButtonElement>();
-    syncPluginButtons = () => {
-      const focused = strip.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null;
-      for (const [key, button] of buttons) {
-        if (pluginTabs.has(key)) continue;
-        button.remove();
-        buttons.delete(key);
-      }
-      let after = lastNative;
-      for (const [key, item] of pluginTabs) {
-        const title = item.title?.trim() || item.id;
-        let button = buttons.get(key);
-        if (button?.title !== title) {
-          button?.remove();
-          button = addTabButton({kind:"plugin", key}, title);
-          buttons.set(key, button);
-        }
-        if (button.previousElementSibling !== after) strip.insertBefore(button, after.nextSibling);
-        after = button;
-      }
-      if (focused && doc.activeElement !== focused) {
-        (strip.contains(focused) ? focused : doc.getElementById("rsi-inspector-selected"))?.focus();
-      }
-    };
-    syncPluginButtons();
-    if (browserFeatureEnabled) {
-      const add = iconButton("plus", t("dock.newBrowser"), () => {
-        const id = dock.openBrowserTab();
-        mountedBrowsers.get(id)?.handle.focusAddress();
-      });
-      add.dataset.dockAction = "new-browser";
-      strip.append(add);
-    }
-    return strip;
-  }
-
-  function refreshDockTabs(dockState: DockLayoutState) {
-    const strip = rightAside.querySelector(".rsi-dock-tablist");
-    if (!strip) return;
-    strip.replaceWith(buildDockTabs(dockState));
-    revealSelectedTab();
+  let dockTabs: ReturnType<typeof createInspectorTabs> | undefined;
+  function releaseDockTabs() {
+    dockTabs?.dispose();
+    dockTabs = undefined;
   }
 
   function revealSelectedTab() {
@@ -3465,7 +3373,21 @@ export function mountWorkbenchApp(
     header.className = "rsi-dock-header";
     const grip = doc.createElement("span");
     grip.className = "rsi-dock-grip";
-    header.append(grip, buildDockTabs(dockState));
+    dockTabs = createInspectorTabs(doc, dockState.rightTab, pluginTabs, composition.handles["sidebar.right.pane.tab.title"], {
+      select(tab, keyboard) {
+        dock.selectRightTab(tab);
+        if (keyboard) doc.getElementById("rsi-inspector-selected")?.focus();
+        activateInspectorTab(tab, true);
+      },
+      icon:iconButton,
+      close:closeAndForgetBrowserTab,
+      add() {
+        const id = dock.openBrowserTab();
+        mountedBrowsers.get(id)?.handle.focusAddress();
+      },
+    });
+    dockTabs.update(dockState, browserFeatureEnabled);
+    header.append(grip, dockTabs.strip);
 
     const toggle = (action: "split" | "float" | "fullscreen", pressed: boolean, invoke: () => void) => {
       const button = iconButton(action, t(`dock.${action}`), invoke);
@@ -3702,8 +3624,8 @@ export function mountWorkbenchApp(
     readPane = undefined;
     clearSecondary();
     clearReviewHighlights();
+    releaseDockTabs();
     if (rightAside.hidden) {
-      syncPluginButtons = undefined;
       unmountRightPlugin();
       rightAside.replaceChildren();
       return;
@@ -4043,6 +3965,7 @@ export function mountWorkbenchApp(
       chatFlow?.show(false);
       durableRows.messages?.show();
       quotePreview.dismiss();
+      releaseDockTabs();
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {
@@ -4232,7 +4155,7 @@ export function mountWorkbenchApp(
     if (primaryChanged) {
       renderRightDock();
     } else {
-      if (tabsChanged) refreshDockTabs(next);
+      if (tabsChanged) dockTabs?.update(next, browserFeatureEnabled);
       if (secondaryChanged || compactChanged) {
         readPane?.layout?.(next.isCompactViewport && !next.secondaryTab);
       }
@@ -4313,7 +4236,7 @@ export function mountWorkbenchApp(
     const previous = dock.store.getSnapshot();
     dock.reconcilePluginTabs(pluginTabs);
     if (previous === dock.store.getSnapshot()) {
-      syncPluginButtons?.();
+      dockTabs?.update(previous, browserFeatureEnabled);
       if (previous.rightTab.kind === "plugin" && mountedRightPlugin &&
           mountedRightPlugin.item !== pluginTabs.get(previous.rightTab.key)) {
         mountPluginPane(previous.rightTab.key, mountedRightPlugin.content);
@@ -4719,6 +4642,7 @@ export function mountWorkbenchApp(
       mountedBrowsers.clear();
       fileTransfers.cancel();
       unsubInspectorSlots();
+      releaseDockTabs();
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);

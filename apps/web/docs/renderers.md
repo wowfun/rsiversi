@@ -174,6 +174,13 @@ and enforce the complete client composition contract:
   viewport on touch screens. Removing the icon leaves
   keyboard focus on the toggle. Idle Agents and a different Session do
   not keep the old indicator.
+- `sidebar.right.pane.tab.title` presents inline, noninteractive content
+  inside an inspector tab. Its key is the built-in tab name, `browser`
+  or the full plugin dock key. The renderer receives `tabId` (including
+  the occurrence for Browser), `title` and `selected`. The native button
+  owns focus, keyboard activation, the tooltip and the accessible name.
+  A title change updates just that occurrence. Closing the pane,
+  changing Session or removing the tab releases its renderer.
 - After a successful child history read, `sidebar.chat.conversation`
   presents the read-only list. Its fallback uses `conversation.content`.
   Both receive `childSessionId` and `placeHistory(element)` to place the

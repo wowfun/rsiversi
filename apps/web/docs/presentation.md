@@ -67,7 +67,9 @@ load a comparison. Repeatable tabs support close and middle-click actions.
 Adding or removing an unrelated tab keeps the current panes, input, focus
 and scroll positions. A new registration of the selected plugin
 releases its old renderer even when the function is reused. The secondary
-pane and its directory observation stay in place.
+pane and its directory observation stay in place. A custom tab label
+retains the complete accessible name and tooltip. Navigating a Browser tab
+keeps focus and labels on other tabs intact.
 
 At 560 pixels of available panel width the split action opens Diff Review
 beside the current view, or Files beside Diff Review. The action to close

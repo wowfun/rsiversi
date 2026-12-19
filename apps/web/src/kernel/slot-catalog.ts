@@ -132,7 +132,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "sidebar.panellist.actions": slot("list", "root"),
   "sidebar.panellist.trailing": slot("list", "root", true),
   "sidebar.right.pane.tab": slot("keyed", "session"),
-  "sidebar.right.pane.tab.title": slot("keyed", "session"),
+  "sidebar.right.pane.tab.title": slot("keyed", "session", true),
   "sidebar.right.tab.document": slot("keyed", "session"),
   "sidebar.right.tab.document.action": slot("keyed", "session"),
   "sidebar.right.tab.document.actions": slot("list", "session"),

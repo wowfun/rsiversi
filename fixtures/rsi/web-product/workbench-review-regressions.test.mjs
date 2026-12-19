@@ -1449,6 +1449,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkInspectorTitles(context, serverOrigin, locale);
     await checkInspectorPeers(context, serverOrigin, locale);
     await checkCommandResult(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
@@ -6232,6 +6233,71 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkInspectorTitles(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:920,height:710});
+    await page.goto(origin+"/workbench");
+    const navigation=await page.evaluate(()=>{
+      const {app:{dock}}=window.__E2E__;
+      dock.selectRightTab({kind:"plugin",key:"ext.notes:scratchpad"});
+      dock.resetBrowserTabs([{kind:"https",title:"Reference",url:"https://fixture.invalid/docs"}]);
+      const tab=document.getElementById("rsi-inspector-selected");
+      tab.focus();
+      const before=tab.parentElement;
+      const [{id}]=dock.store.getSnapshot().browserTabs;
+      dock.navigateBrowserTab(id,{kind:"https",title:"Documents",url:"https://fixture.invalid/more"});
+      return [tab.isConnected,document.activeElement===tab,before.isConnected];
+    });
+    console.info("tab navigation",JSON.stringify(navigation));
+    assert.deepEqual(navigation,[true,true,true]);
+    const selected=page.locator("#rsi-inspector-selected");
+    const browser=page.locator('[data-dock-strip-tab^="browser:"]');
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.labels=[];
+      const registrar=env.slots.forGeneration("captions@1","captions");
+      for (const key of ["ext.notes:scratchpad","browser"]) {
+        registrar.register({
+          id:key,key,slot:"sidebar.right.pane.tab.title",render(host,ctx) {
+            env.labels.push(ctx);
+            const name=document.createElement("strong");
+            name.textContent=ctx.props.title;
+            host.append(name);
+          },
+        });
+      }
+    });
+    assert.equal(await selected.locator(":scope > span > strong").textContent(),"Live Scratchpad");
+    assert.equal(await selected.getAttribute("aria-label"),"Live Scratchpad");
+    assert.equal(await browser.locator("strong").textContent(),"Documents");
+    await selected.press("ArrowLeft");
+    assert(await browser.evaluate(el=>document.activeElement===el));
+    const inspect=()=>page.evaluate(()=>window.__E2E__.labels.map(ctx=>[ctx.props.title,ctx.props.selected,ctx.isActionValid()]));
+    await page.evaluate(()=>{
+      const {dock}=window.__E2E__.app;
+      const [{id}]=dock.store.getSnapshot().browserTabs;
+      dock.navigateBrowserTab(id,{kind:"https",title:"Examples",url:"https://fixture.invalid/pages"});
+    });
+    assert(await browser.evaluate(el=>document.activeElement===el));
+    assert.deepEqual(await inspect(),[["Live Scratchpad",true,true],["Documents",false,false],["Examples",false,true]]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"captions-"+locale+".png")});
+    await page.evaluate(()=>{
+      const {dock}=window.__E2E__.app;
+      dock.closeBrowserTab(dock.store.getSnapshot().browserTabs[0].id);
+    });
+    assert(await selected.evaluate(el=>document.activeElement===el));
+    assert.equal(await page.locator('.rsi-dock-tab[tabindex="0"]').count(),1);
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    const after=await inspect();
+    assert.equal(after.filter(r=>r[2]).length,1);
+    await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
+    const closed=await inspect();
+    assert(closed.every(r=>!r[2]));
+    console.info("inspector titles",JSON.stringify(closed));
   } finally { await page.close(); }
 }
 
