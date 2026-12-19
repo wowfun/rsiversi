@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { serveMarket } from '../web-product/market-repositories.mjs';
 import { protocols, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { referenceMarketBundle } from './shell-process.mjs';
 import { referenceCall } from './schedule.mjs';
 
 async function nativeSources(page, entries) {
@@ -26,7 +27,7 @@ async function nativeSources(page, entries) {
 async function referenceSources(page, entries) {
   const call = (name, args = {}) => referenceCall(page, 'pluginMarket/' + name, args);
   await referenceCall(page, 'pluginManager/setBundleEnabled', {
-    name:'@deepseek-ai/dsh-experimental-plugin-market-bundle', enabled:true,
+    name:referenceMarketBundle, enabled:true,
   });
   const urls = entries.map(source => source.url + '/index.json');
   const original = (await call('listIndexes')).map(entry => entry.url);

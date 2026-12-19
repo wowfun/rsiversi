@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ import { measureBrowserFields } from './browser-storage.mjs';
 import { nativeReminder, referenceReminder } from './schedule.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
-import { launchShell } from './shell-process.mjs';
+import { launchShell, readReferenceMarket, referenceMarketBundle } from './shell-process.mjs';
 import { measureConversationOpen, measureTrajectorySwitch, nativeHistory, referenceHistory,
   verifyChatBoundaries, verifyStoredTurns } from './conversation-open.mjs';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
@@ -281,14 +281,9 @@ async function referenceCorpus(page) {
     }
     let market;
     if (extended) {
-      const yaml = createRequire(join(reference, 'packages/settings/settings/package.json'))('yaml');
-      const profileDir = join(home, 'profiles/web');
-      const patch = yaml.parse(await readFile(join(profileDir, 'cordis.patch.yml'), 'utf8'));
-      const {dsh} = JSON.parse(await readFile(join(profileDir, 'package.json'), 'utf8'));
-      const config = patch.find(entry => entry.id === 'plugin-market')?.config;
-      assert.equal(config.indexes.length, 2);
-      assert(dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-plugin-market-bundle'));
-      market = {config, profile:dsh.profile};
+      market = await readReferenceMarket(reference, home);
+      assert.equal(market.config.indexes.length, 2);
+      assert(market.profile.bundles.includes(referenceMarketBundle));
     }
     sample(home, 'stopped', market);
     return { ...history, requests: provider.requests.length, request_labels: provider.requests, extensions };

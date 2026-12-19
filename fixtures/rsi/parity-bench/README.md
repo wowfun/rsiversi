@@ -34,7 +34,8 @@ when the browser exits during that view. Failure reports omit page content and
 launch details. Only completed views are captured.
 
 The runner owns the reference checkout location. The process launcher owns
-the external process's home override and launch announcement. Those two
+the external process environment, launch announcement, named bundles
+and profile configuration. Those two
 fixture entry points may name the compared product. The product and shared
 measurement helpers remain subject to the external-coupling check.
 

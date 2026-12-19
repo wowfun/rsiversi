@@ -2,9 +2,19 @@ import { createRequire } from 'node:module';
 import { spawn, execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { constants as zlibConstants, zstdCompressSync } from 'node:zlib';
+
+export const referenceMarketBundle = '@deepseek-ai/dsh-experimental-plugin-market-bundle';
+
+export async function readReferenceMarket(reference, home) {
+  const yaml = createRequire(join(reference, 'packages/settings/settings/package.json'))('yaml');
+  const directory = join(home, 'profiles/web');
+  const patch = yaml.parse(await readFile(join(directory, 'cordis.patch.yml'), 'utf8'));
+  const {dsh:{profile}} = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+  return {config:patch.find(entry => entry.id === 'plugin-market')?.config, profile};
+}
 
 export function referenceSelection(link, sessionId) {
   return {
