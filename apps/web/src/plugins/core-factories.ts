@@ -139,48 +139,7 @@ const sharedFactories = {
     return () => button.removeEventListener("click", click);
   },
 
-  "conversation.approval.card": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const card = doc.createElement("section");
-    card.className = "rsi-approval-card";
-    card.dataset.factory = "conversation.approval.card";
-    card.dataset.sessionId = ctx.sessionId ?? "";
-    const title = doc.createElement("h4");
-    title.textContent = asString(ctx.props?.title, "Approval required");
-    const detailHost = doc.createElement("div");
-    detailHost.className = "rsi-approval-detail";
-    if (!mountLocalSlot(ctx, "detail", detailHost, disposers)) {
-      detailHost.textContent = asString(ctx.props?.summary);
-    }
-    const actions = doc.createElement("div");
-    actions.className = "rsi-approval-actions";
-    const approve = doc.createElement("button");
-    approve.type = "button";
-    approve.dataset.decision = "approve";
-    approve.textContent = asString(ctx.props?.approveLabel, "Approve");
-    const deny = doc.createElement("button");
-    deny.type = "button";
-    deny.dataset.decision = "deny";
-    deny.textContent = asString(ctx.props?.denyLabel, "Deny");
-    const onDecision = asCallback<["approve" | "deny"]>(ctx.props?.onDecision);
-    const onApprove = () => {
-      if (ctx.isActionValid()) onDecision?.("approve");
-    };
-    const onDeny = () => {
-      if (ctx.isActionValid()) onDecision?.("deny");
-    };
-    approve.addEventListener("click", onApprove);
-    deny.addEventListener("click", onDeny);
-    disposers.push(
-      () => approve.removeEventListener("click", onApprove),
-      () => deny.removeEventListener("click", onDeny),
-    );
-    actions.append(approve, deny);
-    card.append(title, detailHost, actions);
-    container.replaceChildren(card);
-    return withCleanup(disposers);
-  },
+  "conversation.approval.card": placeContent,
 
   "conversation.chat.reasoning.content": (container, {props}) => {
     const data = props as {text: string; copyCode?: CopyText; subscribe?(listener: () => void): () => void};

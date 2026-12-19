@@ -98,6 +98,7 @@ interface FactoryMountOptions {
   instanceId?: string;
   focusOnRemoval?(): void;
   releaseContent?(): void;
+  requiredContent?: HTMLElement;
 }
 
 export interface FactoryRegistration {
@@ -813,6 +814,8 @@ export class SlotRegistry {
         : props;
       release = this.#mountRenderer(registration, container, instanceId, input, current, undefined, options)
         ?? showUnavailable(container, registration.pluginId);
+      const required = options?.requiredContent;
+      if (required && !container.contains(required)) container.append(required);
       if (restore && !pending() && !disposed) {
         if (container.contains(active)) (active as HTMLElement).focus({preventScroll:true});
         else focusOnRemoval?.();

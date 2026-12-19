@@ -49,7 +49,10 @@ Installing defaults does not overwrite an active definition. On unload the
 default renders again if available. Cleanup runs before the next mount,
 including when a renderer changes its own definition. When an owner
 supplies `releaseContent`, it releases the child it placed even if the
-factory did not return a disposer. Occurrences of the
+factory did not return a disposer. An owner can also supply
+`requiredContent` to keep a mandatory child in the factory host. If a
+renderer omits that child, the owner appends the same node before focus
+recovery. Occurrences of the
 same factory share change notifications. The last removal releases them.
 
 Each slot exposes an ordered snapshot and notifies its subscribers when its
@@ -266,6 +269,13 @@ and enforce the complete client composition contract:
   Use compact actions with 44 pixel touch targets here and on the input card.
   On narrow surfaces these actions may wrap to keep the Session title visible.
   On removal, focused actions return focus to More conversation actions.
+- The Session factory `conversation.approval.card` wraps an outstanding
+  request with `requestKey`, `callId`, `ownerSessionId` and
+  `placeContent(host)`. It may position the owner's live card. Without
+  placement the original card stays in the interaction list. The Host
+  review, exact request identity and decision controls stay together and
+  cannot be replaced by a second decision callback. A changed request
+  retires the previous placement, even with the same call ID.
 - `conversation.approval.detail` supplies supplemental detail for a
   prepared tool call. Its `callId` is the Host approval request ID and
   `ownerSessionId` identifies the Session that owns the request. A child

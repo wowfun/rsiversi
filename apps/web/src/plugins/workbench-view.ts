@@ -3314,9 +3314,9 @@ export function mountWorkbenchApp(
     transcript.scrollTop = 0;
   });
 
-  const renderInteractions = createInteractionCards(interactionZone, controller,
+  const interactions = createInteractionCards(interactionZone, controller, slots,
     composition.handles["conversation.approval.detail"], composition.handles["conversation.plan-review.actions"]);
-  let interactionKey = renderInteractions();
+  let interactionKey = interactions.render();
 
   let nativeRequest = false;
   function openNativeInspector(tab: BuiltinRightDockTab) {
@@ -4025,7 +4025,7 @@ export function mountWorkbenchApp(
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     const previousInteraction = interactionKey;
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
-      interactionKey = renderInteractions();
+      interactionKey = interactions.render();
     }
     if (sessionChanged) fileTransfers.cancel();
     if (next.draft !== prevModel.draft || (sessionChanged && prevModel.activeSessionId)) clearCommandView();
@@ -4340,7 +4340,7 @@ export function mountWorkbenchApp(
     renderErrorBanner();
     renderTranscript();
     sessionSurfacesView.sync();
-    renderInteractions(true);
+    interactions.render(true);
     if (customBar && !observedModel.activeWorkspaceId) barOutlet?.update();
     renderRightDock();
     syncStagePanels();
@@ -4723,6 +4723,7 @@ export function mountWorkbenchApp(
       showDirectory(false);
       workspaceBrowser.dispose();
       readingWidth.dispose();
+      interactions.dispose();
       sessionPanel.dispose();
       turnOutline.dispose();
       clearCommandView();

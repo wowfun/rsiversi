@@ -15407,7 +15407,6 @@ async function checkHeaderSelection(context, origin, locale) {
 async function checkDecisionControls(context, origin, locale) {
   const page = await context.newPage();
   try {
-    await page.setViewportSize({width:390,height:760});
     await page.goto(origin+'/workbench');
     await page.locator("textarea[name=prompt]").waitFor();
     const inspect = locale === "en" ? "Inspect call" : "查看调用";
@@ -15476,12 +15475,50 @@ async function checkDecisionControls(context, origin, locale) {
     assert.notEqual((await props()).requestKey,first.requestKey);
     assert.equal(await page.evaluate(()=>window.__E2E__.previous.isActionValid()),false);
     await publish("tool","a");
+    const original=await allow.elementHandle();
+    const covered=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.layouts=[];
+      env.unlayout=env.slots.forGeneration("layout@1","layout").registerFactory("conversation.approval.card",{
+        render(host,ctx) {
+          env.layouts.push(ctx);
+          const panel=document.createElement("div");
+          panel.id="approval-layout";
+          host.append(panel);
+          if (env.layouts.length===1) ctx.props.placeContent(panel);
+        },
+      });
+      return env.layouts.length;
+    });
+    console.info("approval layouts",covered);
+    assert.equal(covered,1);
+    assert.ok(await original.evaluate(el=>el.isConnected&&el.closest("#approval-layout")!==null));
+    const scope=await page.evaluate(()=>{
+      const {props}=window.__E2E__.layouts[0];
+      return [Object.keys(props).sort(),props.callId,props.ownerSessionId];
+    });
+    assert.deepEqual(scope,[["callId","ownerSessionId","placeContent","requestKey"],"prepared","child"]);
     const details = approvals.getByRole("button",{name:inspect});
     await details.click();
     assert.deepEqual(await props(),{callId:"prepared",ownerSessionId:"child"});
     assert.equal(await page.evaluate(()=>window.__E2E__.read),"prepared");
     const previous = await allow.elementHandle();
     await publish("tool","b");
+    const live=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.layouts[0].props.placeContent(document.body);
+      return [env.layouts.length,env.layouts[0].props.requestKey!==env.layouts[1].props.requestKey,
+        env.layouts[0].isActionValid(),env.layouts[1].isActionValid()];
+    });
+    console.info("approval owners",JSON.stringify(live));
+    assert.deepEqual(live,[2,true,false,true]);
+    assert.equal(await approvals.count(),1);
+    assert.ok((await approvals.locator("pre").textContent()).includes("notes.md"));
+    assert.ok(await allow.isVisible());
+    const retained=await allow.elementHandle();
+    await allow.focus();
+    await page.evaluate(()=>window.__E2E__.unlayout());
+    assert.ok(await retained.evaluate(el=>el===document.activeElement));
     await previous.evaluate(el=>el.click());
     assert.equal(await counts(),before,"a stale approval cannot authorize a replacement");
     await details.focus();

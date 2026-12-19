@@ -1305,7 +1305,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
       assert.equal(button.getAttribute("aria-expanded"), "false");
       factoryEvents.push("ctx:menu");
     } },
-    "conversation.approval.card": { title: "Run shell", summary: "ls", onDecision: d => factoryEvents.push(`appr:${d}`) },
+    "conversation.approval.card": { requestKey:"3", callId:"4", ownerSessionId:"s", placeContent: host => host.append(doc.createElement("fieldset")) },
     "conversation.chat.reasoning.content": { text: "**Step 1**" },
     "conversation.chat.user.content": { text: "Hello user" },
     "conversation.content": { placeHistory: host => host.append(host.ownerDocument.createElement("ol")) },
@@ -1345,7 +1345,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     if (name === "sidebar.files.navigator") assert.equal(host.hidden,true);
     assert.ok(host.childNodes.length > 0, `factory ${name} rendered empty DOM`);
 
-    if (name === "connector.account") assert.equal(host.firstChild.tagName,"FIELDSET");
+    if (name === "connector.account" || name === "conversation.approval.card") assert.equal(host.firstChild.tagName,"FIELDSET");
     if (name === "settings.section.view") assert.equal(host.firstChild.tagName,"FORM");
     if (name === "sidebar.files.navigator") assert.equal(host.firstChild.tagName,"INPUT");
     if (name === "sidebar.files.navigator.toggle") assert.equal(host.firstChild.tagName,"SVG");
@@ -1380,7 +1380,6 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   removeMark();
   assert.equal(mountedFactories, Object.keys(CLIENT_FACTORY_CATALOG).length);
   assert.ok(factoryEvents.includes("ctx:menu"));
-  assert.ok(factoryEvents.includes("appr:approve"));
   assert.ok(factoryEvents.includes("dir:auto:/tmp/ws"));
   assert.ok(factoryEvents.includes("plugin:open"));
   assert.ok(factoryEvents.includes("ws:ws1"));

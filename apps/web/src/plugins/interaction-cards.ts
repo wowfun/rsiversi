@@ -1,5 +1,5 @@
 import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
-import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
+import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController } from "../models/session-store.ts";
 
 async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, send: () => Promise<boolean>) {
@@ -172,10 +172,12 @@ interface Card {
   readonly requestKey: string;
   readonly revision?: string | undefined;
   outlet?: SlotOutletController | undefined;
+  frame?: HTMLElement;
+  release?(): void;
 }
 
 export function createInteractionCards(
-  zone: HTMLElement, controller: WorkbenchController,
+  zone: HTMLElement, controller: WorkbenchController, slots: SlotRegistry,
   detail?: SlotAuthorityHandle, actions?: SlotAuthorityHandle,
 ) {
   const doc = zone.ownerDocument;
@@ -194,18 +196,21 @@ export function createInteractionCards(
   }
 
   function retire(card: Card) {
-    card.element.remove();
+    (card.frame ?? card.element).remove();
+    card.release?.();
     card.outlet?.dispose();
   }
 
-  return (localeChanged = false) => {
+  function clear() {
+    for (const card of previous.values()) retire(card);
+    previous.clear();
+    zone.hidden = true;
+  }
+
+  function render(localeChanged = false) {
     const { approvals, questions } = controller.store.getSnapshot();
     if (!approvals.length && !questions.length) {
-      if (previous.size) {
-        for (const card of previous.values()) retire(card);
-        previous.clear();
-        zone.hidden = true;
-      }
+      if (previous.size) clear();
       return;
     }
     if (zone.hidden) zone.hidden = false;
@@ -217,9 +222,20 @@ export function createInteractionCards(
       const tool = /^run tool ([A-Za-z0-9][\w.-]*)$/.exec(approval.action)?.[1];
       let card = existing;
       if (!card || card.revision !== revision) {
-        card = {element:approvalCard(doc, controller, approval, tool), requestKey:String(++serial), revision};
-        if (detail && approval.review) supplement(card, detail, {
-          callId:approval.id, ownerSessionId:approval.subject.session_id,
+        const element = approvalCard(doc, controller, approval, tool);
+        const requestKey = String(++serial);
+        const frame = doc.createElement("div");
+        const callId = approval.id;
+        const ownerSessionId = approval.subject.session_id;
+        element.tabIndex = -1;
+        card = {element, frame, requestKey, revision};
+        if (detail && approval.review) supplement(card, detail, {callId, ownerSessionId});
+        card.release = slots.mountFactory("conversation.approval.card", frame, valid => ({
+          requestKey, callId, ownerSessionId,
+          placeContent(host: HTMLElement) { if (valid()) host.append(element); },
+        }), {
+          instanceId:"approval:" + requestKey, requiredContent:element,
+          focusOnRemoval:() => element.focus({preventScroll:true}),
         });
       }
       const el = card.element;
@@ -267,14 +283,16 @@ export function createInteractionCards(
     }
     for (const [key, card] of previous) if (next.get(key) !== card) retire(card);
     let cursor = zone.firstElementChild;
-    for (const {element, outlet} of next.values()) {
-      if (element === cursor) cursor = cursor.nextElementSibling;
+    for (const card of next.values()) {
+      const root = card.frame ?? card.element;
+      if (root === cursor) cursor = cursor.nextElementSibling;
       else {
-        zone.insertBefore(element, cursor);
-        outlet?.show(true);
+        zone.insertBefore(root, cursor);
+        card.outlet?.show(true);
       }
     }
     previous = next;
     return next.values().next().value?.requestKey;
-  };
+  }
+  return {render, dispose:clear};
 }
