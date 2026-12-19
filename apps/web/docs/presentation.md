@@ -1235,6 +1235,8 @@ the same path again keeps a pending read or a live preview. If the read
 failed or the file is no longer observed, selecting it reads fresh bytes.
 A failed preview offers a retry in place, including when opened without
 the file tree. A timeout has its own localized explanation.
+Contributed actions wrap below the file heading. File-specific recovery
+actions appear with Retry and disappear on the next attempt.
 Switching back to a recent file can reuse its bytes while the file remains
 observed. Closing a file releases its preview
 and removes it from the cache so reopening reads fresh bytes from the Host.

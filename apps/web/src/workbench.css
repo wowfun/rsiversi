@@ -1271,7 +1271,10 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 }
 .rsi-delivery:only-child { grid-column: 1 / -1; }
 .rsi-file-actions { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1 / -1; }
+.rsi-file-preview .rsi-file-actions,
 .rsi-delivery .rsi-file-actions { padding-inline-start: 10px; }
+.rsi-file-preview > header[hidden] + .rsi-file-actions { display: none; }
+.rsi-file-actions > [data-slot]:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px; }
 .rsi-delivery-card {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

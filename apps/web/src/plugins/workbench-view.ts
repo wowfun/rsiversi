@@ -50,7 +50,8 @@ import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import { clearReviewHighlights } from "../primitives/syntax-highlight.ts";
 import { renderReviewLines, type ReviewView } from "./review-lines.ts";
-import { mountWorkspaceFiles, syncPreviewTheme, type WorkspaceFileSelection } from "./workspace-files.ts";
+import { mountWorkspaceFiles, syncPreviewTheme } from "./workspace-files.ts";
+import type { WorkspaceFileSelection } from "./document-preview.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import { saveFilePicker } from "../features/files/file-actions.ts";
 import {
@@ -3633,7 +3634,7 @@ export function mountWorkbenchApp(
 
   function mountFiles(content: HTMLElement, close: HTMLButtonElement, sessionId: string, file?: WorkspaceFileSelection) {
     return mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers, localLauncher,
-      slots, composition.handles["sidebar.right.tab.files.actions"], file);
+      slots, composition.handles, file);
   }
 
   function showSecondary(dockState: DockLayoutState) {

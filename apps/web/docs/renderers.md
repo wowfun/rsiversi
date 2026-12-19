@@ -649,6 +649,18 @@ and enforce the complete client composition contract:
     `sidebar.right.tab.files.actions` only while the navigator is visible.
     Its `absolutePath` is the current local workspace root or null.
     `focusSearch()` moves focus into file search. Both lapse on removal.
+  - Each file has `sidebar.right.tab.document.actions` for general
+    actions. Once the preview opens, `sidebar.right.tab.document.action`
+    selects by viewer kind (`text`, `code`, `markdown`, `html`, `image`,
+    `pdf` or `office`). DOCX and PPTX also have
+    `sidebar.right.tab.document.office.native.action`. A failed read or
+    viewer startup offers `sidebar.right.tab.document.unpreviewable`
+    alongside Retry. Parser notices inside the sandbox stay there.
+    Each action gets the display `name`, relative `path` or null for
+    non-UTF-8, `kind`, lower-case file `extension` and `showNavigator()`.
+    Only failure actions receive `retry()`. Replacing or closing the
+    file retires the controls. The viewer owns its bytes and decoded
+    content. No preview data or file API is supplied by an action.
   - The Files pane creates an opaque `sandbox="allow-scripts"` iframe on
     first preview, overlapping the read with loading `/preview-local.html`.
     A file opens on activation. A pointer press alone starts neither a

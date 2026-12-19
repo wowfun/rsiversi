@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkDocumentActions(context, serverOrigin, locale);
     await checkDeliveryActions(context, serverOrigin, locale);
     await checkNavigatorParts(context, serverOrigin, locale);
     await checkInspectorBodies(context, serverOrigin, locale);
@@ -6254,6 +6255,89 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkDocumentActions(context, origin, locale) {
+  const page=await context.newPage();
+  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).length);
+  try {
+    await page.setViewportSize({width:336,height:780});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.docHooks=[];
+      const owner=env.slots.forGeneration("doc@1","doc");
+      env.addDoc=(site,key,text)=>owner.register({
+        slot:"sidebar.right.tab.document."+site,id:key??site,key,render(host,ctx){
+          env.docHooks.push(ctx);
+          const b=document.createElement("button");
+          b.className="rsi-btn-ghost";
+          b.dataset.doc=key??site;
+          b.textContent=text;
+          b.onclick=ctx.props.retry??ctx.props.showNavigator;
+          host.append(b);
+        }
+      });
+      env.addDoc("actions",undefined,locale==="en"?"Locate":"定位");
+      env.addDoc("action","image","Image");
+      env.addDoc("unpreviewable",undefined,locale==="en"?"Retry preview":"重新预览");
+      env.failFileRead=true;
+      env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
+    },locale);
+    const nav=page.locator("#rsi-file-navigator");
+    const note=nav.getByRole("button",{name:"notes.txt",exact:true});
+    await nav.locator(".rsi-file-dir-summary").click();
+    await note.click();
+    const retry=page.locator('[data-doc="unpreviewable"]');
+    const locate=page.locator('[data-doc="actions"]');
+    const text=page.locator('[data-doc="text"]');
+    const toggle=page.locator('[aria-controls="rsi-file-navigator"]');
+    await retry.waitFor();
+    assert(await locate.isVisible());
+    const retryHeight=(await retry.boundingBox()).height;
+    const keys=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.failFileRead=false;
+      env.recovery=env.docHooks.at(-1);
+      return Object.keys(env.recovery.props).sort();
+    });
+    assert.deepEqual(keys,["extension","kind","name","path","retry","showNavigator"]);
+    await retry.press("Enter");
+    await retry.waitFor({state:"detached"});
+    const frame=page.frameLocator(".rsi-file-viewer iframe").locator("pre");
+    await frame.waitFor();
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.recovery.props.retry();
+      env.removeText=env.addDoc("action","text",locale==="en"?"Find source file":"查找源文件");
+    },locale);
+    await text.waitFor();
+    assert.equal(await page.locator('[data-doc="image"]').count(),0);
+    assert.deepEqual(await page.evaluate(()=>{
+      const env=window.__E2E__,p=env.docHooks.at(-1).props;
+      return [p.kind,p.extension,p.name,p.path,env.recovery.isActionValid()];
+    }),["text","txt","notes.txt","docs/notes.txt",false]);
+    const height=(await text.boundingBox()).height;
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(Math.min(retryHeight,height)>=44);
+    assert(await page.locator(".rsi-file-preview").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"doc-actions-"+locale+".png")});
+    await text.focus();
+    await page.evaluate(()=>window.__E2E__.removeText());
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    await locate.click();
+    await note.waitFor();
+    assert(await note.evaluate(el=>el===document.activeElement));
+    await page.getByRole("button",{name:locale==="en"?"Close file preview":"关闭文件预览"}).click();
+    await locate.waitFor({state:"detached"});
+    assert.equal(await page.evaluate(()=>{
+      const {docHooks}=window.__E2E__;
+      for(const ctx of docHooks) ctx.props.retry?.();
+      return docHooks.filter(ctx=>ctx.isActionValid()).length;
+    }),0);
+    const count=await reads();
+    assert.equal(count,2);
+    console.info("document actions",JSON.stringify({retryHeight,height,reads:count}));
   } finally { await page.close(); }
 }
 

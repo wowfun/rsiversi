@@ -5,7 +5,9 @@ import {
   type BoundedPreviewTask,
 } from "../kernel/dockkit.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
+import type { SlotRegistry } from "../kernel/slots.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
+import { documentActions, type WorkspaceFileSelection } from "./document-preview.ts";
 import { MuxCallError, parseFrameJson } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
@@ -24,11 +26,6 @@ import type { WorkbenchController } from "../models/session-store.ts";
 import { completeWorkspacePaths, FILES_API, workspaceFiles } from "../models/workspace-files.ts";
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 
-export interface WorkspaceFileSelection {
-  path: string;
-  name: string;
-}
-
 interface CachedPreview extends WorkspaceFileSelection {
   mime: string;
   bytes?: Uint8Array<ArrayBuffer>;
@@ -46,13 +43,6 @@ interface TreePage {
   entries: TreeEntry[];
   total: number;
   truncated: boolean;
-}
-
-const BINARY_PREVIEW_FORMATS = new Set(["csv", "tsv", "xls", "xlsx", "docx", "pptx", "pdf"]);
-
-function detectBinaryPreviewFormat(name: string): string | undefined {
-  const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
-  return ext && BINARY_PREVIEW_FORMATS.has(ext) ? ext : undefined;
 }
 
 function parentDirOf(relPath: string): string {
@@ -75,7 +65,7 @@ export function mountWorkspaceFiles(
   transfers: FileTransferManager,
   launcher: LocalLauncher,
   slots: SlotRegistry,
-  fileActions: SlotAuthorityHandle | undefined,
+  handles: InstalledWorkbenchComposition["handles"],
   initialFile?: WorkspaceFileSelection,
 ) {
   const doc = content.ownerDocument;
@@ -135,7 +125,7 @@ export function mountWorkspaceFiles(
   searchStatus.setAttribute("role", "status");
   const fileList = doc.createElement("div");
   const actionRow = doc.createElement("div");
-  const actions = fileActions?.mountOutlet(actionRow, {
+  const actions = handles["sidebar.right.tab.files.actions"]?.mountOutlet(actionRow, {
     visible:false,
     props:valid => ({
       get absolutePath() { return valid() ? controller.localSessionWorkspace ?? null : null; },
@@ -150,6 +140,7 @@ export function mountWorkspaceFiles(
 
   let readTask: BoundedPreviewTask<CachedPreview> | undefined;
   let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
+  let documentView: ReturnType<typeof documentActions> | undefined;
   let displayed: string | undefined;
   let viewerFrame: {frame: HTMLIFrameElement; ready: boolean; html: boolean} | undefined;
   const workerBlobs: Partial<Record<"xls" | "delimited", Blob>> = {};
@@ -421,6 +412,8 @@ export function mountWorkspaceFiles(
   }
 
   function closePreviewPane() {
+    documentView?.dispose();
+    documentView = undefined;
     readTask?.abort();
     readTask = undefined;
     if (selected) {
@@ -593,7 +586,8 @@ export function mountWorkspaceFiles(
     return blob;
   }
 
-  async function readPreview(path: string, name: string, signal: AbortSignal): Promise<CachedPreview> {
+  async function readPreview({path, name}: WorkspaceFileSelection,
+    {format, image}: ReturnType<typeof documentActions>, signal: AbortSignal): Promise<CachedPreview> {
     const ready = observePreview(path);
     if (ready) {
       const stop = () => stopPreviewWatch(path);
@@ -602,10 +596,7 @@ export function mountWorkspaceFiles(
       signal.removeEventListener("abort", stop);
       signal.throwIfAborted();
     }
-    const format = detectBinaryPreviewFormat(name);
-    const endpoint = format ? "workspace-body/1"
-      : /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name) ? "workspace-image/1"
-      : "document/2";
+    const endpoint = format ? "workspace-body/1" : image ? "workspace-image/1" : "document/2";
     const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: path }, signal);
     const kind = format === "xls" ? "xls" : format === "csv" || format === "tsv" ? "delimited" : undefined;
     let parser = kind && workerBlobs[kind];
@@ -718,8 +709,15 @@ export function mountWorkspaceFiles(
       revealLayout();
       return;
     }
-    if (selected && selected.path !== path && !viewerPool.has(selected.path)) stopPreviewWatch(selected.path);
+    if (selected && selected.path !== path) {
+      if (!viewerPool.has(selected.path)) stopPreviewWatch(selected.path);
+      documentView?.dispose();
+      documentView = undefined;
+    }
     selected = file;
+    const controls = documentView ??= documentActions(handles, file, toolbar, previewStatus,
+      () => { showNavigator(true); focusSelection(); }, () => toggle.focus({preventScroll:true}));
+    controls.clearFailure();
     openInApp.refresh();
     readTask?.abort();
     if (viewerFrame?.html) teardownFrame();
@@ -729,7 +727,7 @@ export function mountWorkspaceFiles(
     if (forceReload) viewerPool.delete(path);
     const cached = viewerPool.get(path);
     const task = cached && view.ready ? undefined : createBoundedPreviewTask(async signal => {
-      const entry = cached ?? await readPreview(path, name, signal);
+      const entry = cached ?? await readPreview(file, controls, signal);
       if (!view.ready) await waitForViewer(view.frame, signal);
       return entry;
     }, lifetime.signal);
@@ -750,6 +748,7 @@ export function mountWorkspaceFiles(
       const entry = task ? await task.promise : cached!;
       if (!current()) return;
       displayPreview(view, entry);
+      controls.ready();
       revealLayout();
     } catch (error) {
       if (current()) {
@@ -760,12 +759,14 @@ export function mountWorkspaceFiles(
           : `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
         const retry = button(t("files.retry"));
         retry.className = "rsi-btn";
-        retry.addEventListener("click", () => {
+        const retryOpen = () => {
           if (selected !== file) return;
           toggle.focus();
           void open(file);
-        }, { once: true, signal: lifetime.signal });
+        };
+        retry.onclick = retryOpen;
         previewStatus.append(" ", retry);
+        controls.failed(retryOpen);
       }
     } finally {
       clearTimeout(loading);
@@ -1028,6 +1029,7 @@ export function mountWorkspaceFiles(
       releaseDownload();
       transfers.cancel();
       actions?.dispose();
+      documentView?.dispose();
       stopNavigator();
       stopTree();
       stopToggle();
