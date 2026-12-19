@@ -422,6 +422,20 @@ export function installWorkbenchComposition(
     }
   }
 
+  function panelMark(host: HTMLElement, owner: SlotAuthorityHandle | undefined, only: string,
+    props: Record<string, unknown>, fallback?: Node) {
+    if (!owner) {
+      if (fallback) host.replaceChildren(fallback);
+      return;
+    }
+    const hidden = host.hidden;
+    const outlet = owner.mountOutlet(host, {only, props, fallback});
+    return () => {
+      outlet.dispose();
+      host.hidden = hidden;
+    };
+  }
+
   const factories: Record<FactoryName, FactoryRenderer> = {
     ...sharedFactories,
     "conversation.chat.user.content": (container, ctx) => {
@@ -469,13 +483,11 @@ export function installWorkbenchComposition(
     },
     "sidebar.panel.icon": (host, ctx) => {
       const {id, size, active, fallback} = ctx.props as {id:string; size:number; active:boolean; fallback?:Node};
-      const owner = handles["sidebar.panellist"];
-      if (owner) return owner.mountOutlet(host, {only:id, fallback, props:{size, active}}).dispose;
-      if (fallback) host.replaceChildren(fallback);
+      return panelMark(host, handles["sidebar.panellist"], id, {size, active}, fallback);
     },
     "sidebar.panel.trailing": (host, ctx) => {
       const {id, wide, active} = ctx.props as {id: string; wide: boolean; active: boolean};
-      return handles["sidebar.panellist.trailing"]?.mountOutlet(host, {only:id, props:{wide, active}}).dispose;
+      return panelMark(host, handles["sidebar.panellist.trailing"], id, {wide, active});
     },
   };
   scope.onDispose(slots.installFactoryDefaults(factories));

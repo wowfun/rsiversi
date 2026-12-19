@@ -96,7 +96,9 @@ and enforce the complete client composition contract:
   18 on the rail) and `active`. The launcher supplies its reusable icon
   as the factory’s `fallback` node.
   `sidebar.panellist.trailing` receives `wide` and `active` and describes
-  the launcher. Unpinned rows mount only while More is open.
+  the launcher. Both default panel factories restore the host's original
+  visibility on release, including after an empty trailing list.
+  Unpinned rows mount only while More is open.
 - `sidebar.toggle.badge` describes the expand button on the collapsed
   rail. Keep it short and non-interactive. `sidebar.session.action`
   wraps the live New Session button in the sidebar, receives `wide` and

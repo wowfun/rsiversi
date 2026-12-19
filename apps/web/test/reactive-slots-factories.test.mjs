@@ -1454,6 +1454,25 @@ test("a factory occurrence follows late registration, replacement, and generatio
   assert.equal(renders.length, 2);
 });
 
+test("default panel slots return host visibility on factory replacement", () => {
+  const slots = new SlotRegistry();
+  const doc = createMiniDocument();
+  const workbench = installWorkbenchComposition(slots);
+  for (const name of ["sidebar.panel.icon","sidebar.panel.trailing"]) {
+    const host = doc.createElement("span");
+    const stop = slots.mountFactory(name, host, {id:"tasks",fallback:doc.createElement("svg")});
+    const remove = slots.registerFactory(name, {
+      pluginId:"badge", render(el) { el.textContent = "2"; },
+    });
+    assert.equal(host.textContent, "2");
+    assert(!host.hidden);
+    remove();
+    assert.equal(host.hidden,name==="sidebar.panel.trailing");
+    stop();
+  }
+  workbench.dispose();
+});
+
 test("a factory replacement during render cleans the first mount before entering its successor", () => {
   const slots = new SlotRegistry();
   const name = "sidebar.panel.icon";
