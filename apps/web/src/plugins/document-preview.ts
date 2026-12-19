@@ -1,4 +1,5 @@
 import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
+import { mountPresentations } from "./presentations.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
 import { workspacePathText } from "../features/files/file-path.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -60,50 +61,17 @@ export function mountDocument(
     failure = undefined;
   }
 
-  let covered = false;
-  let mounted = false;
-  function select(next: boolean) {
-    if (next === covered) return;
-    covered = next;
-    if (mounted) refresh();
-  }
-
-  type Mount = (parent: HTMLElement) => (() => void) | undefined;
-  function layer(owner: SlotAuthorityHandle | undefined, next: Mount): Mount {
-    if (!owner) return next;
-    return parent => {
-      const host = parent.ownerDocument.createElement("div");
-      parent.append(host);
-      const outlet = owner.mountOutlet(host, {
-        entryKey:kind, focusOnRemoval,
-        props:valid => ({
-          ...props(valid),
-          unavailable() {
-            queueMicrotask(() => { if (valid()) outlet.rejectCurrent(); });
-          },
-        }),
-        mountFallback:next,
-        onSelection(choice) { if (choice) select(true); },
-      });
-      return () => {
-        outlet.dispose();
-        host.remove();
-      };
-    };
-  }
-
-  let fallback: Mount = () => { select(false); return undefined; };
+  const choices = [handles["sidebar.right.tab.document"]];
   if (kind === "office") {
-    fallback = layer(extension === "docx" || extension === "pptx"
+    if (nativeFormat) choices.push(handles["sidebar.right.tab.document.office.native"]);
+    choices.push(extension === "docx" || extension === "pptx"
       ? handles["sidebar.right.tab.document.office.pdf"]
-      : handles["sidebar.right.tab.document.office.spreadsheet"], fallback);
-    if (nativeFormat) fallback = layer(handles["sidebar.right.tab.document.office.native"], fallback);
+      : handles["sidebar.right.tab.document.office.spreadsheet"]);
   }
-  const releaseBody = layer(handles["sidebar.right.tab.document"], fallback)(viewer);
-  mounted = true;
+  const body = mountPresentations(viewer, choices, props, refresh, focusOnRemoval, kind);
 
   return {
-    get covered() { return covered; },
+    get covered() { return body.covered; },
     format: kind === "pdf" || kind === "office" ? extension : undefined,
     image: kind === "image",
     clearFailure,
@@ -125,7 +93,7 @@ export function mountDocument(
       });
     },
     dispose() {
-      releaseBody?.();
+      body.dispose();
       action?.dispose();
       native?.dispose();
       clearFailure();

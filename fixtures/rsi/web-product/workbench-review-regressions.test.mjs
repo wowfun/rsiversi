@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkRightbar(context, serverOrigin, locale);
     await checkInspectorGuide(context, serverOrigin, locale);
     await checkTabMenu(context, serverOrigin, locale);
     await checkDocumentBodies(context, serverOrigin, locale);
@@ -6258,6 +6259,97 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkRightbar(context, origin, locale) {
+  const page=await context.newPage();
+  const work=()=>page.evaluate(()=>{
+    const calls=window.__E2E__.rpcLog;
+    return ["/files/tree/","/workspace_review/","/session/terminal"].map(kind=>calls.filter(c=>c.path.includes(kind)).length);
+  });
+  try {
+    await page.setViewportSize({width:390,height:796});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.bars=[];
+      env.attachBar=slot=>env.slots.forGeneration(slot+"@1",slot).register({
+        slot,id:"reading",render(host,ctx){
+          env.bars.push(ctx);
+          const b=document.createElement("button");
+          b.className="rsi-btn";
+          b.dataset.bar=slot;
+          b.textContent=locale==="en"?"Show workspace tools":"显示工作区工具";
+          b.onclick=ctx.props.unavailable;
+          host.append(b);
+        }
+      });
+      env.attachBar("rightbar.session");
+      env.attachBar("rightbar");
+      env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
+    },locale);
+    const root=page.locator('[data-bar="rightbar"]'),session=page.locator('[data-bar="rightbar.session"]');
+    const close=page.locator('#rsi-inspector [data-action="close-inspector"]');
+    const search=page.locator("#rsi-file-navigator").getByRole("searchbox");
+    await root.waitFor();
+    assert.equal(await session.count(),0);
+    const height=(await root.boundingBox()).height;
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);
+    await root.press("Enter");
+    await session.waitFor();
+    const selected=await page.evaluate(()=>{
+      const {bars}=window.__E2E__;
+      const ctx=bars.at(-1);
+      bars[0].props.close();
+      return [bars[0].isActionValid(),ctx.sessionId,ctx.props.tabId,ctx.props.width,ctx.props.viewportWidth];
+    });
+    assert.deepEqual(selected.slice(0,3),[false,"sess_a","files"]);
+    assert(selected[3]>0 && selected[3]<=selected[4]);
+    assert(await close.evaluate(el=>el===document.activeElement));
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"rightbar-"+locale+".png")});
+    const covered=await work();
+    assert.deepEqual(covered,[0,0,0]);
+    await session.press("Enter");
+    await search.waitFor();
+    await page.locator(".rsi-file-dir-summary").waitFor();
+    assert.deepEqual(await work(),[1,0,0]);
+    await search.focus();
+    await page.evaluate(()=>window.__E2E__.attachBar("rightbar"));
+    await root.waitFor();
+    assert(await close.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.evaluate(()=>window.__E2E__.fileWatches.size),0);
+    const shortcut=await page.evaluate(()=>/Windows/.test(navigator.userAgent));
+    if(shortcut) await root.press("Control+Alt+p");
+    else {
+      await root.press("Enter");
+      await session.press("Enter");
+    }
+    await search.waitFor();
+    assert(await (shortcut?search:close).evaluate(el=>el===document.activeElement));
+    await close.click();
+    await chooseConversationAction(page,'button[data-dock-tab="terminal"]');
+    await root.waitFor();
+    await page.evaluate(()=>window.__E2E__.app.dock.toggleSplit());
+    const direct=await work();
+    assert.deepEqual(direct,[2,0,0]);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.oldBars=env.bars.slice();
+      return env.controller.selectSession("sess_b");
+    });
+    await root.waitFor();
+    await root.click();
+    await session.waitFor();
+    const retired=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      for (const old of env.oldBars) old.props.close();
+      return [env.oldBars.filter(ctx=>ctx.isActionValid()).length,env.bars.at(-1).sessionId];
+    });
+    assert.deepEqual(retired,[0,"sess_b"]);
+    await page.evaluate(()=>window.__E2E__.bars.at(-1).props.close());
+    await session.waitFor({state:"detached"});
+    console.info("rightbar",JSON.stringify({covered,direct,height,retired,shortcut}));
   } finally { await page.close(); }
 }
 

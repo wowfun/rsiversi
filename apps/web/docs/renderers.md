@@ -198,6 +198,15 @@ and enforce the complete client composition contract:
   viewport on touch screens. Removing the icon leaves
   keyboard focus on the toggle. Idle Agents and a different Session do
   not keep the old indicator.
+- An open inspector first offers its content to `rightbar` at root
+  scope, then to `rightbar.session` for the active Session. Each
+  receives `tabId`, the current `width` and `viewportWidth` as getters,
+  `close()` and `unavailable()`. The last yields to the next presenter
+  for this opening. The shell retains the close button and layout.
+  An active presenter replaces both panes and the strip. It releases
+  their UI subscriptions without stopping an existing job. Native
+  shortcuts reach their controls directly. Changing Session or closing
+  the inspector releases both choices.
 - `sidebar.right.pane.tab` may present the selected inspector body under
   the same key as its title. Props supply the occurrence `tabId` and
   `showNative()` to release this presentation for the current opening.

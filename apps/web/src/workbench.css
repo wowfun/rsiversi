@@ -1331,7 +1331,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-child-chat p:empty { display: none; }
 .rsi-child-history-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 @media (pointer: coarse) {
-  :is(.rsi-child-chat, [data-slot="sidebar.right.pane.tab"]) :is(.rsi-btn, .rsi-btn-ghost) {
+  :is(.rsi-child-chat, .rsi-rightbar, [data-slot="sidebar.right.pane.tab"]) :is(.rsi-btn, .rsi-btn-ghost) {
     min-width: 44px;
     min-height: 44px;
   }

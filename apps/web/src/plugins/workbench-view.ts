@@ -2,6 +2,7 @@ import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
 import { fileActions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
+import { mountPresentations } from "./presentations.ts";
 import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -3325,9 +3326,11 @@ export function mountWorkbenchApp(
   let nativeRequest = false;
   function openNativeInspector(tab: BuiltinRightDockTab) {
     nativeRequest = true;
-    try { dock.selectRightTab({kind:"builtin", tab}); }
-    finally { nativeRequest = false; }
-    if (customPane) paneOutlet?.show(false);
+    try {
+      dock.selectRightTab({kind:"builtin", tab});
+      if (rightbar?.covered) renderRightDock();
+      else if (customPane) paneOutlet?.show(false);
+    } finally { nativeRequest = false; }
   }
 
   let fileOnMount: WorkspaceFileSelection | undefined;
@@ -3382,6 +3385,12 @@ export function mountWorkbenchApp(
     doc.getElementById("rsi-inspector-selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
+  function inspectorClose() {
+    const button = iconButton("sidebar", t("settings.close"), () => toggleInspector());
+    button.dataset.action = "close-inspector";
+    return button;
+  }
+
   function buildDockHeader(dockState: DockLayoutState) {
     const header = doc.createElement("div");
     header.className = "rsi-dock-header";
@@ -3413,8 +3422,7 @@ export function mountWorkbenchApp(
     toggle("split", dockState.secondaryTab !== null, dock.toggleSplit);
     toggle("float", dockState.floatMode, () => dock.toggleFloat(window.innerWidth, window.innerHeight));
     toggle("fullscreen", dockState.fullscreen, dock.toggleFullscreen);
-    const closeBtn = iconButton("sidebar", t("settings.close"), () => toggleInspector());
-    closeBtn.dataset.action = "close-inspector";
+    const closeBtn = inspectorClose();
     header.append(closeBtn);
 
     inspectorDrag.bind(grip, event => {
@@ -3628,7 +3636,7 @@ export function mountWorkbenchApp(
   }
 
   function showSecondary(dockState: DockLayoutState) {
-    if (!dockState.secondaryTab || rightAside.hidden) return;
+    if (!dockState.secondaryTab || rightAside.hidden || rightbar?.covered) return;
     splitSize.sync(dockState.splitRatio);
     splitSize.divider.setAttribute("aria-label", t("dock.resizeSplit"));
     const secondary = doc.createElement("div");
@@ -3651,21 +3659,72 @@ export function mountWorkbenchApp(
     rightAside.append(splitSize.divider, secondary);
   }
 
+  let rightbar: ReturnType<typeof mountPresentations> | undefined;
+  const barContent = doc.createElement("div");
+  barContent.className = "rsi-dock-body rsi-rightbar";
+
+  function releaseRightDock() {
+    rightbar?.dispose();
+    rightbar = undefined;
+    releaseDockViews();
+  }
+
+  function focusInspectorClose() {
+    rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus({preventScroll:true});
+  }
+
+  function presentInspector(state: DockLayoutState) {
+    if (rightbar?.covered) {
+      unmountRightPlugin();
+      customPane = true;
+      const header = doc.createElement("div");
+      header.className = "rsi-dock-header";
+      const close = inspectorClose();
+      close.style.marginInlineStart = "auto";
+      header.append(close);
+      rightAside.replaceChildren(header, barContent);
+      return;
+    }
+    renderPrimaryPane(state);
+    showSecondary(state);
+    revealSelectedTab();
+  }
+
+  function replaceInspector() {
+    const focused = rightAside.contains(doc.activeElement);
+    releaseDockViews();
+    const state = dock.store.getSnapshot();
+    presentInspector(state);
+    if (focused) focusInspectorClose();
+    if (!rightbar?.covered) {
+      activateInspectorTab(state.rightTab, false);
+      if (state.secondaryTab === "review") void controller.loadDiffReview();
+    }
+  }
+
   function renderRightDock() {
     const dockState = dock.store.getSnapshot();
     rightAside.hidden = !panelArea.hidden || !dockState.rightOpen;
     inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
     layoutInspector(dockState);
     renderDrawerScrim();
-    releaseDockViews();
+    releaseRightDock();
     if (rightAside.hidden) {
       unmountRightPlugin();
       rightAside.replaceChildren();
       return;
     }
-    renderPrimaryPane(dockState);
-    showSecondary(dockState);
-    revealSelectedTab();
+    if (!nativeRequest) {
+      const owners = [composition.handles.rightbar];
+      if (slots.activeSessionId) owners.push(composition.handles["rightbar.session"]);
+      rightbar = mountPresentations(barContent, owners, valid => ({
+        tabId:rightDockTabDatasetValue(dock.store.getSnapshot().rightTab),
+        get width() { return rightAside.clientWidth; },
+        get viewportWidth() { return window.innerWidth; },
+        close() { if (valid()) toggleInspector(); },
+      }), replaceInspector, focusInspectorClose);
+    }
+    presentInspector(dockState);
   }
 
   function mountPluginPane(key: string, content: HTMLElement) {
@@ -4022,7 +4081,7 @@ export function mountWorkbenchApp(
       chatFlow?.show(false);
       durableRows.messages?.show();
       quotePreview.dismiss();
-      releaseDockViews();
+      releaseRightDock();
       clearChoices();
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
@@ -4210,7 +4269,7 @@ export function mountWorkbenchApp(
     const tabsChanged = next.browserTabs !== prevDock.browserTabs;
     if (primaryChanged || tabsChanged) clearChoices();
     if (compactChanged || next.rightOpen !== prevDock.rightOpen) syncHeaderEdges(next);
-    if (primaryChanged && (!dockTabs || !next.rightOpen)) {
+    if (primaryChanged && (!dockTabs || !rightbar || !next.rightOpen)) {
       renderRightDock();
     } else {
       if (secondaryChanged) clearSecondary();
@@ -4240,7 +4299,7 @@ export function mountWorkbenchApp(
         positionInspector(next);
       }
     }
-    if (secondaryChanged && next.secondaryTab === "review") {
+    if (secondaryChanged && next.secondaryTab === "review" && !rightbar?.covered) {
       void controller.loadDiffReview();
     }
     prevDock = next;
@@ -4701,7 +4760,7 @@ export function mountWorkbenchApp(
       showInputDock(undefined);
       statistics.dispose();
       localLauncher.dispose();
-      releaseDockViews();
+      releaseRightDock();
       for (const entry of mountedBrowsers.values()) entry.handle.dispose();
       mountedBrowsers.clear();
       fileTransfers.cancel();

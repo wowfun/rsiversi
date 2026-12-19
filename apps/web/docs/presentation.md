@@ -59,7 +59,9 @@ occurrences (`{ kind: "browser", id }`), and `sidebar.right.tab` plugin
 contributions as isolated peer tabs (`{ kind: "builtin", tab } | { kind: "browser", id } | { kind: "plugin", key }`)
 sorted after built-in tabs by `(order, pluginId, id)`, truncating labels at 24
 characters with full `title` tooltips, and falling back to `files` (or closing
-when auto-opened) on unmount. The right dock has one header. Its scrollable
+when auto-opened) on unmount. The right dock has one header. A replacement for the whole
+inspector keeps Close available. Returning from that presentation
+restores the selected view. The built-in inspector's scrollable
 WAI-ARIA `tablist` names the active view beside the available layout controls
 and Close. Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or
