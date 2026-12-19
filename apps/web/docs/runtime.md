@@ -522,7 +522,7 @@ share [Directory Picker v9](../../../crates/rsi/directory-picker-api/README.md).
 A Settings handoff sends null, never a client path, and shares the pending
 desktop action with workspace launches. It does not change the saved launcher.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
-and live change streams (`files/watch/2/stream`) address `rsi-session-files` v14.
+and live change streams (`files/watch/2/stream`) address `rsi-session-files` v15.
 Files name search sends its workspace filters with `files/complete-reference/2`.
 The composer omits those filters. See the [query contract](../../../crates/rsi/session-files/README.md) for visibility and ranking.
 Each Files pane binds its requests and subscriptions to the Session it
@@ -546,8 +546,13 @@ the decoded UTF-8 path. Files with non-UTF-8 names retain byte-based browsing an
 preview. Actions whose native operation requires a text path are unavailable for
 such a selection. Each expanded directory and cached or active preview observes
 its own entry. Changes and `rescan_required` invalidate just that observation.
-Reads start after watch readiness, or directly for unwatchable paths and
-unavailable streams. When a file stream ends, the pane drops its cached
+Start `files/document/3` and `files/workspace-body/2` concurrently with a
+new entry observation. Compare the read version with `Ready`. On mismatch
+repeat the read at most twice. If the file keeps changing, show the last
+successful body and a localized notice, leave the body out of the cache
+and wait for changes. Subsequent invalidations never reuse the opening
+stamp. Listings and images wait for readiness. Unwatchable and unavailable
+paths support direct reads. When a file stream ends, the pane drops its cached
 bytes immediately, including bytes held by the viewer. The displayed
 document stays visible. A later selection, drag or download cannot reuse
 that snapshot. Losing an observation alone never starts a retry loop.

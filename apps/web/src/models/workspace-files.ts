@@ -1,7 +1,18 @@
-import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { MuxCallError, parseFrameJson, type MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 
-export const FILES_API = "rsi-session-files/14";
+export const FILES_API = "rsi-session-files/15";
+
+interface OpeningWatch {
+  readonly ready: Promise<string | null | undefined>;
+  readonly active: boolean;
+}
+
+interface PreviewRead {
+  mime: string;
+  bytes: Uint8Array<ArrayBuffer>;
+  changing?: boolean;
+}
 
 interface WorkspaceFileMutationReceipt {
   path: string;
@@ -77,10 +88,31 @@ export function workspaceFiles(mux: MuxClient, target: string) {
     deleteEntry(path: string, recursive = false) {
       return mutate<{path:string}>("delete", {path, recursive}, body => body.path === path);
     },
+    async readDisplay(path: string, kind: "image" | "body" | "document", signal: AbortSignal,
+      opening?: OpeningWatch): Promise<PreviewRead> {
+      const endpoint = kind === "body" ? "workspace-body/2" : kind === "image" ? "workspace-image/1" : "document/3";
+      const read = () => mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, {target, input:path}, signal);
+      if (kind === "image") {
+        if (opening) await opening.ready;
+        const reply = await read();
+        return {mime:parseFrameJson<string>(reply), bytes:reply.binaryBytes};
+      }
+      // The watch is already running. Dispatch the read before waiting for Ready.
+      let reply = await read();
+      const version = opening && await opening.ready;
+      for (let rereads = 0; ; rereads++) {
+        const meta = parseFrameJson<{mime:string; version:string | null}>(reply);
+        const mismatch = opening?.active && meta.version !== version;
+        if (!mismatch || rereads === 2) {
+          return {mime:meta.mime, bytes:reply.binaryBytes, changing:mismatch};
+        }
+        reply = await read();
+      }
+    },
     observeEntry(path: string, invalidate: () => void, lost?: () => void) {
       let active = true;
-      let begin!: () => void;
-      const ready = new Promise<void>(resolve => { begin = resolve; });
+      let begin!: (version?: string | null) => void;
+      const ready = new Promise<string | null | undefined>(resolve => { begin = resolve; });
       function end() {
         active = false;
         begin();
@@ -89,12 +121,12 @@ export function workspaceFiles(mux: MuxClient, target: string) {
         end();
         lost?.();
       }
-      const unsubscribe = mux.subscribe<{type: "ready" | "changes"}>(
+      const unsubscribe = mux.subscribe<{type: "ready"; version:string | null} | {type:"changes"}>(
         `/api/v2/${FILES_API}/files/watch/2/stream`,
         {target, input: {path, scope: "entry"}},
         {
           onItem(frame) {
-            if (frame.type === "ready") begin();
+            if (frame.type === "ready") begin(frame.version);
             else if (active) invalidate();
           },
           onError: unavailable,

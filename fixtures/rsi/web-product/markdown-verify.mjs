@@ -26,7 +26,7 @@ try {
   });
   let documentReads = 0;
   page.on("websocket", socket => socket.on("framesent", ({payload}) => {
-    if (typeof payload === "string" && payload.includes("/files/document/2/read")) documentReads++;
+    if (typeof payload === "string" && payload.includes("/files/document/3/read")) documentReads++;
   }));
   await connectWithDeviceReceipt(page, service.origin, service.register('Markdown fixture'));
   const ws = await fixtureDefaultWorkspace(page, service.home);

@@ -10,7 +10,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { mountDocument, packDocument, type PreviewAssets, type WorkspaceFileSelection } from "./document-preview.ts";
-import { MuxCallError, parseFrameJson } from "../kernel/mux-client.ts";
+import { MuxCallError } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -34,6 +34,7 @@ interface CachedPreview extends WorkspaceFileSelection {
   format?: string;
   parser?: Blob;
   assets?: PreviewAssets;
+  changing?: boolean;
 }
 
 interface TreeEntry {
@@ -176,8 +177,7 @@ export function mountWorkspaceFiles(
   }
 
   function observePreview(key: string) {
-    const existing = previewWatches.get(key);
-    if (existing) return existing.ready;
+    if (previewWatches.has(key)) return;
     const watch = observeEntry(key, () => {
       if (selected?.path === key) void open(selected, true);
       else viewerPool.delete(key);
@@ -186,7 +186,7 @@ export function mountWorkspaceFiles(
       viewerPool.delete(key);
     });
     if (watch) previewWatches.set(key, watch);
-    return watch?.ready;
+    return watch;
   }
 
   let pendingTransfer: Promise<void> | undefined;
@@ -448,13 +448,7 @@ export function mountWorkspaceFiles(
   async function fileBytes(path: string, image = false, signal = lifetime.signal) {
     const cached = viewerPool.get(path);
     if (cached?.bytes && (!image || cached.mime.startsWith("image/"))) return {mime: cached.mime, bytes: cached.bytes};
-    const endpoint = image ? "workspace-image" : "workspace-body";
-    const reply = await mux.callRaw(
-      `/api/v2/${FILES_API}/files/${endpoint}/1/read`,
-      {target, input: path},
-      signal,
-    );
-    return {mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes};
+    return files.readDisplay(path, image ? "image" : "body", signal);
   }
 
   function releaseDownload() {
@@ -599,16 +593,13 @@ export function mountWorkspaceFiles(
 
   async function readPreview({path, name}: WorkspaceFileSelection,
     {format, image, kind:viewerKind}: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<CachedPreview> {
-    const ready = observePreview(path);
-    if (ready) {
+    const opening = observePreview(path);
+    if (opening) {
       const stop = () => stopPreviewWatch(path);
-      signal.addEventListener("abort", stop, { once: true });
-      await ready;
-      signal.removeEventListener("abort", stop);
-      signal.throwIfAborted();
+      signal.addEventListener("abort", stop, {once:true});
+      void opening.ready.then(() => signal.removeEventListener("abort", stop));
     }
-    const endpoint = format ? "workspace-body/1" : image ? "workspace-image/1" : "document/2";
-    const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: path }, signal);
+    const file = files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
     const kind = format === "xls" ? "xls" : format === "csv" || format === "tsv" ? "delimited" : undefined;
     let parser = kind && workerBlobs[kind];
     let reply;
@@ -616,11 +607,13 @@ export function mountWorkspaceFiles(
     else reply = await file;
     signal.throwIfAborted();
     const assets = viewerKind === "markdown" || viewerKind === "html"
-      ? await packDocument(doc,viewerKind,path,reply.binaryBytes,(key,isImage)=>fileBytes(key,isImage,signal),signal)
+      ? await packDocument(doc,viewerKind,path,reply.bytes,(key,isImage)=>fileBytes(key,isImage,signal),signal)
       : undefined;
     signal.throwIfAborted();
-    const entry = { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser, assets };
-    if (!assets && entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) viewerPool.set(path, entry);
+    const entry = {name, path, ...reply, format, parser, assets};
+    if (!assets && !reply.changing && entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) {
+      viewerPool.set(path, entry);
+    }
     return entry;
   }
 
@@ -692,7 +685,8 @@ export function mountWorkspaceFiles(
     displayed = path;
     view.html = /\.html?$/i.test(name);
     if (!selected?.button) openInApp.refresh();
-    previewStatus.hidden = true;
+    previewStatus.hidden = !entry.changing;
+    if (entry.changing) previewStatus.textContent = t("files.changing");
     frame.title = name;
     viewer.hidden = false;
     frame.hidden = false;

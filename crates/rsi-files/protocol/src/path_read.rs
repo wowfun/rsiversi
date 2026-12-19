@@ -169,6 +169,8 @@ impl PathPage {
 /// Bytes and permissions from one confined regular-file version.
 #[derive(Debug)]
 pub struct WorkspaceFile {
+    /// Opened version on native watch providers. Remote pages have no local stamp.
+    pub stamp: Option<rsi_files_native_fs::FileStamp>,
     /// Complete contents within the caller's byte ceiling.
     pub bytes: Vec<u8>,
     /// Executable flag captured when the file was opened.
@@ -277,6 +279,7 @@ pub(super) async fn read_workspace_file<F: crate::Files + ?Sized>(
         }
     }
     Ok(WorkspaceFile {
+        stamp: None,
         bytes,
         executable: opened.executable,
     })

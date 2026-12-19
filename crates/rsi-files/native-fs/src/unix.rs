@@ -18,6 +18,23 @@ pub fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
     Ok(metadata_stamp(&metadata))
 }
 
+/// Metadata-only reconciliation of an absolute name without following any links.
+/// A failed check conveys no evidence of absence. Callers use ordinary confined
+/// resolution on a mismatch or when the kernel does not support openat2.
+#[cfg(target_os = "linux")]
+pub fn named_stamp(path: &Path) -> std::io::Result<FileStamp> {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    validate_absolute_root(path)?;
+    let handle = openat2(
+        CWD,
+        path,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?;
+    Ok(metadata_stamp(&File::from(handle).metadata()?))
+}
+
 #[cfg(target_os = "linux")]
 fn change_signal(
     target: &File,
@@ -45,7 +62,8 @@ pub fn file_change_signal(file: &File) -> std::io::Result<std::os::fd::OwnedFd> 
     change_signal(file, rustix::fs::inotify::WatchFlags::CLOSE_WRITE)
 }
 
-fn metadata_stamp(metadata: &std::fs::Metadata) -> FileStamp {
+/// Project a stamp from an existing handle observation without another stat.
+pub fn metadata_stamp(metadata: &std::fs::Metadata) -> FileStamp {
     use std::os::unix::fs::MetadataExt as _;
     let mut file_id = [0_u8; 24];
     file_id[..8].copy_from_slice(&metadata.dev().to_le_bytes());

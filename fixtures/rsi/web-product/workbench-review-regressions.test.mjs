@@ -315,6 +315,41 @@ async function checkImageViewer(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkPreviewRace(browser, origin, locale) {
+  const page = await browser.newPage({locale,hasTouch:true,viewport:{width:390,height:844}});
+  try {
+    await page.goto(origin + '/workbench');
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.reads = 0;
+      env.nextPreview = () => {
+        env.reads++;
+        return {version:"v"+env.reads,body:"Draft "+env.reads};
+      };
+      env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
+    });
+    const nav = page.locator('#rsi-file-navigator');
+    await nav.locator('.rsi-file-dir-summary').click();
+    await nav.getByRole('button',{name:'notes.txt',exact:true}).click();
+    const preview = page.locator('.rsi-file-viewer');
+    const status = preview.getByRole("status");
+    const frame = preview.frameLocator("iframe");
+    await frame.getByText("Draft 3").waitFor();
+    assert.match(await status.innerText(),locale==="en" ? /keeps changing/ : /持续变更/);
+    assert.equal(await page.evaluate(()=>window.__E2E__.reads),3);
+    assert(await preview.evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"changing-"+locale+".png")});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      [...env.fileWatches].find(w=>w.input.path==="docs/notes.txt").invalidate();
+    });
+    await frame.getByText("Draft 4").waitFor();
+    assert(await status.isHidden());
+    assert.equal(await page.evaluate(()=>window.__E2E__.reads),4);
+    console.info("changing file", JSON.stringify({initial:3,afterInvalidation:4,noticeCleared:true}));
+  } finally { await page.close(); }
+}
+
 async function checkPreviewDeadline(browser, origin, locale, stall) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:1440,height:900}});
   await page.clock.install();
@@ -323,7 +358,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   await chooseConversationAction(page, 'button[data-dock-tab="files"]');
   await page.locator('.rsi-file-dir-summary').filter({hasText:'docs'}).click();
   const reads = () => page.evaluate(() =>
-    window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/document/2/read')).length);
+    window.__E2E__.rpcLog.filter(call => call.path.endsWith('/files/document/3/read')).length);
   const watches = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, w => w.input.path).sort());
   const frame = Promise.withResolvers();
   if (stall === 'watch') await page.evaluate(() => { window.__E2E__.stallWatch = 'docs/notes.txt'; });
@@ -339,7 +374,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   assert.match(await status.innerText(), locale === 'en' ? /timed out/ : /超时/);
   if (stall === 'watch') {
     assert.deepEqual(await watches(), ['', 'docs']);
-    assert.equal(await reads(), 0);
+    assert.equal(await reads(), 1, "the body starts before watch readiness");
     await page.evaluate(() => { delete window.__E2E__.stallWatch; });
   } else {
     assert.equal(await page.locator('.rsi-file-viewer iframe').count(), 0);
@@ -360,7 +395,7 @@ async function checkPreviewDeadline(browser, origin, locale, stall) {
   const body = page.frameLocator('.rsi-file-preview iframe').locator('pre');
   await body.waitFor();
   if (stall === 'changed') assert.equal(await body.innerText(), 'Replaced after the timeout');
-  assert.equal(await reads(), stall === 'changed' ? 2 : 1, 'retry should reuse only a still watched read');
+  assert.equal(await reads(), stall === 'frame' ? 1 : 2, 'retry should reuse only a still watched read');
   assert.deepEqual(await watches(), ['', 'docs', 'docs/notes.txt']);
   assert(await status.isHidden());
   assert(await page.evaluate(() => document.activeElement.closest('.rsi-file-preview > header') !== null));
@@ -688,15 +723,16 @@ const mockMux = {
   async ensureHostEpoch() { return "ep_chromium"; },
   async bootstrapIdentity() { return { deviceId: "dev_chromium", hostEpoch: "ep_chromium" }; },
   async callRaw(path, req) {
-    if (path.endsWith("/files/document/2/read") || path.endsWith("/files/workspace-image/1/read")) {
+    if (path.endsWith("/files/document/3/read") || path.endsWith("/files/workspace-image/1/read")) {
       rpcLog.push({ path, req });
       if (window.__E2E__.failFileRead) throw new Error("File read interrupted");
       const image = path.endsWith("/workspace-image/1/read");
+      const preview = !image && window.__E2E__.nextPreview?.();
       return {
-        jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : "text/plain")),
+        jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : {mime:"text/plain",version:preview?.version ?? "first"})),
         binaryBytes: new TextEncoder().encode(image
           ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>'
-          : window.__E2E__.fileBody ?? '<strong>Workspace 文本</strong>'),
+          : preview?.body ?? window.__E2E__.fileBody ?? '<strong>Workspace 文本</strong>'),
       };
     }
     const ws = req?.session_id === "sess_b" ? wsB : wsA;
@@ -1294,7 +1330,7 @@ const mockMux = {
       };
       watches.add(subscription);
       if (window.__E2E__.stallWatch !== req.input.path) {
-        queueMicrotask(() => handlers.onItem({type:"ready", path:req.input.path, version:null}));
+        queueMicrotask(() => handlers.onItem({type:"ready", path:req.input.path, version:"first"}));
       }
       return () => watches.delete(subscription);
     }
@@ -1486,6 +1522,7 @@ window.__E2E__ = {
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     await checkImageViewer(context, serverOrigin, locale);
     await checkSidebarWidth(context,serverOrigin);
+    await checkPreviewRace(browser,serverOrigin,locale);
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
     await checkFilePrompts(browser,serverOrigin,locale);
     await checkMenuHover(context,serverOrigin);
@@ -3906,7 +3943,7 @@ window.__E2E__ = {
     const preview = page.locator('.rsi-file-preview');
     const frame = preview.frameLocator('iframe');
     const documentReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
-      call.path.endsWith('/files/document/2/read')).length);
+      call.path.endsWith('/files/document/3/read')).length);
     const beforePreview = await documentReads();
     await notes.hover();
     await page.mouse.down();
@@ -8592,7 +8629,7 @@ async function checkDocumentBodies(context, origin, locale) {
 
 async function checkDocumentActions(context, origin, locale) {
   const page=await context.newPage();
-  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).length);
+  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/3/read")).length);
   try {
     await page.setViewportSize({width:336,height:780});
     await page.goto(origin+"/workbench");
@@ -8675,7 +8712,7 @@ async function checkDocumentActions(context, origin, locale) {
 
 async function checkDeliveryActions(context, origin, locale) {
   const page=await context.newPage();
-  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).map(c=>c.req.input));
+  const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/3/read")).map(c=>c.req.input));
   try {
     await page.setViewportSize({width:390,height:812});
     await page.goto(origin+"/workbench");
@@ -9134,7 +9171,7 @@ async function checkInspectorPeers(context, origin, locale) {
     const frame=side.frameLocator("iframe").locator("pre");
     await frame.waitFor();
     await frame.evaluate(el=>{window.beforeSwitch=el;});
-    const docReads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/2/read")).length);
+    const docReads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/files/document/3/read")).length);
     const before=await docReads();
     await page.locator('[data-dock-strip-tab="review"]').click();
     assert(await frame.evaluate(el=>window.beforeSwitch===el));

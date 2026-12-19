@@ -58,8 +58,8 @@ impl FilesOperation {
             Self::Release => ("release", 2),
             Self::Image => ("image", 2),
             Self::WorkspaceImage => ("workspace-image", 1),
-            Self::Document => ("document", 2),
-            Self::WorkspaceBody => ("workspace-body", 1),
+            Self::Document => ("document", 3),
+            Self::WorkspaceBody => ("workspace-body", 2),
             Self::Tree => ("tree", 1),
             Self::Search => ("search", 1),
             Self::CompleteReference => ("complete-reference", 2),
@@ -105,6 +105,13 @@ impl FilesOperation {
         }
     }
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviewMetadata<T> {
+    pub mime: T,
+    pub version: Option<T>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request<T> {

@@ -266,8 +266,18 @@ impl SessionFiles for SessionFilesClient {
         match self.api.call(&spec, input).await {
             Ok(ApiOutput::Reply(message)) => {
                 rsi_counters::observe!(Serialization);
-                let mime = serde_json::from_slice::<String>(message.json.as_bytes())
-                    .map_err(|_| malformed())?;
+                let (mime, version) = match file {
+                    crate::DisplayFile::Document(_) | crate::DisplayFile::WorkspaceBody(_) => {
+                        let body: wire::PreviewMetadata<String> =
+                            serde_json::from_slice(message.json.as_bytes())
+                                .map_err(|_| malformed())?;
+                        (body.mime, body.version)
+                    }
+                    crate::DisplayFile::Image(_) | crate::DisplayFile::WorkspaceImage(_) => (
+                        serde_json::from_slice(message.json.as_bytes()).map_err(|_| malformed())?,
+                        None,
+                    ),
+                };
                 let bytes = message.binary.ok_or_else(malformed)?;
                 let valid = match file {
                     crate::DisplayFile::Document(_) => {
@@ -305,7 +315,11 @@ impl SessionFiles for SessionFilesClient {
                 if !valid {
                     return Err(malformed());
                 }
-                Ok((mime, bytes))
+                Ok(crate::DisplayBody {
+                    mime,
+                    version,
+                    bytes,
+                })
             }
             Err(ApiError::Domain(reason)) => Err(rsi_counters::observe!(
                 Serialization,

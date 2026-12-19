@@ -24,26 +24,29 @@ type Version = rsi_files_native_fs::FileVersion;
 #[cfg(unix)]
 #[derive(Debug, Eq, PartialEq)]
 struct Version {
-    device: u64,
-    inode: u64,
     mode: u32,
-    length: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
+    stamp: rsi_files_native_fs::FileStamp,
 }
 #[cfg(unix)]
 impl From<std::fs::Metadata> for Version {
     fn from(value: std::fs::Metadata) -> Self {
         Self {
-            device: value.dev(),
-            inode: value.ino(),
             mode: value.mode(),
-            length: value.len(),
-            modified: (value.mtime(), value.mtime_nsec()),
-            changed: (value.ctime(), value.ctime_nsec()),
+            stamp: rsi_files_native_fs::metadata_stamp(&value),
         }
     }
 }
+fn stamp(version: &Version) -> rsi_files_native_fs::FileStamp {
+    #[cfg(unix)]
+    {
+        version.stamp
+    }
+    #[cfg(windows)]
+    {
+        version.clone().into()
+    }
+}
+
 fn directory_version(directory: &Dir) -> Result<Version> {
     #[cfg(unix)]
     {
@@ -288,6 +291,7 @@ pub(super) fn read_workspace_file(
     let resource = open_at(binding.workspace(), path, FileKind::File, cancellation)?;
     Ok(rsi_files_protocol::WorkspaceFile {
         bytes: resource.body(maximum, cancellation)?,
+        stamp: Some(stamp(&resource.version)),
         executable: executable(&resource.version),
     })
 }
@@ -324,7 +328,7 @@ impl Resource {
     }
     pub(super) fn length(&self) -> u64 {
         match &self.object {
-            Object::File(_) => self.version.length,
+            Object::File(_) => stamp(&self.version).len,
             Object::Directory(_, entries) => entries.len() as u64,
         }
     }
@@ -371,7 +375,7 @@ impl Resource {
     ) -> Result<FilePage> {
         Ok(FilePage {
             offset,
-            total: self.version.length,
+            total: stamp(&self.version).len,
             bytes: self
                 .read_bytes(offset, maximum, cancellation)?
                 .into_boxed_slice(),
@@ -386,10 +390,10 @@ impl Resource {
         let Object::File(file) = &self.object else {
             return Err(FilesError::Invalid);
         };
-        if offset > self.version.length {
+        if offset > stamp(&self.version).len {
             return Err(FilesError::Invalid);
         }
-        let count = usize::try_from((self.version.length - offset).min(maximum as u64))
+        let count = usize::try_from((stamp(&self.version).len - offset).min(maximum as u64))
             .map_err(|_| FilesError::Invalid)?;
         let mut bytes = vec![0_u8; count];
         let mut done = 0;

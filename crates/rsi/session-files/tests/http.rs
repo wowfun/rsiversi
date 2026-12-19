@@ -426,13 +426,17 @@ async fn transcript_documents_require_session_access_and_a_confined_text_file() 
     .unwrap();
     let document = |path: &[u8]| DisplayFile::Document(RelativePath::new(path).unwrap());
     let body = |path: &[u8]| DisplayFile::WorkspaceBody(RelativePath::new(path).unwrap());
-    let (mime, bytes) = harness
+    let reply = harness
         .client
         .display(harness.target(), body(b"file"))
         .await
         .unwrap();
-    assert_eq!(mime, "application/octet-stream");
-    assert_eq!(bytes.as_bytes(), b"hello\0\xffworld");
+    assert_eq!(reply.mime, "application/octet-stream");
+    assert_eq!(
+        reply.version, None,
+        "the test Reader exposes paged files only"
+    );
+    assert_eq!(reply.bytes.as_bytes(), b"hello\0\xffworld");
     assert!(
         harness
             .client
@@ -477,13 +481,14 @@ async fn transcript_documents_require_session_access_and_a_confined_text_file() 
         );
     }
     for (path, expected) in [("report.md", text.as_str()), ("empty.txt", "")] {
-        let (mime, bytes) = harness
+        let reply = harness
             .client
             .display(harness.target(), document(path.as_bytes()))
             .await
             .unwrap();
-        assert_eq!(mime, "text/plain");
-        assert_eq!(bytes.as_bytes(), expected.as_bytes());
+        assert_eq!(reply.mime, "text/plain");
+        assert_eq!(reply.version, None, "a paged read has no local stamp");
+        assert_eq!(reply.bytes.as_bytes(), expected.as_bytes());
     }
     for path in [b"link.txt".as_slice(), b"file", b"large.txt"] {
         assert!(
@@ -518,22 +523,24 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
     let request = serde_json::json!({"target":harness.target(),"input":&absolute});
     assert_eq!(harness.raw("image", request, false).await.status(), 401);
     for p in [absolute.clone(), ReadPath::new(b"image.svg").unwrap()] {
-        let (mime, body) = harness
+        let reply = harness
             .client
             .display(harness.target(), DisplayFile::Image(p))
             .await
             .unwrap();
-        assert_eq!(mime, "image/svg+xml");
-        assert_eq!(body.as_bytes(), contents);
+        assert_eq!(reply.version, None);
+        assert_eq!(reply.mime, "image/svg+xml");
+        assert_eq!(reply.bytes.as_bytes(), contents);
     }
     let image = |path: &[u8]| DisplayFile::WorkspaceImage(RelativePath::new(path).unwrap());
-    let (mime, body) = harness
+    let reply = harness
         .client
         .display(harness.target(), image(b"image.svg"))
         .await
         .unwrap();
-    assert_eq!(mime, "image/svg+xml");
-    assert_eq!(body.as_bytes(), contents);
+    assert_eq!(reply.version, None);
+    assert_eq!(reply.mime, "image/svg+xml");
+    assert_eq!(reply.bytes.as_bytes(), contents);
     assert!(
         harness
             .client
@@ -549,7 +556,7 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
     assert!(bytes.len() > rsi_files_protocol::MAXIMUM_FILE_PAGE_BYTES);
     let path = other.path().join("large.bmp");
     std::fs::write(&path, &bytes).unwrap();
-    let (mime, body) = harness
+    let reply = harness
         .client
         .display(
             harness.target(),
@@ -557,8 +564,9 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
         )
         .await
         .unwrap();
-    assert_eq!(mime, "image/bmp");
-    assert_eq!(body.as_bytes(), bytes);
+    assert_eq!(reply.mime, "image/bmp");
+    assert_eq!(reply.version, None);
+    assert_eq!(reply.bytes.as_bytes(), bytes);
     assert!(
         harness
             .client

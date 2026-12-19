@@ -24,6 +24,14 @@ fn change_signals_follow_the_opened_objects_after_an_ancestor_is_replaced() {
     let mut namespace = fs::File::from(opened.change_signal().unwrap());
     let mut content = fs::File::from(file_change_signal(&file).unwrap());
     fs::write(dir.join("file"), "new location").unwrap();
+    if let Ok(current) = named_stamp(&dir.join("file")) {
+        let retained = file_stamp(&file).unwrap();
+        assert_ne!(current, retained);
+        assert_eq!(named_stamp(&saved.join("file")).unwrap(), retained);
+        let link = root.join("redirect");
+        symlink(&saved, &link).unwrap();
+        assert!(named_stamp(&link.join("file")).is_err());
+    }
     assert_eq!(fs::read(saved.join("file")).unwrap(), b"before");
     let mut events = [0; 512];
     for signal in [&mut namespace, &mut content] {

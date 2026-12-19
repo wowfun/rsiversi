@@ -21,16 +21,23 @@ using the Session's immutable working directory and no-follow workspace Files
 binding. This path shares the transcript image MIME, pixel and byte checks.
 A workspace image remains a workspace-relative selection on each fresh read.
 
-The transcript document read accepts a workspace-relative file path under the
+The transcript document read `files/document/3` accepts a workspace-relative file path under the
 same Session grant. It opens through the confined workspace reader,
 including when a device supplies the request directly. It returns at most
 1 MiB of UTF-8 text without NUL, including empty documents. Display reads
 retain no file token or durable copy.
 
-The Files pane can read a complete workspace file through `files/workspace-body/1`.
+The Files pane can read a complete workspace file through `files/workspace-body/2`.
 It uses the same confined reader and Session grant as the document operation.
 The reply is one binary part with `application/octet-stream` metadata, limited
 to 16 MiB. The selected viewer owns format decoding.
+
+Document and workspace-body replies carry JSON `{mime, version}` beside the
+binary part. MIME is respectively `text/plain` or `application/octet-stream`.
+The opaque version is the same encoding of the opened file stamp as
+`files/watch/2` entry readiness and mutation receipts. It is null on a
+provider without native observation. It is neither a retained file handle
+nor permission to write. The image operations retain their MIME string.
 
 The endpoint plugin also publishes the same typed client for trusted embedded
 applications. Its private adapter admits these Files read operations
@@ -236,8 +243,9 @@ changes, so the caller must inspect the tree before retrying.
   `remove_child_tree_no_follow` when `recursive = true`), rejecting
   `SandboxMode::ReadOnly`, workspace root deletion, and symlink targets.
 - `files/watch/2` (`Subscription` / `Stream`) takes a workspace-relative text
-  `path` and a `scope`. `Ready` establishes the observation before a caller
-  reads the initial listing or preview. Once the initial scan succeeds,
+  `path` and a `scope`. `Ready` establishes the observation for the initial
+  listing or preview. A concurrent document or workspace-body read may
+  be reused when its version matches the opening entry stamp. Once the initial scan succeeds,
   the subscription can deliver `Ready` without waiting for a timer.
   Coalesced `Changes` invalidate the observed data.
 
@@ -248,8 +256,11 @@ changes, so the caller must inspect the tree before retrying.
   concerns the requested path, including disappearance and recreation.
   A caller interested in the contents of a child opens its own observation.
   On Linux an existing entry arms a one-shot native signal before taking
-  the baseline stamp. Readiness prompts a fresh confined scan. A one-second
-  reconciliation covers ancestor replacements and silent filesystems.
+  the baseline stamp. Readiness prompts a fresh confined scan. On an idle
+  one-second wake, resolve the path without following links and check the
+  named stamp for ancestor replacement or silent changes. A match keeps
+  the existing signal armed. Failure or mismatch triggers normal confined
+  resolution. Neither check enumerates an entry's children.
   Missing entries, unavailable signals, other platforms and subtree scans
   use the ordinary 150 ms interval. Timers start after the initial scan.
   Local notifications remain independent of both timers.

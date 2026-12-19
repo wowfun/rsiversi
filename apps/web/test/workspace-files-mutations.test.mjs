@@ -3,8 +3,8 @@ import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { FILES_API, workspaceFiles } from "../src/models/workspace-files.ts";
 
-test("workspace mutations address rsi-session-files/14 and never replay delete on outcome_unknown", async () => {
-  assert.equal(FILES_API, "rsi-session-files/14");
+test("workspace mutations address rsi-session-files/15 and never replay delete on outcome_unknown", async () => {
+  assert.equal(FILES_API, "rsi-session-files/15");
 
   const calls = [];
   let watchHandlers = null;
@@ -128,4 +128,57 @@ test("a definite rejection reaches only the file action that sent it", async () 
   const failure = new MuxCallError("domain", "A file already exists", {code:"already_exists"});
   const files = workspaceFiles({call: async () => { throw failure; }}, "sess_files");
   await assert.rejects(files.createEntry("exists", "directory"), error => error === failure);
+});
+
+test("start display reads beside Ready and stop reconciling after two rereads", async () => {
+  for (const kind of ["body","document"]) {
+    for (const [versions, count, changing] of [
+      [["a"],1,false], [["a","b"],2,false], [["a","b","c"],3,false], [["a","b","c","d"],3,true],
+    ]) {
+      let reads = 0;
+      let watch;
+      const files = workspaceFiles({
+        subscribe(_path, _input, handlers) { watch=handlers; return () => {}; },
+        async callRaw(path,payload) {
+          assert.equal(path,"/api/v2/"+FILES_API+"/files/"+(kind==="document"?"document/3":"workspace-body/2")+"/read");
+          assert.deepEqual(payload,{target:"id",input:"ff"});
+          const mime = kind === "body" ? "application/octet-stream" : "text/plain";
+          return {jsonText:JSON.stringify({mime,version:versions[reads++]}), binaryBytes:Uint8Array.of(reads)};
+        },
+      },"id");
+      const opening=files.observeEntry("key",()=>{});
+      const pending=files.readDisplay("ff",kind,new AbortController().signal,opening);
+      assert.equal(reads,1);
+      watch.onItem({type:"ready",path:"key",version:versions.at(-1)});
+      const reply = await pending;
+      assert.equal(reads,count);
+      assert.equal(reply.changing,changing);
+      assert.equal(reply.bytes[0],count);
+      watch.onItem({type:"changes",events:[],rescan_required:true});
+      await files.readDisplay("ff",kind,new AbortController().signal);
+      assert.equal(reads,count+1);
+    }
+  }
+});
+
+test("a lost observation neither repeats a read nor stalls an image", async () => {
+  for (const kind of ["image","document"]) {
+    let reads=0, watch;
+    const files=workspaceFiles({
+      subscribe(_path, _input, handlers) { watch=handlers; return () => {}; },
+      async callRaw() {
+        reads++;
+        return {jsonText:JSON.stringify(kind==="image"?"image/png":{mime:"text/plain",version:"old"}),
+          binaryBytes:Uint8Array.of(1)};
+      },
+    },"id");
+    const opening=files.observeEntry("file",()=>{});
+    const pending=files.readDisplay("ff",kind,new AbortController().signal,opening);
+    assert.equal(reads,kind==="image" ? 0 : 1);
+    watch.onItem({type:"ready",path:"file",version:"new"});
+    watch.onEnd();
+    const reply = await pending;
+    assert.equal(reads,1);
+    assert(!reply.changing);
+  }
 });

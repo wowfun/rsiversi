@@ -111,7 +111,10 @@ Whole-file reads take an inclusive byte ceiling up to 50 MiB. They return
 one version and own all temporary resources through completion or cancellation.
 `read_workspace_file` opens relative to the bound workspace under the same
 confinement as a snapshot. It returns bytes and the executable flag from that
-version. A zero ceiling admits only an empty file. `read_host_file` resolves on
+version. The local provider also returns that opened version's raw
+[stamp](../native-fs/README.md) for comparison with file watches.
+Paged providers without native watch support return no stamp.
+A zero ceiling admits only an empty file. `read_host_file` resolves on
 the selected execution host under caller-authorized host scope and returns
 bytes for a positive ceiling. Exceeding either ceiling yields `Capacity`.
 Providers using the paged protocol assemble validated pages under one open

@@ -61,7 +61,7 @@ try {
   let skillReads = 0, documentReads = 0, appReads = 0, capabilityReads = 0;
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/session/resource/1/read\n')) skillReads++;
-    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/document/2/read\n')) documentReads++;
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/document/3/read\n')) documentReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/apps/1/read\n')) appReads++;
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/settings-document/1/read\n')) capabilityReads++;
   }));

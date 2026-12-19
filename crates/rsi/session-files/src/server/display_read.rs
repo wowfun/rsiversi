@@ -119,16 +119,17 @@ impl ApiHandler for DisplayHandler {
                 .guarded_files(guard.clone())
                 .map_err(|_| FilesError::Cancelled)?;
             let work = async move {
-                let body = match path {
+                let (body, stamp) = match path {
                     BodyPath::Workspace(path) => {
-                        files
+                        let file = files
                             .read_workspace_file(binding, path, maximum, stop)
-                            .await?
-                            .bytes
+                            .await?;
+                        (file.bytes, file.stamp)
                     }
-                    BodyPath::Host(path) => {
-                        files.read_host_file(binding, path, maximum, stop).await?
-                    }
+                    BodyPath::Host(path) => (
+                        files.read_host_file(binding, path, maximum, stop).await?,
+                        None,
+                    ),
                 };
                 let mime = match kind {
                     DisplayKind::WorkspaceBody => "application/octet-stream",
@@ -142,7 +143,7 @@ impl ApiHandler for DisplayHandler {
                     }
                     DisplayKind::Document => return Err(FilesError::Invalid),
                 };
-                Ok::<_, FilesError>((mime, body, guard))
+                Ok::<_, FilesError>((mime, body, stamp, guard))
             };
             tokio::select! {
                 biased;
@@ -151,11 +152,21 @@ impl ApiHandler for DisplayHandler {
             }
         };
         match read.await {
-            Ok((mime, body, _guard)) => {
+            Ok((mime, body, stamp, _guard)) => {
                 // Transfer the already scratch-admitted allocation into the response pool.
                 let binary = capacity.split(body.capacity())?.retain_vec(body)?;
+                let json = match kind {
+                    DisplayKind::Document | DisplayKind::WorkspaceBody => {
+                        let version = stamp.as_ref().map(rsi_files_native_fs::stamp_version);
+                        capacity.encode(&crate::wire::PreviewMetadata {
+                            mime,
+                            version: version.as_deref(),
+                        })?
+                    }
+                    DisplayKind::Image | DisplayKind::WorkspaceImage => capacity.encode(&mime)?,
+                };
                 Ok(ApiOutput::Reply(ApiMessage {
-                    json: capacity.encode(&mime)?,
+                    json,
                     binary: Some(binary),
                 }))
             }

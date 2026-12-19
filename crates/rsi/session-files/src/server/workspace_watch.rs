@@ -224,7 +224,7 @@ impl WatchRegistration {
                         return Ok(Some(self.local_changes(baseline, first)));
                     }
                 }
-                () = baseline.wait_for_scan(ticks) => {}
+                () = baseline.wait_for_scan(ticks, &self.target, jobs) => {}
             }
             let (next, changes) = self.scan(jobs, Some(std::mem::take(baseline))).await?;
             *baseline = next;
@@ -340,16 +340,42 @@ impl WatchedSnapshot {
         }
     }
 
-    async fn wait_for_scan(&self, ticks: &mut tokio::time::Interval) {
+    async fn wait_for_scan(
+        &self,
+        ticks: &mut tokio::time::Interval,
+        target: &Arc<WatchTarget>,
+        jobs: &Arc<tokio::sync::Semaphore>,
+    ) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = (target, jobs);
         #[cfg(target_os = "linux")]
         if let Some(signal) = &self.signal
+            && let Some(Observed::Listing(stamp) | Observed::File(stamp)) = &self.entry
             && let Ok(ready) = tokio::io::unix::AsyncFd::with_interest(
                 std::os::fd::AsFd::as_fd(signal),
                 tokio::io::Interest::READABLE,
             )
         {
-            // A moved ancestor need not generate an event on the opened target.
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), ready.readable()).await;
+            // An ancestor can move without waking the retained target. Leave
+            // its one-shot notification and reactor registration intact on idle.
+            while tokio::time::timeout(std::time::Duration::from_secs(1), ready.readable())
+                .await
+                .is_err()
+            {
+                let Ok(permit) = jobs.clone().acquire_owned().await else {
+                    return;
+                };
+                let target = target.clone();
+                let current = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let path = Path::new(&*target.root).join(&target.request.path);
+                    rsi_files_native_fs::named_stamp(&path)
+                })
+                .await;
+                if !matches!(current, Ok(Ok(now)) if now == *stamp) {
+                    return;
+                }
+            }
             return;
         }
         ticks.tick().await;
@@ -706,6 +732,39 @@ mod tests {
         assert!(registration.rx.is_empty());
         hub.notify_local("root", &[LocalChange::Removed("notes")]);
         assert!(registration.rx.try_recv().unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn idle_entry_keeps_its_signal_until_a_write() {
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("note");
+        fs::write(&path, "hello").unwrap();
+        let baseline = scan_watched_snapshot(root.path(), "note", WatchScope::Entry).unwrap();
+        if baseline.signal.is_none() || rsi_files_native_fs::named_stamp(&path).is_err() {
+            // Ordinary polling applies on kernels without either facility.
+            return;
+        }
+        let target = Arc::new(WatchTarget {
+            root: root.path().to_str().unwrap().into(),
+            request: WatchFilesRequest {
+                path: "note".into(),
+                scope: WatchScope::Entry,
+            },
+        });
+        let jobs = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut ticks = tokio::time::interval(Duration::from_millis(150));
+        let mut wake = std::pin::pin!(baseline.wait_for_scan(&mut ticks, &target, &jobs));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1300), &mut wake)
+                .await
+                .is_err()
+        );
+        fs::write(path, "after idle").unwrap();
+        tokio::time::timeout(Duration::from_secs(2), wake)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

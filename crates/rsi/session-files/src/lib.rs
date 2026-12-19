@@ -54,8 +54,16 @@ pub enum SessionFilesError {
 }
 /// Session-bound file operation result.
 pub type Result<T> = std::result::Result<T, SessionFilesError>;
-/// MIME type and finite body of a file opened from the transcript.
-pub type DisplayBody = (String, rsi_api_protocol::RetainedBytes);
+/// One finite file opened for display.
+#[derive(Debug)]
+pub struct DisplayBody {
+    /// Media type accepted for this operation.
+    pub mime: String,
+    /// Opened version for a locally observable document or workspace body.
+    pub version: Option<String>,
+    /// Complete payload held against the response budget.
+    pub bytes: rsi_api_protocol::RetainedBytes,
+}
 
 /// Maximum UTF-8 source in a document preview.
 pub const MAXIMUM_DOCUMENT_BYTES: usize = 1024 * 1024;

@@ -24,9 +24,10 @@ use rsi_execution::{
 use rsi_files::LocalFiles;
 use rsi_sandbox::SandboxMode;
 use rsi_session_files::{
-    CreateEntryKind, CreateFileRequest, DeleteEntryRequest, FilesMutationError, RenameEntryRequest,
-    SessionFilesApi, SessionFilesClient, SessionFilesMutationError, WatchEventKind,
-    WatchFilesFrame, WatchFilesRequest, WatchScope, WriteFileRequest,
+    CreateEntryKind, CreateFileRequest, DeleteEntryRequest, DisplayFile, FilesMutationError,
+    RenameEntryRequest, SessionFiles as _, SessionFilesApi, SessionFilesClient,
+    SessionFilesMutationError, WatchEventKind, WatchFilesFrame, WatchFilesRequest, WatchScope,
+    WriteFileRequest,
 };
 use rsi_session_protocol::{SessionError, SessionLifecycle, SessionReadLease, SessionReads};
 use std::{
@@ -1023,9 +1024,10 @@ async fn entry_watch_observes_writes_and_recovers_after_parent_replacement() {
         SandboxMode::ReadOnly,
         false,
     );
-    let mut stream = client(registry, CallOrigin::Local)
+    let viewer = client(registry, CallOrigin::Local);
+    let mut stream = viewer
         .watch_files(
-            session,
+            session.clone(),
             WatchFilesRequest {
                 scope: WatchScope::Entry,
                 path: "dir/note".into(),
@@ -1040,6 +1042,15 @@ async fn entry_watch_observes_writes_and_recovers_after_parent_replacement() {
     else {
         panic!("missing initial file version");
     };
+    let relative = rsi_files_protocol::RelativePath::new(b"dir/note").unwrap();
+    for request in [
+        DisplayFile::Document(relative.clone()),
+        DisplayFile::WorkspaceBody(relative),
+    ] {
+        let body = viewer.display(session.clone(), request).await.unwrap();
+        assert_eq!(body.version.as_ref(), Some(&version));
+        assert_eq!(body.bytes.as_bytes(), b"start");
+    }
     for update in ["written", "removed", "recreated", "updated again"] {
         let removed = update == "removed";
         if removed {
