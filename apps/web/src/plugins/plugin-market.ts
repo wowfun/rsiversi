@@ -1,4 +1,4 @@
-import type { SlotRegistry } from "../kernel/slots.ts";
+import type { SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
 import { mountPluginConfig } from "./plugin-detail.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { pluginControls } from "./plugin-configuration.ts";
@@ -78,7 +78,15 @@ export function mountPackageMarket(
     }),
     focusOnRemoval:() => summary.focus(),
   });
+  let guide: SlotOutletController | undefined;
+  function clearGuide() {
+    if (!guide) return;
+    guide.dispose();
+    guide.element.remove();
+    guide = undefined;
+  }
   function syncActions() {
+    if (panel.hidden || catalog.hidden) clearGuide();
     extra?.show(source.open && !panel.hidden && !catalog.hidden && !controls.hidden);
   }
   source.addEventListener("toggle", syncActions, {signal:lifetime.signal});
@@ -140,6 +148,45 @@ export function mountPackageMarket(
       syncConfig(node, node.dataset.installed!, node.querySelector("[data-configure-package]"));
     }
   });
+
+  function showGuide(packageName: string) {
+    const owner = handles["plugins.bundle.activation"];
+    if (!owner || panel.hidden || !slots.contributionsFor(owner.name).some(item => item.key === packageName)) return;
+    const host = element("div");
+    notice.after(host);
+    guide = owner.mountOutlet(host, {
+      visible:false, entryKey:packageName,
+      props:valid => ({
+        packageName,
+        onDismiss() {
+          if (!valid()) return;
+          clearGuide();
+          notice.focus();
+        },
+        onOpenDetails() {
+          if (!valid()) return;
+          clearGuide();
+          const row = offers.querySelector<HTMLElement>(`[data-package="${CSS.escape(packageName)}"]`);
+          if (!row) return notice.focus();
+          if (row.hidden) {
+            search.value = "";
+            filter(0);
+          }
+          const action = row.querySelector<HTMLButtonElement>("[data-configure-package]");
+          if (action) action.click();
+          else {
+            row.tabIndex = -1;
+            row.focus();
+          }
+        },
+      }),
+      onSelection(view, hadFocus) {
+        if (!view) clearGuide();
+        if (hadFocus) notice.focus();
+      },
+    });
+    guide.show(true);
+  }
 
   function review(item: Package, listing?: Listing, previous?: string | null) {
     const action = t(!listing ? "market.remove" : previous ? "market.replace" : "market.install");
@@ -235,6 +282,7 @@ export function mountPackageMarket(
   }
 
   async function request(operation: Operation, body: { name?: string; after?: string; listing?: string; url?: string; public_key?: string }, initial = false) {
+    clearGuide();
     const read = operation === "status";
     const append = read && "after" in body;
     refresh.disabled = controls.disabled = true;
@@ -270,6 +318,7 @@ export function mountPackageMarket(
       if (operation === "install" || operation === "remove") {
         notice.textContent = t(operation === "install" ? "market.installed" : "market.removed", { name: body.name! });
         notice.focus();
+        if (operation === "install") showGuide(body.name!);
       } else if (operation === "discover") {
         (search.hidden ? summary : search).focus();
       } else if (!initial) (intro.hidden ? refresh : summary).focus();
@@ -316,6 +365,7 @@ export function mountPackageMarket(
     syncActions,
     dispose() {
       lifetime.abort();
+      clearGuide();
       stopConfigs();
       releaseConfig?.();
       extra?.dispose();

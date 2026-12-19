@@ -566,6 +566,15 @@ and enforce the complete client composition contract:
   and search. If an open configuration disappears, the directory regains
   focus without making another request.
 
+  After a confirmed Install or Replace succeeds, a visible Discover
+  view may show one `plugins.bundle.activation` keyed by the selected
+  package name. It supplies `packageName`, `onDismiss()` and
+  `onOpenDetails()` for opening that package's configuration or finding
+  its installed row. This is guidance for the selection made for future
+  launches. It grants no code execution and asserts no running generation.
+  Leaving the page, dismissing, removing the renderer or starting another
+  request releases the guidance. Refresh never replays it.
+
   The root factory `plugins.detail.shell` renders a title, optional status,
   description, notice, action, local artwork, preview and labelled facts.
   Artwork uses same-origin resources or object URLs owned by the caller.

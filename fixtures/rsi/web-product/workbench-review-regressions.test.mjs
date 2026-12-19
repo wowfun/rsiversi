@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkSelectionGuide(context, serverOrigin, locale);
     await checkBundleSettings(context, serverOrigin, locale);
     await checkMarketPages(context, serverOrigin, locale);
     await checkAddActions(context, serverOrigin, locale);
@@ -6348,6 +6349,109 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkSelectionGuide(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,mux=env.controller.mux;
+      const call=mux.call.bind(mux);
+      env.marketOps=[];
+      env.installed=false;
+      mux.call=(path,...args)=>{
+        if (!path.includes("/package-market/")) return call(path,...args);
+        const op=path.split("/").at(-3);
+        env.marketOps.push(op);
+        if (op==="install") env.installed=true;
+        return Promise.resolve({
+          installed:[{name:"planner",digest:"saved"}],more:false,default_source:null,
+          listing:{id:"fixture",source:{name:"Library",url:"https://example.invalid/",public_key:"fixture"},
+            packages:[{name:"paper",digest:"current",selected:env.installed?"current":null}]},
+        });
+      };
+    });
+    const market=page.locator("#rsi-plugins-discover");
+    const discover=page.locator('[data-plugin-tab="discover"]');
+    await discover.click();
+    await market.locator('[data-package="planner"]').waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,scope=env.slots.forGeneration("guide@1","guide");
+      env.guides=[];
+      scope.register({
+        slot:"plugins.bundle.config",id:"config",key:"paper",
+        render(host) { host.textContent="Paper setup"; },
+      });
+      scope.register({
+        slot:"plugins.bundle.activation",id:"intro",key:"paper",
+        render(host,ctx) {
+          env.guides.push(ctx);
+          const open=document.createElement("button");
+          open.id="start-package";
+          open.className="rsi-btn";
+          const zh=document.documentElement.lang.startsWith("zh");
+          open.textContent=zh?"查看设置":"Review settings";
+          open.onclick=ctx.props.onOpenDetails;
+          const dismiss=document.createElement("button");
+          dismiss.id="dismiss-guide";
+          dismiss.className="rsi-btn-ghost";
+          dismiss.textContent=zh?"关闭":"Dismiss";
+          dismiss.onclick=ctx.props.onDismiss;
+          const note=document.createElement("p");
+          note.textContent=ctx.props.packageName+(zh?" 将在下次启动时可用。":" will be available on next launch.");
+          host.append(note,open,dismiss);
+        },
+      });
+    });
+    const count=()=>page.evaluate(()=>window.__E2E__.guides.length);
+    const install=market.locator('[data-package="paper"] button');
+    const review=market.locator("dialog");
+    await install.click();
+    await review.getByRole("button").first().click();
+    assert.equal(await count(),0);
+    await install.click();
+    await review.getByRole("button").last().click();
+    await market.locator('[data-configure-package="paper"]').waitFor();
+    const seen=await count();
+    console.info("guide after selection",seen);
+    assert.equal(seen,1);
+    const open=market.locator("#start-package");
+    assert.equal(await open.textContent(),locale==="en"?"Review settings":"查看设置");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"guide-"+locale+".png")});
+    await open.click();
+    assert.ok(await market.getByText("Paper setup",{exact:true}).isVisible());
+    assert.equal(await open.count(),0);
+    await market.getByRole("button",{name:locale==="en"?"Back to Discover":"返回 发现",exact:true}).click();
+    await page.evaluate(()=>window.__E2E__.guides[0].props.onOpenDetails());
+    await market.locator(".rsi-market-header button").click();
+    const result=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      return [env.marketOps,env.guides.length,env.guides[0].isActionValid()];
+    });
+    console.info("selection lifetime",JSON.stringify(result));
+    assert.deepEqual(result,[["status","install","status"],1,false]);
+    assert.equal(await open.count(),0);
+    for (const mode of ["dismiss","unload"]) {
+      await page.evaluate(()=>{ window.__E2E__.installed=false; });
+      await market.locator(".rsi-market-header button").click();
+      await install.click();
+      await review.getByRole("button").last().click();
+      await open.focus();
+      if (mode==="dismiss") await market.locator("#dismiss-guide").click();
+      else await page.evaluate(()=>window.__E2E__.slots.discardGeneration("guide@1"));
+      assert.equal(await open.count(),0);
+      assert.ok(await market.locator(".rsi-market-notice:focus").count());
+    }
+    const released=await page.evaluate(()=>window.__E2E__.guides.map(ctx=>ctx.isActionValid()));
+    console.info("retired guides",JSON.stringify(released));
+    assert.deepEqual(released,[false,false,false]);
+  } finally { await page.close(); }
 }
 
 async function checkBundleSettings(context,origin,locale) {
