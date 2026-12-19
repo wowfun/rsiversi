@@ -231,7 +231,7 @@ impl Roster {
 #[tokio::test]
 async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
     let store = Arc::new(MemoryStore::new());
-    let ids = (0..128)
+    let ids = (0..129)
         .map(|index| SessionId::new(format!("activity-{index:03}")).unwrap())
         .collect::<Vec<_>>();
     for id in &ids {
@@ -267,13 +267,13 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
             .await
             .unwrap();
     }
-    let roster = Roster::new(ids[64..].to_vec());
+    let roster = Roster::new(ids[65..].to_vec());
     let service = activity_service(
         store.clone(),
         roster.clone(),
         Arc::new(TreeApprovals::default()),
     );
-    for id in &ids[..64] {
+    for id in ids[1..65].iter().rev() {
         drop(service.attach(id).await.unwrap());
     }
     let before = store.activity_read_counts();
@@ -328,6 +328,22 @@ async fn maximum_activity_roster_uses_one_access_and_two_cut_batches() {
     let recovered = service.activity().await.unwrap();
     assert_eq!(recovered.entries, page.entries);
     assert_eq!(store.activity_read_counts().0, before_retry + 1);
+
+    // The outgoing managed Session is 064. Session 001 still needs its cached cut.
+    drop(service.attach(&ids[0]).await.unwrap());
+    let before_replace = store.activity_read_counts().0;
+    let changed = service.activity().await.unwrap();
+    assert_eq!(changed.entries.len(), 128);
+    assert_eq!(changed.entries[0].session, ids[0]);
+    assert!(changed.entries.iter().all(|row| row.session != ids[64]));
+    for _ in 0..3 {
+        assert_eq!(service.activity().await.unwrap().entries, changed.entries);
+    }
+    assert_eq!(
+        store.activity_read_counts().0 - before_replace,
+        1,
+        "replacing one managed Session must not evict retained cuts"
+    );
     service.stop().await.unwrap();
 }
 #[async_trait]

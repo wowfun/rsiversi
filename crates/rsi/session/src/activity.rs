@@ -9,12 +9,13 @@ use std::{
 pub(super) struct Managed {
     ids: Mutex<VecDeque<SessionId>>,
     slots: tokio::sync::Semaphore,
-    cached: Mutex<BTreeMap<SessionId, Cached>>,
+    cached: Mutex<ActivityCache>,
 }
-struct Cached {
+
+#[derive(Default)]
+struct ActivityCache {
     revision: u64,
-    sequence: u64,
-    open: bool,
+    cuts: BTreeMap<SessionId, Cut>,
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +52,7 @@ impl Managed {
         self.cached
             .lock()
             .expect("Session activity cache")
+            .cuts
             .remove(id);
     }
     pub(super) fn opened(&self, id: &SessionId) {
@@ -91,16 +93,13 @@ impl LocalSessionService {
         let mut missing = Vec::new();
         let mut positions = Vec::new();
         {
-            let cache = self.activity.cached.lock().expect("activity cache");
+            let cache = revision.map(|_| self.activity.cached.lock().expect("activity cache"));
+            let current = cache
+                .as_ref()
+                .filter(|cache| Some(cache.revision) == revision);
             for (position, session) in selected.keys().enumerate() {
-                if let Some(cached) = cache
-                    .get(session)
-                    .filter(|cached| Some(cached.revision) == revision)
-                {
-                    cuts[position] = Cut::Current {
-                        sequence: cached.sequence,
-                        open: cached.open,
-                    };
+                if let Some(cut) = current.and_then(|cache| cache.cuts.get(session)) {
+                    cuts[position] = *cut;
                 } else {
                     missing.push(session.clone());
                     positions.push(position);
@@ -134,19 +133,15 @@ impl LocalSessionService {
             revision.filter(|value| Some(*value) == self.projection_service.activity_revision())
         {
             let mut cache = self.activity.cached.lock().expect("activity cache");
+            if cache.revision != revision {
+                cache.revision = revision;
+                cache.cuts.clear();
+            } else if cache.cuts.len() + missing.len() > 128 {
+                cache.cuts.retain(|id, _| selected.contains_key(id));
+            }
             for (session, index) in missing.into_iter().zip(positions) {
-                if let Cut::Current { sequence, open } = cuts[index] {
-                    if cache.len() >= 128 && !cache.contains_key(&session) {
-                        cache.pop_first();
-                    }
-                    cache.insert(
-                        session,
-                        Cached {
-                            revision,
-                            sequence,
-                            open,
-                        },
-                    );
+                if let cut @ Cut::Current { .. } = cuts[index] {
+                    cache.cuts.insert(session, cut);
                 }
             }
         }
