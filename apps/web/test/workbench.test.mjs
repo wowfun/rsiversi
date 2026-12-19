@@ -1359,6 +1359,75 @@ test("sign-out checks unsent content in active and parked drafts at the time of 
   assert.equal(controller.hasUnsentDrafts(), false);
 });
 
+test("pressure drops settled empty composers and offers intact unsent work in visit order", async () => {
+  const controller = new WorkbenchController({onStatusChange() {}});
+  controller.refreshWorkspacePlugins = async () => {};
+  const workspaces = Array.from({length:67}, (_, i) =>
+    ({id:String(i), name:"Workspace "+i, path:"/"+i, location:{kind:"local"}}));
+  controller.store.setState(s => ({...s, workspaces}));
+  const choose = i => {
+    controller.selectWorkspace(String(i), "blank");
+    return controller.store.getSnapshot().draft;
+  };
+  const empty = choose(0);
+  empty.submitting++;
+  const first = choose(1);
+  first.retry = {input:{message_id:"unknown"}};
+  const attachment = choose(2);
+  attachment.media.setState({files:[{id:"published",name:"image.png"}],uploading:0});
+  const source = choose(3);
+  source.references.setState([{sourceSessionId:"other"}]);
+  const quote = choose(4);
+  quote.quotes.push("keep");
+  const command = choose(5);
+  command.uncertainCommand = {requestId:"pending"};
+  empty.submitting--;
+  for (let i = 6; i <= 64; i++) choose(i).text = "note "+i;
+  assert.equal(controller.inactiveDraftReview(), undefined);
+  assert.equal(controller.hasRetainedWorkspaceDraft("0"), false);
+  choose(65).text = "last";
+  assert.equal(controller.inactiveDraftReview().count, 64);
+  choose(66);
+  assert.equal(controller.inactiveDraftReview().count, 65);
+  for (const original of [first, attachment, source, quote, command]) {
+    await controller.inactiveDraftReview().open();
+    assert.equal(controller.store.getSnapshot().draft, original);
+  }
+  assert.equal(first.retry.input.message_id, "unknown");
+  assert.equal(attachment.media.getSnapshot().files[0].id, "published");
+  assert.equal(source.references.getSnapshot()[0].sourceSessionId, "other");
+  assert.deepEqual(quote.quotes, ["keep"]);
+  assert.equal(command.uncertainCommand.requestId, "pending");
+  assert.equal(choose(6).text, "note 6");
+  assert.equal(choose(65).text, "last");
+});
+
+test("discarding an old preview URL leaves the published attachment ready to submit", async t => {
+  const revoked = [];
+  let created = 0;
+  t.mock.method(URL,"createObjectURL",() => "blob:draft/" + ++created);
+  t.mock.method(URL,"revokeObjectURL",url => revoked.push(url));
+  mockUpload(t, async () => Response.json({id:created.toString(16).padStart(64, "0"), name:"sample.png", bytes:3}));
+  const controller = new WorkbenchController({
+    bootstrapIdentity:async () => ({hostEpoch:"fixture",deviceId:"device"}),onStatusChange() {},close() {},
+  });
+  const files = controller.store.getSnapshot().draft.media;
+  for (let i = 0; i < 65; i++) await controller.attachFile(new File(["one"],"sample.png"));
+  assert.deepEqual(revoked, ["blob:draft/1"]);
+  assert.equal(files.getSnapshot().files.length,65);
+  const oldest = files.getSnapshot().files[0];
+  assert.equal(oldest.id, "0".repeat(64));
+  assert.equal(controller.getAttachmentPreviewUrl(oldest.id), null);
+  assert.equal(controller.draftImageUrl(oldest), "blob:draft/66");
+  assert.equal(controller.draftImageUrl(oldest), "blob:draft/66");
+  controller.removePendingAttachment(oldest);
+  assert.equal(controller.draftImageUrl(oldest), null);
+  const remaining = files.getSnapshot().files[0];
+  controller.dispose();
+  assert.equal(controller.draftImageUrl(remaining), null);
+  assert.equal(revoked.length, 66);
+});
+
 test("leaving a pending New Session keeps the edited draft with its workspace", async () => {
   const creation = Promise.withResolvers();
   const controller = new WorkbenchController({

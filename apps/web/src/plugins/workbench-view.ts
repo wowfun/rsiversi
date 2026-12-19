@@ -562,7 +562,7 @@ export function mountWorkbenchApp(
   conversationBody.className = "rsi-conversation-body";
 
   function attachmentThumbnail(file: PublishedFileRef, className: string) {
-    const url = controller.getAttachmentPreviewUrl(file.id);
+    const url = controller.draftImageUrl(file);
     if (!url) return;
     const button = imageThumbnail(doc, url, file.name, className);
     button.dataset.action = "open-lightbox";
@@ -889,6 +889,24 @@ export function mountWorkbenchApp(
     promptInput,
     composerControls,
   );
+  let draftReview: HTMLButtonElement | undefined;
+  function updateDraftReview() {
+    const review = controller.inactiveDraftReview();
+    if (!review) {
+      draftReview?.remove();
+      draftReview = undefined;
+      return;
+    }
+    if (!draftReview) {
+      draftReview = doc.createElement("button");
+      draftReview.type = "button";
+      draftReview.className = "rsi-btn-ghost rsi-draft-review";
+      composerCard.prepend(draftReview);
+    }
+    draftReview.textContent = t("composer.inactiveDrafts", {count:review.count});
+    draftReview.onclick = () => { void review.open(); promptInput.focus(); };
+  }
+  updateDraftReview();
   const sharedReading = doc.createElement("section");
   const sessionReading = doc.createElement("section");
   sharedReading.hidden = sessionReading.hidden = true;
@@ -4296,6 +4314,7 @@ export function mountWorkbenchApp(
       modelMenu.hidePopover();
     }
     if (next.draft !== prevModel.draft) {
+      updateDraftReview();
       resetComposerDrop();
       unsubMedia();
       unsubReferences();

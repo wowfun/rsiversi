@@ -288,6 +288,14 @@ copying quotes into the new composer. The submitted message carries one
 Markdown rendering. If delivery fails, the originating draft recovers its
 quotes ahead of any newer selections, even when it is no longer visible.
 
+The workbench keeps inactive composers in this tab. At 64 inactive drafts,
+switching composers releases empty drafts left by completed background work
+and offers to reopen the oldest remaining draft. This is a reminder. A full
+list cannot discard text, quotes, uploads, attachments, captured or pending
+references, pending choices or retry identities, or block navigation. The
+independent 64-image [preview cache](persistence.md) may revoke old object
+URLs without removing the underlying published attachment.
+
 Prompt submission and cancellation remain available after first paint.
 After an uncertain submission, retrying unchanged text, attachments and frozen
 references reuses the original request, including delivery and model options.

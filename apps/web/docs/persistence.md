@@ -49,9 +49,11 @@ keeps the longest complete Unicode prefix of its sanitized leaf that fits
 255 UTF-8 bytes, subject to the [portable name rules](../../../crates/rsi-media/protocol/README.md).
 The composer uses the Host's receipt for the exact uploaded byte count and
 content identity. Browser byte progress is provisional. The draft holds a
-retryable file only in memory. A receipt or removal releases that occurrence's
-upload source. A rejected file keeps its name, size and reason without file
-contents.
+retryable file only in memory. Receipt releases the upload source. An unsent
+image keeps a handle to its original browser Blob to recreate an evicted
+thumbnail on demand. This handle is local to the draft occurrence and released
+on submission, removal, disconnection or disposal. A rejected file keeps its
+name, size and reason without file contents.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
 Image previews use document-local object URLs keyed by the published content ID.
@@ -64,9 +66,9 @@ The composer, submitted message, claimed input and conversation page each supply
 the ordered file references. Every occurrence uses its own filename. No URL
 enters the submission, persistent Session facts or browser storage. Losing the
 local preview leaves the attachment label visible without a download.
-Disconnect, workspace change and disposal release the local URLs. An upload
-finishing later still belongs to its original draft and cannot repopulate
-the released previews.
+Disconnect and disposal release local URLs. Switching workspaces releases
+URLs outside the selected draft. An upload finishing later still belongs to
+its original draft and cannot repopulate the released previews.
 
 Directory picker listings, selection, prefix filter and hidden-entry choice
 live only in the open form. New folder changes the selected filesystem.

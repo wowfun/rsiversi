@@ -2673,6 +2673,14 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   box-shadow: var(--rsi-elevation-soft);
 }
 
+.rsi-composer .rsi-draft-review {
+  min-height: 44px;
+  white-space: normal;
+  font-size: 13px;
+  text-wrap: balance;
+  color: var(--rsi-text-muted);
+}
+
 /* Composer statistics and the shared, on-demand token breakdown. */
 .rsi-stat-dock {
   align-self: center;

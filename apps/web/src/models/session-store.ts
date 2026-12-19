@@ -863,6 +863,8 @@ interface ChildReply {
   sending?: Promise<boolean>;
 }
 
+const inactiveDraftReminder = 64;
+
 class ComposerDraft {
   text = "";
   quotes: string[] = [];
@@ -884,7 +886,7 @@ class ComposerDraft {
   }
 
   get retained() {
-    return this.hasUnsentWork || Boolean(this.preset || this.selectingPermission || this.error);
+    return this.hasUnsentWork || Boolean(this.preset || this.creating || this.selectingPermission);
   }
 }
 
@@ -1051,6 +1053,7 @@ export class WorkbenchController {
   readonly #clientMessageTag = randomHex(8);
   #nextMessageSeq = 0;
   #attachmentPreviews?: Map<string, AttachmentPreview>;
+  #draftImages?: WeakMap<PublishedFileRef, Blob>;
 
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
     this.mux = mux;
@@ -1130,6 +1133,11 @@ export class WorkbenchController {
       this.#inactiveComposers.set(this.#composerKey, current);
     }
     if (saved) this.#inactiveComposers.delete(key);
+    const drafts = this.#inactiveComposers;
+    if (drafts.size >= inactiveDraftReminder) {
+      // A submission or selection can finish while its composer is offscreen.
+      for (const [id, draft] of drafts) if (!draft.retained) drafts.delete(id);
+    }
     this.#composerKey = key;
     return next;
   }
@@ -1207,7 +1215,7 @@ export class WorkbenchController {
   }
 
   #watchWorkspacePlugins(): void {
-    this.#clearAttachmentPreviews();
+    this.#clearAttachmentPreviews(this.store.getSnapshot().draft);
     this.#stopWorkspacePlugins();
     const {activeWorkspaceId: wsId, workspacePluginsSupported} = this.store.getSnapshot();
     if (!wsId || !workspacePluginsSupported) return;
@@ -1438,7 +1446,21 @@ export class WorkbenchController {
   }
 
   hasRetainedWorkspaceDraft(workspaceId: string): boolean {
-    return this.#inactiveComposers.has(`workspace:${workspaceId}`);
+    return this.#inactiveComposers.get(`workspace:${workspaceId}`)?.retained ?? false;
+  }
+
+  inactiveDraftReview() {
+    const drafts = this.#inactiveComposers;
+    if (drafts.size < inactiveDraftReminder) return;
+    const {workspaces} = this.store.getSnapshot();
+    for (const key of drafts.keys()) {
+      if (key.startsWith("session:")) {
+        return {count:drafts.size, open:() => this.selectSession(key.slice("session:".length))};
+      }
+      const id = key.slice("workspace:".length) || null;
+      if (id && !workspaces.some(ws => ws.id === id)) continue;
+      return {count:drafts.size, open:() => this.selectWorkspace(id, "blank")};
+    }
   }
 
   selectWorkspace(workspaceId: string | null, conversation: "recent" | "blank" = "recent"): void {
@@ -2622,7 +2644,8 @@ export class WorkbenchController {
       name:file.name || "attachment.bin", bytes:file.size, source:file, abort,
     };
     media.setState({files:state.files.toSpliced(index, retry ? 1 : 0, pending), uploading:state.uploading + 1});
-    const previews = this.#attachmentPreviews ??= new Map<string, AttachmentPreview>();
+    const images = file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(pending.name)
+      ? this.#draftImages ??= new WeakMap<PublishedFileRef, Blob>() : undefined;
     function finish(result: DraftFile) {
       const {files, uploading} = media.getSnapshot();
       media.setState({files:files.with(files.indexOf(pending), result), uploading:uploading - 1});
@@ -2634,17 +2657,9 @@ export class WorkbenchController {
           pending.report?.(bytes);
         });
       if (abort.signal.aborted) return null;
-      if (previews === this.#attachmentPreviews) {
-        const preview = previews.get(uploaded.id);
-        if (preview) preview.drafts?.add(uploaded);
-        else if (file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(uploaded.name)) {
-          if (previews.size >= 64) {
-            const [id, oldest] = previews.entries().next().value!;
-            previews.delete(id);
-            URL.revokeObjectURL(oldest.url);
-          }
-          previews.set(uploaded.id, {url:URL.createObjectURL(file), drafts:new Set([uploaded])});
-        }
+      if (images && images === this.#draftImages) {
+        images.set(uploaded, file);
+        if (this.store.getSnapshot().draft === draft) this.draftImageUrl(uploaded);
       }
       finish(uploaded);
       return uploaded;
@@ -2667,6 +2682,7 @@ export class WorkbenchController {
       media.setState({files:state.files.toSpliced(index, 1), uploading:state.uploading - Number(!!file.abort)});
       return;
     }
+    this.#draftImages?.delete(file);
     const preview = this.#attachmentPreviews?.get(file.id);
     if (preview?.drafts?.delete(file) && !preview.drafts.size) {
       this.#attachmentPreviews!.delete(file.id);
@@ -2676,9 +2692,9 @@ export class WorkbenchController {
   }
 
   #retainSubmittedPreviews(files: readonly PublishedFileRef[]) {
-    if (!this.#attachmentPreviews) return;
     for (const file of files) {
-      const preview = this.#attachmentPreviews.get(file.id);
+      this.#draftImages?.delete(file);
+      const preview = this.#attachmentPreviews?.get(file.id);
       if (preview?.drafts?.has(file)) preview.drafts = undefined;
     }
   }
@@ -2687,10 +2703,36 @@ export class WorkbenchController {
     return this.#attachmentPreviews?.get(fileId)?.url ?? null;
   }
 
-  #clearAttachmentPreviews(): void {
-    if (!this.#attachmentPreviews) return;
-    for (const {url} of this.#attachmentPreviews.values()) URL.revokeObjectURL(url);
-    this.#attachmentPreviews = undefined;
+  draftImageUrl(file: PublishedFileRef): string | null {
+    const preview = this.#attachmentPreviews?.get(file.id);
+    if (preview) {
+      preview.drafts?.add(file);
+      return preview.url;
+    }
+    const source = this.#draftImages?.get(file);
+    if (!source) return null;
+    const previews = this.#attachmentPreviews ??= new Map<string, AttachmentPreview>();
+    if (previews.size >= 64) {
+      const [id, oldest] = previews.entries().next().value!;
+      previews.delete(id);
+      URL.revokeObjectURL(oldest.url);
+    }
+    const url = URL.createObjectURL(source);
+    previews.set(file.id, {url, drafts:new Set([file])});
+    return url;
+  }
+
+  #clearAttachmentPreviews(keep?: ComposerDraft): void {
+    if (!keep) this.#draftImages = undefined;
+    const previews = this.#attachmentPreviews;
+    if (!previews) return;
+    const files = keep?.media.getSnapshot().files;
+    for (const [id, preview] of previews) {
+      if (files?.some(file => isPublished(file) && file.id === id)) continue;
+      previews.delete(id);
+      URL.revokeObjectURL(preview.url);
+    }
+    if (!previews.size) this.#attachmentPreviews = undefined;
   }
 
   async captureSessionReference(sourceSessionId: string, label: string): Promise<void> {
