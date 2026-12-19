@@ -13,6 +13,7 @@ struct PausedSession {
     entered: Semaphore,
     release: Semaphore,
     calls: AtomicUsize,
+    snapshots: AtomicUsize,
     committed: AtomicBool,
     receipt: Mutex<Option<DomainMutationReceipt>>,
 }
@@ -96,6 +97,7 @@ impl GoalSession for PausedSession {
         &self.id
     }
     async fn snapshot(&self) -> GoalResult<GoalSnapshot> {
+        self.snapshots.fetch_add(1, Ordering::SeqCst);
         Ok(self.snapshot.lock().unwrap().clone())
     }
     async fn application_command(
@@ -283,6 +285,7 @@ async fn driver_fixture(
         entered: Semaphore::new(0),
         release: Semaphore::new(0),
         calls: AtomicUsize::new(0),
+        snapshots: AtomicUsize::new(0),
         committed: AtomicBool::new(false),
         receipt: Mutex::new(None),
     });
@@ -295,13 +298,8 @@ async fn only_an_armed_edit_reissues_a_discarded_unclaimed_round() {
         let (fiber, session, lease) = driver_fixture(false, false).await;
         let service = GoalService::default();
         let owner = service.owner(&session.id).unwrap();
-        let live = Live {
-            session: session.clone(),
-            lease: lease.clone(),
-            stop: service.inner.stopped.child_token(),
-            pending: Arc::default(),
-        };
         let snapshot = session.snapshot().await.unwrap();
+        let live = service.driver(session.clone(), lease.clone(), snapshot.revision);
         let goal = snapshot.state.goal.as_ref().unwrap();
         let proposal = goal.next_reservation().unwrap();
         let invocation = SessionCommandInvocation {
@@ -378,12 +376,11 @@ async fn disarm_preempts_unaccepted_work_without_allocating_an_idle_owner() {
     service
         .start(
             &owner,
-            Live {
-                session: session.clone(),
-                lease: lease.clone(),
-                stop: service.inner.stopped.child_token(),
-                pending: Arc::default(),
-            },
+            service.driver(
+                session.clone(),
+                lease.clone(),
+                session.snapshot.lock().unwrap().revision,
+            ),
         )
         .unwrap();
     session.entered.acquire().await.unwrap().forget();
@@ -413,12 +410,11 @@ async fn started_driver_drains_the_original_reservation_with_one_stop_deadline()
                 service
                     .start(
                         &owner,
-                        Live {
-                            session: session.clone(),
-                            lease: lease.clone(),
-                            stop: service.inner.stopped.child_token(),
-                            pending: Arc::default(),
-                        },
+                        service.driver(
+                            session.clone(),
+                            lease.clone(),
+                            session.snapshot.lock().unwrap().revision,
+                        ),
                     )
                     .unwrap();
                 session.entered.acquire().await.unwrap().forget();
@@ -437,6 +433,10 @@ async fn started_driver_drains_the_original_reservation_with_one_stop_deadline()
                 } else {
                     session.release.add_permits(1);
                     stopped.await.unwrap().unwrap();
+                    if !before {
+                        // Admission, reconciliation, then the post-wait settlement cut.
+                        assert_eq!(session.snapshots.load(Ordering::SeqCst), 3, "draft={draft}");
+                    }
                 }
                 assert_eq!(session.calls.load(Ordering::SeqCst), 1);
                 assert!(owner.live().is_none());

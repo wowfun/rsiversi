@@ -492,14 +492,15 @@ async fn pause_keeps_claimed_round_running_then_resume_preserves_allocation() {
     let handle = create(&running, &fixture, "goal-pause").await;
     start(&handle, 2).await;
     entered(&gate).await;
-    control(
-        &handle,
-        "pause-goal",
-        GoalAction::Pause {
+    let pause = GoalControl {
+        request_id: DomainRequestId::new("pause-goal").unwrap(),
+        published_at_ms: None,
+        expected_revision: handle.commands().await.unwrap().revision(),
+        action: GoalAction::Pause {
             id: DomainRequestId::new("test-goal").unwrap(),
         },
-    )
-    .await;
+    };
+    let first = handle.control_goal(pause.clone()).await.unwrap();
     assert!(!handle.goal_status().await.unwrap().armed);
     let goal = state(&handle).await.goal.unwrap();
     assert_eq!(goal.phase, GoalPhase::Paused);
@@ -525,6 +526,9 @@ async fn pause_keeps_claimed_round_running_then_resume_preserves_allocation() {
     )
     .await;
     entered(&gate).await;
+    let replay = handle.control_goal(pause).await.unwrap();
+    assert_eq!(replay.command, first.command);
+    assert!(replay.live.armed, "an old pause revoked the resumed driver");
     gate.release.notify_one();
     assert_eq!(stopped(&handle).await.stage, GoalDriverStage::Disarmed);
     let goal = state(&handle).await.goal.unwrap();
@@ -912,6 +916,106 @@ async fn cancel_targets_claimed_goal_and_settles_without_another_round() {
             ..
         })
     ));
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replayed_cancel_cannot_revoke_a_replacement_goal_in_the_same_session() {
+    let (fixture, gate, provider) = gated().await;
+    let running = fixture.boot().await;
+    let handle = create(&running, &fixture, "goal-replaced").await;
+    start(&handle, 2).await;
+    entered(&gate).await;
+    let original = DomainRequestId::new("test-goal").unwrap();
+    let cancel = GoalControl {
+        published_at_ms: None,
+        request_id: DomainRequestId::new("cancel-original").unwrap(),
+        expected_revision: handle.commands().await.unwrap().revision(),
+        action: GoalAction::Cancel {
+            id: original.clone(),
+        },
+    };
+    let first = handle.control_goal(cancel.clone()).await.unwrap();
+    stopped(&handle).await;
+    control(
+        &handle,
+        "resume-original",
+        GoalAction::Resume {
+            id: original.clone(),
+        },
+    )
+    .await;
+    entered(&gate).await;
+    control(
+        &handle,
+        "pause-resumed",
+        GoalAction::Pause {
+            id: original.clone(),
+        },
+    )
+    .await;
+    let replay = handle.control_goal(cancel.clone()).await.unwrap();
+    assert_eq!(replay.command, first.command);
+    gate.release.notify_one();
+    stopped(&handle).await;
+    assert!(
+        matches!(
+            state(&handle)
+                .await
+                .goal
+                .unwrap()
+                .reservation
+                .unwrap()
+                .settlement,
+            Some(rsi_agent_goal::RoundSettlement::Turn {
+                outcome: rsi_agent_goal::RoundOutcome::Completed,
+                ..
+            })
+        ),
+        "an old cancel stopped a later paused round"
+    );
+    control(
+        &handle,
+        "clear-original",
+        GoalAction::Clear { id: original },
+    )
+    .await;
+    let replacement = DomainRequestId::new("replacement").unwrap();
+    control(
+        &handle,
+        "start-replacement",
+        GoalAction::Create {
+            id: replacement.clone(),
+            objective: "Keep this turn running".into(),
+            constraints: String::new(),
+            max_rounds: Some(2),
+        },
+    )
+    .await;
+    entered(&gate).await;
+    let message = state(&handle)
+        .await
+        .goal
+        .unwrap()
+        .reservation
+        .unwrap()
+        .message_id;
+    let replay = handle.control_goal(cancel).await.unwrap();
+    assert_eq!(replay.command, first.command);
+    assert!(replay.live.armed, "an old cancel revoked the new driver");
+    assert!(matches!(
+        handle.message_status(&message).await.unwrap().state,
+        rsi_agent_turn_protocol::MessageState::Claimed { .. }
+    ));
+    control(
+        &handle,
+        "cancel-replacement",
+        GoalAction::Cancel { id: replacement },
+    )
+    .await;
+    stopped(&handle).await;
+    assert_eq!(gate.requests.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(running.shutdown().await.is_clean());
     provider.abort();
 }

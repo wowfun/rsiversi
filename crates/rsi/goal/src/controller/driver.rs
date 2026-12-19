@@ -1,4 +1,4 @@
-use super::{GoalService, Live, Owner, PendingMutation, invalid};
+use super::{GoalService, Live, MutationEvidence, Owner, PendingMutation, invalid};
 use crate::{GoalDriverStage, GoalError, GoalResult, GoalSnapshot};
 use rsi_agent_goal::{
     GOAL_RESERVE, GOAL_SETTLE, GoalPhase, ReserveGoal, RoundSettlement, SettleGoal,
@@ -8,11 +8,10 @@ use rsi_agent_session_protocol::{
     CommandArguments, CommandRevision, ContributionId, SessionCommandInvocation,
 };
 use rsi_agent_turn_protocol::MessageState;
-use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 impl GoalService {
-    pub(super) async fn drive(&self, owner: &Arc<Owner>, live: &Live) -> GoalResult<()> {
+    pub(super) async fn drive(&self, owner: &Owner, live: &Live) -> GoalResult<()> {
         loop {
             let gate = owner.gate.lock().await;
             if live.stop.is_cancelled() {
@@ -27,7 +26,11 @@ impl GoalService {
             else {
                 return Ok(());
             };
-            if !goal.unsettled() {
+            let Some(reservation) = goal
+                .reservation
+                .as_ref()
+                .filter(|row| row.settlement.is_none())
+            else {
                 if !live.lease.is_armed() || goal.phase != GoalPhase::Active {
                     return Ok(());
                 }
@@ -64,11 +67,7 @@ impl GoalService {
                     Err(error) => return Err(error),
                 }
                 continue;
-            }
-            let reservation = goal
-                .reservation
-                .as_ref()
-                .ok_or_else(|| invalid("unresolved Goal has no reservation"))?;
+            };
             let message_id = reservation.message_id.clone();
             if live.session.message_status(&message_id).await?.is_none() {
                 return Err(invalid("atomic Goal reservation lacks accepted input"));
@@ -119,15 +118,15 @@ impl GoalService {
             Some(reservation.input.message_id.clone()),
             None,
         );
+        let draft = matches!(snapshot.revision, CommandRevision::Draft { .. });
         live.begin_mutation(
             &invocation,
             &reservation.input.message_id,
             "reserve",
-            matches!(snapshot.revision, CommandRevision::Draft { .. })
-                .then_some(reservation.input_sha256),
+            draft.then_some(reservation.input_sha256),
         )?;
         let input = reservation.input;
-        let result = if matches!(snapshot.revision, CommandRevision::Draft { .. }) {
+        let result = if draft {
             live.session
                 .reserve_initial(&live.lease, invocation, input)
                 .await
@@ -199,33 +198,40 @@ impl GoalService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let mut confirmed = None;
         if let Some(pending) = pending {
-            let matches = if let Some(digest) = &pending.initial_input {
-                let receipt = live.session.message_status(&pending.message).await?;
-                let snapshot = live.session.snapshot().await?;
-                receipt.is_some_and(|receipt| {
-                    receipt.session_id == *live.session.session_id()
-                        && receipt.message_id == pending.message
-                }) && matches!(snapshot.revision, CommandRevision::Durable { .. })
-                    && snapshot.state.goal.as_ref().is_some_and(|goal| {
-                        goal.id == live.lease.binding().owner
-                            && goal.reservation.as_ref().is_some_and(|reservation| {
-                                reservation.message_id == pending.message
-                                    && &reservation.input_sha256 == digest
-                            })
+            let matches = match &pending.evidence {
+                MutationEvidence::Baseline(digest) => {
+                    let receipt = live.session.message_status(&pending.message).await?;
+                    let snapshot = live.session.snapshot().await?;
+                    let matched =
+                        receipt.is_some_and(|receipt| {
+                            receipt.session_id == *live.session.session_id()
+                                && receipt.message_id == pending.message
+                        }) && matches!(snapshot.revision, CommandRevision::Durable { .. })
+                            && snapshot.state.goal.as_ref().is_some_and(|goal| {
+                                goal.id == live.lease.binding().owner
+                                    && goal.reservation.as_ref().is_some_and(|reservation| {
+                                        reservation.message_id == pending.message
+                                            && &reservation.input_sha256 == digest
+                                    })
+                            });
+                    confirmed = Some(snapshot);
+                    matched
+                }
+                MutationEvidence::Command(digest) => {
+                    use rsi_agent_session_protocol::DomainMutationSource;
+                    let receipt = live
+                        .session
+                        .internal_status(&live.lease, &pending.request)
+                        .await?;
+                    receipt.as_ref().is_some_and(|receipt| {
+                        receipt.session_id() == live.session.session_id()
+                            && receipt.commit().request_id() == Some(&pending.request)
+                            && matches!(receipt.commit().source(), DomainMutationSource::Continuation { invocation, domain, owner, .. }
+                                if domain == &live.lease.binding().domain && owner == &live.lease.binding().owner && invocation.digest().as_ref().ok() == Some(digest))
                     })
-            } else {
-                let receipt = live
-                    .session
-                    .internal_status(&live.lease, &pending.request)
-                    .await?;
-                receipt.as_ref().is_some_and(|receipt| {
-                use rsi_agent_session_protocol::DomainMutationSource;
-                receipt.session_id() == live.session.session_id()
-                    && receipt.commit().request_id() == Some(&pending.request)
-                    && matches!(receipt.commit().source(), DomainMutationSource::Continuation { invocation, domain, owner, .. }
-                        if domain == &live.lease.binding().domain && owner == &live.lease.binding().owner && invocation.digest().ok().as_deref() == Some(pending.digest.as_str()))
-                })
+                }
             };
             if !matches {
                 return Err(GoalError::OutcomeUnknown(format!(
@@ -238,7 +244,10 @@ impl GoalService {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
-        let snapshot = live.session.snapshot().await?;
+        let snapshot = match confirmed {
+            Some(snapshot) => snapshot,
+            None => live.session.snapshot().await?,
+        };
         let Some(goal) = snapshot
             .state
             .goal
@@ -294,8 +303,10 @@ impl Live {
             request: invocation.request_id.clone(),
             message: message.clone(),
             kind,
-            digest: invocation.digest().map_err(invalid)?,
-            initial_input,
+            evidence: match initial_input {
+                Some(digest) => MutationEvidence::Baseline(digest),
+                None => MutationEvidence::Command(invocation.digest().map_err(invalid)?),
+            },
         });
         Ok(())
     }

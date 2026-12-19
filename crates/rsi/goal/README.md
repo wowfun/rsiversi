@@ -12,11 +12,13 @@ cancels and joins drivers. Startup is disarmed. The controller admits activation
 Goal action as described below.
 Shutdown gives the existing driver and its final settlement one shared 30-second
 deadline from stop. It revokes scheduling and drains the same future before
-reading final state. Each dispatched reservation or settlement retains its
-original request, message, kind and invocation digest until a definite result or
-matching canonical receipt resolves it. A draft-first reservation is reconciled
-through its canonical message receipt and
-matching durable Goal reservation because its first commit is a baseline.
+reading final state. The owner and driver share one live reservation. Each dispatched mutation
+retains its original request, message, kind and the evidence needed to
+reconcile it. A draft-first reservation commits a baseline, so reconciliation
+uses the canonical message receipt and matching durable Goal reservation
+with its input digest. Other mutations use the invocation digest and
+canonical command receipt. A definite result or matching receipt releases
+this evidence.
 An absent receipt cannot prove that a
 retained Kernel mutation has stopped. Timeout reports unresolved identities and
 never replays the mutation or claims clean shutdown. Final live-state publication
@@ -64,7 +66,15 @@ activate an already committed edit when its original Goal service remains
 armed. A trusted edit on the Goal already being driven shares that driver and
 its charged round. A native participant edit preserves the current activation.
 
-Pause/cancel revoke scheduling before waiting for the per-Session control gate.
+Pause/cancel revoke scheduling for the addressed Goal before waiting for
+the per-Session control gate. Recovering an old command receipt can report
+that command's outcome. It cannot pause, discard or cancel a different
+Goal's reservation that now occupies the same Session. A pause or cancel
+from before the current activation also cannot preempt a resumed driver.
+This holds while the resumed round finishes under a later pause, too.
+Within one activation, Pause and Cancel still revoke scheduling before
+waiting for a command receipt, including on a revision conflict. Without
+a live owner, only the latest command can recover settlement.
 A pending-only discard or a claimed Turn's natural terminal outcome is settled
 through the retained revoked lease. An allocated input that was never accepted
 stays unresolved on Pause with its original identity; explicit Resume can
