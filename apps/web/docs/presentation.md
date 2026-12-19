@@ -64,6 +64,10 @@ WAI-ARIA `tablist` names the active view beside the available layout controls
 and Close. Left, Right, Home and End move focus between tabs. Enter or Space
 selects the focused tab so browsing the strip cannot start a terminal or
 load a comparison. Repeatable tabs support close and middle-click actions.
+Adding or removing an unrelated tab keeps the current panes, input, focus
+and scroll positions. A new registration of the selected plugin
+releases its old renderer even when the function is reused. The secondary
+pane and its directory observation stay in place.
 
 At 560 pixels of available panel width the split action opens Diff Review
 beside the current view, or Files beside Diff Review. The action to close

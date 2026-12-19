@@ -1449,6 +1449,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkInspectorPeers(context, serverOrigin, locale);
     await checkCommandResult(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
@@ -6231,6 +6232,64 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkInspectorPeers(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1520,height:900});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const {dock}=env.app;
+      dock.selectRightTab({kind:"builtin",tab:"review"});
+      dock.toggleSplit();
+      dock.autoOpenPluginTab("ext.notes:scratchpad");
+      dock.toggleFullscreen();
+    });
+    const input=page.locator('.rsi-dock-secondary input[type="search"]');
+    await input.fill("note");
+    await page.locator("#rsi-e2e-dock-input").fill("Keep this");
+    await input.focus();
+    const observed=await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      const initial=env.rpcLog.length;
+      const current=document.activeElement;
+      const selected=document.getElementById("rsi-e2e-dock-input");
+      const header=document.querySelector(".rsi-dock-header");
+      const peer=env.slots.forGeneration("other@1","other");
+      const add=()=>peer.register({slot:"sidebar.right.tab",id:"demo",order:55,title:"Other",render(host){host.textContent="Other";}});
+      for (let i=0;i<8;i++) add()();
+      await new Promise(requestAnimationFrame);
+      return {primary:selected.isConnected,secondary:current.isConnected,header:header.isConnected,
+        focused:document.activeElement===current,
+        reads:env.rpcLog.slice(initial).filter(c=>c.path.endsWith("/files/tree/1/read")).length};
+    });
+    console.info("inspector siblings",JSON.stringify(observed));
+    assert.deepEqual(observed,{primary:true,secondary:true,header:true,focused:true,reads:0});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const selected=document.getElementById("rsi-inspector-selected");
+      selected.focus();
+      const add=env.slots.forGeneration("before@1","before").register({
+        slot:"sidebar.right.tab",id:"another",order:-5,title:"Another",render(){}
+      });
+      add();
+      if (document.activeElement!==selected) throw Error("Tab lost focus");
+      document.querySelector('.rsi-dock-secondary input[type="search"]').focus();
+      const reg=env.slots.forGeneration("ext.notes@1","ext.notes");
+      const renders=[];
+      const render=(host,ctx)=>{ renders.push(ctx);host.textContent="Replacement"; };
+      for (const title of ["Notes","Notebook"]) {
+        reg.register({slot:"sidebar.right.tab",id:"scratchpad",title,render});
+      }
+      if (renders.length!==2 || renders[0].isActionValid() || !renders[1].isActionValid()) throw Error("Stale tab");
+    });
+    await page.getByText("Replacement",{exact:true}).waitFor();
+    assert(await input.evaluate(el=>el===document.activeElement));
+    assert.equal(await input.inputValue(),"note");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"peers-"+locale+".png")});
   } finally { await page.close(); }
 }
 

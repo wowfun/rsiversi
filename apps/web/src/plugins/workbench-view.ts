@@ -120,6 +120,7 @@ import { transcriptClocks } from "./message-clock.ts";
 import {
   createSessionSurfacesCoordinator,
   renderHistoricalSurfaceEntry,
+  WORKSPACE_SURFACE_PLUGIN_ID,
 } from "./session-surfaces-view.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
 import { registerWorkflowRun } from "./workflow-run.ts";
@@ -485,24 +486,17 @@ export function mountWorkbenchApp(
       if (!pluginTabs.has(key)) pluginTabs.set(key, item);
     }
   };
-  interface MountedRightPluginState {
-    key: string;
-    pluginId: string;
-    contributionId: string;
-    generationId: string;
-    renderFn: RegisteredSlotContribution["render"];
+  let mountedRightPlugin: {
+    item: RegisteredSlotContribution;
     sessionId: string | null;
-    contentEl: HTMLElement;
-    containerEl: HTMLElement;
-    dispose: () => void;
+    content: HTMLElement;
+    dispose(): void;
+  } | undefined;
+  function unmountRightPlugin() {
+    const previous = mountedRightPlugin;
+    mountedRightPlugin = undefined;
+    previous?.dispose();
   }
-  let mountedRightPlugin: MountedRightPluginState | null = null;
-  const unmountRightPlugin = () => {
-    if (!mountedRightPlugin) return;
-    const prev = mountedRightPlugin;
-    mountedRightPlugin = null;
-    prev.dispose();
-  };
 
   const permissionPresets = createPermissionPresets(doc, (mode, revision) =>
     controller.executeSessionCommand("rsi.permission.select", mode, revision),
@@ -3364,6 +3358,7 @@ export function mountWorkbenchApp(
     if (saved) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
   }
 
+  let syncPluginButtons: (() => void) | undefined;
   function buildDockTabs(dockState: DockLayoutState) {
     const strip = tabList(doc, "manual");
     strip.className = "rsi-dock-tablist";
@@ -3410,15 +3405,39 @@ export function mountWorkbenchApp(
         close.dataset.closeBrowserTab = tab.id;
         strip.append(close);
       }
+      return btn;
     };
 
     for (const tab of BUILTIN_RIGHT_DOCK_TABS) addTabButton({kind:"builtin", tab}, t(`dock.${tab}`));
     for (const {id, target} of dockState.browserTabs) {
       addTabButton({kind:"browser", id}, target?.title ?? t("dock.browser"));
     }
-    for (const [key, item] of pluginTabs) {
-      addTabButton({kind:"plugin", key}, (item.title ?? item.id).trim() || item.id);
-    }
+    const lastNative = strip.lastElementChild!;
+    const buttons = new Map<string, HTMLButtonElement>();
+    syncPluginButtons = () => {
+      const focused = strip.contains(doc.activeElement) ? doc.activeElement as HTMLElement : null;
+      for (const [key, button] of buttons) {
+        if (pluginTabs.has(key)) continue;
+        button.remove();
+        buttons.delete(key);
+      }
+      let after = lastNative;
+      for (const [key, item] of pluginTabs) {
+        const title = item.title?.trim() || item.id;
+        let button = buttons.get(key);
+        if (button?.title !== title) {
+          button?.remove();
+          button = addTabButton({kind:"plugin", key}, title);
+          buttons.set(key, button);
+        }
+        if (button.previousElementSibling !== after) strip.insertBefore(button, after.nextSibling);
+        after = button;
+      }
+      if (focused && doc.activeElement !== focused) {
+        (strip.contains(focused) ? focused : doc.getElementById("rsi-inspector-selected"))?.focus();
+      }
+    };
+    syncPluginButtons();
     if (browserFeatureEnabled) {
       const add = iconButton("plus", t("dock.newBrowser"), () => {
         const id = dock.openBrowserTab();
@@ -3684,6 +3703,7 @@ export function mountWorkbenchApp(
     clearSecondary();
     clearReviewHighlights();
     if (rightAside.hidden) {
+      syncPluginButtons = undefined;
       unmountRightPlugin();
       rightAside.replaceChildren();
       return;
@@ -3691,6 +3711,28 @@ export function mountWorkbenchApp(
     renderPrimaryPane(dockState, controller.store.getSnapshot());
     showSecondary(dockState);
     revealSelectedTab();
+  }
+
+  function mountPluginPane(key: string, content: HTMLElement) {
+    const item = pluginTabs.get(key);
+    const previous = mountedRightPlugin;
+    if (previous && previous.item === item &&
+        (item.pluginId === WORKSPACE_SURFACE_PLUGIN_ID || previous.sessionId === slots.activeSessionId)) {
+      return previous.content;
+    }
+    unmountRightPlugin();
+    content.dataset.slot = "sidebar.right.tab";
+    content.dataset.pluginTabKey = key;
+    if (item) {
+      const host = doc.createElement("div");
+      host.className = "rsi-plugin-dock-container";
+      host.dataset.pluginId = item.pluginId;
+      host.dataset.contributionId = item.id;
+      content.replaceChildren(host);
+      const dispose = slots.mountContribution(item, host, `right-tab:${key}`);
+      mountedRightPlugin = {item, sessionId:slots.activeSessionId, content, dispose};
+    }
+    return content;
   }
 
   function renderPrimaryPane(dockState: DockLayoutState, state: WorkbenchModelState) {
@@ -3727,58 +3769,9 @@ export function mountWorkbenchApp(
     }
 
     if (dockState.rightTab.kind === "plugin") {
-      const pluginKey = dockState.rightTab.key;
-      const activePluginContribution = pluginTabs.get(pluginKey);
-      const genId =
-        activePluginContribution?.pluginGenerationId ??
-        activePluginContribution?.pluginId ??
-        "";
-
-      if (
-        mountedRightPlugin &&
-        activePluginContribution &&
-        mountedRightPlugin.key === pluginKey &&
-        mountedRightPlugin.pluginId === activePluginContribution.pluginId &&
-        mountedRightPlugin.contributionId === activePluginContribution.id &&
-        mountedRightPlugin.generationId === genId &&
-        mountedRightPlugin.renderFn === activePluginContribution.render &&
-        (activePluginContribution.pluginId === "workspace-plugin" ||
-          mountedRightPlugin.sessionId === slots.activeSessionId) &&
-        mountedRightPlugin.contentEl.parentElement === rightAside &&
-        mountedRightPlugin.containerEl.parentElement === mountedRightPlugin.contentEl
-      ) {
-        rightAside.firstElementChild!.replaceWith(header);
-        return;
-      }
-
-      unmountRightPlugin();
-      content.dataset.slot = "sidebar.right.tab";
-      content.dataset.pluginTabKey = pluginKey;
-
-      if (activePluginContribution) {
-        const isolatedContainer = doc.createElement("div");
-        isolatedContainer.className = "rsi-plugin-dock-container";
-        isolatedContainer.dataset.pluginId = activePluginContribution.pluginId;
-        isolatedContainer.dataset.contributionId = activePluginContribution.id;
-        content.appendChild(isolatedContainer);
-        const disposeMount = slots.mountContribution(
-          activePluginContribution,
-          isolatedContainer,
-          `right-tab:${activePluginContribution.pluginId}:${activePluginContribution.id}`,
-        );
-        mountedRightPlugin = {
-          key: pluginKey,
-          pluginId: activePluginContribution.pluginId,
-          contributionId: activePluginContribution.id,
-          generationId: genId,
-          renderFn: activePluginContribution.render,
-          sessionId: slots.activeSessionId,
-          contentEl: content,
-          containerEl: isolatedContainer,
-          dispose: disposeMount,
-        };
-      }
-      rightAside.replaceChildren(header, content);
+      const pane = mountPluginPane(dockState.rightTab.key, content);
+      if (pane === content) rightAside.replaceChildren(header, pane);
+      else rightAside.firstElementChild!.replaceWith(header);
       return;
     }
 
@@ -4320,8 +4313,11 @@ export function mountWorkbenchApp(
     const previous = dock.store.getSnapshot();
     dock.reconcilePluginTabs(pluginTabs);
     if (previous === dock.store.getSnapshot()) {
-      if (previous.rightTab.kind === "plugin") renderRightDock();
-      else refreshDockTabs(previous);
+      syncPluginButtons?.();
+      if (previous.rightTab.kind === "plugin" && mountedRightPlugin &&
+          mountedRightPlugin.item !== pluginTabs.get(previous.rightTab.key)) {
+        mountPluginPane(previous.rightTab.key, mountedRightPlugin.content);
+      }
     }
   });
 
