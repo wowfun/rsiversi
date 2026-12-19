@@ -319,3 +319,22 @@ test("GovernedModuleLoader rolls back register-then-throw slots and stylesheets 
     globalThis.document = origDoc;
   }
 });
+
+test("boot progress names only modules entering activation and rollback keeps the original error", async () => {
+  const progress = [];
+  const disposed = [];
+  const loader = new GovernedModuleLoader({slots:new SlotRegistry()},{
+    importer:async url => ({activate() {
+      if (url === "/missing.js") throw Error("missing service");
+      return () => disposed.push(url);
+    }}),
+  });
+  const mods = ["first","second","third"].map((id,index)=>({
+    id,abi:"rsi-esm-v1",entry_url:index === 1 ? "/missing.js" : "/" + id + ".js",
+    module_digest:DIGEST_A,style_urls:[],
+  }));
+  await assert.rejects(loader.applyBootManifest(makeManifest(DIGEST_A,mods),undefined,
+    (...entry) => progress.push(entry)),/missing service/);
+  assert.deepEqual(progress,[["first",0,3],["second",1,3]]);
+  assert.deepEqual(disposed,["/first.js"]);
+});

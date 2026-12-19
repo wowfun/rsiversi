@@ -5,6 +5,12 @@ const LAUNCHER_COPY = {
     opening: "Opening RSIversi…",
     preparing: "Preparing the workbench…",
     unableStart: "Unable to start the workbench.",
+    importFailed: "The workbench files couldn’t load. Check the connection to the Host and reload.",
+    connecting: "Connecting to the Host…",
+    activation: (id, step, total) => `Starting ${id} (${step} of ${total})…`,
+    activationFailed: id => `Couldn’t start the “${id}” plugin. Check its installation on the Host and reload.`,
+    initFailed: "Workbench initialization failed. Check the Host configuration and reload.",
+    reload: "Reload",
     continueSession: "Continue with existing session",
     pairCode: "Six-digit invitation code",
     pairAsk: "Request access",
@@ -44,6 +50,12 @@ const LAUNCHER_COPY = {
     opening: "正在打开 RSIversi…",
     preparing: "正在准备工作台…",
     unableStart: "无法启动工作台。",
+    importFailed: "无法加载工作台文件。请检查与主机的连接后重新加载。",
+    connecting: "正在连接主机…",
+    activation: (id, step, total) => `正在启动插件“${id}”（${step}/${total}）…`,
+    activationFailed: id => `无法启动插件“${id}”。请检查主机上的插件安装并重新加载。`,
+    initFailed: "工作台初始化失败。请检查主机配置后重新加载。",
+    reload: "重新加载",
     continueSession: "继续使用现有会话",
     pairCode: "六位邀请码",
     pairAsk: "申请连接",
@@ -132,6 +144,8 @@ if (inlineBootstrapEl?.textContent) {
 
 const launcherShell = document.getElementById("launcher-shell");
 const statusEl = document.getElementById("status");
+const bootProgress = document.getElementById("boot-progress");
+const retryBoot = document.getElementById("retry-boot");
 const errorEl = document.getElementById("error");
 const recoveryEl = document.getElementById("session-recovery");
 const continueBtn = document.getElementById("continue-session");
@@ -164,18 +178,43 @@ function showError(text) {
 
 async function enterWorkbench(bootstrap) {
   showError("");
+  recoveryEl.hidden = loginPanel.hidden = true;
+  bootProgress.hidden = false;
   showStatus(copy.preparing);
-  if (launcherShell) launcherShell.hidden = true;
-  delete document.body.dataset.rsiLauncher;
-  workbenchMounted = true;
+  let failure = copy.importFailed;
+  let plugin;
   try {
     const mod = await import("/assets/workbench.js");
-    await mod.bootOwnedWorkbench(bootstrap ?? null);
-  } catch (err) {
+    failure = copy.initFailed;
+    await mod.bootOwnedWorkbench(bootstrap ?? null, {
+      mounted() {
+        workbenchMounted = true;
+        delete document.body.dataset.rsiLauncher;
+        launcherShell.dataset.connecting = "";
+        showStatus(copy.connecting);
+      },
+      activating(id, index, total) {
+        plugin = id;
+        showStatus(copy.activation(id, index + 1, total));
+        bootProgress.setAttribute("aria-valuemax", total);
+        bootProgress.setAttribute("aria-valuenow", index);
+        const arc = bootProgress.querySelector("circle");
+        arc.setAttribute("pathLength", total + 1);
+        arc.setAttribute("stroke-dasharray", (index + 1) + " " + (total + 1));
+      },
+    });
+    launcherShell.hidden = true;
+  } catch {
     workbenchMounted = false;
     document.body.dataset.rsiLauncher = "1";
-    if (launcherShell) launcherShell.hidden = false;
-    revealLogin(copy.unableStart, String(err?.message ?? err));
+    delete launcherShell.dataset.connecting;
+    bootProgress.hidden = true;
+    showStatus(copy.unableStart);
+    showError(plugin ? copy.activationFailed(plugin) : failure);
+    retryBoot.hidden = false;
+    retryBoot.textContent = copy.reload;
+    retryBoot.onclick = () => location.reload();
+    retryBoot.focus();
   }
 }
 
@@ -213,6 +252,7 @@ function parseReceipt(raw) {
 }
 
 function revealLogin(promptText, alertText = "", focus) {
+  bootProgress.hidden = true;
   showStatus(promptText);
   showError(alertText);
   if (loginPanel.hidden) {

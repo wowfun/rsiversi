@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chromium, firefox } from 'playwright';
 import { boundedRun, closeLaunchHome, deadline, launchHome, stopFixtureHost } from './service.mjs';
+import { verifyBootPage } from './boot-page.mjs';
 import { finishFixture } from './cleanup.mjs';
 import { connectWithLocalLaunch, fixtureDefaultWorkspace, launchBrowserOptions, waitForWorkbench } from './workbench-browser.mjs';
 
@@ -70,6 +71,7 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       await tab.goto(new URL(link).origin);
       await waitForWorkbench(tab);
       assert.deepEqual(await identity(tab), first);
+      await verifyBootPage(context, new URL(link).origin, name);
 
       // A valid existing cookie must not hide a definitive ticket rejection; recovery UI lets user continue.
       let rejectedExchanges = 0, rejectedRecoveries = 0;

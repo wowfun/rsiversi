@@ -19,6 +19,8 @@ export interface WebBootModuleEntry {
   config?: unknown;
 }
 
+export type ActivationProgress = (id: string, index: number, total: number) => void;
+
 export interface WebBootManifest {
   revision: string;
   core_sha256?: string;
@@ -175,8 +177,9 @@ export class GovernedModuleLoader {
   applyBootManifest(
     manifest: WebBootManifest,
     onReloadRequired: () => void = () => location.reload(),
+    onActivate?: ActivationProgress,
   ): Promise<void> {
-    const run = this.#queue.then(() => this.#applyManifestInternal(manifest, onReloadRequired));
+    const run = this.#queue.then(() => this.#applyManifestInternal(manifest, onReloadRequired, onActivate));
     this.#queue = run.catch(() => {});
     return run;
   }
@@ -184,6 +187,7 @@ export class GovernedModuleLoader {
   async #applyManifestInternal(
     manifest: WebBootManifest,
     onReloadRequired: () => void,
+    onActivate?: ActivationProgress,
   ): Promise<void> {
     const nextById = new Map<string, WebBootModuleEntry>();
     let hasCjsModules = false;
@@ -225,12 +229,14 @@ export class GovernedModuleLoader {
     const candidates: CandidateActivation[] = [];
 
     try {
-      for (const mod of manifest.modules) {
+      for (let index = 0; index < manifest.modules.length; index++) {
+        const mod = manifest.modules[index]!;
         const existing = this.#loadedModules.get(mod.id);
         if (existing && isUnchangedModule(existing, mod)) {
           continue;
         }
 
+        onActivate?.(mod.id, index, manifest.modules.length);
         this.#generationSeq += 1;
         const generationId = `${mod.id}@${this.#generationSeq}`;
         const styleKeys: string[] = [];

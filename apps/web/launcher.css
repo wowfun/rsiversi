@@ -55,7 +55,7 @@ body[data-rsi-launcher] #root:empty {
   padding: 12px 14px;
   border-radius: 8px;
   border: 1px solid currentColor;
-  color: var(--rsi-danger, CanvasText);
+  color: var(--rsi-danger-ink, CanvasText);
   margin-bottom: 16px;
 }
 
@@ -166,3 +166,45 @@ body[data-rsi-launcher] #root:empty {
 #launcher-shell [hidden] {
   display: none !important;
 }
+
+#launcher-shell .launch-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+#launcher-shell #status { margin: 0; }
+#boot-progress {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  color: var(--rsi-accent, Highlight);
+}
+#boot-progress svg { width: 100%; height: 100%; }
+@keyframes rsi-boot-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  #boot-progress:not([hidden]) { animation: rsi-boot-spin .95s linear infinite; }
+}
+#launcher-shell[data-connecting] {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-start: 8px;
+  margin: auto;
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+  z-index: 100;
+}
+#launcher-shell[data-connecting] header { display: none; }
+#launcher-shell[data-connecting] .launch-status {
+  margin: 0;
+  padding: 5px 12px;
+  color: var(--rsi-text, CanvasText);
+  background: var(--rsi-surface, Canvas);
+  border: 1px solid var(--rsi-border, ButtonBorder);
+  border-radius: 16px;
+  box-shadow: var(--rsi-elevation-soft);
+}
+#launcher-shell[data-connecting] #status { font-size: 13px; }
+#launcher-shell[data-connecting] #boot-progress { width: 18px; height: 18px; }
+#launcher-shell #retry-boot { min-height: 44px; }

@@ -30,7 +30,12 @@ The workbench bundles Montserrat Light (`300`), Regular (`400`), and Medium
 Both notices are available as plain text beside the document assets. The
 launcher document (`index.html`, `app.js`) localizes its status, recovery, and
 device-receipt login copy across `en` and `zh-CN` from browser language
-preferences. The login panel shows the [device registration command](../../../crates/rsi/docs/subsystems/applications-and-sessions.md)
+preferences. After authentication the same page imports the workbench
+and reports connection and initial module activation in place. Mounting
+hands native close handling to the workbench. A failed import, initialization
+or required module transition leaves a localized diagnostic and Reload
+action. It releases the partial mount, keeps access receipts out of errors
+and does not replay a launch ticket or module transition. The login panel shows the [device registration command](../../../crates/rsi/docs/subsystems/applications-and-sessions.md)
 once, alongside the localized instruction to run it on the Host. An invalid link
 can also mean the device was revoked. The [recovery steps](../../../docs/user/daily-use.md)
 explain when a Host restart is needed.

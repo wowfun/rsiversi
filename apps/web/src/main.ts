@@ -1,4 +1,4 @@
-import { GovernedModuleLoader, readBootManifestFromDocument, type WebBootManifest } from "./kernel/module-loader.ts";
+import { GovernedModuleLoader, readBootManifestFromDocument, type WebBootManifest, type ActivationProgress } from "./kernel/module-loader.ts";
 import { MuxClient } from "./kernel/mux-client.ts";
 import type { ClientPreferenceSnapshot } from "./models/client-preferences.ts";
 import { WorkbenchController } from "./models/session-store.ts";
@@ -12,7 +12,8 @@ export interface WorkbenchBootPayload {
   boot_manifest?: WebBootManifest;
 }
 
-export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null): Promise<void> {
+export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null,
+    progress?: {mounted(): void; activating: ActivationProgress}): Promise<void> {
   if (typeof document === "undefined") return;
 
   const rawPrefs = document.documentElement.dataset.rsiPreferences;
@@ -30,24 +31,23 @@ export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null
   const controller = new WorkbenchController(mux, bootPreferences);
 
   const root = document.getElementById("root") ?? document.body;
-  const mounted = mountWorkbenchApp(root, { controller });
+  let mounted: ReturnType<typeof mountWorkbenchApp> | undefined;
+  try {
+    mounted = mountWorkbenchApp(root, {controller});
+    progress?.mounted();
+    await controller.initialize();
 
-  await mounted.controller.initialize();
-
-  const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
-  const loader = new GovernedModuleLoader({
-    slots: mounted.slots,
-    controller: mounted.controller,
-    mux: mounted.controller.mux,
-    bridge: mounted.bridge,
-  });
-  if (bootManifest) {
-    await loader.applyBootManifest(bootManifest);
+    const bootManifest = bootstrap?.boot_manifest ?? readBootManifestFromDocument(document);
+    const loader = new GovernedModuleLoader({slots:mounted.slots, controller, mux, bridge:mounted.bridge});
+    if (bootManifest) await loader.applyBootManifest(bootManifest, undefined, progress?.activating);
+    const stopModuleObservation = loader.startLiveObservation(mux);
+    mounted.bridge.onBeforeClose(async () => { stopModuleObservation(); });
+  } catch (error) {
+    if (mounted) mounted.dispose();
+    else controller.dispose();
+    root.replaceChildren();
+    throw error;
   }
-  const stopModuleObservation = loader.startLiveObservation(mounted.controller.mux);
-  mounted.bridge.onBeforeClose(async () => {
-    stopModuleObservation();
-  });
 }
 
 if (

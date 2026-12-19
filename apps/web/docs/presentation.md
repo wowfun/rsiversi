@@ -1020,6 +1020,14 @@ Opening a native match selects its session. External matches reread the selected
 original through History. Escape or Close search restores focus to the opener.
 Selecting a session closes a compact drawer and returns focus to the composer.
 
+The launcher uses its own DOM and styles for startup. One progress indicator
+runs through import, connection and plugin activation. Once the workbench
+is visible the indicator stays out of the way of its controls. With reduced
+motion the indicator stays still. During activation, show the current
+module and position. A fatal startup error identifies the failed stage,
+names the affected module when known and offers Reload. A login failure
+continues to offer sign-in and session recovery.
+
 Search sessions and Add workspace keep their localized names in the sidebar.
 The title of each button includes its current shortcut when assigned, and
 `aria-keyshortcuts` exposes the same keys. An unassigned action keeps its
