@@ -10372,10 +10372,11 @@ async function checkChatFlow(context, origin, locale) {
     await chat.getByText("Ready",{exact:true}).waitFor();
     await chat.getByText("Earlier work",{exact:true}).waitFor();
     assert(await chat.evaluate(el=>el===document.activeElement));
-    await page.evaluate(()=>{
+    await page.evaluate(async ()=>{
       const env=window.__E2E__;
+      const {transcript}=await import("/document/assets/models/conversation-entries.js");
       env.controller.store.setState(s=>({...s,inheritedEntries:[],
-        entries:Array.from({length:240},(_,i)=>({id:"q"+i,role:"user",text:"Question "+i})),
+        entries:transcript(Array.from({length:240},(_,i)=>({id:"q"+i,role:"user",text:"Question "+i}))),
       }));
     });
     await chat.evaluate(el=>el.scrollTop=Math.floor(el.scrollHeight/3));

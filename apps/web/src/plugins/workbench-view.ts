@@ -4451,7 +4451,7 @@ export function mountWorkbenchApp(
     }
     if (flowSource) {
       const previous = flowSource.get();
-      if (prevModel.entries !== next.entries || previous.inheritedEntries !== next.inheritedEntries ||
+      if (previous.entries !== flatEntries(next.entries) || previous.inheritedEntries !== next.inheritedEntries ||
           previous.liveEntries !== next.liveEntries || previous.pendingInputs !== next.queue.items ||
           previous.cwd !== sessionCwd(next)) {
         const source = flowSource;
