@@ -241,7 +241,13 @@ impl Operation {
             Self::Export => ("export", Subscription, Read, 8192, 512 * 1024),
             Self::Terminal => ("terminal", Control, Mutation, 8192, 128 * 1024),
             Self::TerminalShells => ("terminal-shells", Data, Read, 8192, 64 * 1024),
-            Self::TerminalInput => ("terminal-input", Data, Mutation, 512 * 1024, 8192),
+            Self::TerminalInput => (
+                crate::terminal_input::NAME,
+                Data,
+                Mutation,
+                crate::terminal_input::MAX_BYTES,
+                8192,
+            ),
             Self::TerminalOutput => ("terminal-output", Subscription, Read, 8192, 512 * 1024),
             Self::Create => ("create", Data, Mutation, 8192, DRAFT_REPLY + 8192),
             Self::ChatImportLimits => ("chat-import-limits", Control, Read, 16, 4096),
@@ -393,7 +399,11 @@ impl Operation {
             } else {
                 rsi_api_protocol::OperationAccess::Authenticated
             },
-            encoding: RequestEncoding::Json,
+            encoding: if self == Self::TerminalInput {
+                RequestEncoding::Binary
+            } else {
+                RequestEncoding::Json
+            },
             maximum_request_bytes: input,
             maximum_response_bytes: output,
         }
@@ -415,6 +425,7 @@ impl Operation {
             Self::ReadMessage => 7,
             Self::ExecuteCommand | Self::Jobs | Self::MutateQueue | Self::Projections => 3,
             Self::Commands
+            | Self::TerminalInput
             | Self::Purge
             | Self::PurgeStatus
             | Self::CancelWorkflow
@@ -952,6 +963,10 @@ mod terminal_admission_tests {
         assert_eq!(spec.effect, OperationEffect::Read);
         assert_eq!(spec.id.version(), 5);
         assert_eq!(Operation::Terminal.spec().id.version(), 4);
+        let input = Operation::TerminalInput.spec();
+        assert_eq!(input.id.version(), 2);
+        assert_eq!(input.encoding, RequestEncoding::Binary);
+        assert_eq!(input.maximum_request_bytes, 65940);
         let shells = Operation::TerminalShells.spec();
         assert_eq!(shells.class, OperationClass::Data);
         assert_eq!(shells.effect, OperationEffect::Read);

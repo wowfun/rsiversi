@@ -663,12 +663,33 @@ impl SessionHandle for Handle {
                 .ok_or_else(|| malformed(Operation::TerminalOutput))?
                 .map(rsi_session_protocol::terminal::Reply::Output);
         }
-        let operation = if request.is_input() {
-            Operation::TerminalInput
+        let (operation, reply) = if request.is_input() {
+            let operation = Operation::TerminalInput;
+            let spec = operation.spec();
+            let api = self.session.state.api.as_ref();
+            let bytes = crate::terminal_input::encode(
+                &api.input_budget(spec.class),
+                &self.session.target,
+                &request,
+            )
+            .map_err(SessionError::Api)?;
+            let reply: HandleReply<_> = match rsi_api_protocol::call_with_bytes(api, &spec, bytes)
+                .await
+                .map_err(SessionError::Api)?
+            {
+                Ok(reply) => reply,
+                Err(error) => return Err(failure(operation, error)?),
+            };
+            if reply.target != self.session.target {
+                return Err(malformed(operation));
+            }
+            (operation, reply.body)
         } else {
-            Operation::Terminal
+            (
+                Operation::Terminal,
+                self.call(Operation::Terminal, &request).await?,
+            )
         };
-        let reply = self.call(operation, &request).await?;
         request
             .validate_reply(&reply)
             .map_err(|_| malformed(operation))?;

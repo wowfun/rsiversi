@@ -33,7 +33,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
         from workbench_geometry import verify as verify_geometry
         verify_layout(script, click, chord, until, screenshot, report)
         verify_geometry(script, click, chord, until, screenshot, report, resize_window, key)
-    enter('input[name="terminal-command"]', 'echo "screen-$part"\ue007')
+    enter('.rsi-terminal-view', 'echo "screen-$part"\ue007')
     until(lambda: screen_contains('screen-kept'))
     screenshot('terminal.png')
 
@@ -51,11 +51,11 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
     screenshot('terminal-read-only.png')
     click('[data-action="takeover-terminal"]')
     until(lambda: authority() == 'You have control')
-    enter('input[name="terminal-command"]', 'echo "$part" >> native-terminal.txt\ue007')
+    enter('.rsi-terminal-view', 'echo "$part" >> native-terminal.txt\ue007')
     until(lambda: file_has_bytes(output, b'start\nkept\n'))
-    enter('input[name="terminal-command"]', 'exit 7\ue007')
+    enter('.rsi-terminal-view', 'exit 7\ue007')
     until(lambda: authority() == 'Exited with code 7')
-    assert script("""return document.querySelector('[name="terminal-command"]').readOnly &&
+    assert script("""return document.querySelector('.rsi-terminal-view').dataset.readOnly === 'true' &&
         document.querySelector('[data-action="takeover-terminal"]').hidden""")
     screenshot('terminal-exited.png')
     click('[data-action="close-terminal"]')

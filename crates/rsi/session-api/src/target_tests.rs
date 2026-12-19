@@ -262,6 +262,30 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         assert!(client.call(&operation, input).await.is_ok());
     }
     assert_eq!(calls.load(Ordering::SeqCst), 7);
+    let write = Operation::TerminalInput.spec();
+    let request = rsi_session_protocol::terminal::Request::Operate {
+        operation: rsi_session_protocol::terminal::Operation::Input {
+            terminal: "pty".into(),
+            attachment: "owner".into(),
+            epoch: 1,
+            sequence: 1,
+            bytes: vec![0xff],
+        },
+    };
+    for id in ["other", "allowed"] {
+        let bytes = crate::terminal_input::encode(
+            &client.input_budget(write.class),
+            &SessionId::new(id).unwrap(),
+            &request,
+        )
+        .unwrap();
+        let result = client.call(&write, bytes).await;
+        if id == "other" {
+            assert!(matches!(result, Err(ApiError::Unauthorized)));
+        } else {
+            result.unwrap();
+        }
+    }
     device.revoked.cancel();
     let operation = Operation::Attach.spec();
     let input = client
@@ -275,7 +299,7 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         client.call(&operation, input).await,
         Err(ApiError::Unauthorized)
     ));
-    assert_eq!(calls.load(Ordering::SeqCst), 7);
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
     for registration in registrations {
         registration.close().await;
     }

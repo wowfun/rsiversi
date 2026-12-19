@@ -214,27 +214,18 @@ function driverLaunchCommand(workspace, isNative) {
 }
 
 async function prepareTerminalLine(page, isNative, line) {
-  if (isNative) {
-    const input = page.locator('input[name="terminal-command"]');
-    await input.fill(line);
-  } else {
-    const textarea = page.locator('[data-sidebar-terminal] textarea').first();
-    await textarea.focus();
-    await textarea.pressSequentially(line);
-  }
-}
-
-async function submitPreparedTerminalLine(page, isNative) {
-  if (isNative) {
-    await page.locator('.rsi-terminal-form button[type="submit"]').click();
-  } else {
-    await page.keyboard.press('Enter');
-  }
+  const editor = page.locator(isNative ? '.rsi-terminal-view' : '[data-sidebar-terminal] textarea').first();
+  await editor.focus();
+  await editor.evaluate((node, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    node.dispatchEvent(new ClipboardEvent("paste", {clipboardData, bubbles:true, cancelable:true}));
+  }, line);
 }
 
 async function sendTerminalLine(page, isNative, line) {
   await prepareTerminalLine(page, isNative, line);
-  await submitPreparedTerminalLine(page, isNative);
+  await page.keyboard.press('Enter');
 }
 
 async function measureBurst(page, isNative, mode, tag) {
@@ -253,31 +244,14 @@ async function measureBurst(page, isNative, mode, tag) {
         let start = evalStart;
         let started = false;
         let finished = false;
-        const onSubmit = () => {
-          if (!started) {
-            started = true;
-            start = performance.now();
-          }
-        };
         const onEnter = ev => {
           if (!started && ev.key === 'Enter') {
             started = true;
             start = performance.now();
           }
         };
-        const form = nativeFlag ? document.querySelector('.rsi-terminal-form') : null;
-        if (nativeFlag && form) {
-          form.addEventListener('submit', onSubmit, { capture: true, once: true });
-        } else if (!nativeFlag) {
-          document.addEventListener('keydown', onEnter, { capture: true });
-        }
-        const cleanup = () => {
-          if (nativeFlag && form) {
-            form.removeEventListener('submit', onSubmit, { capture: true });
-          } else if (!nativeFlag) {
-            document.removeEventListener('keydown', onEnter, { capture: true });
-          }
-        };
+        document.addEventListener('keydown', onEnter, { capture:true });
+        const cleanup = () => document.removeEventListener('keydown', onEnter, { capture:true });
         const check = () => {
           if (finished) return;
           const rows = nativeFlag ? container.firstElementChild?.children : container.children;
@@ -305,7 +279,7 @@ async function measureBurst(page, isNative, mode, tag) {
     },
     { nativeFlag: isNative, target: sentinel },
   );
-  await submitPreparedTerminalLine(page, isNative);
+  await page.keyboard.press('Enter');
   const elapsedMs = await page.evaluate(() => window.__termBurstDone);
   // Wait one extra frame for final paint settle before reading screen matrix.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));

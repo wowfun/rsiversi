@@ -32,7 +32,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   const browser = await engine.launch(launchBrowserOptions());
   let service, context, page;
   const errors = [];
-  const terminal = {subscriptions:0, pages:0, binaryBytes:0};
+  const terminal = {subscriptions:0, pages:0, binaryBytes:0, writes:0, inputBytes:0};
   try {
     service = await startService({defaultWorkspace:true, binary, assets, report: directory });
     context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
@@ -64,6 +64,14 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
           const frame = decodeMuxFrame(payload);
           muxId = frame.muxId;
           path = JSON.parse(Buffer.from(frame.jsonBytes).toString()).path;
+          if (path.endsWith('/session/terminal-input/2/mutation')) {
+            const data = Buffer.from(frame.binaryBytes);
+            const header = 20 + data.readUInt16BE() + data[2] + data[3];
+            assert(data.length > header && data.length <= header + 65536);
+            assert.equal(data.subarray(20, 20 + data.readUInt16BE()).toString(), sessionId);
+            terminal.writes++;
+            terminal.inputBytes += data.length - header;
+          }
         }
         if (path?.endsWith('/session/terminal-output/5/stream')) {
           outputId = muxId;
@@ -138,18 +146,18 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
 
     const tab = page.locator('.rsi-terminal-tab.is-active');
     const identity = await tab.getAttribute('data-terminal-tab');
-    const input = page.locator('input[name="terminal-command"]');
-    const submit = page.locator('.rsi-terminal-form button[type="submit"]');
+    const status = page.locator('.rsi-terminal-status');
+    await status.click();
     const output = page.locator('[data-testid="terminal-output"]');
     const rendered = marker => waitUntil(async () => (await output.textContent()).includes(marker), 'rendered terminal output');
     terminal.contrast = {};
     for (const colorScheme of ['dark','light']) {
       await emulateTheme(page, colorScheme);
-      const colors = await input.evaluate(el => {
+      const colors = await output.evaluate(el => {
         const badges = [...el.closest('.rsi-terminal-pane').querySelectorAll('.rsi-terminal-badge:not([hidden])')];
         return [
           ...badges.map(badge => [getComputedStyle(badge).color, getComputedStyle(badge).backgroundColor]),
-          [getComputedStyle(el,'::placeholder').color, getComputedStyle(el).backgroundColor],
+          [getComputedStyle(el).color, getComputedStyle(document.body).backgroundColor],
         ];
       });
       assert.equal(colors.length,3);
@@ -158,10 +166,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       terminal.contrast[colorScheme] = ratios;
     }
     const windows = process.platform === 'win32';
-    await input.fill(windows
+    await page.keyboard.press('Escape');
+    await output.focus();
+    await output.pressSequentially(windows
       ? "$rsiFixture='isolated-'; Write-Output ($rsiFixture+'pty-ok')"
       : "rsiFixture=isolated-; echo ${rsiFixture}pty-ok");
-    await submit.click();
+    await output.press('Enter');
     await rendered('isolated-pty-ok');
 
     await page.screenshot({ path: join(directory, 'terminal.png') });
@@ -172,8 +182,11 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.equal(await tab.getAttribute('data-terminal-tab'), identity);
     await rendered('isolated-pty-ok');
-    assert.equal(await input.isEditable(), false);
-    assert.equal(await submit.isDisabled(), true);
+    assert.equal(await output.getAttribute("data-read-only"), "true");
+    await page.locator(".rsi-terminal-recovery .rsi-terminal-authority").waitFor();
+    const previous = terminal.writes;
+    await output.press('x');
+    assert.equal(terminal.writes, previous);
     await page.screenshot({ path: join(directory, 'terminal-restore.png') });
     const rows = output.locator('.rsi-term-row');
     terminal.hostRows = await rows.count();
@@ -184,9 +197,28 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('[data-action="takeover-terminal"]').click();
     await waitUntil(async () => await rows.count() < terminal.hostRows, 'writable terminal fits the smaller viewport');
     terminal.controllerRows = await rows.count();
-    await input.fill(windows ? "Write-Output ($rsiFixture+'restored')" : "echo ${rsiFixture}restored");
-    await submit.click();
+    await output.evaluate((node, line) => {
+      const paste = new ClipboardEvent("paste", {clipboardData:new DataTransfer(), bubbles:true, cancelable:true});
+      // Gecko creates a fresh clipboard store for a synthetic event.
+      paste.clipboardData.setData("text/plain", line);
+      node.dispatchEvent(paste);
+    }, windows ? "Write-Output ($rsiFixture+'restored')" : "echo ${rsiFixture}restored");
+    await output.press('Enter');
     await rendered('isolated-restored');
+    await output.pressSequentially(windows ? "Write-Output 'https://example.org/'" : "echo https://example.org/");
+    await output.press('Enter');
+    const url = output.locator('a[href="https://example.org/"]').last();
+    await url.waitFor();
+    assert.equal(await url.getAttribute("rel"), "noopener noreferrer");
+    await output.press("Control+f");
+    const field = page.locator(".rsi-terminal-search input");
+    await field.fill("isolated-restored");
+    await page.locator(".rsi-terminal-search mark").waitFor();
+    await page.screenshot({path:join(directory,"terminal-find.png")});
+    await field.press("Escape");
+    assert(await output.evaluate(node => node === document.activeElement));
+    assert(terminal.writes > 2 && terminal.inputBytes > terminal.writes);
+    terminal.search = terminal.url = true;
     terminal.restoredReadOnly = true;
     terminal.takeover = true;
 

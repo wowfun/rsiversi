@@ -175,7 +175,12 @@ impl ApiClient for Remote {
         self.calls.fetch_add(1, Ordering::AcqRel);
         self.requests.lock().unwrap().push((
             operation.clone(),
-            serde_json::from_slice(input.as_bytes()).unwrap(),
+            if operation == &Operation::TerminalInput.spec() {
+                serde_json::to_value(crate::terminal_input::decode(input.as_bytes()).unwrap())
+                    .unwrap()
+            } else {
+                serde_json::from_slice(input.as_bytes()).unwrap()
+            },
         ));
         let reply = self
             .replies
@@ -877,6 +882,47 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         ));
     }
     let _proxy = SessionClient::new(Remote::new());
+}
+
+#[tokio::test]
+async fn binary_terminal_input_preserves_partial_and_uncertain_receipts() {
+    use rsi_session_protocol::terminal::{
+        InputReceipt, InputState, Operation as PtyOperation, Reply, Request,
+    };
+    let (remote, _, handle) = fixture().await;
+    let request = Request::Operate {
+        operation: PtyOperation::Input {
+            terminal: "tty".into(),
+            attachment: "writer".into(),
+            epoch: 9,
+            sequence: 1,
+            bytes: vec![0, 255, 3],
+        },
+    };
+    let before = remote.calls.load(Ordering::SeqCst);
+    for (seq, accepted) in [(1, 2), (2, 1), (1, 4)] {
+        let reply = Reply::Input(InputReceipt {
+            epoch: 9,
+            sequence: seq,
+            result: InputState::Accepted { bytes: accepted },
+        });
+        remote.reply(&envelope(serde_json::to_value(&reply).unwrap()));
+        let result = handle.terminal(request.clone()).await;
+        if seq == 1 && accepted == 2 {
+            assert_eq!(result.unwrap(), reply);
+        } else {
+            assert!(matches!(
+                result,
+                Err(SessionError::Api(ApiError::OutcomeUnknown))
+            ));
+        }
+    }
+    assert_eq!(remote.calls.load(Ordering::SeqCst), before + 3);
+    assert_eq!(
+        remote.requests.lock().unwrap().last().unwrap().0,
+        Operation::TerminalInput.spec()
+    );
+    assert_eq!(remote.input.used(), 0);
 }
 
 #[tokio::test]

@@ -460,6 +460,7 @@ type TerminalPhase =
 
 export interface TerminalTabView {
   key: string;
+  interrupted: boolean;
   shell: string;
   title: string | null;
   phase: TerminalPhase;
@@ -516,7 +517,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/73";
+export const SESSION_API = "rsi-session-api/74";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -828,6 +829,8 @@ function isSafeExportFilename(filename: string): boolean {
 interface ActiveTerminalBinding {
   sessionId: string;
   stopObserving?: () => void;
+  interrupted: boolean;
+  inputHeader: Uint8Array;
   key: string;
   terminalId: string;
   attachmentId: string;
@@ -3111,6 +3114,7 @@ export class WorkbenchController {
       phase: tab.phase,
       sandbox: tab.sandbox,
       hasControl: tab.hasControl,
+      interrupted: tab.interrupted,
       notice: tab.notice,
     }));
   }
@@ -3208,15 +3212,24 @@ export class WorkbenchController {
     }>(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, { target, input });
     const attached = reply.body?.value;
     const terminal = attached?.terminal;
-    if (reply.target !== target || reply.body?.type !== "attached" || !attached?.id || !terminal?.id ||
+    if (reply.target !== target || reply.body?.type !== "attached" ||
+        !/^[\w.:-]{1,256}$/.test(target) || !/^[\w-]{1,64}$/.test(attached?.id ?? "") ||
+        !/^[\w-]{1,64}$/.test(terminal?.id ?? "") || !terminal ||
         (info.terminal && terminal.id !== info.terminal.id) ||
         !Number.isSafeInteger(attached.stream_epoch) || attached.stream_epoch < 1 ||
         !Number.isSafeInteger(terminal.controller_epoch) || terminal.controller_epoch < 1) {
       throw new Error("Invalid terminal attachment coordinates");
     }
     const { columns, rows } = terminal.size;
+    const inputHeader = new Uint8Array(20 + target.length + terminal.id.length + attached.id.length);
+    new DataView(inputHeader.buffer).setUint16(0, target.length);
+    inputHeader[2] = terminal.id.length;
+    inputHeader[3] = attached.id.length;
+    utf8Encoder.encodeInto(target + terminal.id + attached.id, inputHeader.subarray(20));
     return {
       sessionId: target,
+      inputHeader,
+      interrupted: false,
       key: info.key,
       terminalId: terminal.id,
       attachmentId: attached.id,
@@ -3351,7 +3364,8 @@ export class WorkbenchController {
           },
         });
         const updated = body?.value;
-        if (body?.type !== "terminal" || !updated || updated.id !== tab.terminalId) {
+        if (body?.type !== "terminal" || !updated || updated.id !== tab.terminalId ||
+            !Number.isSafeInteger(updated.controller_epoch) || updated.controller_epoch <= tab.epoch) {
           throw new Error("Invalid terminal takeover reply");
         }
         tab.epoch = updated.controller_epoch;
@@ -3425,7 +3439,17 @@ export class WorkbenchController {
     });
   }
 
+  reconnectTerminal(): void {
+    const tab = this.#activeTerminal();
+    if (tab?.interrupted) this.#observeTerminal(tab);
+  }
+
   #observeTerminal(binding: ActiveTerminalBinding): void {
+    binding.stopObserving?.();
+    if (binding.interrupted) {
+      binding.interrupted = false;
+      this.#syncTerminalState();
+    }
     const target = binding.sessionId;
     type Page = {
       target: typeof target;
@@ -3512,9 +3536,9 @@ export class WorkbenchController {
           }
         },
         onError: error => {
-          if (this.#terminals.includes(binding)) {
-            this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(error) }));
-          }
+          if (!this.#terminals.includes(binding)) return;
+          binding.interrupted = true;
+          this.store.setState(s => ({ ...s, terminalTabs: this.#snapshotTerminalTabs(), lastError: sessionErrorMessage(error) }));
         },
       },
     );
@@ -3526,16 +3550,22 @@ export class WorkbenchController {
 
   async #writeTerminalBytes(tab: ActiveTerminalBinding | null, rawBytes: Uint8Array): Promise<boolean> {
     if (!rawBytes.length) return true;
-    if (!tab?.hasControl) return false;
+    if (!tab?.hasControl || tab.interrupted) return false;
     const epoch = tab.epoch;
     return this.#enqueueTerminalControl(tab, async () => {
       const target = tab.sessionId;
       let offset = 0;
       let capacityRetried = false;
       while (offset < rawBytes.length) {
-        if (!tab.hasControl || tab.epoch !== epoch || !this.#terminals.includes(tab)) return false;
+        if (!tab.hasControl || tab.interrupted || tab.epoch !== epoch || !this.#terminals.includes(tab)) return false;
         const sequence = tab.sequence;
-        const bytes = Array.from(rawBytes.subarray(offset, offset + 64 * 1024));
+        const bytes = rawBytes.subarray(offset, offset + 64 * 1024);
+        const frame = new Uint8Array(tab.inputHeader.length + bytes.length);
+        frame.set(tab.inputHeader);
+        const header = new DataView(frame.buffer);
+        header.setBigUint64(4, BigInt(epoch));
+        header.setBigUint64(12, BigInt(sequence));
+        frame.set(bytes, tab.inputHeader.length);
         try {
           const reply = await this.mux.call<{
             target: string;
@@ -3544,18 +3574,7 @@ export class WorkbenchController {
               sequence: number;
               result: { state: "accepted"; bytes: number } | { state: "pending" | "unknown" };
             } };
-          }>(`/api/v2/${SESSION_API}/session/terminal-input/1/mutation`, {
-            target,
-            input: {
-              type: "operate",
-              operation: {
-                type: "input",
-                terminal: tab.terminalId,
-                attachment: tab.attachmentId,
-                epoch, sequence, bytes,
-              },
-            },
-          });
+          }>(`/api/v2/${SESSION_API}/session/terminal-input/2/mutation`, frame);
           const receipt = reply?.target === target && reply.body?.type === "input" ? reply.body.value : undefined;
           if (receipt?.epoch !== epoch || receipt.sequence !== sequence || receipt.result?.state !== "accepted") break;
           const accepted = receipt.result.bytes;
@@ -3589,11 +3608,6 @@ export class WorkbenchController {
       this.#syncTerminalState();
       return false;
     });
-  }
-
-  async sendTerminalCommand(commandLine: string): Promise<void> {
-    const encoded = utf8Encoder.encode(commandLine.replace(/\r?\n$|\r$/, "") + "\r");
-    await this.sendTerminalBytes(encoded);
   }
 
   async closeTerminalTab(key: string): Promise<void> {

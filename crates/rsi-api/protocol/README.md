@@ -46,6 +46,10 @@ This library owns validated API operation identities and immutable, accounted
 transport buffers. It contains no platform runtime, network stack, authentication
 store or domain implementation.
 
+Finite operations may supply raw domain bytes in the same input reservation.
+Both raw and JSON requests use the same bounded typed JSON responses, domain
+failures and post-dispatch uncertainty rules.
+
 The browser stream DTOs define the bounded WebSocket preface and response head.
 `mux` additionally defines the closed `/api/v2/mux` subprotocol preface
 (`rsi-mux-v2.{device}.{epoch}`), WebSocket Text framing for UTF-8 JSON

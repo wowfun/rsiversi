@@ -1179,18 +1179,16 @@ and RGB colors and explicit color pairs keep their requested values. The active 
 cells to the viewport on selection, takeover, font or container resize.
 The character probe and painted rows use the same line box. A read-only
 or settled tab preserves its Host grid and scrolls when space runs out.
-On touchscreens the tab actions, shell chooser and command controls
-offer at least 44 pixels in each dimension. The command hint and
-sandbox labels have at least 4.5 to 1 text contrast. The tab strip scrolls
+On touchscreens the tab actions and shell chooser offer at least 44 pixels
+in each dimension. The controller and sandbox labels have at least 4.5 to 1 text contrast. The tab strip scrolls
 independently of the shell chooser. In a phone drawer without a split,
 the shell tabs, Add, panel options and Close share one row. Panel options
 opens the same inspector tabs and the shell picker for new tabs. Opening
 the options focuses the current inspector tab. Activating that tab or
 pressing Escape dismisses the options and restores focus to the button.
-Changing the shell affects only new tabs. Resizing preserves the terminal and command field.
-In a short window the grid shrinks before the command field leaves the
-pane. The toolbar shows
-execution-target (`Local` vs `SSH`) and actual OS sandbox badges
+Changing the shell affects only new tabs. The screen fills the remaining
+height. Each tab identifies the execution target (`Local` or `SSH`) and
+actual OS sandbox
 (explicitly distinguishing unconfined current-user permissions from restricted
 `Bubblewrap` sandboxes), a
 `+` shell selector populated from
@@ -1202,13 +1200,14 @@ the selected Session, controller epoch and sequence, then continue from the
 acknowledged byte prefix. An unconfirmed write leaves output running and
 input read-only until **Take control** succeeds. Drop queued bytes from
 the previous controller. Input never creates a shell or replays an
-uncertain command. Output and
-background task updates preserve the partially typed command, caret and
-focus. While the pane is open each shell keeps its own unsent command
-and selection. Closing that tab discards its field. A new shell starts
-with an empty field. The client never saves unsent commands to disk.
-When the Host declines a terminal operation, the pane reports its typed reason.
-Submitting a command sends the line followed by the terminal Enter key (CR).
+uncertain command. The viewport accepts typing, composition and paste
+directly. Enter sends CR. The shell owns line editing and command history.
+Drag to select text, copy with the system shortcut, follow HTTP(S) links or
+use Find (primary modifier + F) to search the screen and retained scrollback.
+Escape closes Find and returns focus to the viewport. Reconnect follows the
+existing terminal after output is interrupted. When the Host declines an
+operation, the pane reports its typed reason. Show read-only and exit status
+in the pane. A running writer keeps connection details behind the shield.
 The named Terminal region participates in ordinary Tab traversal. Clicking
 the screen or sending input there gives a writable shell plain Tab for
 completion until focus leaves, the screen changes or control changes.

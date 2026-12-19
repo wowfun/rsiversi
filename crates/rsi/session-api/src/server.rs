@@ -294,18 +294,26 @@ fn handle_operations(
                 owner.terminal(request).await
             }
         ),
-        add!(
-            TerminalInput,
-            |owner, request: rsi_session_protocol::terminal::Request| async move {
-                request.validate()?;
-                if !request.is_input() {
-                    return Err(rsi_session_protocol::SessionError::Invalid(
-                        "terminal input operation accepts only byte writes".into(),
-                    ));
-                }
-                owner.terminal(request).await
-            }
-        ),
+        (Operation::TerminalInput, {
+            let service = service.clone();
+            rsi_api_protocol::finite_handler(
+                crate::terminal_input::decode,
+                move |context, request| {
+                    let service = service.scoped(context.origin);
+                    async move {
+                        domain(
+                            async move {
+                                let target = request.target;
+                                let owner = service.attach(&target).await?;
+                                let body = owner.terminal(request.input).await?;
+                                Ok(HandleReply { target, body })
+                            }
+                            .await,
+                        )
+                    }
+                },
+            )
+        }),
         add!(GoalStatus, |owner, (): ()| async move {
             owner.goal_status().await
         }),

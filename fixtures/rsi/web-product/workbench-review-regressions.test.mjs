@@ -3605,10 +3605,9 @@ window.__E2E__ = {
     assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
       .filter(s => s.path.endsWith('/session/surface-observe/6/stream'))
       .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 40]]);
-    const command = page.locator('input[name="terminal-command"]');
-    await command.fill('echo unfinished');
-    await command.evaluate(input => {
-      input.setSelectionRange(3, 8);
+    const screen = page.locator('.rsi-terminal-view');
+    await screen.focus();
+    await screen.evaluate(() => {
       const {streams,controller:{store}} = window.__E2E__;
       const stream = [...streams.values()].find(s => s.path.includes("session/terminal-output/"));
       const {terminal,attachment,stream_epoch} = stream.req.input;
@@ -3622,16 +3621,9 @@ window.__E2E__ = {
     });
     const painted = page.locator(".rsi-terminal-view .rsi-term-bold");
     await painted.waitFor();
-    const terminalDraft = await command.evaluate(input => {
-      return {
-        focused:document.activeElement === input, value:input.form?.elements['terminal-command'].value,
-        selection:[input.selectionStart, input.selectionEnd],
-        output:document.querySelector('.rsi-terminal-view')?.textContent?.trim(),
-      };
-    });
-    assert.deepEqual(terminalDraft, {
-      focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output0123456789abcdef',
-    });
+    assert.deepEqual(await screen.evaluate(node => [document.activeElement === node, node.textContent.trim()]),
+      [true, "actual terminal output0123456789abcdef"]);
+    await screen.blur();
     const terminalColors = await painted.evaluate(first => {
       const view = first.closest(".rsi-terminal-view");
       const cursor = view.querySelector(".rsi-term-cursor");
@@ -3663,7 +3655,7 @@ window.__E2E__ = {
     const terminalPane = page.locator(".rsi-terminal-pane");
     await terminalPane.locator("select").waitFor();
     const beforeTerminalResize = page.viewportSize();
-    await command.focus();
+    await screen.focus();
     for (const width of [390,320]) {
       await page.setViewportSize({width,height:360});
       await terminalPane.locator('[data-action=terminal-options]').waitFor();
@@ -3676,7 +3668,7 @@ window.__E2E__ = {
           firstRow:pane.querySelector(".rsi-terminal-view").getBoundingClientRect().top,
           actions:["new-terminal-tab", "close-inspector", "terminal-options"].map(name =>
             pane.querySelector('[data-action="' + name + '"]')?.getBoundingClientRect().top),
-          bottom:pane.querySelector("form").getBoundingClientRect().bottom,
+          bottom:pane.querySelector(".rsi-terminal-view").getBoundingClientRect().bottom,
         };
       });
       assert.deepEqual(layout.small,[]);
@@ -3684,11 +3676,9 @@ window.__E2E__ = {
       assert(layout.rows >= 18 && layout.bottom <= 360, JSON.stringify(layout));
       assert(layout.firstRow <= 92 && layout.actions.every(y => y === layout.actions[0]), JSON.stringify(layout));
     }
-    assert(await command.evaluate(input => document.activeElement === input));
-    const screen = terminalPane.getByRole("region", {name:locale === "en" ? "Terminal" : "终端", exact:true});
+    assert(await screen.evaluate(input => document.activeElement === input));
+    assert.equal(await screen.getAttribute("aria-label"), locale === "en" ? "Terminal" : "终端");
     const closeInspector = terminalPane.locator('[data-action="close-inspector"]');
-    await page.keyboard.press("Shift+Tab");
-    assert(await screen.evaluate(el => el === document.activeElement));
     await page.keyboard.press("Shift+Tab");
     assert(await closeInspector.evaluate(el => el === document.activeElement));
     await page.keyboard.press("Tab");
@@ -3712,19 +3702,18 @@ window.__E2E__ = {
     const shellPicker = terminalPane.getByRole("combobox", {name:locale === "en" ? "Shell for new tabs" : "新标签页的 Shell"});
     await shellPicker.selectOption("zsh");
     await page.keyboard.press("Escape");
-    await command.focus();
+    await screen.focus();
     await page.setViewportSize(beforeTerminalResize);
     await terminalPane.locator("select").waitFor();
     await options.waitFor({state:"hidden"});
     assert.equal(await shellPicker.inputValue(), "zsh");
-    assert.equal(await command.inputValue(),'echo unfinished');
-    assert(await command.evaluate(input => document.activeElement === input));
+    await painted.waitFor();
+    assert(await screen.evaluate(input => document.activeElement === input));
     await page.locator('[data-action="new-terminal-tab"]').click();
     const terminalTabs = page.locator(".rsi-terminal-tab-btn");
     await terminalTabs.nth(1).waitFor();
     await painted.waitFor({state:"hidden"});
-    assert.equal(await command.inputValue(), "", "a second shell must not inherit the first shell's command");
-    await command.fill("echo second");
+    assert.equal((await screen.textContent()).trim(), "", "a second shell must not inherit the first screen");
     await terminalTabs.first().focus();
     await terminalTabs.first().press("Enter");
     assert(await terminalTabs.first().evaluate(el => document.activeElement === el));
@@ -3734,12 +3723,15 @@ window.__E2E__ = {
       buttons => buttons.map(button => button.getAttribute("aria-label")))).size, 2);
     await page.getByText("actual terminal output",{exact:true}).waitFor();
     assert.equal(await painted.count(),1, "switching terminal tabs must preserve SGR attributes");
-    assert.deepEqual(await command.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]),
-      ["echo unfinished", 3, 8]);
-    await screen.focus();
-    await page.keyboard.press("Tab");
-    assert(await command.evaluate(el => el === document.activeElement));
-    await command.press('Control+Alt+p');
+    await screen.press("Control+f");
+    const terminalSearch = terminalPane.locator(".rsi-terminal-search input");
+    await terminalSearch.fill("actual");
+    await terminalPane.locator(".rsi-terminal-search mark").waitFor();
+    await terminalSearch.press("Escape");
+    assert(await screen.evaluate(el => el === document.activeElement));
+    await screen.press("Tab");
+    assert(await screen.evaluate(el => el !== document.activeElement));
+    await screen.press('Control+Alt+p');
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));

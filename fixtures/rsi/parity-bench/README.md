@@ -414,6 +414,8 @@ interactive PTY-to-paint latency across deterministic `1 MiB` (`1,048,576 B`)
 and `5 MiB` (`5,242,880 B`) ANSI, UTF-8, and CJK double-width streams in both
 products. Each product runs an identical workspace-staged PTY emitter inside its
 live interactive shell so OS shell prompts do not skew the rendered viewport.
+Prepare the command with a single clipboard paste in each terminal. Time from
+the Enter keydown through the rendered marker in each viewport.
 Both `1 MiB` and `5 MiB` sub-modes are independently gated against the 10×
 feature target (five timed samples after warm-up) and must produce identical
 final visible screen lines across both products. After receiving `"quit"` (outside all timed bursts),

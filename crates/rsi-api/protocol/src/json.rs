@@ -29,24 +29,48 @@ where
     F: Fn(ApiContext, I) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<std::result::Result<O, E>>> + Send + 'static,
 {
+    finite_handler(
+        |bytes| {
+            rsi_counters::observe!(Serialization);
+            serde_json::from_slice(bytes)
+                .map_err(|_| ApiError::Invalid("invalid domain request".into()))
+        },
+        call,
+    )
+}
+
+/// Decodes a bounded finite input with the domain's binary codec. Replies and
+/// domain failures use the same typed JSON contract as [`json_handler`].
+pub fn finite_handler<I, O, E, F, Fut, D>(decode: D, call: F) -> Arc<dyn ApiHandler>
+where
+    I: Send + 'static,
+    D: Fn(&[u8]) -> Result<I> + Send + Sync + 'static,
+    O: Serialize + Send + 'static,
+    E: Serialize + Send + 'static,
+    F: Fn(ApiContext, I) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<std::result::Result<O, E>>> + Send + 'static,
+{
     Arc::new(JsonHandler {
+        decode,
         call,
         types: PhantomData,
     })
 }
-struct JsonHandler<I, O, E, F> {
+struct JsonHandler<I, O, E, F, D> {
+    decode: D,
     call: F,
     types: PhantomData<fn(I) -> (O, E)>,
 }
-impl<I, O, E, F> fmt::Debug for JsonHandler<I, O, E, F> {
+impl<I, O, E, F, D> fmt::Debug for JsonHandler<I, O, E, F, D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("JsonHandler(..)")
     }
 }
 #[async_trait]
-impl<I, O, E, F, Fut> ApiHandler for JsonHandler<I, O, E, F>
+impl<I, O, E, F, Fut, D> ApiHandler for JsonHandler<I, O, E, F, D>
 where
-    I: DeserializeOwned + Send + 'static,
+    I: Send + 'static,
+    D: Fn(&[u8]) -> Result<I> + Send + Sync + 'static,
     O: Serialize + Send + 'static,
     E: Serialize + Send + 'static,
     F: Fn(ApiContext, I) -> Fut + Send + Sync + 'static,
@@ -58,9 +82,8 @@ where
         input: RetainedBytes,
         output: ApiResponseCapacity,
     ) -> Result<ApiOutput> {
-        rsi_counters::observe!(Serialization);
-        let request: I = serde_json::from_slice(input.as_bytes())
-            .map_err(|_| ApiError::Invalid("invalid domain request".into()))?;
+        let request = (self.decode)(input.as_bytes())?;
+        drop(input);
         let reservation = output.into_finite()?;
         match (self.call)(context, request).await? {
             Ok(reply) => Ok(ApiOutput::Reply(ApiMessage {
@@ -90,6 +113,16 @@ pub async fn call_json<I: Serialize + Sync, O: DeserializeOwned, E: DeserializeO
     let input = client
         .input_budget(operation.class)
         .encode(request, operation.maximum_request_bytes)?;
+    call_with_bytes(client, operation, input).await
+}
+
+/// Calls a finite operation with a domain-encoded input in the client's budget.
+/// Errors decoding a mutation response preserve dispatch uncertainty.
+pub async fn call_with_bytes<O: DeserializeOwned, E: DeserializeOwned>(
+    client: &dyn ApiClient,
+    operation: &OperationSpec,
+    input: RetainedBytes,
+) -> Result<std::result::Result<O, E>> {
     let result = client.call(operation, input).await;
     let malformed = || {
         ApiError::Invalid("invalid domain response".into())

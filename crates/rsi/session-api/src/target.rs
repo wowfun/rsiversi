@@ -185,6 +185,7 @@ impl SessionTargetClient {
             ));
         }
         let session = match operation.id.name() {
+            crate::terminal_input::NAME => crate::terminal_input::target(input.as_bytes())?,
             wire::ATTACH_NAME => {
                 rsi_counters::observe!(Serialization);
                 let request: wire::Attach =

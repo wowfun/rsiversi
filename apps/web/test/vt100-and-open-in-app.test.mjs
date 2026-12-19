@@ -1,3 +1,4 @@
+import { decodeTerminalInput } from "./terminal-input.mjs";
 import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { localFileTarget, workspacePathText, workspacePathHex } from "../src/features/files/file-path.ts";
@@ -242,6 +243,10 @@ test("Terminal focus traversal sends no bytes and active input keeps completion 
   assert.equal(key("x", {defaultPrevented:true}), false);
   assert.equal(key("C", {ctrlKey:true, shiftKey:true}), false);
   assert.equal(key("V", {ctrlKey:true, shiftKey:true}), false);
+  assert.equal(key("v", {ctrlKey:true}), false);
+  doc.getSelection = () => ({type:"Range"});
+  assert.equal(key("c", {ctrlKey:true}), false);
+  delete doc.getSelection;
   assert.equal(key("c", {metaKey:true}), false);
   assert.equal(key("i", {ctrlKey:true}), true);
   assert.equal(key("c", {ctrlKey:true}), true);
@@ -313,6 +318,13 @@ test("Vt100Screen bounds scrollback to 1,000 lines and DOM projector emits zero 
   screen.writeText(bulk);
   assert.equal(screen.scrollbackLength, 1000);
   assert.ok(screen.readVisibleText().includes("line-1499"));
+  const log = screen.readTranscript().split("\n");
+  assert.equal(log.length, 1023);
+  assert.equal(log[0], "line-477");
+  assert.equal(log.at(-1), "line-1499");
+  screen.writeText("\x1b[?1049hother");
+  assert(!screen.readTranscript().includes("line-"));
+  screen.writeText("\x1b[?1049l");
 
   const doc = createMockDocument();
   const viewport = createTerminalViewport({ doc, ...terminalLabels });
@@ -329,6 +341,19 @@ test("Vt100Screen bounds scrollback to 1,000 lines and DOM projector emits zero 
     styledSpans.some(el => el.className.includes("rsi-term-bold") && el.className.includes("rsi-term-fg-")),
     "expected static CSP-safe ANSI classes",
   );
+  viewport.dispose();
+});
+
+test("PTY links originate only from visible HTTP text and leave control strings inert", async () => {
+  const screen = new Vt100Screen(80, 4);
+  screen.writeText("http://example.org/path.\r\n\x1b[1mhttps://example.org/home\x1b[0m\r\n" +
+    "javascript:alert(1) \x1b]8;;https://hidden.invalid\x07label\x1b]8;;\x07");
+  const viewport = createTerminalViewport({doc:createMockDocument(), ...terminalLabels});
+  viewport.setScreen(screen, true);
+  await Promise.resolve();
+  const links = viewport.element.walkElements().filter(el => el.tagName === "A");
+  assert.deepEqual(links.map(el => el.href), ["http://example.org/path","https://example.org/home"]);
+  assert(links.every(el => el.target === "_blank" && el.rel === "noopener noreferrer"));
   viewport.dispose();
 });
 
@@ -584,10 +609,10 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
           };
         }
       }
-      if (path.includes(`${SESSION_API}/session/terminal-input/1/mutation`)) {
-        const op = payload.input.operation;
+      if (path.includes(`${SESSION_API}/session/terminal-input/2/mutation`)) {
+        const op = decodeTerminalInput(payload);
         const receipt = { epoch: op.epoch, sequence: op.sequence, result: { state: "accepted", bytes: op.bytes.length } };
-        return inputReply({target: payload.target, body: {type: "input", value: receipt}});
+        return inputReply({target: op.target, body: {type: "input", value: receipt}});
       }
       return {};
     },
@@ -615,13 +640,14 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   };
   const ok = await controller.sendTerminalBytes(new TextEncoder().encode("hello\r"));
   assert.equal(ok, true);
-  const inputCalls = calls.filter(c => c.path.includes("terminal-input/1/mutation"));
+  const inputCalls = calls.filter(c => c.path.includes("terminal-input/2/mutation"));
+  assert.equal(decodeTerminalInput(inputCalls[0].payload).target, "sess_multi");
   assert.equal(inputCalls.length, 2);
-  assert.equal(new TextDecoder().decode(Uint8Array.from(inputCalls[0].payload.input.operation.bytes)), "hello\r");
-  assert.equal(new TextDecoder().decode(Uint8Array.from(inputCalls[1].payload.input.operation.bytes)), "llo\r");
-  assert.equal(inputCalls[1].payload.input.operation.sequence, 2);
+  assert.equal(new TextDecoder().decode(Uint8Array.from(decodeTerminalInput(inputCalls[0].payload).bytes)), "hello\r");
+  assert.equal(new TextDecoder().decode(Uint8Array.from(decodeTerminalInput(inputCalls[1].payload).bytes)), "llo\r");
+  assert.equal(decodeTerminalInput(inputCalls[1].payload).sequence, 2);
 
-  const writes = () => calls.filter(call => call.path.includes("terminal-input/1/mutation"));
+  const writes = () => calls.filter(call => call.path.includes("terminal-input/2/mutation"));
   const bytes = new TextEncoder().encode("test");
   const stream2 = streams.get("pty-2");
   const reportControl = (controller, controller_epoch) => stream2.handlers.onItem(
@@ -663,7 +689,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   assert.equal(await controller.sendTerminalBytes(bytes), false);
   inputReply = r => r;
   assert.equal(await controller.sendTerminalBytes(bytes), true);
-  assert.deepEqual(writes().slice(-3).map(call => call.payload.input.operation.sequence), [1, 1, 1]);
+  assert.deepEqual(writes().slice(-3).map(call => decodeTerminalInput(call.payload).sequence), [1, 1, 1]);
   const nextEpoch = controller.takeoverTerminal();
   const oldInput = controller.sendTerminalBytes(bytes);
   assert.equal(await nextEpoch, true);
@@ -703,7 +729,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   const n = writes().length;
   await query("x\x1b[6n\n\r\x1b[6n");
   assert.equal(writes().length, n + 1);
-  const reply = writes().at(-1).payload.input.operation;
+  const reply = decodeTerminalInput(writes().at(-1).payload);
   assert.deepEqual([reply.terminal, reply.attachment, reply.epoch, reply.sequence], ["pty-1", "att-pty-1", 1, 1]);
   assert.equal(new TextDecoder().decode(Uint8Array.from(reply.bytes)), "\x1b[1;2R\x1b[2;1R");
   await query("\x1b[6n", 1, true);
@@ -716,6 +742,16 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   await query("\x1b[6n", epoch);
   assert.equal(writes().length, n + 2, "only the current writer can answer a live query");
   assert.equal(controller.store.getSnapshot().terminalTabs[0].hasControl, false);
+
+  const interrupted = streams.get("pty-2");
+  interrupted.handlers.onError(new MuxCallError("disconnected", "dropped"));
+  assert(controller.store.getSnapshot().terminalTabs[1].interrupted);
+  const beforeReconnect = writes().length;
+  assert.equal(await controller.sendTerminalBytes(bytes), false);
+  controller.reconnectTerminal();
+  assert.equal(controller.store.getSnapshot().terminalTabs[1].interrupted, false);
+  assert.notEqual(streams.get("pty-2"), interrupted);
+  assert.equal(writes().length, beforeReconnect);
 
   await controller.closeTerminalTab(tab2Key);
   assert.equal(controller.store.getSnapshot().terminalTabs.length, 1);
@@ -927,15 +963,15 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
           return { target: payload.target, body: { type: "done" } };
         }
       }
-      if (path.includes(`${SESSION_API}/session/terminal-input/1/mutation`)) {
+      if (path.includes(`${SESSION_API}/session/terminal-input/2/mutation`)) {
         if (inFlight) overlapDetected = true;
         inFlight = true;
-        const op = payload.input.operation;
+        const op = decodeTerminalInput(payload);
         ops.push({ kind: "input", sequence: op.sequence, text: new TextDecoder().decode(Uint8Array.from(op.bytes)) });
         await new Promise(resolve => setTimeout(resolve, 5));
         inFlight = false;
         return {
-          target: payload.target,
+          target: op.target,
           body: {
             type: "input",
             value: { epoch: op.epoch, sequence: op.sequence, result: { state: "accepted", bytes: op.bytes.length } },
@@ -970,5 +1006,7 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
     { kind: "input", sequence: 1, text: "echo 1\r" },
     { kind: "input", sequence: 2, text: "echo 2\r" },
   ]);
+  await controller.sendTerminalBytes(new Uint8Array(65537).fill(97));
+  assert.deepEqual(ops.slice(-2).map(op => [op.sequence,op.text.length]), [[3,65536],[4,1]]);
   await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
 });

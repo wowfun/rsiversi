@@ -399,9 +399,16 @@ and the UTF-8 bytes in the frame attachment. Empty binary pages omit the
 attachment. Cursors count the original bytes in either format. The 512 KiB
 encoded page ceiling accommodates JSON escaping of a 64 KiB text page.
 The finite Session client consumes the first page and drops the stream. Terminal
-controls use Control mutations with an 8 KiB encoded request ceiling. Input uses
-a distinct Data mutation with a 512 KiB encoded request ceiling covering the
-64 KiB byte array. All retain the Session ID.
+controls use Control mutations with an 8 KiB encoded request ceiling. The `session/terminal-input/2/mutation` Data operation takes a binary request.
+Its 20-byte header contains the session ID byte length (u16), terminal ID
+and attachment ID byte lengths (one u8 each), controller epoch and sequence
+(u64 each), all unsigned big endian. The three ASCII IDs follow in order
+(1–256, 1–64 and 1–64 bytes), then 1–65536 arbitrary PTY bytes. The
+operation admits at most 65940 bytes. The Mux OpenCall binary payload and
+a finite request body have identical bytes. The target-scoped client checks
+the same session prefix before dispatch. The typed JSON receipt identifies
+the session, controller epoch, sequence and accepted prefix. A lost or
+mismatched receipt is uncertain and cannot authorize a retry.
 
 Clients validate operation-specific terminal, attachment, stream, controller and
 input receipt coordinates before exposing replies. Unsupported terminal policy

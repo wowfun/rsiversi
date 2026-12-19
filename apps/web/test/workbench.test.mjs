@@ -1,3 +1,4 @@
+import { decodeTerminalInput } from "./terminal-input.mjs";
 import { DESKTOP_BRIDGE_PROTOCOL } from "../src/kernel/desktop-bridge.ts";
 import { observeSession } from "../src/models/session-observations.ts";
 import assert from "node:assert/strict";
@@ -1021,9 +1022,9 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
         return {target:payload.target,body:{location:{kind:"local"},sandbox:"workspace-write",program:"bash",
           arguments:[],cwd:"/workspace",shells:[{id:"bash",label:"Bash",program:"bash",arguments:[],is_default:true}],bindings:[]}};
       }
-      if (path.includes("session/terminal-input/1/mutation")) {
-        const { epoch, sequence, bytes } = payload.input.operation;
-        return {target: payload.target, body: {
+      if (path.includes("session/terminal-input/2/mutation")) {
+        const { target, epoch, sequence, bytes } = decodeTerminalInput(payload);
+        return {target, body: {
           type: "input", value: {epoch, sequence, result: {state: "accepted", bytes: bytes.length}},
         }};
       }
@@ -1073,8 +1074,8 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   const subscription = subRequests.find(s => s.path.includes("terminal-output"));
   assert.equal(subscription.payload.input.format, "binary");
   assert.equal(subscription.payload.input.stream_epoch, 2);
-  await controller.sendTerminalCommand("echo ready\r\n");
-  const sent = calls.find(call => call.path.includes("terminal-input")).payload.input.operation;
+  await controller.sendTerminalBytes(new TextEncoder().encode("echo ready\r"));
+  const sent = decodeTerminalInput(calls.find(call => call.path.includes("terminal-input")).payload);
   assert.equal(new TextDecoder().decode(Uint8Array.from(sent.bytes)), "echo ready\r");
 
   await controller.loadDiffReview({kind: "open", path: "card.txt"});

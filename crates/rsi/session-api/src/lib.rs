@@ -11,6 +11,7 @@ mod server;
 mod server_stream;
 mod surface;
 mod target;
+mod terminal_input;
 mod wire;
 
 pub use client::SessionClient;

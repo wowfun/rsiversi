@@ -1251,10 +1251,17 @@ export class Vt100Screen {
     }
   }
 
+  readTranscript(): string {
+    const history = this.#active().sbCount;
+    const lines: string[] = [];
+    for (let row = -history; row < this.#rows; row++) lines.push(this.readRowText(row));
+    return lines.join("\n").trimEnd();
+  }
+
   readRowText(row: number): string {
     const buf = this.#active();
     const cols = this.#cols;
-    const base = this.#physRow(buf, row) * cols;
+    const base = this.#physRow(buf, row < 0 ? row + buf.capRows : row) * cols;
     const codes = buf.codes;
     const graphemes = buf.graphemes;
     let end = cols;
@@ -1332,7 +1339,10 @@ export class Vt100Screen {
 
       if (!hasStyle) {
         const text = this.readRowText(r);
-        if (rowEl.firstChild && rowEl.firstChild.nodeType === 3 && rowEl.childNodes.length === 1) {
+        if (text.includes("://")) {
+          rowEl.replaceChildren();
+          appendRun(doc, rowEl, text);
+        } else if (rowEl.firstChild && rowEl.firstChild.nodeType === 3 && rowEl.childNodes.length === 1) {
           if (rowEl.firstChild.nodeValue !== text) {
             rowEl.firstChild.nodeValue = text;
           }
@@ -1380,11 +1390,11 @@ export class Vt100Screen {
           nextC++;
         }
         if (fg === 0 && bg === 0 && !isCursor) {
-          frag.appendChild(doc.createTextNode(run));
+          appendRun(doc, frag, run);
         } else {
           const span = doc.createElement("span");
           span.className = classNamesFor(fg, bg, isCursor);
-          span.textContent = run;
+          appendRun(doc, span, run);
           frag.appendChild(span);
         }
         c = nextC;
@@ -1395,6 +1405,24 @@ export class Vt100Screen {
     this.#anyDirty = false;
     return true;
   }
+}
+
+function appendRun(doc: Document, parent: Node, text: string): void {
+  let start = 0;
+  if (text.includes("://")) {
+    for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"'`]+/gi)) {
+      const url = match[0].replace(/[),.;!?\]}]+$/, "");
+      if (!URL.canParse(url)) continue;
+      if (match.index > start) parent.appendChild(doc.createTextNode(text.slice(start, match.index)));
+      const link = doc.createElement("a");
+      link.textContent = link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      parent.appendChild(link);
+      start = match.index + url.length;
+    }
+  }
+  if (start < text.length) parent.appendChild(doc.createTextNode(text.slice(start)));
 }
 
 function cellColor(side: "fg" | "bg", color: number): string {
@@ -1467,11 +1495,13 @@ export interface TerminalViewportOptions {
   label: string;
   inputHint: string;
   onInput?: (bytes: Uint8Array) => void;
+  onFind?: () => void;
   onResize?: (cols: number, rows: number) => void;
 }
 
 export interface TerminalViewport {
   readonly element: HTMLDivElement;
+  focus(): void;
   setScreen(next: Vt100Screen | null, readOnly: boolean): void;
   schedulePaint(): void;
   measure(): { cols: number; rows: number } | undefined;
@@ -1499,7 +1529,16 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
 
   const rowsHost = doc.createElement("div");
   rowsHost.className = "rsi-term-rows";
-  root.appendChild(rowsHost);
+  // A native IME target is needed for virtual keyboards. Visible rows stay
+  // ordinary selectable DOM, including when composition owns focus.
+  const input = doc.createElement("textarea");
+  input.className = "rsi-term-ime";
+  input.setAttribute("aria-label", options.label);
+  input.tabIndex = -1;
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  input.autocapitalize = "off";
+  root.append(rowsHost, input);
   wrapper.append(probe, root);
 
   const rowElements: HTMLDivElement[] = [];
@@ -1549,7 +1588,11 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
 
   // Moving through the pane by keyboard must never send a shell completion.
   let captureTab = false;
-  const onClick = () => { captureTab = !readOnly; };
+  const onClick = (event: MouseEvent) => {
+    if (readOnly || (event?.target as Element | null)?.closest?.("a") || doc.getSelection?.()?.type === "Range") return;
+    input.focus({preventScroll:true});
+    captureTab = true;
+  };
   const onBlur = () => { captureTab = false; };
   const emitInput = (bytes: Uint8Array) => {
     captureTab = true;
@@ -1557,7 +1600,17 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (readOnly || ev.defaultPrevented || (ev.key === "Tab" && !captureTab)) return;
+    if (ev.defaultPrevented || (ev.target as Element | null)?.closest?.("a")) return;
+    if (ev.ctrlKey || ev.metaKey) {
+      const key = ev.key.toLowerCase();
+      if (key === "f" && options.onFind) {
+        ev.preventDefault();
+        options.onFind();
+        return;
+      }
+      if (key === "v" || (key === "c" && doc.getSelection?.()?.type === "Range")) return;
+    }
+    if (readOnly || (ev.key === "Tab" && !captureTab)) return;
     const encoded = encodeTerminalKeyEvent(ev);
     if (!encoded) return;
     ev.preventDefault();
@@ -1574,8 +1627,13 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   };
 
   const onCompositionEnd = (ev: CompositionEvent) => {
-    if (readOnly || !ev.data) return;
-    emitInput(sharedEncoder.encode(ev.data));
+    input.value = "";
+    if (!readOnly && ev.data) emitInput(sharedEncoder.encode(ev.data));
+  };
+  input.oninput = ev => {
+    if ((ev as InputEvent).isComposing || !input.value) return;
+    if (!readOnly) emitInput(sharedEncoder.encode(input.value));
+    input.value = "";
   };
 
   root.addEventListener("click", onClick);
@@ -1610,6 +1668,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
 
   return {
     element: wrapper,
+    focus: () => root.focus({preventScroll:true}),
     setScreen(next, nextReadOnly) {
       if (screen === next && readOnly === nextReadOnly) return;
       if (screen !== next) {
@@ -1618,7 +1677,8 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
         schedulePaint();
       }
       captureTab = false;
-      readOnly = nextReadOnly;
+      input.value = "";
+      readOnly = input.readOnly = nextReadOnly;
       if (readOnly) root.removeAttribute("aria-description");
       else root.setAttribute("aria-description", options.inputHint);
       root.dataset.readOnly = String(readOnly);

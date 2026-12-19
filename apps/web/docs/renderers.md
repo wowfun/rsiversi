@@ -879,6 +879,11 @@ and enforce the complete client composition contract:
     ramp. It projects RGB values through fixed CSS classes, with no inline
     styles or growing stylesheet. The cursor takes its contrast from the
     rendered cell background without reading layout on repaint.
+  - The viewport makes visible HTTP(S) text clickable with isolated,
+    referrer-free links. Control strings cannot supply destinations. Find
+    reads the active ring only on demand, so ongoing output does not
+    regenerate a history document. Closing Find discards its snapshot.
+    Native selection, IME input and bracketed paste share one input owner.
 The single root slot `sidebar.settings` shows the winning settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
 sidebar switches between expanded and rail width. Closing the compact drawer

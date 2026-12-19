@@ -704,7 +704,7 @@ export class MuxClient {
     }
     const sendOnce = async (): Promise<{ res: Response; rawBuf: Uint8Array; parsed: unknown }> => {
       const headers: Record<string, string> = {
-        "content-type": "application/json",
+        "content-type": typeof body === "string" ? "application/json" : "application/octet-stream",
         "x-rsi-csrf": "1",
         "x-rsi-wire-version": "2",
       };

@@ -1,5 +1,5 @@
 // Multi-tab interactive VT100 terminal pane with shell picker, inline tab rename,
-// honest Local/SSH & OS sandbox badges, read-only / Take control takeover, and command input.
+// honest Local/SSH & OS sandbox badges, read-only / Take control takeover, and direct input.
 
 import { icon } from "../../primitives/icon.ts";
 import { t } from "../../kernel/i18n.ts";
@@ -79,8 +79,15 @@ export function mountTerminalPane(
   tabActions.append(shellSelect, newTabBtn);
   tabBar.append(tabList, tabActions);
 
-  const metaBar = doc.createElement("div");
-  metaBar.className = "rsi-terminal-meta";
+  const details = doc.createElement("div");
+  details.className = "rsi-terminal-details";
+  details.popover = "auto";
+  const statusBtn = doc.createElement("button");
+  statusBtn.type = "button";
+  statusBtn.className = "rsi-btn-ghost rsi-terminal-status";
+  statusBtn.popoverTargetElement = details;
+  statusBtn.append(icon(doc, "shield"));
+  tabActions.insertBefore(statusBtn, newTabBtn);
 
   const locationBadge = doc.createElement("span");
   locationBadge.className = "rsi-terminal-badge";
@@ -108,7 +115,21 @@ export function mountTerminalPane(
     void controller.takeoverTerminal();
   });
 
-  metaBar.append(locationBadge, sandboxBadge, authorityEl, takeoverBtn);
+  const reconnect = doc.createElement("button");
+  reconnect.type = "button";
+  reconnect.className = "rsi-btn";
+  reconnect.dataset.action = "terminal-reconnect";
+  reconnect.textContent = t("terminal.reconnect");
+  reconnect.onclick = () => controller.reconnectTerminal();
+  const find = doc.createElement("button");
+  find.type = "button";
+  find.className = "rsi-btn-ghost";
+  find.textContent = t("terminal.find");
+  find.onclick = () => { details.hidePopover(); showFind(); };
+  details.append(locationBadge, sandboxBadge, authorityEl, find);
+  const recovery = doc.createElement("div");
+  recovery.className = "rsi-terminal-recovery";
+  recovery.append(takeoverBtn, reconnect);
 
   // Unconfirmed input / recovery notice banner.
   const noticeEl = doc.createElement("div");
@@ -121,6 +142,7 @@ export function mountTerminalPane(
     doc,
     label: t("dock.terminal"),
     inputHint: t("terminal.leave"),
+    onFind: showFind,
     onInput: bytes => {
       void controller.sendTerminalBytes(bytes);
     },
@@ -129,32 +151,80 @@ export function mountTerminalPane(
     },
   });
 
-  const cmdForm = doc.createElement("form");
-  cmdForm.className = "rsi-terminal-form";
-  const commandField = () => {
-    const input = doc.createElement("input");
-    input.className = "rsi-input";
-    input.name = "terminal-command";
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    input.placeholder = t("terminal.placeholder");
-    input.setAttribute("aria-label", input.placeholder);
-    return input;
-  };
-  const empty = commandField();
-  let cmdInput = empty;
-  const runBtn = doc.createElement("button");
-  runBtn.type = "submit";
-  runBtn.className = "rsi-btn rsi-btn-primary";
-  runBtn.textContent = t("terminal.send");
-  cmdForm.append(cmdInput, runBtn);
-  cmdForm.addEventListener("submit", ev => {
-    ev.preventDefault();
-    const cmd = cmdInput.value;
-    if (cmdInput.readOnly || !cmd.trim()) return;
-    cmdInput.value = "";
-    void controller.sendTerminalCommand(cmd);
-  });
+  let search: HTMLElement | undefined;
+  let searchedTab: string | null;
+  function showFind() {
+    const screen = controller.getActiveTerminalScreen();
+    if (!screen) return;
+    if (search) { search.querySelector("input")!.select(); return; }
+    searchedTab = controller.store.getSnapshot().activeTerminalKey;
+    search = doc.createElement("section");
+    search.className = "rsi-terminal-search";
+    search.setAttribute("aria-label", t("terminal.find"));
+    const bar = doc.createElement("div");
+    const field = doc.createElement("input");
+    field.type = "search";
+    field.className = "rsi-input";
+    field.placeholder = t("terminal.find");
+    field.setAttribute("aria-label", field.placeholder);
+    const result = doc.createElement("span");
+    result.setAttribute("role", "status");
+    const log = doc.createElement("pre");
+    log.tabIndex = 0;
+    const text = screen.readTranscript();
+    log.textContent = text;
+    let start = -1;
+    const seek = (back = false) => {
+      const term = field.value;
+      if (!term) {
+        result.textContent = "";
+        log.textContent = text;
+        start = -1;
+        return;
+      }
+      const offset = back && start > 0 ? start - 1 : start + 1;
+      start = back ? text.lastIndexOf(term, start <= 0 ? text.length : offset) : text.indexOf(term, offset);
+      if (start < 0) start = back ? text.lastIndexOf(term) : text.indexOf(term);
+      result.textContent = start < 0 ? t("terminal.noMatch") : "";
+      if (start < 0) {
+        log.textContent = text;
+        return;
+      }
+      const match = doc.createElement("mark");
+      match.textContent = term;
+      log.replaceChildren(text.slice(0, start), match, text.slice(start + term.length));
+      match.scrollIntoView({block:"center", inline:"nearest"});
+    };
+    const close = () => {
+      search?.remove();
+      search = undefined;
+      viewport.focus();
+    };
+    const control = (label: string, glyph: string, action: () => void) => {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-btn-ghost";
+      button.setAttribute("aria-label", label);
+      button.textContent = glyph;
+      button.onclick = action;
+      return button;
+    };
+    field.oninput = () => { start = -1; seek(); };
+    search.onkeydown = event => {
+      if (event.key === "Escape" || (event.key === "Enter" && event.target === field)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") close();
+        else seek(event.shiftKey);
+      }
+    };
+    bar.append(field, control(t("terminal.previous"), "↑", () => seek(true)),
+      control(t("terminal.next"), "↓", () => seek()), control(t("terminal.closeFind"), "×", close));
+    search.append(bar, result, log);
+    viewport.element.append(search);
+    log.scrollTop = log.scrollHeight;
+    field.focus();
+  }
 
   newTabBtn.addEventListener("click", () => {
     const chosen = shellSelect.hidden ? undefined : shellSelect.value || undefined;
@@ -162,7 +232,7 @@ export function mountTerminalPane(
     void controller.openTerminal(size?.cols, size?.rows, { shell: chosen, createNew: true });
   });
 
-  root.append(tabBar, metaBar, noticeEl, viewport.element, cmdForm);
+  root.append(tabBar, details, recovery, noticeEl, viewport.element);
   container.replaceChildren(root);
 
   let lastCatalog: TerminalCatalogView | null = null;
@@ -244,7 +314,6 @@ export function mountTerminalPane(
     tabList.appendChild(item);
     return {
       item,
-      command: commandField(),
       sync(title: string, active: boolean) {
         if (selectBtn.textContent !== title) {
           selectBtn.textContent = selectBtn.title = title;
@@ -329,14 +398,28 @@ export function mountTerminalPane(
       noticeEl.hidden = true;
       noticeEl.textContent = "";
     }
-    const command = activeTab ? mounted.get(activeTab.key)!.command : empty;
-    if (cmdInput !== command) {
-      cmdInput.replaceWith(command);
-      cmdInput = command;
+    statusBtn.hidden = !activeTab;
+    if (activeTab) {
+      const label = [locationBadge, sandboxBadge, authorityEl].filter(item => !item.hidden).map(item => item.textContent).join(" · ");
+      statusBtn.title = label;
+      statusBtn.setAttribute("aria-label", label);
+      statusBtn.classList.toggle("is-warning", activeSandbox === "danger-full-access");
     }
-    cmdInput.readOnly = !activeTab?.hasControl;
-    runBtn.disabled = cmdInput.readOnly;
-    viewport.setScreen(controller.getActiveTerminalScreen(), cmdInput.readOnly);
+    reconnect.hidden = !activeTab?.interrupted;
+    if (!reconnect.hidden) {
+      takeoverBtn.hidden = true;
+      reconnect.disabled = !state.connected;
+    }
+    recovery.hidden = !activeTab || (activeTab.phase.state === "running" && takeoverBtn.hidden && reconnect.hidden);
+    const authorityOwner = recovery.hidden ? details : recovery;
+    if (authorityEl.parentNode !== authorityOwner) {
+      authorityOwner.insertBefore(authorityEl, recovery.hidden ? find : takeoverBtn);
+    }
+    if (search && state.activeTerminalKey !== searchedTab) {
+      search.remove();
+      search = undefined;
+    }
+    viewport.setScreen(controller.getActiveTerminalScreen(), !activeTab?.hasControl || activeTab.interrupted);
   };
 
   const unsubScreen = controller.onTerminalScreenPaint(viewport.schedulePaint);

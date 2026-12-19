@@ -95,18 +95,15 @@ async function openTerminal(page, native) {
   if (native) {
     await chooseConversationAction(page, '[data-dock-tab="terminal"]');
     await page.locator('[data-action="close-terminal"]').waitFor();
-    if (process.platform === 'win32') await ready();
-    await page.locator('input[name="terminal-command"]').fill(command);
-    await page.locator('.rsi-terminal-form button[type="submit"]').click();
   } else {
     await page.locator('[data-sidebar-right-guide-entry="terminal"] button').first().click();
     await page.locator('[data-sidebar-terminal] .xterm-rows').waitFor();
-    if (process.platform === 'win32') await ready();
-    const editor = page.locator('[data-sidebar-terminal] textarea').first();
-    await editor.focus();
-    await editor.pressSequentially(command);
-    await page.keyboard.press('Enter');
   }
+  if (process.platform === 'win32') await ready();
+  const editor = page.locator(native ? '.rsi-terminal-view' : '[data-sidebar-terminal] textarea').first();
+  await editor.focus();
+  await editor.pressSequentially(command);
+  await page.keyboard.press('Enter');
   await page.waitForFunction(rows => {
     const lines = [...document.querySelectorAll(rows)].map(row => row.textContent.trim()).filter(Boolean);
     return lines.length === 2 && lines[0] === 'WORKBENCH_READY' && lines[1] === '>';
