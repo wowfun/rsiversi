@@ -1468,6 +1468,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkSettingsMarks(context, serverOrigin, locale);
     await checkRightbar(context, serverOrigin, locale);
     await checkInspectorGuide(context, serverOrigin, locale);
     await checkTabMenu(context, serverOrigin, locale);
@@ -6325,6 +6326,73 @@ async function checkReviewRows(context, origin, locale) {
     if(process.env.RSI_WEB_REPORT) await split.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-grid-"+locale+".png")});
     await page.locator('[data-diff-mode="unified"]').click();
     if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-one-"+locale+".png")});
+  } finally { await page.close(); }
+}
+
+async function checkSettingsMarks(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1024,height:768});
+    await page.goto(origin+"/workbench");
+    await page.locator('[data-action="open-settings"]').click();
+    const tab=page.locator('[data-settings-tab="general"]');
+    await tab.waitFor();
+    const name=await tab.innerText();
+    const touch=await page.evaluate(()=>matchMedia("(pointer:coarse)").matches);
+    const controls=touch?".rsi-modal-header button:visible,.rsi-settings-navigation button:visible":".rsi-settings-navigation button:visible";
+    const targets=await page.locator(controls).evaluateAll(nodes=>nodes.map(el=>Math.floor(el.getBoundingClientRect().height)));
+    console.info("settings targets",JSON.stringify(targets));
+    assert(targets.length>=5&&targets.every(px=>px>=44));
+    const sibling=page.locator('[data-settings-tab="models"]');
+    const builtin=tab.locator('[data-icon="settings"]');
+    await builtin.waitFor();
+    const icons=page.locator('[data-slot="settings.section.icon"]');
+    const register=()=>page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.marks=[];
+      const owner=env.slots.forGeneration("art@1","art");
+      for(const id of ["general","models","missing"]) {
+        owner.register({slot:"settings.section.icon",id,render(host,ctx) {
+          env.marks.push(ctx);
+          const glyph=document.createElement("span");
+          glyph.dataset.mark=id;
+          glyph.textContent=ctx.props.active?"◆":"◇";
+          host.append(glyph);
+        }});
+      }
+    });
+    await register();
+    const live=()=>page.evaluate(()=>window.__E2E__.marks.filter(ctx=>ctx.isActionValid()).map(ctx=>[ctx.props.size,ctx.props.active]));
+    const marks=await live();
+    console.info("settings icons",JSON.stringify(marks));
+    assert.deepEqual(marks,[[16,true],[16,false]]);
+    assert.equal(await icons.count(),2);
+    assert.equal(await builtin.isVisible(),false);
+    assert.equal(await page.getByRole("tab",{name,exact:true}).count(),1);
+    assert(await icons.evaluateAll(els=>els.every(el=>el.tagName==="SPAN"&&el.inert&&el.ariaHidden==="true")));
+    await sibling.click();
+    await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
+    assert.equal(await tab.locator("[data-mark]").innerText(),"◇");
+    assert.equal(await sibling.locator("[data-mark]").innerText(),"◆");
+    const editor=page.locator("#rsi-prov-secret");
+    await editor.fill("fixture-only");
+    const input=await editor.elementHandle();
+    const verify=()=>input.evaluate(el=>el.isConnected&&el===document.activeElement&&el.value==="fixture-only");
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"rail-marks-"+locale+".png")});
+    await page.setViewportSize({width:767,height:732});
+    await icons.first().waitFor({state:"detached"});
+    assert.deepEqual(await live(),[]);
+    assert(await verify());
+    await page.setViewportSize({width:768,height:732});
+    await icons.nth(1).waitFor();
+    assert.deepEqual(await live(),[[16,false],[16,true]]);
+    assert(await verify());
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("art@1"));
+    await builtin.waitFor();
+    assert(await verify());
+    await register();
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await live(),[]);
   } finally { await page.close(); }
 }
 

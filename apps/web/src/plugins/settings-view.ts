@@ -5,7 +5,7 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { slotList } from "./slot-list.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
-import type { RegisteredSlotContribution, SlotRegistry } from "../kernel/slots.ts";
+import { createSlotRefresh, type RegisteredSlotContribution, type SlotOutletController, type SlotRegistry } from "../kernel/slots.ts";
 import { localizeGeneralSettings, renderGeneralSettings } from "./general-settings.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import {
@@ -165,6 +165,7 @@ export function createSettingsDialogController(
     if (!view) return;
     const {dialogEl, labels, actionLists, syncNavigation, topCloseBtnEl} = view;
     topCloseBtnEl.removeEventListener("click", close);
+    view.stopMarks();
     view = undefined;
     window.removeEventListener("resize", syncNavigation);
     unsubscribeSections?.();
@@ -1053,9 +1054,46 @@ export function createSettingsDialogController(
     };
     navigation.addEventListener("focusin", revealFocus);
     const rail = window.matchMedia("(min-width: 768px)");
+    const artwork = handles["settings.section.icon"];
+    const marks = new Map<HTMLButtonElement, SlotOutletController>();
+    const selected = {size:16, active:true};
+    const normal = {size:16, active:false};
+    const syncMarks = createSlotRefresh(() => {
+      if (!artwork) return;
+      const items = rail.matches ? slots.contributionsFor(artwork.name) : [];
+      const matches = (tab: HTMLButtonElement) => items.some(item => item.id === tab.dataset.settingsTab);
+      for (const [tab, outlet] of marks) {
+        if (tab.parentElement === tabsBarEl && matches(tab)) continue;
+        marks.delete(tab);
+        outlet.dispose();
+        outlet.element.remove();
+      }
+      if (!items.length) return;
+      for (const tab of tabsBarEl.children as HTMLCollectionOf<HTMLButtonElement>) {
+        if (!matches(tab)) continue;
+        const props = tab.ariaSelected === "true" ? selected : normal;
+        const previous = marks.get(tab);
+        if (previous) previous.show(true, props);
+        else {
+          const host = doc.createElement("span");
+          host.inert = true;
+          host.setAttribute("aria-hidden", "true");
+          tab.prepend(host);
+          marks.set(tab, artwork.mountOutlet(host, {only:tab.dataset.settingsTab, props}));
+        }
+      }
+    });
+    const unsubscribe = slots.subscribe("settings.section.icon", syncMarks);
+    function stopMarks() {
+      unsubscribe();
+      for (const outlet of marks.values()) outlet.dispose();
+    }
     const syncNavigation = () => {
       const orientation = rail.matches ? "vertical" : "horizontal";
-      if (tabsBarEl.ariaOrientation !== orientation) tabsBarEl.ariaOrientation = orientation;
+      if (tabsBarEl.ariaOrientation !== orientation) {
+        tabsBarEl.ariaOrientation = orientation;
+        syncMarks();
+      }
       revealFocus();
     };
     syncNavigation();
@@ -1072,7 +1110,7 @@ export function createSettingsDialogController(
     dialogEl.addEventListener("close", () => {
       if (view?.dialogEl === dialogEl) close();
     }, {once:true});
-    return {dialogEl, labels, actions, actionLists, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, syncNavigation};
+    return {dialogEl, labels, actions, actionLists, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl, syncNavigation, syncMarks, stopMarks};
   }
 
   const rerender = (navigationOnly = false) => {
@@ -1152,6 +1190,7 @@ export function createSettingsDialogController(
       selected.setAttribute("aria-selected", "true");
       panelEl.setAttribute("aria-labelledby", selected.id);
       navSelected = activeTab;
+      view.syncMarks();
     }
 
     if (mountedSection !== activeTab && (!navigationOnly || previousTab !== activeTab)) {

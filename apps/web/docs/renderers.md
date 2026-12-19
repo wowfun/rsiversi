@@ -830,6 +830,13 @@ tab list. The button owns dismissal and keyboard focus. Contributions supply
 accessible, non-interactive content. The localized defaults return when the
 contributions leave, and closing Settings releases both mounts.
 
+On the vertical Settings rail, each tab accepts inline
+`settings.section.icon` contributions with the same ID. They receive
+`{size: 16, active}`. These decorative marks do not change the tab name
+or add stops to the keyboard sequence. Removing the last matching mark
+restores the built-in icon, if any. A horizontal tab list releases marks
+and uses labels alone. Changing marks preserves the active panel.
+
 The ordered root list `settings.action` holds header controls before Close.
 `settings.navigation.action` holds controls after the settings tabs for
 navigating to other workbench pages. Both sets of actions stay mounted

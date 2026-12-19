@@ -3479,6 +3479,10 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   gap: 8px;
   padding: 20px 14px 6px 10px;
 }
+@media (max-width: 767px), (pointer: coarse) {
+  .rsi-modal-header { padding-block-start: 12px; }
+  .rsi-modal-header button { min-width: 44px; min-height: 44px; }
+}
 .rsi-modal-header [data-slot="settings.action"] {
   display: flex;
   align-items: center;
@@ -3536,7 +3540,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   align-items: center;
   gap: 8px;
   flex: none;
-  min-height: 40px;
+  min-height: 44px;
   padding: 8px 12px;
   border: 0;
   border-radius: 10px;
@@ -3547,7 +3551,9 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.rsi-settings-navigation .rsi-icon, .rsi-theme-choices .rsi-icon { width: 16px; height: 16px; }
+.rsi-settings-navigation .rsi-icon, .rsi-theme-choices .rsi-icon,
+.rsi-settings-tabs [data-slot="settings.section.icon"] { width: 16px; height: 16px; }
+.rsi-settings-tabs [data-slot="settings.section.icon"] + .rsi-icon { display: none; }
 .rsi-settings-navigation button:is(:hover, [aria-selected="true"]) {
   background: var(--rsi-settings-selected);
 }
@@ -3746,7 +3752,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   }
   .rsi-modal > h2 { padding: 22px 0 0 16px; }
   .rsi-modal-header { padding: 12px 8px 0; }
-  .rsi-modal-header button { min-width: 44px; min-height: 44px; }
   .rsi-modal-header [data-slot="settings.action"] { max-width: 46vw; }
   .rsi-settings-navigation {
     flex-direction: row;
@@ -3757,7 +3762,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   .rsi-settings-navigation button {
     flex: 1 0 min-content;
     min-width: 44px;
-    min-height: 44px;
     justify-content: center;
     text-align: center;
     overflow-wrap: normal;
