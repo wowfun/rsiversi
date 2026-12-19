@@ -481,7 +481,9 @@ share [Directory Picker v9](../../../crates/rsi/directory-picker-api/README.md).
 A Settings handoff sends null, never a client path, and shares the pending
 desktop action with workspace launches. It does not change the saved launcher.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
-and live change streams (`files/watch/2/stream`) address `rsi-session-files` v13.
+and live change streams (`files/watch/2/stream`) address `rsi-session-files` v14.
+Files name search sends its workspace filters with `files/complete-reference/2`.
+The composer omits those filters. See the [query contract](../../../crates/rsi/session-files/README.md) for visibility and ranking.
 Each Files pane binds its requests and subscriptions to the Session it
 mounted with. Each operation returns its receipt or rejects with the original
 failure. The pane presents that result locally, without an error handoff

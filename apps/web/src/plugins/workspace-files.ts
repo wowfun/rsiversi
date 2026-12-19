@@ -4,6 +4,8 @@ import {
   createViewerLruPool,
   type BoundedPreviewTask,
 } from "../kernel/dockkit.ts";
+import { matchSpans } from "../features/files/file-search.ts";
+import { searchSettings } from "../features/files/search-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -97,7 +99,9 @@ export function mountWorkspaceFiles(
   search.autocomplete = "off";
   search.spellcheck = false;
 
-  navTop.append(search);
+  const filters = button(t("files.searchSettings"),"sliders");
+  const settings = searchSettings(filters,controller.store.getSnapshot().activeWorkspaceId,queryFiles);
+  navTop.append(search,filters);
   const createButtons = (["file", "directory"] as const).map(kind => {
     const action = kind === "file" ? button(t("files.newFile"), "file-plus") : button(t("files.newFolder"), "folder-plus");
     action.dataset.fileToolbarAction = kind === "file" ? "new-file" : "new-folder";
@@ -293,7 +297,7 @@ export function mountWorkspaceFiles(
     host.append(browse, matches, searchStatus);
   }), {focusOnRemoval:() => search.focus({preventScroll:true})});
   const stopNavigator = slots.mountFactory("sidebar.files.navigator", tree, place(host => {
-    host.append(navTop);
+    host.append(navTop,settings.panel);
     if (inlinePrompt) host.append(inlinePrompt.form);
     host.append(actionRow, fileList);
   }), {focusOnRemoval:() => closeInspector.focus({preventScroll:true})});
@@ -799,7 +803,7 @@ export function mountWorkspaceFiles(
     }
   }
 
-  function createEntryRow(entry: TreeEntry) {
+  function createEntryRow(entry: TreeEntry,query?:string) {
     const {name, path, kind} = entry;
     const item = doc.createElement("li");
     const row = doc.createElement("div");
@@ -822,7 +826,17 @@ export function mountWorkspaceFiles(
       main.append(createFileTypeIcon(doc, {path: name, size: 16}));
     }
     const label = doc.createElement("span");
-    label.textContent = name;
+    if (query) {
+      main.setAttribute("aria-label",name);
+      let start = 0;
+      for (const [from,to] of matchSpans(name,query)) {
+        const mark = doc.createElement("mark");
+        mark.textContent = name.slice(from,to);
+        label.append(name.slice(start,from),mark);
+        start = to;
+      }
+      label.append(name.slice(start));
+    } else label.textContent = name;
     main.append(label);
     const trigger = button("⋯");
     trigger.classList.add("rsi-file-row-menu");
@@ -991,10 +1005,10 @@ export function mountWorkspaceFiles(
 
   let pendingSearch: ReturnType<typeof setTimeout> | undefined;
   let lookup: AbortController | undefined;
-  function queryFiles(event: Event) {
+  function queryFiles(event?: Event) {
     clearTimeout(pendingSearch);
     lookup?.abort();
-    const query = search.value.trim();
+    const query = search.value.trim().replaceAll("\\","/");
     browse.hidden = Boolean(query);
     for (const item of matches.children) releaseRow(item);
     matches.replaceChildren();
@@ -1015,9 +1029,9 @@ export function mountWorkspaceFiles(
       lookup = request;
       searchStatus.textContent = t("files.loading");
       try {
-        const { body } = await completeWorkspacePaths(mux, target, query, request.signal);
+        const { body } = await completeWorkspacePaths(mux, target, query, request.signal,settings.options());
         if (request.signal.aborted) return;
-        for (const item of body.items) matches.append(createEntryRow({name: item.display_path, path: item.path, kind: item.kind}));
+        for (const item of body.items) matches.append(createEntryRow({name: item.display_path, path: item.path, kind: item.kind},query));
         searchStatus.textContent = body.incomplete ? t("files.truncated") : body.items.length ? "" : t("files.noMatches");
       } catch (error) {
         if (!request.signal.aborted) searchStatus.textContent = error instanceof Error ? error.message : String(error);

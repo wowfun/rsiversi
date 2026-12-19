@@ -2,6 +2,7 @@
 //! authority-gated `@file` / `@dir` fuzzy completion.
 
 use super::ignore_rules::{DEFAULT_EXCLUDED_DIRS, IgnoreStack, VCS_METADATA_DIRS};
+use crate::wire::PathSearch;
 use crate::{
     MAXIMUM_CACHED_REFERENCE_ROOTS, MAXIMUM_REFERENCE_COMPLETIONS, MAXIMUM_SEARCH_MATCHES,
     MAXIMUM_SEARCH_PREVIEW_BYTES, MAXIMUM_SEARCH_SCAN_BYTES, MAXIMUM_SEARCH_SCAN_FILES,
@@ -44,6 +45,7 @@ pub(crate) struct ReferenceIndex {
     location: ExecutionLocation,
     provider_generation: u64,
     canonical_root: Box<str>,
+    search: Option<PathSearch>,
     snapshot: OnceCell<CachedSnapshot>,
 }
 
@@ -66,6 +68,7 @@ impl ReferenceIndexCache {
         location: &ExecutionLocation,
         provider_generation: u64,
         canonical_root: &str,
+        search: Option<&PathSearch>,
     ) -> Arc<ReferenceIndex> {
         // Drop potentially large directory listings after unlocking.
         let mut retired = Vec::new();
@@ -79,6 +82,7 @@ impl ReferenceIndexCache {
             index.provider_generation == provider_generation
                 && &index.location == location
                 && index.canonical_root.as_ref() == canonical_root
+                && index.search.as_ref() == search
         }) && !index.expired(now)
         {
             return index.clone();
@@ -94,6 +98,7 @@ impl ReferenceIndexCache {
             location: location.clone(),
             provider_generation,
             canonical_root: canonical_root.into(),
+            search: search.cloned(),
             snapshot: OnceCell::new(),
         });
         entries.push(index.clone());
@@ -164,13 +169,15 @@ async fn list_confined_directory(
     Ok(entries)
 }
 
-struct Visibility {
+struct Visibility<'a> {
+    exclusions: Option<&'a [String]>,
     include_hidden: bool,
     respect_gitignore: bool,
 }
 
-impl Visibility {
+impl Visibility<'_> {
     const REFERENCES: Self = Self {
+        exclusions: None,
         include_hidden: true,
         respect_gitignore: true,
     };
@@ -185,14 +192,18 @@ impl Visibility {
         if VCS_METADATA_DIRS.contains(&name) || (!self.include_hidden && name.starts_with('.')) {
             return false;
         }
-        if !self.respect_gitignore {
-            return true;
-        }
         let directory = kind == FileKind::Directory;
-        if directory && DEFAULT_EXCLUDED_DIRS.contains(&name) {
+        if let Some(paths) = self.exclusions {
+            if paths
+                .iter()
+                .any(|item| item == name || item.as_bytes() == path.as_bytes())
+            {
+                return false;
+            }
+        } else if self.respect_gitignore && directory && DEFAULT_EXCLUDED_DIRS.contains(&name) {
             return false;
         }
-        !rules.ignores_path(path, directory)
+        !self.respect_gitignore || !rules.ignores_path(path, directory)
     }
 
     async fn ancestors(
@@ -245,6 +256,7 @@ pub(crate) async fn execute_tree(
     cancellation: CancellationToken,
 ) -> Result<TreePage> {
     let visibility = Visibility {
+        exclusions: None,
         include_hidden: options.include_hidden,
         respect_gitignore: options.respect_gitignore,
     };
@@ -291,7 +303,7 @@ async fn walk_workspace(
     files: &dyn Files,
     binding: &FilesBinding,
     root: RelativePath,
-    visibility: Visibility,
+    visibility: Visibility<'_>,
     mut scan: Scan<'_>,
     cancellation: &CancellationToken,
 ) -> Result<bool> {
@@ -405,6 +417,7 @@ pub(crate) async fn execute_search(
         &binding,
         options.path_prefix,
         Visibility {
+            exclusions: None,
             include_hidden: options.include_hidden,
             respect_gitignore: options.respect_gitignore,
         },
@@ -685,19 +698,20 @@ fn build_preview(line: &str, match_byte_idx: usize) -> String {
 }
 
 pub(crate) async fn execute_complete_reference(
-    index: impl FnOnce() -> Arc<ReferenceIndex>,
+    index: impl FnOnce(Option<&PathSearch>) -> Arc<ReferenceIndex>,
     files: &dyn Files,
     binding: FilesBinding,
     raw_query: &str,
+    search: Option<&PathSearch>,
     cancellation: CancellationToken,
 ) -> Result<ReferenceCompletionPage> {
-    if raw_query.is_empty() || raw_query.contains(['/', '\\']) {
+    if search.is_none() && (raw_query.is_empty() || raw_query.contains(['/', '\\'])) {
         return reference_directory(files, &binding, raw_query, &cancellation).await;
     }
-    let index = index();
+    let index = index(search);
     let snapshot = index
         .snapshot
-        .get_or_try_init(|| scan_workspace_candidates(files, &binding, &cancellation))
+        .get_or_try_init(|| scan_workspace_candidates(files, &binding, search, &cancellation))
         .await?;
     Ok(ReferenceCompletionPage {
         items: rank_candidates(&snapshot.entries, raw_query, MAXIMUM_REFERENCE_COMPLETIONS),
@@ -785,6 +799,7 @@ async fn reference_directory(
 async fn scan_workspace_candidates(
     files: &dyn Files,
     binding: &FilesBinding,
+    search: Option<&PathSearch>,
     cancellation: &CancellationToken,
 ) -> Result<CachedSnapshot> {
     let mut entries = Vec::new();
@@ -792,7 +807,11 @@ async fn scan_workspace_candidates(
         files,
         binding,
         RelativePath::default(),
-        Visibility::REFERENCES,
+        search.map_or(Visibility::REFERENCES, |options| Visibility {
+            include_hidden: options.include_hidden,
+            respect_gitignore: options.respect_gitignore,
+            exclusions: Some(&options.excluded_paths),
+        }),
         Scan::Index(&mut entries),
         cancellation,
     )
@@ -1281,7 +1300,7 @@ mod tests {
             entries,
             incomplete: partial,
             ..
-        } = scan_workspace_candidates(&files, &binding, &cancel)
+        } = scan_workspace_candidates(&files, &binding, None, &cancel)
             .await
             .unwrap();
         assert!(!partial);
@@ -1312,17 +1331,17 @@ mod tests {
             )
             .unwrap(),
         };
-        let root = || cache.for_root(&local, 1, "repo");
+        let root = || cache.for_root(&local, 1, "repo", None);
         let current = root();
         for other in [
-            cache.for_root(&local, 2, "repo"),
-            cache.for_root(&local, 1, "other"),
-            cache.for_root(&ssh, 1, "repo"),
+            cache.for_root(&local, 2, "repo", None),
+            cache.for_root(&local, 1, "other", None),
+            cache.for_root(&ssh, 1, "repo", None),
         ] {
             assert!(!Arc::ptr_eq(&current, &other));
         }
         for generation in 3..=MAXIMUM_CACHED_REFERENCE_ROOTS as u64 + 3 {
-            cache.for_root(&local, generation, "other");
+            cache.for_root(&local, generation, "other", None);
         }
         assert_eq!(
             cache.entries.lock().unwrap().len(),
@@ -1338,6 +1357,86 @@ mod tests {
             })
             .unwrap();
         assert!(!Arc::ptr_eq(&current, &root()));
+    }
+
+    #[tokio::test]
+    async fn filtered_search_prunes_before_ranking_and_reuses_only_identical_visibility() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        for dir in [
+            ".private",
+            "allowed",
+            "copy/allowed",
+            "copy/cache",
+            "ignored",
+            "build",
+            ".git",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("notes.md"), "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        let files = LocalFiles::new().unwrap();
+        let cache = ReferenceIndexCache::default();
+        let cwd = canonical_native_path(root.canonicalize().unwrap());
+        let binding = FilesBinding::new(FilesCaller::default(), "local", "", cwd).unwrap();
+        let find = async |query: &str, search: Option<&PathSearch>| {
+            let page = execute_complete_reference(
+                |filters| cache.for_root(&ExecutionLocation::Local, 1, "ws", filters),
+                &files,
+                binding.clone(),
+                query,
+                search,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert!(!page.incomplete);
+            let mut paths = page
+                .items
+                .into_iter()
+                .map(|item| item.display_path)
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths
+        };
+        let mut options = PathSearch {
+            include_hidden: false,
+            respect_gitignore: true,
+            excluded_paths: vec!["cache".into(), "copy/allowed".into()],
+        };
+        assert_eq!(
+            find("notes", Some(&options)).await,
+            ["allowed/notes.md", "build/notes.md"]
+        );
+        assert_eq!(
+            find("owed/notes", Some(&options)).await,
+            ["allowed/notes.md"]
+        );
+        options.include_hidden = true;
+        options.respect_gitignore = false;
+        assert_eq!(
+            find("notes", Some(&options)).await,
+            [
+                ".private/notes.md",
+                "allowed/notes.md",
+                "build/notes.md",
+                "ignored/notes.md"
+            ]
+        );
+        options.excluded_paths.clear();
+        assert_eq!(find("notes", Some(&options)).await.len(), 6);
+        assert_eq!(
+            find("notes", None).await,
+            [
+                ".private/notes.md",
+                "allowed/notes.md",
+                "copy/allowed/notes.md",
+                "copy/cache/notes.md"
+            ]
+        );
+        assert_eq!(cache.entries.lock().unwrap().len(), 4);
+        files.close().await;
     }
 
     #[tokio::test]
@@ -1359,10 +1458,11 @@ mod tests {
         let binding = FilesBinding::new(FilesCaller::default(), "local", "", canonical).unwrap();
         let list = async |query: &str| {
             let result = execute_complete_reference(
-                || cache.for_root(&ExecutionLocation::Local, 1, &path),
+                |search| cache.for_root(&ExecutionLocation::Local, 1, &path, search),
                 &files,
                 binding.clone(),
                 query,
+                None,
                 CancellationToken::new(),
             )
             .await
@@ -1411,10 +1511,11 @@ mod tests {
         let cancelled = CancellationToken::new();
         cancelled.cancel();
         let error = execute_complete_reference(
-            || cache.for_root(&ExecutionLocation::Local, 1, &path),
+            |search| cache.for_root(&ExecutionLocation::Local, 1, &path, search),
             &files,
             binding.clone(),
             "deep.md",
+            None,
             cancelled,
         )
         .await
@@ -1493,7 +1594,7 @@ mod tests {
             entries: candidates,
             incomplete,
             ..
-        } = scan_workspace_candidates(&files, &binding, &cancel)
+        } = scan_workspace_candidates(&files, &binding, None, &cancel)
             .await
             .unwrap();
         assert!(!incomplete);
@@ -1554,16 +1655,18 @@ mod tests {
 
         let cache = ReferenceIndexCache::default();
         let root_complete_err = execute_complete_reference(
-            || {
+            |search| {
                 cache.for_root(
                     &ExecutionLocation::Local,
                     1,
                     &root_canonical.to_string_lossy(),
+                    search,
                 )
             },
             &files,
             over_binding,
             "f-",
+            None,
             cancel.clone(),
         )
         .await
@@ -1636,16 +1739,18 @@ mod tests {
         );
 
         let complete_res = execute_complete_reference(
-            || {
+            |search| {
                 cache.for_root(
                     &ExecutionLocation::Local,
                     1,
                     &ws_canonical.to_string_lossy(),
+                    search,
                 )
             },
             &files,
             ws_binding,
             "valid_two",
+            None,
             cancel,
         )
         .await

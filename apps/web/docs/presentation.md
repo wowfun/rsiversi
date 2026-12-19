@@ -117,7 +117,7 @@ and active subscriptions. A floating panel stays within the viewport with
 20 pixels of top clearance, shrinking below its preferred minimum to fit.
 No split position is written to storage.
 
-The Workspace Files navigator keeps search and two labelled, single-line
+The Workspace Files navigator keeps search, search settings and two labelled, single-line
 icon buttons for creating a file or folder in one row. Its toolbar and
 row actions have 44 pixel touch targets. Rows keep the action buttons in one
 column. A short search hint fits the compact navigator. Its accessible
@@ -1287,7 +1287,13 @@ a time. The primary modifier with P on Desktop, or Alt+P with the primary
 modifier on Web, reveals its navigator and focuses the path search. Repeating
 the command retains the open preview and expanded directories. Typing a name
 shows matching workspace paths from the same completion provider as composer
-file references. Clearing the query restores the directory tree. When the
+file references. Emphasize the matching characters while preserving the
+path as one accessible name. A search settings popover controls hidden
+entries, workspace ignore files and literal exclusions. A single name
+applies at any depth. A path containing a slash starts at the workspace
+root. Rules can be added, disabled and removed. Restore resets every
+choice. Changing settings reruns the current query. Clearing it restores
+the directory tree. When the
 Local workspace has a file manager in the Host catalog, the navigator offers
 a labelled icon to reveal the tree's root directory. Additional workspace
 actions wrap below the search tools, leaving the query field its full share

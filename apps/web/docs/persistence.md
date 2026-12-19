@@ -63,6 +63,10 @@ the released previews.
 Presentation-only layout and transcript view preferences live in browser-local
 `localStorage` (zero Host disk allocation, zero SQLite columns, zero OPFS locks):
 
+- `rsi.files.search.v1.<workspace-id>` stores only non-default Files search
+  choices after an edit. Hidden entries default to off and ignore files
+  to on. The custom rule list includes disabled entries. Restore removes
+  the key. Queries and results stay in memory.
 - `rsi.conversation.readingWidth`: optional integer CSS pixel reading width
   (`640..4096`), written only when the user completes a horizontal drag with
   non-zero movement or commits a keyboard width change; never written on boot,

@@ -245,16 +245,18 @@ impl FiniteRead for wire::CompleteReference {
     async fn run(&self, read: Read<'_>) -> FilesResult<Self::Body> {
         let files = read.workspace()?;
         execute_complete_reference(
-            || {
+            |search| {
                 read.services.reference_cache.for_root(
                     read.execution.binding().location(),
                     read.execution.binding().provider_generation(),
                     read.lease.header().canonical_cwd(),
+                    search,
                 )
             },
             &files,
             read.binding,
             &self.query,
+            self.search.as_ref(),
             read.cancellation,
         )
         .await

@@ -34,12 +34,27 @@ try {
   await writeFile(join(service.workspace,"sample image.png"),png(123,45,[32,120,145,255]));
   await writeFile(join(service.workspace,folder,"Pictures.md"),
     "# Local diagrams\n\n![Sample](../sample%20image.png?view=1)\n\n![Missing](missing.png)\n\n![External](https://example.invalid/x.png)");
+  for (const dir of [".private","ignored","dist"]) {
+    await mkdir(join(service.workspace,dir));
+    await writeFile(join(service.workspace,dir,"Pictures.md"),"Hidden by a different rule.");
+  }
+  await writeFile(join(service.workspace,".gitignore"),"ignored/\n");
   const large = 'x'.repeat(130 * 1024);
   for (const name of ['A','B','C']) await writeFile(join(service.workspace, name + '.txt'), name + large);
   await writeFile(join(service.workspace,'empty.txt'), '');
   browser = await launchWorkbenchBrowser();
   page = await browser.newPage({ locale: 'en-US', hasTouch:true, viewport: {width: 1440, height: 900} });
   page.setDefaultTimeout(20_000);
+  await page.addInitScript(()=>{
+    window.searchWrites = [];
+    for (const key of ["setItem","removeItem"]) {
+      const op = Storage.prototype[key];
+      Storage.prototype[key] = function(...args) {
+        if (args[0].startsWith("rsi.files.search.")) window.searchWrites.push(key);
+        return op.apply(this,args);
+      };
+    }
+  });
   let documentReads = 0, appReads = 0, capabilityReads = 0;
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/document/2/read\n')) documentReads++;
@@ -96,6 +111,46 @@ try {
   await prompt.fill('');
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   const nav = page.locator('#rsi-file-navigator');
+  const search = nav.getByRole("searchbox");
+  const filters = nav.getByRole("button",{name:"Search settings",exact:true});
+  const panel = nav.getByRole("dialog",{name:"Search settings"});
+  const result = dir=>nav.getByRole("button",{name:dir+"/Pictures.md",exact:true});
+  await search.fill("pctres");
+  await result("Documents").waitFor();
+  assert.deepEqual(await result("Documents").locator("mark").allTextContents(),["P","ct","res"]);
+  for (const dir of [".private","ignored","dist"]) assert.equal(await result(dir).count(),0);
+  await filters.click();
+  await panel.waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.searchWrites),[]);
+  await panel.getByRole("checkbox",{name:"Include hidden entries"}).check();
+  await result(".private").waitFor();
+  await panel.getByRole("checkbox",{name:"Use workspace ignore files"}).uncheck();
+  await result("ignored").waitFor();
+  await panel.getByRole("checkbox",{name:"dist",exact:true}).uncheck();
+  await result("dist").waitFor();
+  const field = panel.getByRole("textbox");
+  await field.fill("../invalid");
+  await field.press("Enter");
+  assert.match(await panel.getByRole("alert").innerText(),/relative/);
+  await field.fill("Documents/Pictures.md");
+  await field.press("Enter");
+  await result("ignored").waitFor();
+  assert.equal(await result("Documents").count(),0);
+  await panel.screenshot({path:join(report,"search-settings.png")});
+  await field.press("Escape");
+  await panel.waitFor({state:"hidden"});
+  assert(await filters.evaluate(el=>document.activeElement===el));
+  assert.equal(await search.inputValue(),"pctres");
+  await filters.click();
+  await panel.getByRole("button",{name:"Remove exclusion Documents/Pictures.md"}).click();
+  await result("Documents").waitFor();
+  await panel.getByRole("button",{name:"Restore search defaults"}).click();
+  await result("Documents").waitFor();
+  assert.equal(await result("dist").count(),0);
+  const searchWrites = await page.evaluate(()=>window.searchWrites);
+  assert.deepEqual(searchWrites,[...Array(5).fill("setItem"),"removeItem"]);
+  await panel.getByRole("button",{name:"Close search settings"}).click();
+  await search.fill("");
   const dormantFrames = await page.locator('.rsi-file-viewer iframe').count();
   await page.evaluate(() => {
     window.previewMessages = 0;
@@ -237,7 +292,7 @@ try {
   await writeBrowserResult(join(report, 'result.json'), browser, {
     ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
-    preview,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
+    preview,searchWrites,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   });
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});

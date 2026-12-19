@@ -1069,7 +1069,7 @@ async fn tree_search_and_reference_completion_recheck_live_grants_before_cache_h
     assert_eq!(search.matches[0].line, 2);
     assert_eq!(search.matches[0].column, 23);
 
-    // 3. files/complete-reference/1 down-ranks hidden paths and rechecks Use + Session BEFORE any cache hit.
+    // 3. files/complete-reference/2 down-ranks hidden paths and rechecks Use + Session BEFORE any cache hit.
     let completions = harness
         .client
         .complete_reference(harness.target(), "config".into())

@@ -112,8 +112,8 @@ Version-2 Files operations include the opened object's executable flag. Metadata
 and bytes retain one source version; clients cannot supply a different mode while
 continuing an existing token.
 
-Version-1 workspace query operations (`files/tree`, `files/search` and
-`files/complete-reference`) execute as authenticated Data/Read calls under the
+Workspace query operations (`files/tree/1`, `files/search/1` and
+`files/complete-reference/2`) execute as authenticated Data/Read calls under the
 same Session read lease and fresh `ExecutionLease` check. Each accepted I/O
 operation retains the read lease through backend settlement. Only a global
 reference lookup needs an index key.
@@ -134,7 +134,7 @@ reference lookup needs an index key.
   scanner retains only enough preceding text to complete a match and preview.
   A partial file never publishes matches, including when the byte limit lands
   inside a multibyte character.
-- `files/complete-reference` returns at most `20` fuzzy `@file` and `@dir`
+- `files/complete-reference/2` with only `query` returns at most `20` fuzzy `@file` and `@dir`
   completions with hidden paths down-ranked, propagating root enumeration errors and
   reporting `incomplete` when descendant directories exceed enumeration limits.
   An empty query lists the root. A slash or backslash walks visible directory
@@ -155,7 +155,16 @@ reference lookup needs an index key.
   gaps improve subsequence scores. Prefer directories on ties, then shorter
   paths for a nonempty query and finally exact path bytes.
 
-Tree, search and reference indexing use the same visibility rules. Search and
+  The Files inspector adds a `search` object containing `include_hidden`,
+  `respect_gitignore` and `excluded_paths`. This searches the whole workspace
+  even for queries containing slashes. Its choices are part of the cache key.
+  Up to 128 literal exclusions replace the built-in build-directory list.
+  A single name applies at any depth and a slash anchors an exact path at
+  the root. Apply these and hidden-file choices during traversal, even
+  when ignore files are disabled. VCS metadata stays excluded in every mode.
+  Tree browsing and composer completion retain their own visibility.
+
+Tree, search and reference indexing use the same visibility engine. Search and
 indexing visit pending directories breadth first. Starting in a subdirectory
 inherits ancestor rules even when those ancestors are not listed. In a listed
 directory, only present ignore files and the root Git directory can trigger

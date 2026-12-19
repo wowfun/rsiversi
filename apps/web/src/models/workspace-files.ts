@@ -1,7 +1,7 @@
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 
-export const FILES_API = "rsi-session-files/13";
+export const FILES_API = "rsi-session-files/14";
 
 interface WorkspaceFileMutationReceipt {
   path: string;
@@ -25,11 +25,17 @@ export interface WorkspacePathCandidate {
   kind: "file" | "directory";
 }
 
+export interface PathSearch {
+  include_hidden:boolean;
+  respect_gitignore:boolean;
+  excluded_paths:string[];
+}
+
 export function completeWorkspacePaths(
-  mux: MuxClient, target: string, query: string, signal?: AbortSignal,
+  mux: MuxClient, target: string, query: string, signal?: AbortSignal, search?:PathSearch,
 ) {
   return mux.call<{body: {items: WorkspacePathCandidate[]; incomplete: boolean}}>(
-    `/api/v2/${FILES_API}/files/complete-reference/1/read`, {target, input:{query}}, signal);
+    `/api/v2/${FILES_API}/files/complete-reference/2/read`, {target, input:{query, search}}, signal);
 }
 
 export function workspaceFiles(mux: MuxClient, target: string) {

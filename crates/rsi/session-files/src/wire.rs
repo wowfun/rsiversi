@@ -62,7 +62,7 @@ impl FilesOperation {
             Self::WorkspaceBody => ("workspace-body", 1),
             Self::Tree => ("tree", 1),
             Self::Search => ("search", 1),
-            Self::CompleteReference => ("complete-reference", 1),
+            Self::CompleteReference => ("complete-reference", 2),
             Self::Create => ("create", 2),
             Self::Write => ("write", 2),
             Self::Rename => ("rename", 2),
@@ -206,8 +206,18 @@ impl Input for crate::SearchOptions {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct PathSearch {
+    pub include_hidden: bool,
+    pub respect_gitignore: bool,
+    pub excluded_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CompleteReference {
     pub query: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<PathSearch>,
 }
 impl Input for CompleteReference {
     fn validate(&self) -> rsi_files_protocol::Result<()> {
@@ -216,6 +226,13 @@ impl Input for CompleteReference {
             Budgets,
             self.query.len() > crate::MAXIMUM_REFERENCE_QUERY_BYTES
         ) || self.query.contains('\0')
+            || self.search.as_ref().is_some_and(|options| {
+                options.excluded_paths.len() > 128
+                    || options.excluded_paths.iter().any(|path| {
+                        path.contains(['\0', '\\', '*', '?', '[', ']', '{', '}', '!'])
+                            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+                    })
+            })
         {
             return Err(FilesError::Invalid);
         }

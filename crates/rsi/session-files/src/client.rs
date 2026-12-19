@@ -394,7 +394,10 @@ impl SessionFiles for SessionFilesClient {
             .call(
                 FilesOperation::CompleteReference,
                 target,
-                &wire::CompleteReference { query },
+                &wire::CompleteReference {
+                    query,
+                    search: None,
+                },
             )
             .await?;
         page.validate().map_err(|_| malformed())?;
