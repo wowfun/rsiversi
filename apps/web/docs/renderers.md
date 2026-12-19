@@ -328,6 +328,15 @@ and enforce the complete client composition contract:
   Tool disclosure summaries have a minimum 44 px touch target in both
   transcript views. Replacing the Tool view, closing the result or hiding the native
   transcript releases its children and returns to the default on removal.
+- For a successfully loaded, standalone Markdown image in an assistant
+  reply, `conversation.chat.message.images` receives one inline group
+  at its source position with `align: "start"`, `images` and a scoped
+  `openImage(0)` action. Its `name` is the alt text and `src` is the
+  resolved image URL. A renderer may use the native action without
+  reloading the thumbnail. Its standard buttons have a 44 px touch target.
+  Removing it restores the original image and focus. Native lazy loading, URL filtering, no-referrer policy, linked
+  images and failure labels stay with Markdown. A replaced token,
+  unmounted row, view or Session change retires the action.
 - Sent image previews in native Chat use `conversation.chat.user.images`
   above the bubble. An expanded Trajectory record uses
   `conversation.trajectory.images`. Each gallery receives the available

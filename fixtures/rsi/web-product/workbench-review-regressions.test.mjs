@@ -1447,6 +1447,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkReplyImages(context, serverOrigin, locale);
     await checkFenceLayers(context, serverOrigin, locale);
     await checkToolImages(context, serverOrigin, locale);
     await checkSentImages(context, serverOrigin, locale);
@@ -6225,6 +6226,92 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkReplyImages(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    const reads=[];
+    await page.route("**/fixture-reply-*.svg",async route=>{
+      const req=route.request();
+      reads.push([new URL(req.url()).pathname,!!req.headers().referer]);
+      if (req.url().includes("missing")) return route.fulfill({status:404});
+      return route.fulfill({contentType:"image/svg+xml",headers:{"Cache-Control":"no-store"},
+        body:'<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><rect width="96" height="48" fill="#33426b"/></svg>'});
+    });
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.media=[];
+      env.paint=()=>{
+        env.slots.forGeneration("images@1","images").register({
+          id:"images",slot:"conversation.chat.message.images",order:1,render(host,ctx) {
+            env.media.push(ctx);
+            const b=document.createElement("button");
+            b.className="rsi-btn-ghost";
+            b.dataset.replyImage=ctx.props.align;
+            b.textContent=(locale==="en"?"View ":"查看 ")+ctx.props.images[0].name;
+            b.onclick=()=>ctx.props.openImage(0);
+            host.append(b);
+          },
+        });
+      };
+      env.picture=(text,streaming=true)=>{
+        const entry={id:"graph",turnId:"plot",role:"assistant",streaming,text};
+        env.controller.store.setState(s=>({...s,entries:streaming?[]:[entry],liveEntries:streaming?[entry]:[]}));
+      };
+      const zh=locale!=="en";
+      env.plot="!["+(zh?"北区":"North")+"](/fixture-reply-a.svg)";
+      env.detail=zh?" 北区这周的读数高于上周。南区的数据请参阅下方的第二张图。":" North readings increased since last week.";
+      env.other="\n!["+(zh?"南区":"South")+"](/fixture-reply-b.svg) !["+(zh?"旧地图":"Previous map")+"](/fixture-reply-missing.svg)";
+      env.picture(env.plot);
+    },locale);
+    const row=page.locator('[data-entry-id="graph"]');
+    const native=row.locator(".rsi-md-image-btn");
+    const original=await native.elementHandle();
+    await original.evaluate(el=>el.querySelector("img").decode());
+    await native.focus();
+    await page.evaluate(()=>window.__E2E__.paint());
+    const open=row.locator('[data-reply-image="start"]');
+    assert.equal(await open.count(),1,"loaded Markdown image reaches its presenter");
+    assert(await open.evaluate(el=>document.activeElement===el));
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) {
+      assert((await open.boundingBox()).height>=44);
+    }
+    await page.evaluate(()=>{
+      const {picture,plot,detail}=window.__E2E__;
+      for (let n=1;n<=detail.length;n++) picture(plot+detail.slice(0,n));
+    });
+    assert.equal(await page.evaluate(()=>window.__E2E__.media.length),1);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("images@1"));
+    assert(await original.evaluate(el=>el===document.activeElement && el.querySelector("img").naturalWidth===96));
+    await page.evaluate(()=>window.__E2E__.media[0].props.openImage(0));
+    const modal=page.locator("dialog.rsi-image-lightbox");
+    assert.equal(await modal.isVisible(),false);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.paint();
+      env.picture(env.plot+env.detail+env.other);
+    });
+    await open.nth(1).waitFor();
+    await row.locator(".rsi-md-image-alt").waitFor();
+    assert.equal(await open.count(),2);
+    assert.deepEqual(reads.map(x=>x[0]).sort(),["/fixture-reply-a.svg","/fixture-reply-b.svg","/fixture-reply-missing.svg"]);
+    assert(reads.every(r=>!r[1]));
+    console.info("inline requests",reads.length);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"reply-"+locale+".png")});
+    await open.nth(1).press("Enter");
+    await modal.waitFor();
+    assert.equal(await modal.locator("img").getAttribute("alt"),locale==="en"?"South":"南区");
+    await page.keyboard.press("Escape");
+    await page.evaluate(()=>window.__E2E__.picture("Corrected"));
+    assert(await page.evaluate(()=>window.__E2E__.media.every(ctx=>!ctx.isActionValid())));
+    await page.evaluate(()=>window.__E2E__.picture(window.__E2E__.plot,false));
+    await open.waitFor();
+    await page.locator("#rsi-tab-trajectory").click();
+    assert(await page.evaluate(()=>window.__E2E__.media.every(ctx=>!ctx.isActionValid())));
   } finally { await page.close(); }
 }
 

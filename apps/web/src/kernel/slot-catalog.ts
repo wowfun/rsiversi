@@ -25,7 +25,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "conversation.chat.commandview": slot("keyed", "session"),
   "conversation.chat.flow": slot("single", "session"),
   "conversation.chat.markdown.fence": slot("hoc", "session"),
-  "conversation.chat.message.images": slot("single", "session"),
+  "conversation.chat.message.images": slot("single", "session", true),
   "conversation.chat.node": slot("keyed", "session"),
   "conversation.chat.reasoning.body": slot("single", "session"),
   "conversation.chat.text-interaction": slot("keyed", "session"),

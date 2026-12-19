@@ -5502,6 +5502,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow: hidden;
   max-width: 100%;
 }
+@media (pointer: coarse) {
+  [data-slot="conversation.chat.message.images"] :is(.rsi-btn, .rsi-btn-ghost) { min-height: 44px; min-width: 44px; }
+}
 .rsi-md-image-btn:focus-visible {
   outline: 2px solid var(--rsi-accent);
   outline-offset: 2px;

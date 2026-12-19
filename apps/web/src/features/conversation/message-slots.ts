@@ -23,6 +23,7 @@ export interface MessageRow {
   bodyEl?: HTMLElement;
   renderedMode?: "chat" | "trajectory";
   gallery?: SlotOutletController;
+  inlineImages?: ReturnType<typeof mountInlineImages>;
   userContent?: "native" | (() => void);
   restoreMasks?: () => void;
   extra?: SlotOutletController;
@@ -68,6 +69,8 @@ function releaseFences(row: MessageRow) {
 
 export function releaseMessage(row: MessageRow) {
   releaseFences(row);
+  row.inlineImages?.dispose();
+  row.inlineImages = undefined;
   row.tool?.setMounted(false);
   releaseGallery(row);
   releaseUser(row);
@@ -80,6 +83,66 @@ function clearActions(row: MessageRow) {
   remove(row, "before");
 }
 
+function mountInlineImages(body: HTMLElement, owner: SlotAuthorityHandle, open: (src: string, alt: string) => void) {
+  let mounted: Map<HTMLButtonElement, SlotOutletController> | undefined;
+
+  function add(image: HTMLImageElement) {
+    const button = image.parentElement;
+    if (!(button instanceof HTMLButtonElement) || !button.classList.contains("rsi-md-image-btn") || mounted?.has(button)) return;
+    const host = body.ownerDocument.createElement("span");
+    let restore = button === body.ownerDocument.activeElement;
+    button.before(host);
+    const outlet = owner.mountOutlet(host, {
+      overlay:true, fallback:button,
+      props:valid => ({
+        images:[{name:image.alt, src:image.src}], align:"start",
+        openImage(index:number) { if (index === 0 && valid()) open(image.src, image.alt); },
+      }),
+      onSelection:(winner, focused) => {
+        if (!restore && !focused) return;
+        restore = false;
+        if (!winner) return button.focus({preventScroll:true});
+        const layer = winner.lastElementChild as HTMLElement;
+        const control = layer.querySelector<HTMLElement>("button, a, [tabindex]");
+        if (!control) layer.tabIndex = -1;
+        (control ?? layer).focus({preventScroll:true});
+      },
+    });
+    (mounted ??= new Map()).set(button, outlet);
+  }
+
+  function loaded(event: Event) {
+    if (event.target instanceof HTMLImageElement) add(event.target);
+  }
+
+  for (const image of body.querySelectorAll<HTMLImageElement>(".rsi-md-image-btn > img")) {
+    if (image.complete && image.naturalWidth) add(image);
+  }
+  body.addEventListener("load", loaded, true);
+  function release(button: HTMLButtonElement, outlet: SlotOutletController) {
+    const host = outlet.element;
+    const focused = host.contains(body.ownerDocument.activeElement);
+    outlet.dispose();
+    host.replaceWith(button);
+    if (focused) button.focus({preventScroll:true});
+  }
+  return {
+    body,
+    prune() {
+      if (!mounted?.size) return;
+      for (const [button, outlet] of mounted) {
+        if (body.contains(outlet.element)) continue;
+        mounted.delete(button);
+        release(button, outlet);
+      }
+    },
+    dispose() {
+      body.removeEventListener("load", loaded, true);
+      if (mounted) for (const [button, outlet] of mounted) release(button, outlet);
+    },
+  };
+}
+
 export function createMessageSlots(
   registry: SlotRegistry,
   handles: Readonly<Partial<Record<SlotName, SlotAuthorityHandle>>>,
@@ -88,6 +151,7 @@ export function createMessageSlots(
     finalReply(entry: ConversationEntry, turnNumber: number): boolean;
     refreshTurns(): void;
     openFile(path: string): void;
+    openImage(src: string, alt: string): void;
     transcript: HTMLElement;
     renderUser(row: MessageRow, factory: boolean): void;
     renderImages(row: MessageRow, handle: SlotAuthorityHandle): void;
@@ -134,11 +198,23 @@ export function createMessageSlots(
     options.renderUser(row, factory);
   }
 
-  const fenceOwner = watch("conversation.chat.markdown.fence", () => {
+  function refreshMarkdown() {
     if (mode === "chat") refresh();
-  });
-  function updateFences(row: MessageRow) {
-    const owner = mode === "chat" && row.renderedMode === "chat" && !row.entry.imported && fenceOwner();
+  }
+  const fenceOwner = watch("conversation.chat.markdown.fence", refreshMarkdown);
+  const imageOwner = watch("conversation.chat.message.images", refreshMarkdown);
+  function updateMarkdown(row: MessageRow) {
+    const native = mode === "chat" && row.renderedMode === "chat" && !row.entry.imported;
+    const images = native && imageOwner();
+    if (row.inlineImages && (!images || row.inlineImages.body !== row.bodyEl)) {
+      row.inlineImages.dispose();
+      row.inlineImages = undefined;
+    }
+    if (images && row.bodyEl) {
+      if (row.inlineImages) row.inlineImages.prune();
+      else row.inlineImages = mountInlineImages(row.bodyEl, images, options.openImage);
+    }
+    const owner = native && fenceOwner();
     if (row.fences && (!owner || row.fences.body !== row.bodyEl)) releaseFences(row);
     if (!owner || !row.bodyEl) return;
     if (!row.fences) {
@@ -241,7 +317,7 @@ export function createMessageSlots(
       if (!row.el.parentNode) continue;
       row.tool?.setMounted(!!mode);
       row.reasoning?.setChat(visible);
-      if (row.entry.role === "assistant") updateFences(row);
+      if (row.entry.role === "assistant") updateMarkdown(row);
       if (row.entry.role === "user") {
         if (visible) updateUser(row);
         else releaseUser(row);
@@ -269,7 +345,7 @@ export function createMessageSlots(
     render(row: MessageRow) {
       const visible = mode === "chat";
       row.reasoning?.setChat(visible);
-      if (row.entry.role === "assistant") updateFences(row);
+      if (row.entry.role === "assistant") updateMarkdown(row);
       if (row.entry.role === "user") {
         updateUser(row);
         updateImages(row);

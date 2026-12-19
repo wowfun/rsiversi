@@ -2651,6 +2651,7 @@ export function mountWorkbenchApp(
     const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, {
       transcript,
       renderUser,
+      openImage: imageLightbox.open,
       renderImages(row, owner) {
         const images: {name:string; src:string}[] = [];
         for (const file of row.entry.files!) {
