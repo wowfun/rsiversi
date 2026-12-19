@@ -1871,7 +1871,8 @@ window.__E2E__ = {
       await touchFold.tap();
       assert.equal(await touchActivity.locator("li").count(),13);
       await touchFold.tap();
-      assert.deepEqual(await touchActivity.locator("button, li summary").evaluateAll(nodes => nodes.map(node => {
+      assert(await touchActivity.locator(".rsi-panel-grip").isHidden(), "a lone section has no move target");
+      assert.deepEqual(await touchActivity.locator("button:visible, li summary:visible").evaluateAll(nodes => nodes.map(node => {
         const {x,y,width,height} = node.getBoundingClientRect();
         return width >= 44 && height >= 44 && node.contains(document.elementFromPoint(x + width/2, y + height/2));
       })), [true,true,true,true]);
