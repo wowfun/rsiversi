@@ -1044,6 +1044,7 @@ const mockMux = {
     }
     if (path.includes("provider-credentials/set/3")) return {operation:"set"};
     if (path.includes("provider-credentials/status/3")) {
+      if (req[0]?.slot === "slow-key") await window.__E2E__.slowKey.promise;
       return req.map(({slot}) => ({
         availability: slot === "test-env"
           ? {kind:"configured",source:{kind:"environment",variable:"TEST_KEY_VARIABLE"}}
@@ -6341,6 +6342,39 @@ async function checkProviderLifetime(context, origin, locale) {
     const secret=page.locator("#rsi-prov-secret");
     const name=page.locator("#rsi-prov-deployment");
     await name.fill("test-draft");
+    const slot=page.locator("#rsi-prov-slot");
+    const label=page.locator('[for="rsi-prov-secret"]');
+    const checks=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("provider-credentials/status/3")).length);
+    const before=await checks();
+    await slot.fill("test-env");
+    const initial=await page.locator("#rsi-settings-panel").evaluateHandle(panel=>Array.from(panel.querySelectorAll("*")));
+    await slot.press("Tab");
+    await label.filter({hasText:"TEST_KEY_VARIABLE"}).waitFor();
+    const probe=await initial.evaluate(nodes=>({
+      removed:nodes.filter(el=>!el.isConnected).length,
+      stored:Object.hasOwn(window.__E2E__.controller.setup.store.getSnapshot().credentialByKey,"deepseek:test-env"),
+      focused:document.activeElement.id==="rsi-prov-secret",
+    }));
+    console.info("key lookup",JSON.stringify(probe));
+    assert.deepEqual(probe,{removed:0,stored:false,focused:true});
+    await slot.fill("default");
+    await slot.press("Tab");
+    assert.equal(await checks()-before,1);
+    await page.evaluate(()=>{window.__E2E__.slowKey=Promise.withResolvers();});
+    await slot.fill("slow-key");
+    await slot.press("Tab");
+    await slot.fill("test-env");
+    await slot.press("Tab");
+    await label.filter({hasText:"TEST_KEY_VARIABLE"}).waitFor();
+    await page.evaluate(async()=>{
+      window.__E2E__.slowKey.resolve();
+      await new Promise(resolve=>setTimeout(resolve,0));
+    });
+    assert((await label.textContent()).includes("TEST_KEY_VARIABLE"));
+    assert(await page.locator('[data-action="unset-credential"]').isHidden());
+    assert.equal(await checks()-before,3);
+    await slot.fill("default");
+    await slot.press("Tab");
     await secret.fill("fixture-only");
     const refresh=await secret.evaluate(input=>{
       const store=window.__E2E__.controller.setup.store;

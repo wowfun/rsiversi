@@ -36,6 +36,7 @@ interface ModelRowDraft {
 interface ProviderEditorDraft {
   openedAt: string;
   keyField?: HTMLInputElement;
+  lookup?: {slot: string; status: CredentialStatusWire | undefined};
   baseDefinition: ManagedProviderWire | null;
   provider: ProviderKind;
   deployment: string;
@@ -298,11 +299,6 @@ export function createSettingsDialogController(
     const listeners = {signal:lifetime.signal};
     const setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
-    const checkKey = ({provider, slot}: ProviderEditorDraft) => {
-      if (!setupSnap.credentialByKey[credentialMapKey(provider, slot)]) {
-        void controller.setup.checkCredentialStatus(provider, slot);
-      }
-    };
     const firstSetup = deployments.length === 0 && !setupSnap.defaultModel;
     const startProvider = (provider: ProviderKind, revision: string, prior?: ProviderEditorDraft) => {
       localValidationError = null;
@@ -317,7 +313,6 @@ export function createSettingsDialogController(
           draft.deployment = prior.deployment;
         }
       }
-      checkKey(draft);
       rerender();
     };
 
@@ -334,6 +329,7 @@ export function createSettingsDialogController(
       if (editor?.keyField && (draft !== editor || activeTab !== "models" || !controller.setup.store.getSnapshot().allowed)) {
         editor.keyField.value = "";
         delete editor.keyField;
+        delete editor.lookup;
         clearDiscovery();
       }
     };
@@ -715,6 +711,7 @@ export function createSettingsDialogController(
 
       const secretRow = doc.createElement("div");
       secretRow.className = "rsi-inline-row";
+      const opening = !d.keyField;
       const secretInput = d.keyField ??= doc.createElement("input");
       secretInput.id = "rsi-prov-secret";
       secretInput.type = "password";
@@ -799,14 +796,25 @@ export function createSettingsDialogController(
         void controller.setup.unsetCredential(d.provider, d.slot);
       }, listeners);
 
+      const knownKey = () => setupSnap.credentialByKey[credentialMapKey(d.provider, d.slot)];
       const showKey = () => {
-        const status = setupSnap.credentialByKey[credentialMapKey(d.provider, d.slot)];
+        const status = knownKey() ?? (d.lookup?.slot === d.slot ? d.lookup.status : undefined);
         const available = status?.availability;
         const readOnly = status?.editable === false;
         secretLbl.textContent = t("settings.models.apiKey") + " (" + credentialLabel(status) + ")";
         secretInput.placeholder = readOnly ? t("settings.models.keyReadOnly") : "sk-…";
         secretInput.disabled = saveKeyBtn.disabled = readOnly || Boolean(setupSnap.busyOperation);
         unsetBtn.hidden = readOnly || available?.kind !== "configured" || available.source.kind === "environment";
+      };
+      const checkKey = async () => {
+        const {provider, slot} = d;
+        if (knownKey() || (d.lookup?.slot === slot && d.lookup.status)) return;
+        const lookup: NonNullable<ProviderEditorDraft["lookup"]> = {slot, status:undefined};
+        d.lookup = lookup;
+        const status = await controller.setup.readCredentialStatus(provider, slot, lifetime.signal);
+        if (lifetime.signal.aborted || d.lookup !== lookup) return;
+        lookup.status = status;
+        if (d.slot === slot) showKey();
       };
       slotInput.addEventListener("input", () => {
         clearDiscovery();
@@ -815,9 +823,10 @@ export function createSettingsDialogController(
       }, listeners);
       slotInput.addEventListener("change", () => {
         slotInput.value = d.slot;
-        checkKey(d);
+        void checkKey();
       }, listeners);
       showKey();
+      if (opening && !setupSnap.loading) void checkKey();
       secretRow.append(secretInput, saveKeyBtn, discoverBtn, unsetBtn);
       secretWrap.append(secretLbl, secretRow);
       editorCard.appendChild(secretWrap);

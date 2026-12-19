@@ -1638,7 +1638,11 @@ Every provider editor names the key it will use. The field trims outer
 whitespace and an empty name selects `default`. Status, Save Key, Clear
 Stored Key, discovery and the saved provider all use that same name.
 Typing changes the displayed status immediately. Leaving the field checks
-an unknown name once. Only an editable saved key offers removal. An
+an unknown name once. The result belongs to the edited address. A check
+updates the field and its actions in place. It neither adds typed names
+to the list of configured credentials nor restarts unrelated controls.
+A result for an old address cannot replace the current status.
+Only an editable saved key offers removal. An
 environment fallback identifies the variable and cannot be cleared here.
 A removal receipt distinguishes an already absent key from a deletion.
 

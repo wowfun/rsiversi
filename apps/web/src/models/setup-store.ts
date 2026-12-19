@@ -595,9 +595,14 @@ export class SetupController {
     return statuses;
   }
 
-  async checkCredentialStatus(provider: ProviderKind, slot: string): Promise<void> {
-    const signal = this.#modelRead?.signal ?? this.#beginModelRead();
+  async readCredentialStatus(provider: ProviderKind, slot: string, signal: AbortSignal) {
     const [status] = await this.#readCredentialStatuses([{provider, slot}], signal).catch(() => []);
+    return status;
+  }
+
+  async #refreshCredentialStatus(provider: ProviderKind, slot: string) {
+    const signal = this.#modelRead?.signal ?? this.#beginModelRead();
+    const status = await this.readCredentialStatus(provider, slot, signal);
     if (signal.aborted) return;
     const key = credentialMapKey(provider, slot);
     this.store.setState(s => {
@@ -641,7 +646,7 @@ export class SetupController {
         return false;
       }
       this.#acceptProviderWrite();
-      await this.checkCredentialStatus(provider, slot);
+      await this.#refreshCredentialStatus(provider, slot);
       const key = operation === "set" ? "settings.models.keySaved"
         : receipt.removed ? "settings.models.keyRemoved" : "settings.models.keyAbsent";
       this.#pushReceipt(label, "confirmed", [key, {slot: `${provider}/${slot}`}]);
