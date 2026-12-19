@@ -76,29 +76,32 @@ impl HttpAssets for FakeAssets {
 
 #[derive(Debug)]
 struct FakeSessionBootstrap;
+fn manifest() -> serde_json::Value {
+    serde_json::json!({
+        "revision": "c".repeat(64),
+        "core_sha256": "d".repeat(64),
+        "reload_required": false,
+        "trusted_inline_styles": false,
+        "desktop_bridge": { "name": "rsi.desktop.bridge", "version": 11 },
+        "modules": []
+    })
+}
+
 #[async_trait]
 impl BrowserSessionBootstrap for FakeSessionBootstrap {
-    async fn bootstrap_data(&self) -> BrowserBootstrapData {
-        BrowserBootstrapData {
-            profile_preferences: Some(serde_json::json!({
-                "scope_id": "a".repeat(32),
-                "revision": 7,
-                "value": {
-                    "appearance": {
-                        "theme": "dark",
-                        "text_font_family": "O'Brien & <script>alert(1)</script>"
-                    }
-                }
-            })),
-            boot_manifest: Some(serde_json::json!({
-                "revision": "c".repeat(64),
-                "core_sha256": "d".repeat(64),
-                "reload_required": false,
-                "trusted_inline_styles": false,
-                "desktop_bridge": { "name": "rsi.desktop.bridge", "version": 11 },
-                "modules": []
-            })),
-        }
+    async fn bootstrap_data(
+        &self,
+        identity: rsi_api_http::BootstrapIdentity<'_>,
+    ) -> Result<BrowserBootstrapData> {
+        let preferences = serde_json::json!({
+            "scope_id": "a".repeat(32),
+            "revision": 7,
+            "value": { "appearance": {
+                "theme": "dark",
+                "text_font_family": "O'Brien & <script>alert(1)</script>"
+            }}
+        });
+        identity.encode(Some(&preferences), Some(&manifest()), Some("dark"))
     }
 }
 
@@ -141,14 +144,7 @@ async fn check_login(
     assert_eq!(data["device_id"], device.as_str());
     assert_eq!(data["host_epoch"], epoch.as_str());
     assert_eq!(data["profile_preferences"]["revision"], 7);
-    assert_eq!(
-        data["boot_manifest"],
-        FakeSessionBootstrap
-            .bootstrap_data()
-            .await
-            .boot_manifest
-            .unwrap()
-    );
+    assert_eq!(data["boot_manifest"], manifest());
     (cookie, data)
 }
 

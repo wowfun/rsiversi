@@ -134,6 +134,11 @@ pending entries. Tickets share the [Host's managed browser credential](../../cra
 Revocation prevents new tickets and successful redemption until an explicit Host
 restart reauthorizes the managed device.
 
+The workbench bootstrap provider lends the current settings snapshot and
+active generation manifest to the [HTTP encoder](../../crates/rsi-api/http/README.md).
+Only the selected theme is needed separately for first paint. The provider
+does not build or retain another JSON tree.
+
 The default Web source is the installed `web` package's `web` export. An explicit
 absolute `--assets` directory is local operator authority. Both sources verify
 the internal bootstrap receipt; installed packages additionally retain their

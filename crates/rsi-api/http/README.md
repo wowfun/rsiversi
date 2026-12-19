@@ -338,6 +338,12 @@ contents to HTTPS servers; this is broader than remote image access.
 The classification grants no API authority and never accepts request-authored
 CSP strings. Product asset providers own which exact paths receive each policy.
 
+For the authenticated root, login and browser bootstrap, the HTTP owner
+supplies the connection identity and the application passes borrowed settings
+and module metadata to the same JSON encoder. The identity stays with the HTTP
+owner. First-paint theme selection accepts only light and dark. The root
+document escapes literal less-than characters in the inert script body.
+
 An explicitly injected BrowserBootstrap capability enables the loopback-only
 `POST /api/v2/browser-bootstrap` route. It requires an empty body, exact Host and
 Origin, and `X-Rsi-Csrf: 1`. A single bounded `X-Rsi-Launch-Ticket` header exchanges

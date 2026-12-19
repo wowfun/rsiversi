@@ -633,13 +633,13 @@ impl State {
                     .application_device(request.headers(), true, false)
                 && let Some(asset) = asset
             {
-                let extra = provider.bootstrap_data().await;
-                let payload = crate::access::bootstrap_json(
-                    &self.endpoint,
-                    &device.id,
-                    &self.epoch,
-                    Some(&extra),
-                );
+                let payload = provider
+                    .bootstrap_data(crate::BootstrapIdentity {
+                        endpoint_id: &self.endpoint,
+                        device_id: &device.id,
+                        host_epoch: &self.epoch,
+                    })
+                    .await?;
                 let mut response = render_authenticated_root_document(
                     &asset,
                     request.headers(),
@@ -865,7 +865,7 @@ fn render_authenticated_root_document(
     asset: &crate::HttpAsset,
     headers: &http::HeaderMap,
     origin: &str,
-    payload: &crate::access::BootstrapPayload<'_>,
+    payload: &crate::BrowserBootstrapData,
 ) -> Result<Response<Body>> {
     const SCRIPT_OPEN: &str =
         r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#;
@@ -878,17 +878,8 @@ fn render_authenticated_root_document(
     rsi_counters::observe!(Encoding);
     let raw_html = std::str::from_utf8(asset.bytes.as_bytes())
         .map_err(|_| ApiError::Backend("root document is not UTF-8".into()))?;
-    rsi_counters::observe!(Serialization);
-    let json = serde_json::to_string(payload)
-        .map_err(|_| ApiError::Backend("bootstrap payload serialization failed".into()))?;
-    let theme = match payload
-        .profile_preferences
-        .and_then(|prefs| prefs["value"]["appearance"]["theme"].as_str())
-    {
-        Some("light") => " data-theme=\"light\"",
-        Some("dark") => " data-theme=\"dark\"",
-        _ => "",
-    };
+    let json = &payload.json;
+    let theme = payload.theme;
     let mut rendered = String::with_capacity(
         raw_html.len() + theme.len() + SCRIPT_OPEN.len() + json.len() + SCRIPT_CLOSE.len(),
     );

@@ -2,20 +2,70 @@
 use rsi_api_protocol::Result;
 use rsi_credentials_protocol::SecretValue;
 
-/// Non-secret workbench preferences and module manifest delivered to an authenticated browser.
-#[derive(Clone, Debug, Default)]
-pub struct BrowserBootstrapData {
-    /// Accepted `rsi.client` settings snapshot, if available.
-    pub profile_preferences: Option<serde_json::Value>,
-    /// Active `WebBootManifest` JSON value, if available.
-    pub boot_manifest: Option<serde_json::Value>,
+/// Authenticated connection selected by the HTTP listener.
+#[derive(Debug, serde::Serialize)]
+pub struct BootstrapIdentity<'a> {
+    pub(crate) endpoint_id: &'a rsi_api_protocol::EndpointId,
+    pub(crate) device_id: &'a rsi_api_protocol::DeviceId,
+    pub(crate) host_epoch: &'a rsi_api_protocol::HostEpoch,
 }
 
-/// Optional application-owned enrichment for authenticated `GET /`, `/api/v2/browser-bootstrap`, and `/api/v2/login`.
+/// Encoded connection bootstrap and optional closed first-paint theme.
+#[derive(Debug)]
+pub struct BrowserBootstrapData {
+    pub(crate) json: String,
+    pub(crate) theme: &'static str,
+}
+
+impl BootstrapIdentity<'_> {
+    /// Encodes the borrowed profile and manifest with the connection identity.
+    pub fn encode<P: serde::Serialize, M: serde::Serialize>(
+        self,
+        profile_preferences: Option<&P>,
+        boot_manifest: Option<&M>,
+        theme: Option<&str>,
+    ) -> Result<BrowserBootstrapData> {
+        #[derive(serde::Serialize)]
+        struct Payload<'a, P, M> {
+            #[serde(flatten)]
+            identity: BootstrapIdentity<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            profile_preferences: Option<&'a P>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            boot_manifest: Option<&'a M>,
+        }
+        let payload = Payload {
+            identity: self,
+            profile_preferences,
+            boot_manifest,
+        };
+        let json = rsi_counters::observe!(Serialization, serde_json::to_string(&payload))
+            .map_err(|_| rsi_api_protocol::ApiError::Backend("bootstrap encoding failed".into()))?;
+        let theme = match theme {
+            Some("light") => " data-theme=\"light\"",
+            Some("dark") => " data-theme=\"dark\"",
+            _ => "",
+        };
+        Ok(BrowserBootstrapData { json, theme })
+    }
+
+    pub(crate) async fn resolve(
+        self,
+        provider: Option<&dyn BrowserSessionBootstrap>,
+    ) -> Result<BrowserBootstrapData> {
+        match provider {
+            Some(provider) => provider.bootstrap_data(self).await,
+            None => self.encode::<(), ()>(None, None, None),
+        }
+    }
+}
+
+/// Optional application enrichment for the authenticated root, browser bootstrap and login.
 #[async_trait::async_trait]
 pub trait BrowserSessionBootstrap: std::fmt::Debug + Send + Sync + 'static {
-    /// Returns the non-secret preferences and active module manifest for an authenticated browser.
-    async fn bootstrap_data(&self) -> BrowserBootstrapData;
+    /// Adds non-secret preferences and active module metadata to the response.
+    async fn bootstrap_data(&self, identity: BootstrapIdentity<'_>)
+    -> Result<BrowserBootstrapData>;
 }
 
 /// Optional product-supplied single-document bootstrap provider for HTTP listeners.

@@ -7,7 +7,7 @@
 mod access;
 mod bootstrap;
 pub use bootstrap::{
-    BrowserBootstrap, BrowserBootstrapData, BrowserOwner, BrowserOwnerContract,
+    BootstrapIdentity, BrowserBootstrap, BrowserBootstrapData, BrowserOwner, BrowserOwnerContract,
     BrowserSessionBootstrap, BrowserSessionBootstrapContract,
 };
 mod assets;

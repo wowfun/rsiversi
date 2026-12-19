@@ -284,15 +284,14 @@ impl Access {
             }
             (device, None)
         };
-        let extra = match session_bootstrap {
-            Some(provider) => Some(provider.bootstrap_data().await),
-            None => None,
-        };
-        let payload = bootstrap_json(endpoint, &device.id, epoch, extra.as_ref());
-        rsi_counters::observe!(Serialization);
-        let bytes = serde_json::to_vec(&payload)
-            .map_err(|_| ApiError::Backend("bootstrap encoding failed".into()))?;
-        let mut response = Response::new(full(Bytes::from(bytes)));
+        let payload = crate::BootstrapIdentity {
+            endpoint_id: endpoint,
+            device_id: &device.id,
+            host_epoch: epoch,
+        }
+        .resolve(session_bootstrap.map(AsRef::as_ref))
+        .await?;
+        let mut response = Response::new(full(Bytes::from(payload.json)));
         response.headers_mut().insert(
             "content-type",
             http::HeaderValue::from_static("application/json"),
@@ -355,15 +354,14 @@ impl Access {
             let device = authenticated_device
                 .as_ref()
                 .ok_or(ApiError::Unauthorized)?;
-            let extra = match session_bootstrap {
-                Some(provider) => Some(provider.bootstrap_data().await),
-                None => None,
-            };
-            let payload = bootstrap_json(endpoint, &device.id, epoch, extra.as_ref());
-            rsi_counters::observe!(Serialization);
-            let encoded = serde_json::to_vec(&payload)
-                .map_err(|_| ApiError::Backend("login bootstrap encoding failed".into()))?;
-            Bytes::from(encoded)
+            let payload = crate::BootstrapIdentity {
+                endpoint_id: endpoint,
+                device_id: &device.id,
+                host_epoch: epoch,
+            }
+            .resolve(session_bootstrap.map(AsRef::as_ref))
+            .await?;
+            Bytes::from(payload.json)
         } else {
             Bytes::from_static(b"{}")
         };
@@ -374,32 +372,6 @@ impl Access {
         );
         response.headers_mut().insert("set-cookie", value);
         Ok(response)
-    }
-}
-
-#[derive(serde::Serialize)]
-pub(crate) struct BootstrapPayload<'a> {
-    endpoint_id: &'a rsi_api_protocol::EndpointId,
-    device_id: &'a DeviceId,
-    host_epoch: &'a rsi_api_protocol::HostEpoch,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile_preferences: Option<&'a serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    boot_manifest: Option<&'a serde_json::Value>,
-}
-
-pub(crate) fn bootstrap_json<'a>(
-    endpoint_id: &'a rsi_api_protocol::EndpointId,
-    device_id: &'a DeviceId,
-    host_epoch: &'a rsi_api_protocol::HostEpoch,
-    extra: Option<&'a crate::BrowserBootstrapData>,
-) -> BootstrapPayload<'a> {
-    BootstrapPayload {
-        endpoint_id,
-        device_id,
-        host_epoch,
-        profile_preferences: extra.and_then(|data| data.profile_preferences.as_ref()),
-        boot_manifest: extra.and_then(|data| data.boot_manifest.as_ref()),
     }
 }
 

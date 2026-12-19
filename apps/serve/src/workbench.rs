@@ -448,26 +448,25 @@ fn resolve_document_origin(context: &ApplicationRequestContext, headers: &Header
 
 #[async_trait]
 impl rsi_api_http::BrowserSessionBootstrap for WorkbenchDocumentHandler {
-    async fn bootstrap_data(&self) -> rsi_api_http::BrowserBootstrapData {
-        let profile_preferences =
+    async fn bootstrap_data(
+        &self,
+        identity: rsi_api_http::BootstrapIdentity<'_>,
+    ) -> Result<rsi_api_http::BrowserBootstrapData> {
+        let preferences =
             if let Some(settings) = self.context.lookup_local::<SettingsAccessContract>() {
-                settings.read("rsi.client").await.ok().and_then(|snapshot| {
-                    rsi_counters::observe!(Serialization, serde_json::to_value(snapshot)).ok()
-                })
+                settings.read("rsi.client").await.ok()
             } else {
                 None
             };
-        let boot_manifest = self.graph.current().and_then(|generation| {
-            rsi_counters::observe!(
-                Serialization,
-                serde_json::to_value(generation.boot_manifest())
-            )
-            .ok()
-        });
-        rsi_api_http::BrowserBootstrapData {
-            profile_preferences,
-            boot_manifest,
-        }
+        let theme = preferences
+            .as_ref()
+            .and_then(|snapshot| snapshot.value["appearance"]["theme"].as_str());
+        let generation = self.graph.current();
+        identity.encode(
+            preferences.as_ref(),
+            generation.as_ref().map(|graph| graph.boot_manifest()),
+            theme,
+        )
     }
 }
 
