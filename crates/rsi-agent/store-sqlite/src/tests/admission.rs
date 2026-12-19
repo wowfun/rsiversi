@@ -1,5 +1,32 @@
 use super::*;
 
+#[tokio::test]
+async fn writer_batches_one_mib_of_pages_and_retires_the_wal_on_close() {
+    let root = private_tempdir();
+    for _ in 0..2 {
+        let store = SqliteStore::open(root.path()).unwrap();
+        store
+            .with_writer(|writer| {
+                let pragma = |name| {
+                    writer
+                        .pragma_query_value(None, name, |row| row.get::<_, i64>(0))
+                        .unwrap()
+                };
+                assert_eq!(
+                    pragma("page_size") * pragma("wal_autocheckpoint"),
+                    1024 * 1024
+                );
+                assert_eq!(pragma("synchronous"), 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+        let wal = root.path().join("sessions.sqlite3-wal");
+        assert!(!wal.exists() || wal.metadata().unwrap().len() == 0);
+    }
+}
+
 pub(super) async fn hold_reader(
     store: &SqliteStore,
 ) -> (

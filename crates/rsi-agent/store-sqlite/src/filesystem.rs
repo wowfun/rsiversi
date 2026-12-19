@@ -396,6 +396,7 @@ pub(super) fn configure_writer(connection: &Connection) -> Result<()> {
         .execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 2048;
              PRAGMA synchronous = NORMAL;
              PRAGMA cache_size = -512;",
         )

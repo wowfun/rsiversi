@@ -142,7 +142,11 @@ generation-numbered single-frame Context checkpoints
 WAL SQLite catalog (`sessions.sqlite3`, 5 tables totaling `18` columns under
 `PRAGMA table_list`, using `PRAGMA synchronous = NORMAL` during live steps with
 an explicit `PRAGMA wal_checkpoint(TRUNCATE)` barrier on close and
-maintenance). Frame 0 of each Session log stores the immutable `SessionHeader`
+maintenance). The writer starts a passive WAL checkpoint after 2,048 pages
+(1 MiB of page data at 512 B). This batches repeated updates to hot Session
+rows. Concurrent readers can delay reclamation. The threshold bounds neither
+transaction size nor the live WAL. Clean close still truncates it.
+Frame 0 of each Session log stores the immutable `SessionHeader`
 as one JSON line. Each subsequent frame contains newline-terminated compact JSON
 records. Event range reads and ordinary appends project the log state without
 loading the immutable Header. Both append paths read the session head once in
