@@ -2830,13 +2830,7 @@ export function mountWorkbenchApp(
       root.classList.toggle("rsi-compact-work", mode === "chat" && policy.viewMode === "compact");
       if (mode === "trajectory") {
         lastTurns = [];
-        root.setAttribute("role","table");
-        root.setAttribute("aria-label",t("view.trajectory"));
         return trajectory!.project(entries, !ownHistory, lastRunning, activeQuery);
-      }
-      if (root.hasAttribute("role")) {
-        root.removeAttribute("role");
-        root.removeAttribute("aria-label");
       }
       const previousTurns = lastTurns;
       lastTurns = assembleConversationTurns(entries, previous);
@@ -3106,6 +3100,15 @@ export function mountWorkbenchApp(
         const live = ownHistory ? state.liveEntries : undefined;
         const historyChanged = previous !== entries || modeChanged || localeChanged || foldChanged
           || filterChanged || layoutOpts?.resetMeasurements;
+        if (modeChanged || localeChanged || !previous) {
+          if (mode === "trajectory") {
+            root.setAttribute("role","table");
+            root.setAttribute("aria-label",t("view.trajectory"));
+          } else if (modeChanged) {
+            root.removeAttribute("role");
+            root.removeAttribute("aria-label");
+          }
+        }
         if (historyChanged) {
           previousFoldRev = foldRevision;
           activeQuery = query;
