@@ -652,6 +652,9 @@ so only the visible viewport window plus overscan mounts at a time. When
 scrolling or measuring the rows changes that window, render only keys
 entering it. Keep mounted controls and their bindings intact. Updating
 the list refreshes the displayed items even if their keys are unchanged.
+When history changes, Chat reuses complete turns whose ordered entries are
+unchanged. Appending to a turn or replacing one of its entries rebuilds it
+from the start of that turn. A prepended page can move those boundaries.
 Opening a conversation or switching views near the bottom synchronously mounts the tail
 window at the scroll bottom. Read the old scroll position before changing
 tabs or panel geometry. Apply the destination panel inset, composer statistics

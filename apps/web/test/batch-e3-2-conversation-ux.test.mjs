@@ -1358,6 +1358,35 @@ test("settled turns project each successfully presented file once with its lates
   assert.equal(project(true).find(row => row.kind === "turn-fold" && row.turnNumber === 2).isStreaming, true);
 });
 
+test("history updates reuse the exact prefix of intact turns", () => {
+  const base = [
+    {id:"q", role:"user", text:"One"},
+    {id:"a", role:"assistant", text:"Answer", turnId:"first"},
+    {id:"next", role:"user", text:"Two", turnId:"second"},
+    {id:"step", role:"assistant", text:"Step", turnId:"second"},
+    {id:"answer", role:"assistant", text:"Result", turnId:"second"},
+  ];
+  const earlier = assembleConversationTurns(base);
+  const update = (entries, retained) => {
+    const next = assembleConversationTurns(entries, base);
+    assert.deepEqual(next, assembleConversationTurns(entries.slice()));
+    assert.equal(next.filter((turn,i)=>turn===earlier[i]).length,retained);
+    return next;
+  };
+  assert.equal(update(base.slice(),2),earlier);
+  update([...base,{id:"end",role:"assistant",text:"Final",turnId:"second"}],1);
+  update([...base,{id:"q3",role:"user",text:"More"}],2);
+  update([...base,{id:"q3",role:"user",turnId:"second",text:"More"}],1);
+  update(base.with(3,{...base[3],reasoning:"Now visible"}),1);
+  update(base.slice(0,-2),1);
+  update(base.slice(0,2),1);
+  update([{id:"old",role:"assistant",text:"Older"},...base],0);
+  update([],0);
+  update(base.with(1,{...base[1],turnId:"second"}),0);
+  const joined = update(base.with(2,{...base[2],turnId:"first"}),0);
+  assert.equal(joined[0].interleaved,true);
+});
+
 test("turn controls reuse a finished answer and do not change the plain projection", () => {
   const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
   const turns = assembleConversationTurns([

@@ -2715,7 +2715,7 @@ export function mountWorkbenchApp(
         const query = activeQuery;
         return query ? entries.filter(entry => matchesTrajectory(entry, query)) : entries;
       }
-      lastTurns = assembleConversationTurns(entries);
+      lastTurns = assembleConversationTurns(entries, previous);
       const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
       const focused = doc.activeElement?.closest<HTMLElement>(".rsi-reasoning");
       if (focused && root.contains(focused)) {
@@ -2949,10 +2949,10 @@ export function mountWorkbenchApp(
         const historyChanged = previous !== entries || modeChanged || localeChanged || foldChanged
           || filterChanged || layoutOpts?.resetMeasurements;
         if (historyChanged) {
-          previous = entries;
           previousFoldRev = foldRevision;
           activeQuery = query;
           historyItems = projectItems(entries, mode);
+          previous = entries;
         } else if (live === liveSource) {
           // Loading inherited history can move the unchanged local rows.
           if (layoutOpts?.anchor) virtualList.restoreMountedAnchor(layoutOpts.anchor);

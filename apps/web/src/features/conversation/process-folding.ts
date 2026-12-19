@@ -103,18 +103,40 @@ export function reasoningPreview(text: string, streaming = false): string {
 
 const singleArrayCache = new WeakMap<readonly ConversationEntry[], AssembledTurn[]>();
 
-/**
- * Groups flat conversation entries into ordered turns in a single O(N) pass.
- * Memoized by input array reference so Compact / Standard / Verbose switches
- * never re-fold or re-scan raw entries.
- */
+function beginsTurn(previous: Pick<AssembledTurn, "turnId" | "body">, entry: ConversationEntry) {
+  return entry.turnId && previous.turnId
+    ? entry.turnId !== previous.turnId
+    : entry.role === "user" && previous.body.length > 0;
+}
 export function assembleConversationTurns(
   entries: readonly ConversationEntry[],
+  previous?: readonly ConversationEntry[],
 ): AssembledTurn[] {
   const cached = singleArrayCache.get(entries);
   if (cached) return cached;
 
-  const turns: AssembledTurn[] = [];
+  let turns: AssembledTurn[];
+  let start = 0;
+  const prior = previous && singleArrayCache.get(previous);
+  if (previous && prior?.length && previous[0] === entries[0]) {
+    let same = 1;
+    while (same < previous.length && previous[same] === entries[same]) same++;
+    if (same === previous.length && same === entries.length) {
+      singleArrayCache.set(entries, prior);
+      return prior;
+    }
+    // Walk back from the usual edit site at the end. A new entry may extend
+    // the last matching turn, even if all of its previous entries survived.
+    let keep = prior.length;
+    start = previous.length;
+    while (keep) {
+      const turn = prior[keep - 1]!;
+      if (start <= same && (start === entries.length || beginsTurn(turn, entries[start]!))) break;
+      start -= turn.userEntries.length + turn.body.length;
+      keep--;
+    }
+    turns = prior.slice(0, keep);
+  } else turns = [];
   let current: {
     turnId?: string;
     userEntries: ConversationEntry[];
@@ -199,10 +221,9 @@ export function assembleConversationTurns(
     current = null;
   };
 
-  for (const entry of entries) {
-    if (current && (entry.turnId && current.turnId
-      ? entry.turnId !== current.turnId
-      : entry.role === "user" && current.body.length > 0)) flush();
+  for (let index = start; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (current && beginsTurn(current, entry)) flush();
     current ??= {turnId:entry.turnId, userEntries:[], body:[]};
     current.turnId ??= entry.turnId;
     if (entry.role === "user" && !current.body.length) current.userEntries.push(entry);
