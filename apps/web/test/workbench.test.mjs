@@ -1115,8 +1115,8 @@ test("SlotRegistry isolates multi-instance contributions and invalidates stale a
 
   const validTokens = [];
   slots.register({
-    id: "plugin.card",
-    slot: "conversation.turn.renderer",
+    id: "plugin.action",
+    slot: "conversation.composer.toolbar",
     pluginId: "sample-plugin",
     order: 10,
     render: (_el, ctx) => {
@@ -1129,10 +1129,10 @@ test("SlotRegistry isolates multi-instance contributions and invalidates stale a
     appendChild() {},
   });
 
-  const contrib = slots.contributionsFor("conversation.turn.renderer")[0];
+  const contrib = slots.contributionsFor("conversation.composer.toolbar")[0];
   assert.ok(contrib);
-  const unmount1 = slots.mountContribution(contrib, fakeContainer(), "turn-1");
-  const unmount2 = slots.mountContribution(contrib, fakeContainer(), "turn-2");
+  const unmount1 = slots.mountContribution(contrib, fakeContainer(), "toolbar-1");
+  const unmount2 = slots.mountContribution(contrib, fakeContainer(), "toolbar-2");
 
   assert.equal(validTokens.length, 2);
   assert.equal(validTokens[0].check(), true);

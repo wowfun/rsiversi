@@ -85,6 +85,9 @@ and enforce the complete client composition contract:
   reusable component factories. Within a plugin generation the registration
   ID identifies one contribution. Registering it in a different slot moves
   it. Use distinct IDs for simultaneous contributions.
+- Native contributions mount in the Session composer toolbar, the
+  Session inspector tabs or the root Settings navigation. Each native
+  catalog entry must have a workbench outlet.
 - The Session panel's keyed activity-item outlets
   use the activity identity as their key. Status and actions render inline.
   Both receive the item identity and current status. Actions also receive

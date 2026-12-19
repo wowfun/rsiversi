@@ -165,7 +165,6 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
 
 /** Native RSIversi SessionSurfaces and navigation outlets kept alongside the client slots. */
 export const NATIVE_SURFACE_SLOT_CATALOG = Object.freeze({
-  "conversation.turn.renderer": slot("list", "session"),
   "conversation.composer.toolbar": slot("list", "session"),
   "sidebar.right.tab": slot("list", "session"),
   "settings.navigation.action": slot("list", "root"),

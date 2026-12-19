@@ -255,8 +255,11 @@ test("Signal, Computed, selectStore, and MountScope enforce glitch-free memoizat
 test("client slots and factories preserve their rendering contracts", () => {
   const clientSlots = Object.entries(CLIENT_SLOT_CATALOG);
   assert.equal(clientSlots.length, 144);
-  assert.equal(Object.keys(NATIVE_SURFACE_SLOT_CATALOG).length, 4);
-  assert.equal(Object.keys(ALL_SLOT_CATALOG).length, 148);
+  const nativeSlots = Object.keys(NATIVE_SURFACE_SLOT_CATALOG);
+  assert.deepEqual(nativeSlots.sort(), [
+    "conversation.composer.toolbar", "settings.navigation.action", "sidebar.right.tab",
+  ]);
+  assert.equal(Object.keys(ALL_SLOT_CATALOG).length, clientSlots.length + nativeSlots.length);
   assert.equal(Object.keys(CLIENT_FACTORY_CATALOG).length, 23);
 
   const byKind = { single: 0, list: 0, keyed: 0, chain: 0, hoc: 0 };
