@@ -819,6 +819,22 @@ infer account state or poll for notifications. Entering the rail,
 closing the drawer, replacing the sidebar content or removing the
 notice releases its child and any scoped injection.
 
+The ordered `settings.onboarding` list supplies one step at a time.
+While the connected workbench shows an empty conversation it selects the
+first incomplete ID. `complete()` advances within that visit. Completion
+is in memory and resets when leaving the empty conversation. A launcher's
+`openOnboarding(id)` can request a registered step explicitly even from a
+populated conversation. An unknown or removed request does not block
+other steps. Each step receives `stepId`, `explicit`, `complete()` and
+`openSection(id)`. The step owns any dialog, focus and its dismissal.
+Rendering nothing never creates a modal surface.
+
+The single root child `settings.models.sign-in` can be declared by the
+active onboarding step. Its account flow and credential alternatives
+belong to that renderer. Removing or completing a step releases its
+child and pending injections. A stale action cannot advance another step
+or open Settings.
+
 With no launcher override, `settings.trigger` can replace the decorative
 inline content of the Settings button for its current width. The native
 button owns its accessible name, dialog state and keyboard hint. A

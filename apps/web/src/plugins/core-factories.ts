@@ -398,7 +398,7 @@ export function installWorkbenchComposition(
   const handles: Partial<Record<SlotName, SlotAuthorityHandle>> = {};
 
   for (const [name, spec] of Object.entries(ALL_SLOT_CATALOG) as [SlotName, (typeof ALL_SLOT_CATALOG)[SlotName]][]) {
-    if (name === "settings.launcher.notifications") continue;
+    if (name === "settings.launcher.notifications" || name === "settings.models.sign-in") continue;
     if (!slots.isDeclared(name)) {
       const handle = slots.declareSlot(name, spec, "workbench");
       handles[name] = handle;

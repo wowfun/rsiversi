@@ -5,7 +5,7 @@ import { createFileActions, renderPresentedFiles, type PresentedFilesView } from
 import { mountPresentations } from "./presentations.ts";
 import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
-import { createSettingsLauncher } from "./settings-launcher.ts";
+import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
 import { workspaceSwitcher } from "./workspace-switcher.ts";
@@ -472,7 +472,8 @@ export function mountWorkbenchApp(
     (item, host, wide) => slots.mountContribution(item, host, `footer:${item.pluginId}:${item.id}`, {wide}, "root"));
   const expandedSidebar = {wide:true};
   const railSidebar = {wide:false};
-  const settingsSlot = createSettingsLauncher(doc, composition.handles, openSettings, focusMain);
+  const onboarding = settingsOnboarding(shell, slots, openSettings, () => settingsDialog.close());
+  const settingsSlot = createSettingsLauncher(doc, composition.handles, openSettings, onboarding.request, focusMain);
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
     pluginTabs.clear();
@@ -1155,6 +1156,7 @@ export function mountWorkbenchApp(
     const visible = !mainArea.hidden && !transcript.hidden && !!emptyPlaceholderEl.parentElement;
     if (visible !== frameHero) {
       frameHero = visible;
+      onboarding.showHome(visible && controller.store.getSnapshot().connected);
       mainArea.classList.toggle("rsi-new-conversation", visible);
       heroFrame?.update({props:{hero:visible}});
     }
@@ -4092,6 +4094,7 @@ export function mountWorkbenchApp(
     }
     if (sessionChanged || next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
         next.connected !== prevModel.connected) refreshHint(next);
+    if (frameHero && next.connected !== prevModel.connected) onboarding.showHome(next.connected);
     if (next.connected !== prevModel.connected || next.signInRequired !== prevModel.signInRequired) showConnection();
     if (
       next.workspaces !== prevModel.workspaces ||
@@ -4731,6 +4734,7 @@ export function mountWorkbenchApp(
       suggestions.dispose();
       settingsDialog.close();
       settingsSlot.dispose();
+      onboarding.dispose();
       removePluginSettingsLink();
       removePresetSettings?.();
       childChat.close();

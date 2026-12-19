@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkOnboarding(context, serverOrigin, locale);
     await checkSettingsNotice(context, serverOrigin, locale);
     await checkSettingsLauncher(context, serverOrigin, locale);
     await checkRemoteSections(context, serverOrigin, locale);
@@ -6339,6 +6340,98 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkOnboarding(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1040,height:820});
+    await page.goto(origin+"/workbench");
+    await page.locator('[data-action="open-settings"]').waitFor();
+    await page.evaluate(locale=>{
+      const env=window.__E2E__, child="settings.models.sign-in";
+      env.steps=[];
+      env.signs=[];
+      env.conversation=blank=>env.controller.store.setState(s=>({...s,historyLoaded:true,
+        entries:blank?[]:[{id:"working",turnId:"t",text:"Existing",role:"user"}],
+      }));
+      env.conversation(false);
+      const hub=env.slots.forGeneration("welcome@1","welcome");
+      hub.inject(child,scoped=>scoped.register({id:"sign",slot:child,render(host,ctx){
+        env.signs.push(ctx);
+        const dialog=document.createElement("dialog");
+        dialog.ariaLabel=locale==="en"?"Welcome":"欢迎";
+        dialog.className="rsi-card";
+        const button=document.createElement("button");
+        button.textContent=locale==="en"?"Continue":"继续";
+        button.className="rsi-btn";
+        button.dataset.next="";
+        button.onclick=ctx.props.complete;
+        dialog.append(button);
+        host.append(dialog);
+        dialog.showModal();
+        return ()=>dialog.close();
+      }}));
+      hub.register({slot:"settings.launcher",id:"entry",render(host,ctx) {
+        const button=document.createElement("button");
+        button.textContent="Start";
+        button.dataset.start="";
+        button.onclick=()=>ctx.props.openOnboarding("access");
+        host.append(button);
+        env.start=ctx;
+      }});
+      hub.register({slot:"settings.onboarding",id:"intro",order:1,render(_,ctx){env.steps.push(ctx);}});
+      env.step=()=>hub.register({slot:"settings.onboarding",id:"access",order:2,
+        children:{[child]:{kind:"single",scope:"root"}},render(host,ctx){
+          env.steps.push(ctx);
+          const seat=host.appendChild(document.createElement("div"));
+          ctx.authorizedSlots[child].mountOutlet(seat,{props:{complete:ctx.props.complete}});
+        },
+      });
+      env.removeStep=env.step();
+    },locale);
+    const log=()=>page.evaluate(()=>window.__E2E__.steps.map(ctx=>[ctx.props.stepId,ctx.props.explicit,ctx.isActionValid()]));
+    assert.deepEqual(await log(),[]);
+    await page.evaluate(()=>window.__E2E__.conversation(true));
+    const steps=await log();
+    console.info("automatic onboarding",JSON.stringify(steps));
+    assert.deepEqual(steps,[["intro",false,true]]);
+    assert.equal(await page.locator("dialog[open]").count(),0);
+    const prompt=page.locator('textarea[name="prompt"]');
+    await prompt.fill("draft");
+    await page.evaluate(()=>window.__E2E__.steps.at(-1).props.complete());
+    const next=page.locator("[data-next]");
+    await next.waitFor();
+    assert.deepEqual(await log(),[["intro",false,false],["access",false,true]]);
+    await next.click();
+    assert.equal(await prompt.inputValue(),"draft");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.signs[0].props.complete();
+      env.steps[0].props.openSection("models");
+      env.start.props.openOnboarding("missing");
+    });
+    assert.equal(await page.locator("dialog[open]").count(),0);
+    await page.evaluate(()=>window.__E2E__.conversation(false));
+    await page.locator("[data-start]").click();
+    await next.waitFor();
+    assert.deepEqual((await log()).at(-1),["access",true,true]);
+    await page.evaluate(()=>window.__E2E__.removeStep());
+    await next.waitFor({state:"detached"});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.step();
+      env.conversation(true);
+    });
+    assert.deepEqual((await log()).at(-1),["intro",false,true]);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("welcome@1"));
+    const removed=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      return [env.steps.length,env.signs.length,[...env.steps,...env.signs].filter(ctx=>ctx.isActionValid()).length];
+    });
+    console.info("onboarding retired",JSON.stringify(removed));
+    assert.deepEqual(removed,[4,2,0]);
+  } finally { await page.close(); }
 }
 
 async function checkSettingsNotice(context,origin,locale) {

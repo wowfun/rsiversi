@@ -1258,7 +1258,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
 
   let mountedSlots = 0;
   for (const name of Object.keys(CLIENT_SLOT_CATALOG)) {
-    const child = name === "settings.launcher.notifications";
+    const child = name === "settings.launcher.notifications" || name === "settings.models.sign-in";
     assert.equal(slots.isDeclared(name), !child, `unexpected initial owner of ${name}`);
     const handle = child ? slots.declareSlot(name, CLIENT_SLOT_CATALOG[name], "page") : comp.handles[name];
     assert.ok(handle, `missing authority handle for ${name}`);

@@ -511,7 +511,7 @@ pre,
   flex-basis: 100%;
   overflow-wrap: anywhere;
 }
-[data-slot="sidebar.session.action"] { display: contents; }
+[data-slot="sidebar.session.action"], [data-slot="settings.onboarding"] { display: contents; }
 .rsi-pane-left :is(button:has(.rsi-icon), button:has(> [data-slot="sidebar.panellist"])) {
   display: inline-flex;
   align-items: center;
