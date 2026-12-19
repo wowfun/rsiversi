@@ -61,6 +61,13 @@ Older schema corpora are retained shape evidence: their hashes are checked, but
 they are not serialized Session inputs and are not decoded as such. The Store
 corpus exercises runtime read/refusal using actual database and payload bytes.
 
+Format 55 adds `ToolReviewStarted` for an explicitly enabled [automatic
+review](../permission/README.md). This atomic intent and start associates
+one prepared Language route and call ID with the pending Tool invocation.
+It carries no Tool authority. It never claims a Tool call or contributes to
+model input. The Tool intent or rejection holds the decision. An interrupted
+review is never an approval.
+
 Format 51 records a prepared Language or Image call's ID, route and retry
 policy in its model intent. The selected semantic request stays with the
 preparation. Its contents do not need encoding or hashing to name the call.
@@ -107,6 +114,11 @@ prompt policy or a preset with both values. A blank Session keeps that
 choice across Host restarts. A claim without the permission domain uses
 these frozen settings directly. The [Session permission domain](../permission/README.md)
 owns later selections and the initial policy for delegated children.
+
+The [permission domain](../permission/README.md) carries Session-only
+review decisions separately from frozen preset settings. Its exact scope
+uses the Tool request digest and typed execution coordinates. Domain
+version 2 rejects older payloads before execution.
 
 ## Message feedback
 

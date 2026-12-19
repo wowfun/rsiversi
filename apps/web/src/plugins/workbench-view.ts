@@ -522,8 +522,8 @@ export function mountWorkbenchApp(
     previous?.dispose();
   }
 
-  const permissionPresets = createPermissionPresets(doc, (mode, revision) =>
-    controller.executeSessionCommand("rsi.permission.select", mode, revision),
+  const permissionPresets = createPermissionPresets(doc, (command, mode, revision) =>
+    controller.executeSessionCommand(command, mode, revision),
     updateComposer);
 
   const permissionHost = doc.createElement("div");
@@ -4260,6 +4260,7 @@ export function mountWorkbenchApp(
   conversationBody.append(stackOutlet ? composerStack : nativeStack);
 
   const stopOwner = controller.hostOwner.subscribe(() => {
+    if (controller.store.getSnapshot().approvals.length) interactions.render(true);
     preset.sync();
     updatePlanMode();
     if (modelButton.parentNode) teamMode.bind(observations);

@@ -232,6 +232,7 @@ pub fn fact_references(record: &SessionFact) -> Result<ReferenceCollector> {
             | SessionFactBody::ContextCompactionInstalled { .. }
             | SessionFactBody::PluginContextCompacted { .. }
             | SessionFactBody::ModelIntent { .. }
+            | SessionFactBody::ToolReviewStarted { .. }
             | SessionFactBody::ModelStarted { .. }
             | SessionFactBody::ImageIntent { .. }
             | SessionFactBody::ImageStarted { .. }

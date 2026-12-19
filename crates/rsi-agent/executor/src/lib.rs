@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
 
+mod approval;
 mod checkpoint;
 mod compaction;
 mod controlled_work;
@@ -734,6 +735,7 @@ fn scan_turn(
             | SessionFactBody::ImageRequested { .. }
             | SessionFactBody::CancelRequested { .. }
             | SessionFactBody::ModelIntent { .. }
+            | SessionFactBody::ToolReviewStarted { .. }
             | SessionFactBody::ModelStarted { .. }
             | SessionFactBody::ImageIntent { .. }
             | SessionFactBody::ImageStarted { .. }

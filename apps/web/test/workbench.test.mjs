@@ -3011,3 +3011,68 @@ test("attachment progress stays off the draft store and failed items retain orde
   await controller.submitPrompt("send");
   assert.deepEqual(sent[0].slice(1).map(item => item.file.name),["one.txt","two.txt"]);
 });
+
+test("saved approval decisions require an owner and an accepted answer, even for a child Session", async () => {
+  const review = {can_remember:true, arguments:{command:"cat README"}, cwd:"/w/dir", sandbox:"read-only",
+    request_sha256:"a".repeat(64), execution:{binding:{location:{kind:"ssh",target:"build"},target_revision:22},workspace:"/w"}};
+  const item = {subject:{session_id:"child"}, id:"same", action:"run tool bash", review};
+  for (const [owner, response, saved] of [[false,true,false],[true,false,false],[true,"lost",false],[true,true,true]]) {
+    const calls = [];
+    const controller = new WorkbenchController({
+      onStatusChange:() => () => {}, subscribe:() => () => {},
+      async call(path, req) {
+        calls.push({path,req});
+        if (path.endsWith("/answer-approval/1/mutation")) {
+          if (response === "lost") throw Error("lost answer");
+          return {body:response};
+        }
+        if (path.endsWith("/commands/2/read")) return {body:{revision:{kind:"durable",control_seq:19}}};
+        throw Error("stale rule command");
+      },
+    });
+    controller.hostOwner.setState(owner);
+    controller.store.setState(s => ({...s, activeSessionId:"parent", approvals:[item]}));
+    assert.equal(await controller.answerApproval(item,false,"bash"),response === true);
+    assert.deepEqual(calls[0].req,{target:"parent",input:{owner:"child",id:"same",decision:"deny"}});
+    assert.equal(calls.length,saved ? 3 : 1);
+    if (!saved) continue;
+    assert.equal(calls[1].req.target,"child");
+    assert.ok(calls[2].path.endsWith("/execute-command/3/mutation"));
+    const {target,input} = calls[2].req;
+    assert.equal(target,"child");
+    assert.deepEqual(input.expected_revision,{kind:"durable",control_seq:19});
+    assert.equal(input.command,"rsi.permission.remember");
+    assert.deepEqual(input.arguments, {action:"save",rule:{allow:false,scope:{
+      tool_name:"bash", request_sha256:review.request_sha256, sandbox:"read-only", workspace:"/w",
+      coordinates:{path:"/w/dir",location:review.execution.binding.location},target_revision:22,
+    }}});
+    assert.deepEqual(controller.store.getSnapshot().approvals, []);
+    assert.equal(controller.store.getSnapshot().lastError, t("approval.unsaved",{error:"stale rule command"}));
+  }
+});
+
+test("a delayed approval receipt never saves to a newly selected Session", async () => {
+  const answer = Promise.withResolvers();
+  const writes = [];
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {}, subscribe:() => () => {},
+    async call(path, req) {
+      if (path.endsWith("/answer-approval/1/mutation")) return answer.promise;
+      if (path.endsWith("/commands/2/read")) return {body:{revision:{kind:"durable",control_seq:12}}};
+      writes.push(req);
+      return {body:{command:req.input.command,request_id:req.input.request_id,outcome:{kind:"committed",control_seq:13}}};
+    },
+  });
+  const item = {subject:{session_id:"first"},id:"p",action:"run tool read_file",review:{
+    can_remember:true,cwd:"/repo",sandbox:"workspace-write",request_sha256:"1".repeat(64),arguments:{path:"test"}}};
+  controller.hostOwner.setState(true);
+  controller.store.setState(s => ({...s, activeSessionId:"first",approvals:[item]}));
+  const sent = controller.answerApproval(item, true, "read_file");
+  controller.store.setState(s => ({...s, activeSessionId:"next", approvals:[]}));
+  answer.resolve({body:true});
+  assert(await sent);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].target,"first");
+  assert.equal(writes[0].input.arguments.rule.allow,true);
+  assert.deepEqual(writes[0].input.arguments.rule.scope.coordinates,{location:{kind:"local"},path:"/repo"});
+});

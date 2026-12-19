@@ -1,5 +1,10 @@
 # rsi-agent-turn-protocol
 
+Tool approval resolution is claim-bound. The Kernel returns the
+[Session's current policy](../permission/README.md) and, for automatic
+review, the exact language route of the producing Step or parent program.
+An unavailable route cannot be replaced by the Host default.
+
 Regional compaction binds the plugin's selection to the observed native Fact
 cut and open Turn. Only the driver retaining that Turn's live claim may
 dispatch a model request. Its effect identity identifies the installed summary.

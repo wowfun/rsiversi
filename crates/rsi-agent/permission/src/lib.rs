@@ -1,4 +1,4 @@
-//! Session-owned permission selection.
+//! Session-owned permission selection and prepared-action rules.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -10,104 +10,121 @@ use rsi_agent_composition_protocol::{
     SessionProjectionContext, session_permission_domain,
 };
 use rsi_agent_session_protocol::{
-    CommandArguments, ContributionId, ProjectionValue, SessionCommandDescriptor, SessionPermission,
+    CommandArguments, ContributionId, PermissionRule, PermissionScope, PermissionState,
+    ProjectionValue, SessionCommandDescriptor, SessionPermission,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-/// Contributes the Session domain and its structured permission command.
+/// Contributes the permission domain and its owner commands.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PermissionFactory;
 
 #[derive(Debug)]
-struct Select(DomainHandle<Option<SessionPermission>>);
+enum Edit {
+    Select,
+    Remember,
+    Review,
+}
+
+#[derive(Debug)]
+struct Editor {
+    state: DomainHandle<Option<PermissionState>>,
+    edit: Edit,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Change {
+    Save { rule: PermissionRule },
+    Forget { scope: PermissionScope },
+}
+
+fn check_sandbox(
+    header: &rsi_agent_session_protocol::SessionHeader,
+    requested: rsi_sandbox::SandboxMode,
+) -> ContributionResult<()> {
+    if SessionPermission::bounded_sandbox(header, requested) != requested {
+        return Err(invalid(
+            "Permission selection exceeds the delegated sandbox",
+        ));
+    }
+    Ok(())
+}
 
 #[async_trait]
-impl SessionCommand for Select {
+impl SessionCommand for Editor {
     async fn execute(
         &self,
         ctx: &SessionCommandContext,
         args: &CommandArguments,
         stop: CancellationToken,
     ) -> ContributionResult<SessionCommandOutput> {
+        use serde::Deserialize as _;
         if stop.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let next = if let Some(name) = args.value().as_str() {
-            SessionPermission::standard(name.trim()).map_err(invalid)?
-        } else {
-            serde::Deserialize::deserialize(args.value()).map_err(invalid)?
-        };
-        if SessionPermission::bounded_sandbox(&ctx.header, next.sandbox) != next.sandbox {
-            return Err(invalid(
-                "Permission selection exceeds the delegated sandbox",
-            ));
+        let (revision, current) = self.state.current(&ctx.domains).map_err(invalid)?;
+        let mut state = current.unwrap_or_default();
+        match self.edit {
+            Edit::Select => {
+                let next = if let Some(name) = args.value().as_str() {
+                    SessionPermission::standard(name.trim()).map_err(invalid)?
+                } else {
+                    SessionPermission::deserialize(args.value()).map_err(invalid)?
+                };
+                check_sandbox(&ctx.header, next.sandbox)?;
+                state.selection = Some(next);
+            }
+            Edit::Review => {
+                state.auto_review = bool::deserialize(args.value()).map_err(invalid)?;
+            }
+            Edit::Remember => match Change::deserialize(args.value()).map_err(invalid)? {
+                Change::Save { rule } => {
+                    check_sandbox(&ctx.header, rule.scope.sandbox)?;
+                    if rule.scope.coordinates.location() != ctx.header.coordinates().location() {
+                        return Err(invalid("Rule belongs to another execution location"));
+                    }
+                    if let Some(saved) = state.rules.iter_mut().find(|r| r.scope == rule.scope) {
+                        saved.allow = rule.allow;
+                    } else {
+                        state.rules.push(rule);
+                    }
+                }
+                Change::Forget { scope } => state.rules.retain(|r| r.scope != scope),
+            },
         }
-        let view = ctx
-            .domains
-            .iter()
-            .find(|view| view.snapshot.identity().id() == SessionPermission::DOMAIN)
-            .ok_or_else(|| invalid("Session permission domain missing"))?;
-        Ok(vec![
-            self.0
-                .propose(view.revision, &Some(next))
-                .map_err(invalid)?,
-        ]
-        .into())
+        let next = (state != PermissionState::default()).then_some(state);
+        Ok(vec![self.state.propose(revision, &next).map_err(invalid)?].into())
     }
 }
-
-#[cfg(test)]
-rsi_persistence_testkit::payload_contract!(
-    persistence_permission,
-    Option<SessionPermission>,
-    SessionPermission::VERSION,
-    format!(
-        "tests/fixtures/persistence/permission-v{}.json",
-        SessionPermission::VERSION
-    ),
-    {
-        use rsi_agent_session_protocol::ApprovalPromptPolicy;
-        use rsi_sandbox::SandboxMode;
-        vec![
-            None,
-            Some(SessionPermission {
-                preset: "danger-full-access".into(),
-                sandbox: SandboxMode::DangerFullAccess,
-                approval: ApprovalPromptPolicy::Never,
-            }),
-            Some(SessionPermission {
-                preset: "workspace-write".into(),
-                sandbox: SandboxMode::WorkspaceWrite,
-                approval: ApprovalPromptPolicy::Ask,
-            }),
-        ]
-    }
-);
 
 #[derive(serde::Serialize)]
 struct Effective<'a> {
     preset: Option<&'a str>,
     sandbox: rsi_sandbox::SandboxMode,
     approval: rsi_agent_session_protocol::ApprovalPromptPolicy,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto_review: bool,
+    #[serde(skip_serializing_if = "<[PermissionRule]>::is_empty")]
+    rules: &'a [PermissionRule],
 }
 
+#[derive(Debug)]
+struct PolicyView(DomainHandle<Option<PermissionState>>);
+
 #[async_trait]
-impl SessionProjection for Select {
+impl SessionProjection for PolicyView {
     async fn project(
         &self,
         ctx: &SessionProjectionContext,
         _: CancellationToken,
     ) -> ContributionResult<ProjectionValue> {
-        let view = ctx
-            .domains()
-            .iter()
-            .find(|view| view.snapshot.identity().id() == SessionPermission::DOMAIN)
-            .ok_or_else(|| invalid("Session permission domain missing"))?;
         let header = ctx.header();
-        let selected = self.0.decode(&view.snapshot).map_err(invalid)?;
-        let permission = selected.as_ref().or(header.settings().permission());
+        let (_, selected) = self.0.current(ctx.domains()).map_err(invalid)?;
+        let state = selected.unwrap_or_default();
+        let permission = state.selection.as_ref().or(header.settings().permission());
         ProjectionValue::encode(&Effective {
             preset: permission.map(|value| value.preset.as_str()),
             sandbox: SessionPermission::bounded_sandbox(
@@ -118,6 +135,8 @@ impl SessionProjection for Select {
                 || SessionPermission::initial_approval(header),
                 |value| value.approval,
             ),
+            auto_review: state.auto_review,
+            rules: &state.rules,
         })
         .map_err(invalid)
     }
@@ -141,58 +160,82 @@ impl PluginFactory for PermissionFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let fail = |error: rsi_agent_composition_protocol::DomainError| {
-            MetaError::Activation(error.to_string())
-        };
-        let definition = session_permission_domain().map_err(fail)?;
+        let definition =
+            session_permission_domain().map_err(|e| MetaError::Activation(e.to_string()))?;
         let context = plan.context().registration_context()?;
         let (state, domain) = definition
             .register(plan.local::<DomainRegistrarContract>()?.as_ref(), &context)
-            .map_err(fail)?;
-        let id =
-            ContributionId::new(SessionPermission::COMMAND).expect("static permission command");
-        let descriptor = SessionCommandDescriptor::new(
-            id.clone(),
-            "permission",
-            "Select this Session's permission preset",
-            true,
-            Some(rsi_agent_session_protocol::ComposerCommandInput::Text {
-                attachments: false,
-                hint: "<preset>".into(),
-            }),
-        )
-        .map_err(|e| MetaError::Activation(e.to_string()))?;
+            .map_err(|e| MetaError::Activation(e.to_string()))?;
         let registrar = plan.local::<ContributionRegistrarContract>()?;
-        let selection = Arc::new(Select(state));
-        let command = registrar
-            .register(
-                &context,
-                ContributionRegistration::new(
-                    id,
-                    10,
-                    ContributionKind::Command(SessionCommandRegistration::new(
-                        descriptor,
-                        selection.clone(),
-                    )),
-                ),
+        let mut registrations = Vec::with_capacity(4);
+        for (edit, id, name, description) in [
+            (
+                Edit::Select,
+                SessionPermission::COMMAND,
+                "permission",
+                "Select this Session's permission preset",
+            ),
+            (
+                Edit::Remember,
+                SessionPermission::REMEMBER,
+                "remember-permission",
+                "Save or revoke one exact prepared action",
+            ),
+            (
+                Edit::Review,
+                SessionPermission::AUTO_REVIEW,
+                "auto-review",
+                "Enable or disable automatic review for this Session",
+            ),
+        ] {
+            let id = ContributionId::new(id).expect("static permission command");
+            let descriptor = SessionCommandDescriptor::new(
+                id.clone(),
+                name,
+                description,
+                !matches!(edit, Edit::Remember),
+                matches!(edit, Edit::Select).then(|| {
+                    rsi_agent_session_protocol::ComposerCommandInput::Text {
+                        attachments: false,
+                        hint: "<preset>".into(),
+                    }
+                }),
             )
             .map_err(|e| MetaError::Activation(e.to_string()))?;
-        let view = registrar
-            .register(
-                &context,
-                ContributionRegistration::new(
-                    ContributionId::new(SessionPermission::VIEW).expect("static permission view"),
-                    10,
-                    ContributionKind::Projection(selection),
-                ),
-            )
-            .map_err(|e| MetaError::Activation(e.to_string()))?;
+            let command = SessionCommandRegistration::new(
+                descriptor,
+                Arc::new(Editor {
+                    state: state.clone(),
+                    edit,
+                }),
+            );
+            registrations.push(
+                registrar
+                    .register(
+                        &context,
+                        ContributionRegistration::new(id, 10, ContributionKind::Command(command)),
+                    )
+                    .map_err(|e| MetaError::Activation(e.to_string()))?,
+            );
+        }
+        registrations.push(
+            registrar
+                .register(
+                    &context,
+                    ContributionRegistration::new(
+                        ContributionId::new(SessionPermission::VIEW)
+                            .expect("static permission view"),
+                        10,
+                        ContributionKind::Projection(Arc::new(PolicyView(state))),
+                    ),
+                )
+                .map_err(|e| MetaError::Activation(e.to_string()))?,
+        );
         plan.defer(
             "withdraw Session permission",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(command);
-                    drop(view);
+                    drop(registrations);
                     drop(domain);
                     Ok(())
                 })
@@ -200,3 +243,50 @@ impl PluginFactory for PermissionFactory {
         )
     }
 }
+
+#[cfg(test)]
+rsi_persistence_testkit::payload_contract!(
+    persistence_permission,
+    Option<PermissionState>,
+    SessionPermission::VERSION,
+    format!(
+        "tests/fixtures/persistence/permission-v{}.json",
+        SessionPermission::VERSION
+    ),
+    {
+        use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation};
+        vec![
+            None,
+            Some(PermissionState {
+                selection: Some(SessionPermission::standard("danger-full-access").unwrap()),
+                ..Default::default()
+            }),
+            Some(PermissionState {
+                selection: Some(SessionPermission::standard("workspace-write").unwrap()),
+                auto_review: true,
+                rules: vec![PermissionRule {
+                    scope: PermissionScope {
+                        tool_name: "read_file".into(),
+                        request_sha256: "a".repeat(64),
+                        coordinates: ExecutionCoordinates::new(ExecutionLocation::Local, "/work")
+                            .unwrap(),
+                        target_revision: Some(0),
+                        workspace: None,
+                        sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+                    },
+                    allow: true,
+                }],
+            }),
+        ]
+    },
+    |path: &std::path::Path, version| {
+        use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot, DomainStateValue};
+        rsi_persistence_testkit::payload::verify::<Option<SessionPermission>>(path, version);
+        let old = DomainSnapshot::new(
+            DomainIdentity::new(SessionPermission::DOMAIN, version).unwrap(),
+            DomainStateValue::encode(&SessionPermission::standard("workspace-write").unwrap())
+                .unwrap(),
+        );
+        assert!(PermissionState::from_snapshot(&old).is_err());
+    }
+);

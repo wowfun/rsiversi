@@ -1297,13 +1297,16 @@ async fn frozen_prompt_policy_requires_a_live_claim() {
         .await
         .unwrap()
         .unwrap();
+    let origin = rsi_agent_session_protocol::ToolOrigin::Model {
+        effect_id: rsi_agent_session_protocol::EffectId::new("source").unwrap(),
+    };
     assert_eq!(
-        kernel.approval_prompt_policy(&claim).await.unwrap(),
-        rsi_agent_session_protocol::ApprovalPromptPolicy::Ask,
+        kernel.approval_policy(&claim, &origin).await.unwrap().mode,
+        rsi_agent_turn_protocol::ApprovalMode::Ask,
     );
     drop(lease);
     assert!(matches!(
-        kernel.approval_prompt_policy(&claim).await,
+        kernel.approval_policy(&claim, &origin).await,
         Err(TurnError::StaleClaim)
     ));
     kernel.shutdown(worker).await.unwrap();

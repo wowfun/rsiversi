@@ -1,0 +1,228 @@
+{
+  "payload": {
+    "version": 2,
+    "schema": {
+      "root": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/0"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "definitions": [
+        {
+          "type": "object",
+          "properties": {
+            "selection": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/1"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "auto_review": {
+              "type": "boolean"
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/4"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "preset": {
+              "type": "string"
+            },
+            "sandbox": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/2"
+                }
+              ]
+            },
+            "approval": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/3"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "preset",
+            "sandbox",
+            "approval"
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "read-only"
+            },
+            {
+              "type": "string",
+              "const": "workspace-write"
+            },
+            {
+              "type": "string",
+              "const": "danger-full-access"
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "string",
+              "const": "ask"
+            },
+            {
+              "type": "string",
+              "const": "never"
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/5"
+                }
+              ]
+            },
+            "allow": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "scope",
+            "allow"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tool_name": {
+              "type": "string"
+            },
+            "request_sha256": {
+              "type": "string"
+            },
+            "coordinates": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/6"
+                }
+              ]
+            },
+            "target_revision": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "workspace": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sandbox": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/2"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool_name",
+            "request_sha256",
+            "coordinates",
+            "sandbox"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "location": {
+              "$ref": "#/definitions/7"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "location",
+            "path"
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "local"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/8"
+                    }
+                  ]
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "ssh"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "target"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "samples": [
+      "null",
+      "{\"selection\":{\"preset\":\"danger-full-access\",\"sandbox\":\"danger-full-access\",\"approval\":\"never\"}}",
+      "{\"selection\":{\"preset\":\"workspace-write\",\"sandbox\":\"workspace-write\",\"approval\":\"ask\"},\"auto_review\":true,\"rules\":[{\"scope\":{\"tool_name\":\"read_file\",\"request_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"coordinates\":{\"location\":{\"kind\":\"local\"},\"path\":\"/work\"},\"target_revision\":0,\"sandbox\":\"workspace-write\"},\"allow\":true}]}"
+    ]
+  },
+  "sha256": "4baf91cf855050f0acf474c7fb3dc687a0cf5a2dd4fe49bd6ed1bcbc70389cdd"
+}

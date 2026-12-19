@@ -1,5 +1,12 @@
 # Web document runtime
 
+Only a Host owner sees the option to save the decision for a prepared
+Tool marked `can_remember`. After the one-time answer succeeds, the client
+sends a separate revision-checked change to the Session that owns the
+request. A refused or lost answer never causes a rule write. Unknown rule
+outcomes use the normal command receipt lookup. The [permission domain](../../../crates/rsi-agent/permission/README.md)
+is the source of saved rules and the automatic review switch.
+
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
 The release document loads one minified JavaScript shell and one stylesheet.
 Source Map v3 files accompany both assets. The development profile exposes

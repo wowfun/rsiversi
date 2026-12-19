@@ -547,6 +547,7 @@ impl ContextFold {
         | SessionFactBody::CancelRequested { turn_id, .. }
         | SessionFactBody::WorkspaceTouched { turn_id, .. }
         | SessionFactBody::ContextCompactionInstalled { turn_id, .. }
+        | SessionFactBody::ToolReviewStarted { turn_id, .. }
         | SessionFactBody::ModelStarted { turn_id, .. }
         | SessionFactBody::ImageIntent { turn_id, .. }
         | SessionFactBody::ImageStarted { turn_id, .. } = fact.body()
@@ -1160,6 +1161,7 @@ impl ContextFold {
             | SessionFactBody::CancelRequested { .. }
             | SessionFactBody::WorkspaceTouched { .. }
             | SessionFactBody::ContextCompactionInstalled { .. }
+            | SessionFactBody::ToolReviewStarted { .. }
             | SessionFactBody::ModelStarted { .. }
             | SessionFactBody::ImageIntent { .. }
             | SessionFactBody::ImageStarted { .. } => return Ok(owner),

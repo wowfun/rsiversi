@@ -1278,6 +1278,8 @@ impl Driver {
                 (turn_policy.sandbox, middleware)
             }
         };
+        let needs_elevation =
+            prepared.requires_full_access() && turn_policy.sandbox != SandboxMode::DangerFullAccess;
         let (require_approval, rejection, native_short_circuit) = self
             .tool_policy_decision(
                 claim,
@@ -1287,9 +1289,7 @@ impl Driver {
                     name,
                     arguments: &invocation.call().arguments,
                     sandbox: execution_mode,
-                    require_approval: turn_policy.require_approval
-                        || (prepared.requires_full_access()
-                            && turn_policy.sandbox != SandboxMode::DangerFullAccess),
+                    require_approval: turn_policy.require_approval || needs_elevation,
                 },
                 origin,
                 cancellation,
@@ -1361,30 +1361,59 @@ impl Driver {
         };
         let mut approval = None;
         if let Some(reason) = reason {
-            let request = ApprovalRequest {
-                subject: ApprovalSubject::new(
-                    claim.session_id().as_str(),
-                    claim.turn_id().as_str(),
-                    effect_id.as_str(),
-                )
-                .map_err(|error| failed("approval.invalid_subject", error.to_string()))?,
-                id: format!("{}:{}", claim.turn_id().as_str(), effect_id.as_str()),
-                action: format!("run tool {name}"),
-                reason,
-                review: Some(
-                    tool_approval_review(
+            let policy = self
+                .turns
+                .approval_policy(claim, origin)
+                .await
+                .map_err(execution_support::turn_failure)?;
+            let within_ceiling = execution_mode == turn_policy.sandbox && !needs_elevation;
+            approval = match crate::approval::resolve(
+                policy,
+                &name,
+                identity.request_sha256(),
+                claim.working_coordinates(),
+                execution_mode,
+                execution_review.as_ref(),
+                within_ceiling,
+            ) {
+                crate::approval::Resolution::Answer(outcome) => Some(outcome),
+                crate::approval::Resolution::Ask(reviewer) => {
+                    let request = ApprovalRequest {
+                        subject: ApprovalSubject::new(
+                            claim.session_id().as_str(),
+                            claim.turn_id().as_str(),
+                            effect_id.as_str(),
+                        )
+                        .map_err(|error| failed("approval.invalid_subject", error.to_string()))?,
+                        id: format!("{}:{}", claim.turn_id().as_str(), effect_id.as_str()),
+                        action: format!("run tool {name}"),
+                        reason,
+                        review: Some(
+                            tool_approval_review(
+                                claim,
+                                &arguments,
+                                &identity,
+                                execution_mode,
+                                within_ceiling
+                                    && composition.domains().contains(
+                                        rsi_agent_session_protocol::SessionPermission::DOMAIN,
+                                    ),
+                                execution_review,
+                            )
+                            .map_err(fatal)?,
+                        ),
+                    };
+                    self.request_tool_approval(
                         claim,
-                        &arguments,
-                        &identity,
-                        execution_mode,
-                        execution_review,
+                        request,
+                        reviewer.map(|model| (model, &identity)),
+                        gate.as_mut(),
+                        &token,
+                        stop,
                     )
-                    .map_err(fatal)?,
-                ),
+                    .await?
+                }
             };
-            approval = self
-                .request_tool_approval(claim, request, gate.as_mut(), &token, stop)
-                .await?;
             if approval.is_none() {
                 gate = Some(ToolGate::Decided(ToolDecision::Denied {
                     reason: "Application withdrew its native Tool invocation during approval"
@@ -2086,33 +2115,41 @@ impl Driver {
         &self,
         claim: &TurnClaim,
         request: ApprovalRequest,
+        reviewer: Option<(rsi_ai_protocol::ModelRef, &ToolResultIdentity)>,
         gate: Option<&mut ToolGate>,
         token: &CancellationToken,
         stop: &CancellationToken,
     ) -> std::result::Result<Option<rsi_approval_protocol::ApprovalOutcome>, DriveFailure> {
-        if self
-            .turns
-            .approval_prompt_policy(claim)
-            .await
-            .map_err(execution_support::turn_failure)?
-            == rsi_agent_session_protocol::ApprovalPromptPolicy::Never
-        {
-            return Ok(Some(rsi_approval_protocol::ApprovalOutcome {
-                decision: ApprovalDecision::Deny,
-                answerer: "rsi.permission.never".into(),
-                reason: Some("Session approval policy denies calls requiring approval".into()),
-            }));
-        }
-        let parking = EXECUTOR_LANE_PARKING
-            .try_with(Clone::clone)
-            .map_err(|error| fatal(error.to_string()))?;
-        let waiting = self
-            .turns
-            .park_human_wait(claim, parking)
-            .await
-            .map_err(execution_support::turn_failure)?;
+        let waiting = if reviewer.is_none() {
+            let parking = EXECUTOR_LANE_PARKING
+                .try_with(Clone::clone)
+                .map_err(|error| fatal(error.to_string()))?;
+            Some(
+                self.turns
+                    .park_human_wait(claim, parking)
+                    .await
+                    .map_err(execution_support::turn_failure)?,
+            )
+        } else {
+            None
+        };
         let ask_stop = token.child_token();
-        let ask = self.approval.ask(request, ask_stop.clone());
+        let ask = async {
+            match reviewer {
+                Some((model, identity)) => {
+                    crate::approval::review(
+                        self,
+                        claim,
+                        identity,
+                        model,
+                        &request,
+                        ask_stop.clone(),
+                    )
+                    .await
+                }
+                None => self.approval.ask(request, ask_stop.clone()).await,
+            }
+        };
         tokio::pin!(ask);
         let outcome = tokio::select! {
             biased;
@@ -2131,7 +2168,10 @@ impl Driver {
             } => { ask_stop.cancel(); let _ = ask.await; None },
             outcome = &mut ask => Some(outcome),
         };
-        let resumed = waiting.resume(token.clone()).await;
+        let resumed = match waiting {
+            Some(waiting) => waiting.resume(token.clone()).await,
+            None => Ok(()),
+        };
         if stop.is_cancelled() {
             return Err(DriveFailure::Stopped);
         }
@@ -2646,9 +2686,16 @@ fn tool_approval_review(
     arguments: &serde_json::Value,
     identity: &ToolResultIdentity,
     execution_mode: SandboxMode,
+    remember: bool,
     execution: Option<rsi_execution::ExecutionReview>,
 ) -> serde_json::Result<rsi_approval_protocol::ApprovalReview> {
     Ok(rsi_approval_protocol::ApprovalReview {
+        can_remember: remember
+            && (execution.is_some()
+                || matches!(
+                    claim.working_coordinates().location(),
+                    rsi_agent_session_protocol::ExecutionLocation::Local
+                )),
         execution,
         arguments: arguments.clone(),
         cwd: claim.working_coordinates().path().to_owned(),

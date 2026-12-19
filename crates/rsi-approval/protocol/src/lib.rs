@@ -96,6 +96,9 @@ impl ApprovalSubject {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalReview {
+    /// The owner can save this prepared scope through a separate Session command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_remember: bool,
     /// Exact target lease and optional process-plan correlation, separate from the arguments digest.
     pub execution: Option<rsi_execution_protocol::ExecutionReview>,
     /// Canonical prepared arguments, without truncation.

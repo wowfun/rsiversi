@@ -238,3 +238,174 @@ async fn assert_restored_permission(
     .unwrap();
     assert_eq!(saved, Some(selected));
 }
+
+async fn policy(handle: &Arc<dyn rsi_session_protocol::SessionHandle>) -> serde_json::Value {
+    let mut updates = handle.observe_projections().await.unwrap();
+    let view = updates.next().await.unwrap().unwrap();
+    view.snapshot()
+        .entries()
+        .iter()
+        .find(|entry| entry.producer().as_str() == SessionPermission::VIEW)
+        .unwrap()
+        .view()
+        .unwrap()
+        .value()
+        .clone()
+}
+
+async fn edit(
+    handle: &Arc<dyn rsi_session_protocol::SessionHandle>,
+    command: &str,
+    id: &str,
+    args: serde_json::Value,
+) -> SessionCommandInvocation {
+    SessionCommandInvocation {
+        command: ContributionId::new(command).unwrap(),
+        request_id: DomainRequestId::new(id).unwrap(),
+        expected_revision: handle.commands().await.unwrap().revision(),
+        arguments: CommandArguments::new(args).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn owner_rules_survive_restart_without_changing_the_default_or_granting_paired_devices_authority()
+ {
+    use rsi_api_protocol::{ApiError, CallOrigin};
+    use serde_json::json;
+    let fixture = fixture("http://127.0.0.1:1");
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "remember-owner").await;
+    handle.prepare_application_commands(None).await.unwrap();
+    let id = handle.header().await.unwrap().session_id().clone();
+    let scope = json!({"tool_name":"read_file","request_sha256":"a".repeat(64),
+        "coordinates":handle.header().await.unwrap().coordinates(),"sandbox":"read-only"});
+    let rule = json!({"scope":scope,"allow":true});
+    let save = json!({"action":"save","rule":rule});
+    let command = edit(
+        &handle,
+        SessionPermission::REMEMBER,
+        "save-read",
+        save.clone(),
+    )
+    .await;
+    let device = running
+        .device_administration()
+        .unwrap()
+        .register("paired reviewer")
+        .await
+        .unwrap();
+    let origin = CallOrigin::Device(
+        running
+            .device_authentication()
+            .unwrap()
+            .authenticate(&device.token)
+            .unwrap(),
+    );
+    let result = wire_at(
+        &running,
+        origin,
+        rsi_session_api::Operation::ExecuteCommand.spec(),
+        json!({"target":id,"input":command}),
+    )
+    .await;
+    assert!(matches!(result, Err(ApiError::Unauthorized)), "{result:?}");
+    assert!(policy(&handle).await.get("rules").is_none());
+    let receipt = handle.execute_command(command.clone()).await.unwrap();
+    let enable = edit(
+        &handle,
+        SessionPermission::AUTO_REVIEW,
+        "enable-review",
+        json!(true),
+    )
+    .await;
+    handle.execute_command(enable).await.unwrap();
+    let mut malformed = save;
+    malformed["rule"]["scope"]["request_sha256"] = json!("*");
+    let invalid = edit(
+        &handle,
+        SessionPermission::REMEMBER,
+        "invalid-scope",
+        malformed,
+    )
+    .await;
+    assert!(handle.execute_command(invalid).await.is_err());
+    assert_eq!(policy(&handle).await["rules"], json!([rule]));
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+
+    let running = fixture.boot().await;
+    let handle = running
+        .session_service()
+        .unwrap()
+        .attach(&id)
+        .await
+        .unwrap();
+    assert_eq!(
+        handle.command_status(&command.request_id).await.unwrap(),
+        Some(receipt)
+    );
+    let current = policy(&handle).await;
+    assert_eq!(current["auto_review"], true);
+    assert_eq!(current["rules"], json!([rule]));
+    let other = create_standard_session(&running, &fixture, "remember-other").await;
+    let fresh = policy(&other).await;
+    assert!(fresh.get("auto_review").is_none() && fresh.get("rules").is_none());
+    let forget = edit(
+        &handle,
+        SessionPermission::REMEMBER,
+        "forget-read",
+        json!({"action":"forget","scope":scope}),
+    )
+    .await;
+    handle.execute_command(forget).await.unwrap();
+    assert!(policy(&handle).await.get("rules").is_none());
+    let disable = edit(
+        &handle,
+        SessionPermission::AUTO_REVIEW,
+        "disable-review",
+        json!(false),
+    )
+    .await;
+    handle.execute_command(disable).await.unwrap();
+    assert_eq!(policy(&handle).await, fresh);
+    drop((handle, other));
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn interrupted_rule_command_has_the_same_restart_boundary_as_its_receipt() {
+    use serde_json::json;
+    let fixture = fixture("http://127.0.0.1:1");
+    let running = fixture.boot().await;
+    let handle = create_standard_session(&running, &fixture, "remember-crash").await;
+    handle.prepare_application_commands(None).await.unwrap();
+    let id = handle.header().await.unwrap().session_id().clone();
+    let command=edit(&handle,SessionPermission::REMEMBER,"interrupt-save",json!({
+        "action":"save","rule":{"scope":{"tool_name":"read_file","request_sha256":"a".repeat(64),
+            "coordinates":handle.header().await.unwrap().coordinates(),"sandbox":"read-only"},"allow":true}
+    })).await;
+    let mut pending = handle.execute_command(command.clone());
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    drop(pending);
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+    let running = fixture.boot().await;
+    let handle = running
+        .session_service()
+        .unwrap()
+        .attach(&id)
+        .await
+        .unwrap();
+    let committed = handle
+        .command_status(&command.request_id)
+        .await
+        .unwrap()
+        .is_some();
+    let view = policy(&handle).await;
+    assert_eq!(view.get("rules").is_some(), committed);
+    assert!(view.get("auto_review").is_none());
+    handle.execute_command(command).await.unwrap();
+    assert_eq!(policy(&handle).await["rules"].as_array().unwrap().len(), 1);
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+}

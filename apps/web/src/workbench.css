@@ -2645,6 +2645,20 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   min-inline-size: 0;
 }
 
+.rsi-approval-remember:not([hidden]) {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.rsi-approval-remember input[type="checkbox"] {
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+  accent-color: var(--rsi-text);
+}
+
 .rsi-review-controls, .rsi-review-controls label {
   display: grid;
   gap: 6px;
@@ -3132,6 +3146,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
     flex: none;
     & > svg:first-child { display: block; }
     & > span { display: none; }
+    &[data-auto]::before { content: attr(data-auto); font-weight: 600; }
   }
   .rsi-composer-bar [data-action="model-options"] {
     container: model-control / inline-size;
@@ -7307,7 +7322,7 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
   border-color: var(--rsi-border);
 }
 .rsi-permission-label { font-weight: 600; font-size: 0.88rem; }
-.rsi-permission-desc { font-size: 0.78rem; color: var(--rsi-text-muted); }
+.rsi-permission-desc { overflow-wrap: anywhere; font-size: 0.78rem; color: var(--rsi-text-muted); }
 .rsi-risk-dialog h2 { margin: 0; font-size: 1.125rem; }
 @media (pointer: coarse) {
   .rsi-risk-dialog button { min-height: 44px; min-width: 44px; }

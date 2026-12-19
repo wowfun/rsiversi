@@ -225,7 +225,9 @@ question ID or an approval ID and owning Session. Its boolean reply says
 whether the live hold took effect. Holds have the same Session reach as answers.
 The separate owner-only `rsi.permission.remember` command follows
 [Session permission](../../rsi-agent/permission/README.md) and never implies
-answer authority. For interactions the client checks requested Session ownership,
+answer authority. Session API 78 adds the review's optional `can_remember`
+hint. An owner can submit a separate change to the exact owning Session
+after a positive receipt for either allow or deny. For interactions the client checks requested Session ownership,
 then the [snapshot](../session-protocol/README.md) admits counts, unique
 identities and retention. Invalid remote shapes are API errors. Exhausted
 local retention remains a capacity error.

@@ -1,7 +1,7 @@
 import type { PermissionPolicy } from "./setup-store.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
-import { SESSION_API, sameCommandRevision, type CommandRevisionWire, type WorkbenchController } from "./session-store.ts";
+import { SESSION_API, sameCommandRevision, type CommandRevisionWire, type PermissionRule, type WorkbenchController } from "./session-store.ts";
 
 export interface Subagent {
   sessionId: string;
@@ -75,14 +75,15 @@ export interface TeamSummary {
 }
 export interface ProjectedTeam {value: TeamSummary; revision: CommandRevisionWire}
 
-export interface ProjectedPermission {value: PermissionPolicy; revision: CommandRevisionWire}
+type SessionPermission = PermissionPolicy & {auto_review?:boolean; rules?: PermissionRule[]};
+export interface ProjectedPermission {value: SessionPermission; revision: CommandRevisionWire}
 
 type Projection<Producer, Value> = {producer: Producer; content:{kind:string; value?:Value | null}};
 type ProjectionFrame = {
   selected_preset?: string;
   cursor: {kind:"draft"; revision:number} | {kind:"durable"; control_seq:number; fact_seq:number};
   entries: (
-    | Projection<"rsi.permission.view", PermissionPolicy>
+    | Projection<"rsi.permission.view", SessionPermission>
     | Projection<"rsi.team.view", TeamSummary>
     | Projection<"rsi.todo.view", Todo[]>
     | Projection<"rsi.goal.view", {goal?:SessionGoal | null}>

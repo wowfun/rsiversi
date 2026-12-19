@@ -1,5 +1,12 @@
 # rsi-agent-kernel
 
+Before a required Tool approval the Kernel reads the latest committed
+[permission domain](../permission/README.md), rechecks the Turn claim and
+resolves the producing model from the existing Tool source proof. A
+program's nested call takes its selection from the started parent effect.
+`ToolReviewStarted` is evidence only. It leaves the pending call, effect
+admission, sibling order and recovery state untouched.
+
 For a new `spawn_agent` delegation the Kernel reads the Host's optional
 `rsi.subagent` namespace. `max_depth` counts child edges from the main agent.
 Zero disables new delegation. `max_live` counts active descendants throughout

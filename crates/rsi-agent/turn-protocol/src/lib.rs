@@ -1772,14 +1772,49 @@ pub trait HumanWait: fmt::Debug + Send + 'static {
     async fn resume(self: Box<Self>, cancellation: CancellationToken) -> Result<()>;
 }
 
+/// Resolution after exact Session rules and ordinary Tool policy.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ApprovalMode {
+    /// Do not ask an answerer.
+    Never,
+    /// Ask the configured live service.
+    Ask,
+    /// Use only the producing Step's language route, if available.
+    Review(Option<rsi_ai_protocol::ModelRef>),
+}
+
+/// Session policy captured for a prepared action under a live Turn claim.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ToolApprovalPolicy {
+    /// Unmatched approval resolution. Never takes precedence over rules.
+    pub mode: ApprovalMode,
+    /// Independently remembered exact rules.
+    pub rules: Vec<rsi_agent_session_protocol::PermissionRule>,
+}
+
+impl ToolApprovalPolicy {
+    /// Selection without the Session permission editor.
+    pub fn configured(header: &SessionHeader) -> Self {
+        let mode = match header.settings().approval_prompt_policy() {
+            rsi_agent_session_protocol::ApprovalPromptPolicy::Ask => ApprovalMode::Ask,
+            rsi_agent_session_protocol::ApprovalPromptPolicy::Never => ApprovalMode::Never,
+        };
+        Self {
+            mode,
+            rules: Vec::new(),
+        }
+    }
+}
+
 /// Executor-facing Kernel port.
 #[async_trait]
 pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
     /// Resolves whether a required Tool approval may ask an answerer for this claim.
-    async fn approval_prompt_policy(
+    async fn approval_policy(
         &self,
         claim: &TurnClaim,
-    ) -> Result<rsi_agent_session_protocol::ApprovalPromptPolicy> {
+        _origin: &rsi_agent_session_protocol::ToolOrigin,
+    ) -> Result<ToolApprovalPolicy> {
         if self
             .composition(claim)?
             .domains()
@@ -1787,7 +1822,7 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         {
             return Err(TurnError::ExecutionUnavailable);
         }
-        Ok(claim.header().settings().approval_prompt_policy())
+        Ok(ToolApprovalPolicy::configured(claim.header()))
     }
     /// Checks or changes the workspace on behalf of the exact active extension Tool.
     async fn tool_working_directory(

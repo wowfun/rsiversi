@@ -362,6 +362,17 @@ function pending<T extends {deadline_ms:number|null}>(items: Waiting<T>[]):T[] {
   return items.map(({request, deadline_ms}) => Object.assign(request, {deadline_ms}) as T);
 }
 
+export interface PermissionScope {
+  tool_name: string;
+  request_sha256: string;
+  coordinates: WorkspaceCoordinates;
+  sandbox: PermissionMode;
+  target_revision?: number;
+  workspace?: string;
+}
+export type PermissionRule = {scope:PermissionScope; allow:boolean};
+type CommandArgument = string | boolean | {action:"forget"; scope:PermissionScope};
+
 export interface PendingApprovalItem {
   deadline_ms: number | null;
   id: string;
@@ -369,11 +380,12 @@ export interface PendingApprovalItem {
   action: string;
   reason: string;
   review?: {
+    can_remember?: boolean;
     arguments: unknown;
     cwd: string;
     sandbox: Exclude<SandboxMode, "">;
     request_sha256: string;
-    execution?: {binding: {location: {kind: "local"} | {kind: "ssh"; target: string}}; workspace: string} | null;
+    execution?: {binding: {location: WorkspaceLocation; target_revision:number}; workspace: string} | null;
   } | null;
 }
 
@@ -548,7 +560,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/77";
+export const SESSION_API = "rsi-session-api/78";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -886,7 +898,7 @@ class ComposerDraft {
   selectingPermission = false;
   creating: Promise<string | null> | null = null;
   retry: UncertainSubmission | null = null;
-  uncertainCommand?: {target:string; command:string; argument:string | boolean; files:readonly PublishedFileRef[];
+  uncertainCommand?: {target:string; command:string; argument:CommandArgument; files:readonly PublishedFileRef[];
     revision:CommandRevisionWire | null; requestId:string};
   error: string | null = null;
 
@@ -2407,7 +2419,18 @@ export class WorkbenchController {
     }
   }
 
-  async answerApproval(item: PendingApprovalItem, approved: boolean): Promise<boolean> {
+  async #rememberApproval(owner: string, rule: PermissionRule) {
+    const current = this.store.getSnapshot().activeSessionId === owner && this.#commandRevision;
+    const revision = current && current.kind === "durable" ? current : (await this.listSessionCommands(owner)).revision;
+    if (revision?.kind !== "durable") throw new Error(t("interaction.unavailable"));
+    await this.dispatchSessionCommand(owner, {
+      command:"rsi.permission.remember", expected_revision:revision,
+      request_id:`cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`,
+      arguments:{action:"save",rule},
+    });
+  }
+
+  async answerApproval(item: PendingApprovalItem, approved: boolean, rememberTool?: string): Promise<boolean> {
     const { activeSessionId } = this.store.getSnapshot();
     if (!activeSessionId) return false;
     const selection = this.#selectionSeq;
@@ -2427,6 +2450,21 @@ export class WorkbenchController {
           || a.review?.request_sha256 !== item.review?.request_sha256),
         lastError: accepted ? s.lastError : t("interaction.unavailable"),
       }));
+      if (accepted && rememberTool && item.review?.can_remember && this.hostOwner.getSnapshot()) {
+        const {request_sha256, cwd, sandbox, execution} = item.review;
+        const location = execution?.binding.location ?? {kind:"local"};
+        try {
+          await this.#rememberApproval(item.subject.session_id, {allow:approved, scope:{
+            tool_name:rememberTool, request_sha256, coordinates:{location,path:cwd}, sandbox,
+            target_revision:execution?.binding.target_revision,
+            workspace:execution?.workspace !== cwd ? execution?.workspace : undefined,
+          }});
+        } catch (error) {
+          if (selection === this.#selectionSeq) this.store.setState(s => ({
+            ...s, lastError:t("approval.unsaved", {error:error instanceof Error ? error.message : String(error)}),
+          }));
+        }
+      }
       return accepted;
     } catch (err) {
       if (selection === this.#selectionSeq) this.store.setState(s => ({
@@ -2960,7 +2998,7 @@ export class WorkbenchController {
 
   async executeSessionCommand(
     command: string,
-    argument: string | boolean,
+    argument: CommandArgument,
     expectedRevision: CommandRevisionWire | null,
     files: readonly PublishedFileRef[] = [],
     onReceipt?: (target: string, outcome: CommandOutcome) => void,

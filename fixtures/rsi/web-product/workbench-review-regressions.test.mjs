@@ -587,7 +587,7 @@ async function checkPermissionLifetime(page) {
   const result = await page.evaluate(async () => {
     const {createPermissionPresets} = await import('/document/assets/features/composer/permission-presets.js');
     const writes = [];
-    const picker = createPermissionPresets(document, async mode => { writes.push(mode); return true; }, () => {});
+    const picker = createPermissionPresets(document, async (command, mode) => { writes.push([command, mode]); return true; }, () => {});
     document.body.append(picker.button, picker.menu);
     const a = {}, b = {};
     const confirmAccess = draft => {
@@ -1514,6 +1514,15 @@ window.__E2E__ = {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     await checkImageViewer(context, serverOrigin, locale);
+    for (const compact of [true,false]) {
+      const owner = await browser.newContext({locale,hasTouch:compact,isMobile:compact,viewport:compact?{width:390,height:844}:{width:1440,height:900}});
+      const tab = await owner.newPage();
+      tab.on('pageerror', error => pageErrors.push(error.message));
+      await tab.goto(serverOrigin+"/workbench");
+      await tab.waitForFunction(()=>Boolean(window.__E2E__));
+      await checkSavedApproval(tab,locale,compact);
+      await owner.close();
+    }
     await checkSidebarWidth(context,serverOrigin);
     await checkPreviewRace(browser,serverOrigin,locale);
     for (const stall of ['watch','frame','changed']) await checkPreviewDeadline(browser,serverOrigin,locale,stall);
@@ -17814,4 +17823,71 @@ async function checkMenuHover(context,origin) {
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('.rsi-context-menu:popover-open').count(),0);
   } finally { await page.close(); }
+}
+
+async function checkSavedApproval(page, locale, compact) {
+  const scope = {tool_name:"bash", coordinates:{location:{kind:"local"},path:"/work/site"},
+    request_sha256:"a92f4751".repeat(8),sandbox:"workspace-write"};
+  const report = async name => {
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      [name,locale,compact ? "touch" : "wide"].join("-")+".png")});
+  };
+  await page.evaluate(scope => {
+    const env = window.__E2E__;
+    const streams = [...env.streams.values()];
+    const projections = streams.find(s => s.path.endsWith('/session/surface-observe/7/stream'));
+    const src = streams.find(s => s.path.includes('/interactions/'));
+    const rule = {allow:true,scope};
+    env.controller.hostOwner.setState(true);
+    const value = {sandbox:scope.sandbox,approval:"ask",rules:[rule]};
+    projections.handlers.onItem({target:projections.req.target,source:'projections',body:{
+      cursor:{kind:'durable',control_seq:3,fact_seq:5},entries:[
+        {producer:'rsi.permission.view',content:{kind:'value',value}}]}});
+    const request = {id:"proposed",subject:{session_id:src.req.target,turn_id:"turn",effect_id:"example"},
+      action:"run tool bash",reason:"Required by the execution policy",
+      review:{can_remember:true,cwd:scope.coordinates.path,arguments:{command:"npm test"},sandbox:scope.sandbox,
+        request_sha256:"b".repeat(64)}};
+    src.handlers.onItem({target:src.req.target,body:{approvals:[{request,deadline_ms:Date.now()+30000}],questions:[]}});
+    env.choice = [];
+    env.controller.answerApproval = async (approval, allow, remember) => {
+      env.choice.push([approval.id,allow,remember]);
+      env.controller.store.setState(s => ({...s,approvals:[]}));
+      return true;
+    };
+    env.controller.executeSessionCommand = async (...args) => { env.choice.push(args); return true; };
+  },scope);
+  const remember = page.locator('[data-action=remember-tool]');
+  await remember.check();
+  const allow = page.locator('[data-action=approve-tool]');
+  assert.equal(await allow.textContent(),locale === 'en' ? "Allow and save" : "允许并记住");
+  await report("rule-action");
+  await page.evaluate(()=>window.__E2E__.controller.hostOwner.setState(false));
+  assert.equal(await remember.isVisible(),false);
+  await page.evaluate(()=>window.__E2E__.controller.hostOwner.setState(true));
+  assert(!await remember.isChecked());
+  await remember.check();
+  await allow.click();
+  const trigger = page.locator('[data-action=permission-options]');
+  await trigger.click();
+  const auto = page.locator('[data-action=auto-review]');
+  assert.equal(await auto.getAttribute("aria-checked"),"false");
+  await report("rule-menu");
+  await auto.click();
+  const enable = page.locator('[data-action=confirm-auto-review]');
+  await enable.waitFor();
+  await report("rule-confirm");
+  await enable.click();
+  await trigger.click();
+  const forget = page.locator('[data-action=forget-tool]');
+  assert.match(await forget.textContent(), /bash/);
+  assert.match(await forget.textContent(), /\/work\/site/);
+  await page.keyboard.press('End');
+  assert(await forget.evaluate(e => e === document.activeElement));
+  await page.keyboard.press('Enter');
+  const revision = {kind:"durable",control_seq:3};
+  assert.deepEqual(await page.evaluate(()=>window.__E2E__.choice),[
+    ["proposed",true,"bash"],
+    ["rsi.permission.auto-review",true,revision],
+    ["rsi.permission.remember",{action:"forget",scope},revision],
+  ]);
 }

@@ -168,20 +168,61 @@ impl AgentKernel {
 
 #[async_trait]
 impl TurnExecution for AgentKernel {
-    async fn approval_prompt_policy(&self, claim: &TurnClaim) -> TurnResult<ApprovalPromptPolicy> {
+    async fn approval_policy(
+        &self,
+        claim: &TurnClaim,
+        origin: &rsi_agent_session_protocol::ToolOrigin,
+    ) -> TurnResult<rsi_agent_turn_protocol::ToolApprovalPolicy> {
+        use rsi_agent_session_protocol::{PermissionState, ToolOrigin};
+        use rsi_agent_turn_protocol::{ApprovalMode, ToolApprovalPolicy};
+
         if !self
             .composition(claim)?
             .domains()
             .contains(SessionPermission::DOMAIN)
         {
-            return Ok(claim.header().settings().approval_prompt_policy());
+            return Ok(ToolApprovalPolicy::configured(claim.header()));
         }
-        let selected = self.selected_permission(claim.header()).await?;
-        self.validate_claim(&lock_state(&self.inner), claim)?;
-        Ok(selected.map_or_else(
+        let state = self
+            .domain_state(claim.session_id(), SessionPermission::DOMAIN)
+            .await?
+            .map(|(_, view)| PermissionState::from_snapshot(&view.snapshot))
+            .transpose()
+            .map_err(|error| TurnError::Invalid(error.to_string()))?
+            .unwrap_or_default();
+        let registry = lock_state(&self.inner);
+        let turn = self.validate_claim(&registry, claim)?;
+        let prompt = state.selection.map_or_else(
             || SessionPermission::initial_approval(claim.header()),
-            |value| value.approval,
-        ))
+            |selection| selection.approval,
+        );
+        let mode = match prompt {
+            ApprovalPromptPolicy::Never => ApprovalMode::Never,
+            ApprovalPromptPolicy::Ask if state.auto_review => {
+                let reviewer = match origin {
+                    ToolOrigin::Model { effect_id } => turn
+                        .tool_source
+                        .as_ref()
+                        .and_then(|source| source.reviewer(effect_id)),
+                    ToolOrigin::Program {
+                        parent_effect_id, ..
+                    } => match turn.effects.get(parent_effect_id) {
+                        Some(ActiveEffect::Tool {
+                            started: true,
+                            source_selection,
+                            ..
+                        }) => Some(source_selection.model.clone()),
+                        _ => None,
+                    },
+                };
+                ApprovalMode::Review(reviewer)
+            }
+            ApprovalPromptPolicy::Ask => ApprovalMode::Ask,
+        };
+        Ok(ToolApprovalPolicy {
+            mode,
+            rules: state.rules,
+        })
     }
 
     async fn tool_working_directory(

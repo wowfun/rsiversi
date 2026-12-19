@@ -62,17 +62,42 @@ function approvalCard(doc: Document, controller: WorkbenchController, approval: 
   }
   const bar = doc.createElement("fieldset");
   bar.className = "rsi-approval-actions rsi-composer-group";
-  for (const allow of [true, false]) {
+  let remember: HTMLInputElement | undefined;
+  if (tool && approval.review?.can_remember) {
+    const label = doc.createElement("label");
+    label.className = "rsi-approval-remember";
+    remember = doc.createElement("input");
+    remember.type = "checkbox";
+    remember.dataset.action = "remember-tool";
+    const caption = doc.createElement("span");
+    caption.dataset.label = "approval.remember";
+    label.append(remember, caption);
+    bar.append(label);
+  }
+  function decision(allow:boolean) {
     const button = doc.createElement("button");
     button.type = "button";
     button.className = allow ? "rsi-btn rsi-btn-primary" : "rsi-btn rsi-btn-danger";
     button.dataset.action = allow ? "approve-tool" : "deny-tool";
-    button.dataset.label = allow ? "approval.approve" : "approval.deny";
-    button.addEventListener("click", () => sendDecision(card, bar, () => controller.answerApproval(approval, allow)));
+    button.addEventListener("click", () => sendDecision(card, bar,
+      () => controller.answerApproval(approval, allow, remember?.checked ? tool : undefined)));
     bar.append(button);
+    return button;
   }
+  const approve = decision(true);
+  const deny = decision(false);
+  function label() {
+    if (remember) {
+      const owner = controller.hostOwner.getSnapshot() === true;
+      remember.parentElement!.hidden = !owner;
+      if (!owner) remember.checked = false;
+    }
+    approve.textContent = t(remember?.checked ? "approval.rememberAllow" : "approval.approve");
+    deny.textContent = t(remember?.checked ? "approval.rememberDeny" : "approval.deny");
+  }
+  remember?.addEventListener("change", label);
   card.append(bar);
-  return card;
+  return {element:card, label};
 }
 
 function questionCard(doc: Document, controller: WorkbenchController, session:string, question: PendingQuestionItem) {
@@ -328,13 +353,14 @@ export function createInteractionCards(
       const tool = /^run tool ([A-Za-z0-9][\w.-]*)$/.exec(approval.action)?.[1];
       let card = existing;
       if (!card || card.revision !== revision) {
-        const element = approvalCard(doc, controller, approval, tool);
+        if (approval.review?.can_remember) controller.requestHostOwner(activeSessionId!);
+        const {element, label} = approvalCard(doc, controller, approval, tool);
         const requestKey = String(++serial);
         const frame = doc.createElement("div");
         const callId = approval.id;
         const ownerSessionId = approval.subject.session_id;
         element.tabIndex = -1;
-        card = {element, frame, requestKey, revision};
+        card = {element, label, frame, requestKey, revision};
         if (detail && approval.review) supplement(card, detail, {callId, ownerSessionId});
         card.release = slots.mountFactory("conversation.approval.card", frame, valid => ({
           requestKey, callId, ownerSessionId,
@@ -357,6 +383,7 @@ export function createInteractionCards(
       const explanation = approval.reason === "Required by the execution policy" ? t("approval.executionPolicy") : approval.reason;
       if (reason.textContent !== explanation) reason.textContent = explanation;
       if (card !== existing || localeChanged) {
+        card.label?.();
         for (const label of el.querySelectorAll<HTMLElement>(":scope > dl [data-label], :scope > fieldset [data-label]")) {
           label.textContent = t(label.dataset.label!);
         }

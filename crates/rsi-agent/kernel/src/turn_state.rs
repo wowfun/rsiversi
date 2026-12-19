@@ -98,6 +98,7 @@ pub(super) fn apply_executor_body(
                 "standalone history cannot be published by a turn".into(),
             ));
         }
+        SessionFactBody::ToolReviewStarted { .. } => {}
         SessionFactBody::ModelIntent { .. }
         | SessionFactBody::ModelStarted { .. }
         | SessionFactBody::ModelAttemptSettled { .. }

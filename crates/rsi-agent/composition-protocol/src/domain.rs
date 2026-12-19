@@ -67,11 +67,12 @@ pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
 /// # Errors
 /// Returns an error if the initial state fails domain validation.
 #[allow(clippy::missing_panics_doc)]
-pub fn session_permission_domain() -> Result<DomainDefinition<Option<SessionPermission>>> {
+pub fn session_permission_domain()
+-> Result<DomainDefinition<Option<rsi_agent_session_protocol::PermissionState>>> {
     DomainDefinition::new(
         DomainIdentity::new(SessionPermission::DOMAIN, SessionPermission::VERSION)
             .expect("static permission identity"),
-        &None::<SessionPermission>,
+        &None::<rsi_agent_session_protocol::PermissionState>,
         DomainValidation::NoReferences(|state| {
             state.as_ref().map_or(Ok(()), |value| {
                 value.validate().map_err(|error| error.to_string())

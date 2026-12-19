@@ -1110,6 +1110,12 @@ async fn assert_model_started(store: &MemoryStore, expected: &PreparedCallSnapsh
             )
             .await
             .unwrap();
+        if let Some(last) = page.facts.last()
+            && let SessionFactBody::ToolReviewStarted { snapshot, .. } = last.body()
+            && snapshot == expected
+        {
+            return;
+        }
         if let [.., prepared, started] = page.facts.as_slice()
             && let SessionFactBody::ManualCompaction {
                 command_id,

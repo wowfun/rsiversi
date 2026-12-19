@@ -315,6 +315,10 @@ Store access, Profile catalog, executor loop, or CLI behavior.
 
 ## Typed domain proposals
 
+The [permission editor and executor](../permission/README.md) share one
+versioned domain definition. Its initial null value and reset-on-fork policy
+prevent carrying a previous operator's Session grants to other Sessions.
+
 `DomainDefinition<T>` owns one exact domain identity/version, a validated initial
 state, and the pure bounded validator for `T`. Encoding passes through the
 Session protocol's bounded complete-state value before a proposal can exist.

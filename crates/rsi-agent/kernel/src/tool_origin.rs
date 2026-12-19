@@ -85,6 +85,13 @@ impl ToolSource {
         self.completed && &self.effect_id == source
     }
 
+    pub(super) fn reviewer(&self, source: &EffectId) -> Option<ModelRef> {
+        self.selection
+            .as_ref()
+            .filter(|_| self.completed_from(source))
+            .map(|s| s.model.clone())
+    }
+
     pub(super) fn pending_source(&self) -> Option<&EffectId> {
         (self.completed && !self.calls.is_empty()).then_some(&self.effect_id)
     }

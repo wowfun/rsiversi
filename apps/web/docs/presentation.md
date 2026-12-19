@@ -1782,6 +1782,8 @@ On touchscreens the search field uses at least 16 px type, and both the
 field and each choice offer a 44 px minimum target height.
 
 The model and permission menus open above their buttons when space allows.
+The permission menu focuses the selected mode or first choice as it opens,
+so an immediate Escape closes it without covering the editor.
 Workspace and Agent preset choices prefer the space below their buttons,
 4 px from the trigger when the card fits, including after a short window
 returns to full height. At 384 px high or less all four pickers use the
@@ -2110,6 +2112,13 @@ The chooser shows the accepted Host value. A conflicting update or a lost
 reply triggers one read of the current setting, never a second write. A lost
 reply remains unconfirmed. A read-only refusal explains the missing access.
 Neither permission choice enters browser storage.
+
+Auto-Review requires explicit confirmation in the current Session. It
+uses the active model to review actions within the current sandbox. Show
+that an unavailable review denies the call. The owner can save an exact
+prepared action for this Session or revoke it in the permission menu.
+Answer receipt and rule persistence report their outcomes separately.
+
 The unauthenticated launcher shell detects `en` and `zh-CN` from browser
 language preferences.
 All connected windows adopt an accepted language, theme or typography edit.

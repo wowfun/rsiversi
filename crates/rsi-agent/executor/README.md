@@ -92,6 +92,18 @@ independently of that process's execution evidence. Other modes require native
 per-call approval before any Tool body starts; this combines with ordinary
 policy requirements into one review and never grants a persistent permission.
 
+When a prepared Tool needs approval, the [Session policy](../permission/README.md)
+can deny, match an exact remembered scope, request human approval or require
+automatic review. The last option makes an isolated, tool-free request on
+the Turn's selected language route with the proposed action as untrusted
+data. Only an explicit low-risk allow in a complete response within 30
+seconds permits the prepared call. All other outcomes deny it. Tool policy
+and the Turn's actual sandbox ceiling apply before any automated permit.
+Before starting the reviewer, the Executor flushes the atomic intent and
+start (`ToolReviewStarted`) for that prepared call and exact Tool identity.
+The ordinary approval evidence identifies the resolver. No reviewer prompt,
+reasoning or output becomes a conversation message or a reusable decision.
+
 A policy denial or declined approval settles only that Tool call. Executor
 stages its exact `ToolRejected` Fact without Tool intent, start or body, then
 publishes rejections and executed results in source order for the batch.

@@ -29,3 +29,27 @@ calling Turn's sandbox ceiling and approval requirement. A later change in the p
 children. With the permission plugin composed, a new subagent denies
 required approvals until its owner explicitly selects another policy within
 that ceiling.
+
+## Decisions for prepared calls
+
+Version 2 of the same reset-on-fork domain keeps the optional selected
+permission, an optional automatic review switch and exact remembered rules.
+Empty state needs no durable update. The owner-only `rsi.permission.remember`
+command adds, replaces or forgets one rule. A rule selects a Tool name, its
+canonical arguments digest, execution location and working directory, target
+revision when present, workspace and requested sandbox ceiling. Only the exact
+same prepared scope can match. The rule stores no raw arguments, capability,
+lease, credential or full review. It neither authorizes another Session nor
+substitutes for live execution admission.
+
+An explicit Tool denial and `never` still take precedence. A remembered allow
+or denial settles only a matching approval requirement within the permitted
+sandbox. One-time answers always settle independently. Saving a rule has its
+own command identity, revision check and durable receipt. An unknown outcome
+is reconciled against durable state. A failed command cannot change execution.
+
+`rsi.permission.auto-review` enables or disables review for this Session
+alone. It never enters a default preset, a fork, or an Agent's delegated
+authority. For an unmatched approval the [Executor](../executor/README.md)
+consults the selected model without tools. Missing, invalid, interrupted or
+late decisions deny the call. No automated decision increases a sandbox ceiling.

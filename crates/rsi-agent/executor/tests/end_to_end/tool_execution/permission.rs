@@ -1,9 +1,7 @@
 use super::*;
-use rsi_agent_composition_protocol::{
-    DomainBaseline, DomainCatalog, DomainDefinition, DomainValidation,
-};
+use rsi_agent_composition_protocol::{DomainBaseline, DomainCatalog, session_permission_domain};
 use rsi_agent_session_protocol::{
-    ApprovalPromptPolicy, DomainIdentity, SessionPermission, ToolRejection,
+    ApprovalPromptPolicy, PermissionState, SessionPermission, ToolRejection,
 };
 
 #[derive(Debug, Default)]
@@ -36,16 +34,27 @@ impl Approval for Allow {
     }
 }
 
+fn counting_echo(stack: &BaseStack) -> (Arc<CountCalls>, rsi_tools_protocol::ToolLease) {
+    let bodies = Arc::new(CountCalls::default());
+    let lease = stack
+        .tool_registrar
+        .register(ToolRegistration {
+            output: None,
+            definition: ToolDefinition::new("echo", "echo", json!({"type":"object"})).unwrap(),
+            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
+                std::time::Duration::from_secs(2),
+            ),
+            executor: bodies.clone(),
+        })
+        .unwrap();
+    (bodies, lease)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn full_access_denies_only_required_approvals_in_its_session_after_restart() {
     let approval = Arc::new(Allow::default());
     let mut stack = BaseStack::activate_with_answerer(approval.clone()).await;
-    let definition = DomainDefinition::new(
-        DomainIdentity::new(SessionPermission::DOMAIN, SessionPermission::VERSION).unwrap(),
-        &None::<SessionPermission>,
-        DomainValidation::NoReferences(|_| Ok(())),
-    )
-    .unwrap();
+    let definition = session_permission_domain().unwrap();
     let domains = DomainCatalog::new([definition.registration()]).unwrap();
     let selected = |preset: &str, sandbox, approval| {
         let mut selected = DomainBaseline::new(domains.clone()).unwrap();
@@ -56,10 +65,13 @@ async fn full_access_denies_only_required_approvals_in_its_session_after_restart
                     .unwrap()
                     .propose(
                         rsi_agent_session_protocol::DomainRevision::default(),
-                        &Some(SessionPermission {
-                            preset: preset.into(),
-                            sandbox,
-                            approval,
+                        &Some(PermissionState {
+                            selection: Some(SessionPermission {
+                                preset: preset.into(),
+                                sandbox,
+                                approval,
+                            }),
+                            ..PermissionState::default()
                         }),
                     )
                     .unwrap(),
@@ -78,18 +90,7 @@ async fn full_access_denies_only_required_approvals_in_its_session_after_restart
         ApprovalPromptPolicy::Ask,
     );
     *stack.composition.domains.lock().unwrap() = domains;
-    let bodies = Arc::new(CountCalls::default());
-    let lease = stack
-        .tool_registrar
-        .register(ToolRegistration {
-            output: None,
-            definition: ToolDefinition::new("echo", "echo", json!({"type":"object"})).unwrap(),
-            run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
-                std::time::Duration::from_secs(2),
-            ),
-            executor: bodies.clone(),
-        })
-        .unwrap();
+    let (bodies, lease) = counting_echo(&stack);
     let scripted = Arc::new(LanguageFixture {
         outcomes: Mutex::new(
             [
@@ -246,5 +247,188 @@ async fn full_access_denies_only_required_approvals_in_its_session_after_restart
         }
     }
     drop(lease);
+    stack.dispose(language, executor).await;
+}
+
+fn automatic(stack: &BaseStack) -> DomainBaseline {
+    let definition = session_permission_domain().unwrap();
+    let domains = DomainCatalog::new([definition.registration()]).unwrap();
+    let mut baseline = DomainBaseline::new(domains.clone()).unwrap();
+    baseline
+        .apply(
+            &domains
+                .bind(&definition)
+                .unwrap()
+                .propose(
+                    rsi_agent_session_protocol::DomainRevision::default(),
+                    &Some(PermissionState {
+                        auto_review: true,
+                        ..PermissionState::default()
+                    }),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+    *stack.composition.domains.lock().unwrap() = domains;
+    baseline
+}
+
+async fn automatic_turn(stack: &BaseStack, baseline: DomainBaseline) -> SubmitTurn {
+    let header = header_for_session("automatic")
+        .with_execution_policy(SandboxMode::WorkspaceWrite, true)
+        .unwrap();
+    let pin = stack
+        .composition
+        .pin(header.agent_preset_id(), None)
+        .await
+        .unwrap();
+    SubmitTurn {
+        session: SubmitSession::Fresh(
+            PreparedFreshSession::new(header, pin)
+                .unwrap()
+                .with_baseline(baseline)
+                .unwrap(),
+        ),
+        turn_id: client_turn_id(),
+        text: "echo".into(),
+        model: None,
+        reasoning_effort: None,
+        sandbox: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_review_starts_durably_and_an_unavailable_reviewer_cannot_invoke_the_tool() {
+    let manual = Arc::new(Allow::default());
+    let stack = BaseStack::activate_with_answerer(manual.clone()).await;
+    let baseline = automatic(&stack);
+    let (bodies, lease) = counting_echo(&stack);
+    let mut allow = answer_script();
+    allow[1] = LanguageEvent::ContentDelta {
+        index: 0,
+        delta: ContentDelta::Text(r#"{"risk":"low","decision":"allow"}"#.into()),
+    };
+    let scripted = language_fixture(
+        &stack,
+        vec![
+            StartOutcome::Stream(tool_calls_script(&[
+                ("approved", "echo", r#"{"value":1}"#),
+                ("offline", "echo", r#"{"value":2}"#),
+            ])),
+            StartOutcome::Stream(allow),
+            StartOutcome::Error(
+                AiError::new(
+                    ErrorKind::RateLimited,
+                    ErrorPhase::Connect,
+                    DispatchStatus::NotDispatched,
+                    "fixture offline",
+                )
+                .unwrap(),
+            ),
+            StartOutcome::Stream(answer_script()),
+        ],
+    );
+    let language = stack
+        .activate_language("test.language", scripted.clone())
+        .await;
+    let executor = stack.activate_executor("reviewer").await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let turn = turns
+        .submit(automatic_turn(&stack, baseline).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_outcome(&turns, &turn).await,
+        TurnOutcome::Completed
+    );
+    assert_eq!(manual.0.load(Ordering::SeqCst), 0);
+    assert_eq!(bodies.0.load(Ordering::SeqCst), 1);
+    let facts = stack
+        .store
+        .read_facts(&turn.session_id, 0, 64, FACT_PAGE_BYTES)
+        .await
+        .unwrap()
+        .facts;
+    let reviewed = facts
+        .iter()
+        .filter_map(|f| match f.body() {
+            SessionFactBody::ToolReviewStarted { identity, .. } => Some(identity.call_id()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reviewed, ["approved", "offline"]);
+    assert!(facts.iter().any(|fact| matches!(fact.body(), SessionFactBody::ToolIntent { identity, approval: Some(outcome), .. }
+        if identity.call_id() == "approved" && outcome.answerer == "rsi.permission.auto-review" && outcome.decision == ApprovalDecision::AllowOnce)));
+    assert!(facts.iter().any(|fact| matches!(fact.body(), SessionFactBody::ToolRejected { identity, rejection: ToolRejection::ApprovalDenied { outcome }, .. }
+        if identity.call_id() == "offline" && outcome.answerer == "rsi.permission.auto-review" && outcome.decision == ApprovalDecision::Deny)));
+    {
+        let requests = scripted.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        for review in &requests[1..3] {
+            assert!(review.tools().is_empty());
+            assert_eq!(review.messages().len(), 2);
+        }
+        assert_complete_tool_groups(requests.last().unwrap());
+    }
+    drop(lease);
+    stack.dispose(language, executor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_auto_review_is_neither_replayed_nor_an_approval_after_restart() {
+    let manual = Arc::new(Allow::default());
+    let mut stack = BaseStack::activate_with_answerer(manual.clone()).await;
+    let baseline = automatic(&stack);
+    let (bodies, lease) = counting_echo(&stack);
+    let waiting = Arc::new(Notify::new());
+    let scripted = language_fixture(
+        &stack,
+        vec![
+            StartOutcome::Stream(tool_calls_script(&[("interrupted", "echo", "{}")])),
+            StartOutcome::GatedStream {
+                events: answer_script(),
+                waiting_after_first: waiting.clone(),
+                release: Arc::new(Notify::new()),
+            },
+        ],
+    );
+    let language = stack
+        .activate_language("test.language", scripted.clone())
+        .await;
+    let executor = stack.activate_executor("review-interrupt").await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let turn = turns
+        .submit(automatic_turn(&stack, baseline).await)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(4), waiting.notified())
+        .await
+        .expect("review not started");
+    drop(turns);
+    assert!(executor.dispose().await.is_clean());
+    stack.restart_kernel().await;
+    let executor = stack.activate_executor("review-resume").await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    assert!(matches!(
+        wait_for_outcome(&turns, &turn).await,
+        TurnOutcome::Interrupted { .. }
+    ));
+    assert_eq!(manual.0.load(Ordering::SeqCst), 0);
+    assert_eq!(scripted.starts.load(Ordering::SeqCst), 2);
+    assert_eq!(bodies.0.load(Ordering::SeqCst), 0);
+    drop(lease);
+    drop(turns);
     stack.dispose(language, executor).await;
 }

@@ -2308,7 +2308,8 @@ test("blank permissions do not span composers or allow submission during prepara
   const saves = [];
   const pending = Promise.withResolvers();
   const busy = [];
-  const picker = createPermissionPresets(doc, (mode, revision) => {
+  const picker = createPermissionPresets(doc, (command, mode, revision) => {
+    assert.equal(command, "rsi.permission.select");
     saves.push({mode, revision});
     return pending.promise;
   }, () => busy.push(a.selectingPermission));
@@ -2536,7 +2537,8 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   const applied = [];
   const draft = {};
   const acknowledgement = Promise.withResolvers();
-  const perms = createPermissionPresets(doc, (mode, revision) => {
+  const perms = createPermissionPresets(doc, (command, mode, revision) => {
+    assert.equal(command, "rsi.permission.select");
     applied.push({mode, revision});
     return acknowledgement.promise;
   }, () => {});

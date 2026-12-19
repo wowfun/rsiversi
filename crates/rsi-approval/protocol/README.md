@@ -30,6 +30,12 @@ actual enforcement remains part of the Tool result.
 prepared effect. A decision cannot create a permission rule or change a
 Session's approval policy.
 
+`can_remember` is an optional presentation hint for a prepared Tool whose
+scope the current Session can remember. The Executor sets it only within
+the existing sandbox, with a local directory or an exact execution binding.
+It grants no command authority. The [permission editor](../../rsi-agent/permission/README.md)
+independently admits every change.
+
 The Tool registry owns the [request digest encoding](../../rsi-tools/core/README.md).
 The digest binds Tool name and arguments. The executor separately freezes cwd
 and sandbox from its immutable Session Header and resolved Turn policy; they

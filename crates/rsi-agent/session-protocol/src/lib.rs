@@ -63,7 +63,9 @@ pub use feedback::{
 };
 use history::SessionOrigin;
 pub use history::{AgentParent, ForkOrigin, ForkPoint, HistoryOrigin, MAXIMUM_FORK_HISTORY_DEPTH};
-pub use permission::{ApprovalPromptPolicy, SessionPermission};
+pub use permission::{
+    ApprovalPromptPolicy, PermissionRule, PermissionScope, PermissionState, SessionPermission,
+};
 mod model_attempt;
 mod queue;
 pub use model_attempt::{
@@ -167,7 +169,7 @@ pub use resource::{
 };
 
 /// Exact durable format accepted by this pre-release implementation.
-pub const SESSION_FORMAT_VERSION: u32 = 54;
+pub const SESSION_FORMAT_VERSION: u32 = 55;
 /// Maximum bytes in one session, turn, effect, profile, or error-code identity.
 pub const MAXIMUM_AGENT_IDENTIFIER_BYTES: usize = 256;
 /// Maximum bytes in one Agent preset directory-segment identity.
@@ -2718,6 +2720,15 @@ pub enum SessionFactBody {
         /// Caller diagnostic or an attributed Agent cancellation.
         reason: Option<CancelReason>,
     },
+    /// Atomic intent and start for one isolated, advisory approval review.
+    ToolReviewStarted {
+        /// Exact target turn.
+        turn_id: TurnId,
+        /// Proposed invocation, still pending after this Fact.
+        identity: ToolResultIdentity,
+        /// Redacted preparation of the reviewer, including its provider call ID.
+        snapshot: PreparedCallSnapshot,
+    },
     /// Immutable Language provider input was prepared before I/O.
     ModelIntent {
         /// Exact target turn.
@@ -3068,6 +3079,11 @@ impl SessionFactBody {
                 purpose.validate_snapshot(snapshot)?;
                 validate_price_route(price_quote.as_ref(), snapshot)
             }
+            Self::ToolReviewStarted { snapshot, .. } => validate_snapshot_capability(
+                snapshot,
+                AiCapability::Language,
+                "Agent approval review must target the Language capability",
+            ),
             Self::ImageIntent { snapshot, .. } => validate_snapshot_capability(
                 snapshot,
                 AiCapability::Image,
@@ -3214,6 +3230,7 @@ impl SessionFactBody {
             | Self::WorkspaceTouched { turn_id, .. }
             | Self::ImageRequested { turn_id, .. }
             | Self::CancelRequested { turn_id, .. }
+            | Self::ToolReviewStarted { turn_id, .. }
             | Self::ModelIntent { turn_id, .. }
             | Self::ModelStarted { turn_id, .. }
             | Self::ImageIntent { turn_id, .. }

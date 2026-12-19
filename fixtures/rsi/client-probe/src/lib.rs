@@ -70,6 +70,7 @@ pub async fn run_probe() -> Result<String, JsValue> {
             action: "Run a command".into(),
             reason: "Prepared fixture".into(),
             review: Some(rsi_approval_protocol::ApprovalReview {
+                can_remember: false,
                 execution: None,
                 arguments: serde_json::json!({"command":"printf fixture"}),
                 cwd: path.into(),
