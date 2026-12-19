@@ -165,7 +165,11 @@ controls and preview mode buttons keep 44 pixel touch targets. The
 document and terminal viewports extend to the edges of the inspector
 on the same background as the conversation. File browsing and the
 terminal grid keep their own content inset. The plain text preview
-keeps line numbers and wrapping without repeating the file type.
+keeps line numbers and wrapping without repeating the file type. Code, text
+and Markdown or HTML source share in-document find. Primary+F opens it,
+Enter and Shift+Enter move between literal matches, and Escape returns focus
+to the source. A line link shows the corresponding one-based source line
+with a temporary mark, including when the same file is already open.
 The preview's [HTML modes](renderers.md) open with Static Safe selected.
 
 The right-dock `Browser` is independent of restricted Agent browser automation
@@ -2324,7 +2328,8 @@ source on failure. A local file mention opens its workspace preview,
 including a requested line when available.
 
 Identify context, system, retry, token limit and compaction records where
-they occur. A compaction's summary opens in the document panel. Display
+they occur. A record with an inspectable source uses a quiet text button
+with a disclosure arrow. A compaction's summary opens in the document panel. Display
 recorded Program calls under their own parent in execution order. Show
 the first 20 children when a group exceeds 24 and double that window
 on demand.

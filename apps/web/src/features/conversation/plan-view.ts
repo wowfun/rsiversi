@@ -54,10 +54,11 @@ export function renderNotice(container: HTMLElement, entry: ConversationEntry, s
     const seq = notice.kind === "compaction" ? notice.summary_seq : factSeq;
     button.type = "button";
     button.onclick = () => show({type, seq});
+    button.className = "rsi-btn-ghost";
     button.setAttribute("aria-label", t("history.preview", {title:label}));
     node = button;
   }
-  node.className = "rsi-history-notice";
+  node.classList.add("rsi-history-notice");
   node.dataset.notice = type;
   node.textContent = label;
   container.append(node);

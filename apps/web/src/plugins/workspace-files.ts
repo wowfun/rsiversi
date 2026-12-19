@@ -140,6 +140,7 @@ export function mountWorkspaceFiles(
   content.append(preview);
 
   let readTask: BoundedPreviewTask<CachedPreview> | undefined;
+  let selectedLine:number | undefined;
   let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
   let documentView: ReturnType<typeof mountDocument> | undefined;
   let displayed: string | undefined;
@@ -668,7 +669,7 @@ export function mountWorkspaceFiles(
     const {bytes, name, path, mime, format, parser} = entry;
     const transfer = bytes && bytes.byteLength >= 128 * 1024 && bytes.byteLength === bytes.buffer.byteLength;
     const payload = {
-      name, mime, format, parser, bytes,
+      name, mime, format, parser, bytes, line:selectedLine,
       pathKey: !bytes || (transfer && viewerPool.has(path)) ? path : undefined,
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),
@@ -690,6 +691,7 @@ export function mountWorkspaceFiles(
 
   async function open(file: WorkspaceFileSelection & {button?: HTMLButtonElement}, forceReload = false) {
     const {path, name} = file;
+    if (!forceReload) selectedLine = file.line;
     const opener = doc.activeElement;
     const needsReveal = !selected || viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
     let revealed = false;
@@ -713,6 +715,9 @@ export function mountWorkspaceFiles(
     }
     if (selected?.path === path && !forceReload && (documentView?.covered || readTask || (displayed === path && previewWatches.has(path)))) {
       selected.button = file.button;
+      if (selectedLine && displayed === path && !readTask) {
+        viewerFrame?.frame.contentWindow?.postMessage({type:"line",line:selectedLine},"*");
+      }
       revealLayout();
       return;
     }

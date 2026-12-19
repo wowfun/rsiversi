@@ -5190,7 +5190,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-size: 13px;
   line-height: 1.6;
 }
-button.rsi-history-notice { padding: 4px 8px; border-radius: 8px; }
+button.rsi-history-notice { padding: 4px 8px; text-align: start; }
+@media (pointer: coarse) {
+  button.rsi-history-notice { min-height: 44px; }
+}
 button.rsi-history-notice::after { content: " ›"; }
 button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-hover-bg); }
 .rsi-history-document { padding: 4px 20px 24px; line-height: 1.65; overflow-wrap: anywhere; max-width: 72ch; margin-inline: auto; }

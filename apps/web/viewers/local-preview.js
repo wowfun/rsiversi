@@ -1,15 +1,19 @@
+import {mountSource} from "./source-view.js";
 import DOMPurify from "dompurify";
 import { readOpenXml } from "./openxml-sheet.js";
 import { readDocx, readPptx } from "./openxml-doc.js";
 import { readPdf } from "./pdf-parser.js";
 import { MAX_SHEET_CELLS } from "./workbook-layout.js";
 
+let sourceView, revealLine;
 let docAbort = new AbortController();
 let activeCleanups = [];
 let pooledPdfCanvas = null;
 const frameByteCache = new Map();
 
 function resetPreviewState() {
+  sourceView?.dispose();
+  sourceView = revealLine = undefined;
   docAbort.abort();
   docAbort = new AbortController();
   const cleanups = activeCleanups;
@@ -55,6 +59,7 @@ const labels = {
     staticSafe: "Static safe",
     preview: "Preview",
     wrap: "Wrap lines",
+    find:"Find in file", previous:"Previous match", next:"Next match", close:"Close search", noMatches:"No matches",
     unified: "Unified",
     split: "Split",
     frontmatter: "Frontmatter",
@@ -81,6 +86,7 @@ const labels = {
     staticSafe: "安全静态",
     preview: "预览",
     wrap: "自动换行",
+    find:"在文件中查找", previous:"上一个匹配项", next:"下一个匹配项", close:"关闭查找", noMatches:"无匹配项",
     unified: "统一视图",
     split: "并排视图",
     frontmatter: "前置元数据",
@@ -245,26 +251,26 @@ function tokenizeLine(line, lang) {
   return toks;
 }
 
-function applyTokenHighlights(targets, lang) {
+function applyTokenHighlights(targets, lang, append = false, start = 0, end = targets.length) {
   if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined" || typeof StaticRange === "undefined") {
     return 0;
   }
-  const buckets = { kw: [], str: [], cmt: [], num: [], typ: [], tag: [] };
+  const buckets = {};
+  if (!append) CSS.highlights.clear();
   let total = 0;
-  for (const { node: textNode, text, offset } of targets) {
-    const toks = tokenizeLine(text, lang);
-    const maxLen = textNode.data.length;
-    for (const [kind, s, e] of toks) {
-      const startOffset = offset + s;
-      const endOffset = offset + e;
-      if (startOffset < 0 || endOffset > maxLen || startOffset >= endOffset) continue;
-      buckets[kind].push(new StaticRange({ startContainer: textNode, startOffset, endContainer: textNode, endOffset }));
+  for (let i = start; i < end; i++) {
+    const {node,text,offset} = targets[i];
+    for (const [kind,s,e] of tokenizeLine(text,lang)) {
+      let bucket = buckets[kind];
+      if (!bucket) {
+        const key = "rsi-tok-" + kind;
+        bucket = CSS.highlights.get(key);
+        if (!bucket) CSS.highlights.set(key, bucket = new Highlight());
+        buckets[kind] = bucket;
+      }
+      bucket.add(new StaticRange({startContainer:node,startOffset:offset+s,endContainer:node,endOffset:offset+e}));
       total++;
     }
-  }
-  for (const [kind, ranges] of Object.entries(buckets)) {
-    if (ranges.length) CSS.highlights.set(`rsi-tok-${kind}`, new Highlight(...ranges));
-    else CSS.highlights.delete(`rsi-tok-${kind}`);
   }
   return total;
 }
@@ -276,58 +282,16 @@ function mountCode(text, name, strings) {
   const bar = node("div", "preview-bar");
   let wrapped = false;
   const stage = node("div", "preview-stage code-wrap");
-  const pre = node("pre", "code-pre");
-  const lines = text.split("\n");
-  const frag = document.createDocumentFragment();
-  const hlTargets = [];
-  const eagerLines = 160;
-  const chunkSize = 100;
-  const eagerStop = Math.min(lines.length, eagerLines);
-  for (let i = 0; i < eagerStop; i++) {
-    const lineEl = node("span", "code-line");
-    const raw = i + 1 < lines.length ? lines[i] + "\n" : lines[i];
-    const tn = document.createTextNode(raw);
-    lineEl.append(tn);
-    if (lang !== "text") hlTargets.push({ node: tn, text: lines[i], offset: 0 });
-    frag.append(lineEl);
-  }
-  pre.append(frag);
-  const count = applyTokenHighlights(hlTargets, lang);
-  if (count > 0) pre.dataset.highlighted = String(count);
-  if (lines.length > eagerStop) {
-    const sig = docAbort.signal;
-    const tid = setTimeout(() => {
-      if (sig.aborted) return;
-      const tailFrag = document.createDocumentFragment();
-      let chunkEl = null;
-      for (let i = eagerStop; i < lines.length; i++) {
-        const lineEl = node("span", "code-line");
-        const raw = i + 1 < lines.length ? lines[i] + "\n" : lines[i];
-        const tn = document.createTextNode(raw);
-        lineEl.append(tn);
-        if (lang !== "text" && i < 4000) hlTargets.push({ node: tn, text: lines[i], offset: 0 });
-        if (!chunkEl || (i - eagerStop) % chunkSize === 0) {
-          chunkEl = node("div", "code-chunk");
-          tailFrag.append(chunkEl);
-        }
-        chunkEl.append(lineEl);
-      }
-      pre.append(tailFrag);
-      const total = applyTokenHighlights(hlTargets, lang);
-      if (total > 0) pre.dataset.highlighted = String(total);
-    }, 0);
-    activeCleanups.push(() => clearTimeout(tid));
-  }
-
+  sourceView = mountSource(stage,text,lang,strings,applyTokenHighlights);
+  revealLine = sourceView.scrollToLine;
   const wrapBtn = makeButton(strings.wrap, () => {
     wrapped = !wrapped;
     wrapBtn.setAttribute("aria-pressed", String(wrapped));
-    pre.classList.toggle("is-wrapped", wrapped);
+    sourceView.pre.classList.toggle("is-wrapped", wrapped);
   }, wrapped);
 
   if (lang !== "text") bar.append(node("span", "meta-pill", lang.toUpperCase()));
   bar.append(node("span", "spacer"), wrapBtn);
-  stage.append(pre);
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
 }
@@ -439,7 +403,7 @@ function mountDiff(text, name, strings) {
     }
     pre.append(frag);
     stage.replaceChildren(pre);
-    applyTokenHighlights(hlTargets.slice(0, 4000), "ts");
+    applyTokenHighlights(hlTargets, "ts", false, 0, Math.min(4000,hlTargets.length));
   }
 
   const uBtn = makeButton(strings.unified, () => {
@@ -640,23 +604,23 @@ function mountMarkdown(text, strings) {
 
   function render() {
     if (tailTimer) { clearTimeout(tailTimer); tailTimer = 0; }
+    sourceView?.dispose();
+    sourceView = undefined;
     if (view === "source") {
-      const pre = node("pre", "code-pre is-wrapped");
-      pre.style.padding = "12px";
-      pre.textContent = text;
-      stage.replaceChildren(pre);
+      CSS.highlights?.clear();
+      sourceView = mountSource(stage,text,"text",strings,applyTokenHighlights,true);
     } else {
       const { article, hlTargets, appendTail } = renderMarkdownDom(text, strings);
       stage.replaceChildren(article);
-      const eager = hlTargets.length > 6 ? hlTargets.slice(0, 6) : hlTargets;
-      applyTokenHighlights(eager, "ts");
+      const eager = Math.min(6,hlTargets.length);
+      applyTokenHighlights(hlTargets, "ts", false, 0, eager);
       if (appendTail || hlTargets.length > 6) {
         const sig = docAbort.signal;
         tailTimer = setTimeout(() => {
           tailTimer = 0;
           if (sig.aborted || view !== "rendered") return;
           appendTail?.();
-          applyTokenHighlights(hlTargets, "ts");
+          applyTokenHighlights(hlTargets, "ts", true, eager);
         }, 0);
       }
     }
@@ -673,6 +637,10 @@ function mountMarkdown(text, strings) {
     sBtn.setAttribute("aria-pressed", "true");
     render();
   }, false);
+  revealLine = line => {
+    if (view !== "source") sBtn.click();
+    sourceView.scrollToLine(line);
+  };
   bar.append(rBtn, sBtn);
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
@@ -697,11 +665,11 @@ function mountHtml(text, strings) {
   let mode = "static";
 
   function render() {
+    sourceView?.dispose();
+    sourceView = undefined;
     if (mode === "source") {
-      const pre = node("pre", "code-pre is-wrapped");
-      pre.style.padding = "12px";
-      pre.textContent = text;
-      stage.replaceChildren(pre);
+      CSS.highlights?.clear();
+      sourceView = mountSource(stage,text,"text",strings,applyTokenHighlights,true);
       return;
     }
     const host = node("div", "html-sandbox-host");
@@ -726,6 +694,10 @@ function mountHtml(text, strings) {
       button.setAttribute("aria-pressed", "true");
       render();
     }, mode === value);
+    if (value === "source") revealLine = line => {
+      if (mode !== "source") button.click();
+      sourceView.scrollToLine(line);
+    };
     bar.append(button);
   }
   shell.append(bar, stage);
@@ -1587,6 +1559,7 @@ if (window !== window.top) {
     const {type, theme, pathKey, bytes: received} = event.data ?? {};
     if (theme === "light" || theme === "dark") document.documentElement.style.colorScheme = theme;
     if (type === "theme") return;
+    if (type === "line") return revealLine?.(event.data.line);
     if (type === "forget") {
       frameByteCache.delete(pathKey);
       return;
@@ -1621,5 +1594,6 @@ if (window !== window.top) {
     } else if (mime === "text/plain" || typeof mime === "string") {
       mountCode(new TextDecoder().decode(bytes), name, strings);
     }
+    if (event.data.line) revealLine?.(event.data.line);
   });
 }

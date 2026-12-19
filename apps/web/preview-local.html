@@ -40,13 +40,37 @@
 
   /* Code & Diff */
   .code-wrap { padding: 8px 0; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  .code-pre { counter-reset: rsi-line; white-space: pre; padding-inline-end: 12px; }
+  .code-pre { white-space: pre; padding-inline-end: 12px; }
   .code-pre.is-wrapped { white-space: pre-wrap; }
-  .code-chunk { content-visibility: auto; contain-intrinsic-size: auto 1950px; }
+  .code-chunk { display: block; }
+  .code-line.is-target { background: light-dark(#fff2ba,#57441c); }
+  ::highlight(source-match) { background: #f5c13e; color: #111; }
+  .source-find {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+  .source-find input { min-width: 72px; flex: 1; }
+  .source-find button, .source-find input {
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: inherit;
+    font: inherit;
+    padding-inline: 6px;
+    min-height: 30px;
+  }
+  .source-find button { min-width: 30px; }
+  .source-find output { font-size: 12px; }
+  @media (pointer:coarse) {
+    .source-find :is(button,input) { min-width: 44px; min-height: 44px; font-size: 16px; }
+  }
   .code-line { display: block; padding-inline-start: 4.5em; position: relative; min-height: 1.55em; }
   .code-line::before {
-    counter-increment: rsi-line;
-    content: counter(rsi-line);
+    content: attr(data-line);
     position: absolute; left: 0; width: 3.6em; text-align: right;
     color: var(--muted); user-select: none; pointer-events: none;
     padding-inline-end: 0.7em; border-inline-end: 1px solid var(--line);

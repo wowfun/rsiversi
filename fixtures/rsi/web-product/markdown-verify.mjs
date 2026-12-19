@@ -24,9 +24,15 @@ try {
   page.on('request', request => {
     if (new URL(request.url()).pathname.endsWith('/vendor/katex.js')) imports++;
   });
+  let documentReads = 0;
+  page.on("websocket", socket => socket.on("framesent", ({payload}) => {
+    if (typeof payload === "string" && payload.includes("/files/document/2/read")) documentReads++;
+  }));
   await connectWithDeviceReceipt(page, service.origin, service.register('Markdown fixture'));
   const ws = await fixtureDefaultWorkspace(page, service.home);
   await writeFile(join(ws.coordinates.path, 'sample.md'), '# Local preview\n\nThe link reached the workspace.');
+  const sourceText = Array.from({length:6000},(_,i) => "const row" + (i+1) + " = " + i + ";").join("\n");
+  await writeFile(join(ws.coordinates.path,"example.ts"),sourceText);
   async function turn(prompt, marker) {
     await page.locator('textarea[name="prompt"]').fill(prompt);
     await page.locator('[data-action=send-prompt]').click();
@@ -38,6 +44,7 @@ try {
   }
   const ordinary = await turn([
     'Release notes', '', '这里**「完成」**了。 Read [the file](./sample.md).', '',
+    'Jump to [line 4900](./example.ts#L4900) or [line 12](./example.ts#L12).',
     '> The change is ready.', '', '- [x] ~~Old~~ *New*', '- [ ] Follow up',
     '', '```diff', '@@ -1 +1 @@', '-old', '+new', '```',
   ].join('\n'), 'Release notes');
@@ -62,12 +69,34 @@ try {
   assert.equal(await formulas.locator('mfrac').count(), 1);
   assert.equal(imports, 1);
   await page.screenshot({path:join(report, 'formulas.png')});
-  await ordinary.locator('button.rsi-md-file').click();
+  const links = ordinary.locator('button.rsi-md-file');
+  const reads = documentReads;
+  await links.filter({hasText:"line 4900"}).click();
+  const sourceFrame = page.frameLocator('.rsi-file-viewer iframe[title="example.ts"]');
+  const late = sourceFrame.locator('[data-line="4900"].is-target');
+  await late.waitFor();
+  assert(await late.evaluate(el => el.getBoundingClientRect().top < window.innerHeight && el.getBoundingClientRect().top >= 0));
+  const pre = sourceFrame.locator("pre");
+  assert.equal(await pre.textContent(),sourceText);
+  const rendered = await sourceFrame.locator(".code-line").count();
+  assert(rendered < 1000, String(rendered));
+  await pre.press("Control+f");
+  const find = sourceFrame.getByRole("searchbox");
+  await find.fill("ROW5999 =");
+  await sourceFrame.locator('[data-line="5999"]').waitFor();
+  assert.equal(await find.evaluate(()=>String([...CSS.highlights.get("source-match")][0])), "row5999 =");
+  await find.press("Escape");
+  assert(await pre.evaluate(el => el === document.activeElement));
+  await links.filter({hasText:"line 12"}).click();
+  await sourceFrame.locator('[data-line="12"].is-target').waitFor();
+  assert.equal(documentReads-reads,1);
+  await page.screenshot({path:join(report,"source-view.png")});
+  await links.filter({hasText:"the file"}).click();
   await page.frameLocator('.rsi-file-viewer iframe[title="sample.md"]').getByText('The link reached the workspace.').waitFor();
   await page.screenshot({path:join(report, 'workspace-link.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', ordinaryImports:0, formulaImports:imports, formulas:2, workspacePreview:true, systemPromptPreview:true});
+    {status:'passed', ordinaryImports:0, formulaImports:imports, formulas:2, sourceLines:6000, rendered, sourceReads:1, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }

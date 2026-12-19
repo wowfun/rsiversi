@@ -839,9 +839,12 @@ and enforce the complete client composition contract:
     row and column window, paginated OOXML, progressive viewport-first
     `content-visibility: auto` chunked Markdown (`32` eager blocks) +
     Frontmatter, sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
-    lookup-table single-pass syntax-highlighted code (`160` eager lines with
-    `docAbort`-guarded tail continuation) and Unified/Split diffs (revoking all
-    `Blob` URLs on reset/teardown/`pagehide`).
+    syntax-highlighted source. Keep the original text selectable, with
+    one text node per unseen chunk. Expand a chunk's lines and syntax when
+    near the viewport or when revealing a line or match. Cancel its observer
+    and release highlights on mode or document changes. The viewer also
+    supports Unified/Split diffs. Revoke all `Blob` URLs when resetting
+    or retiring a document and on `pagehide`.
     The viewer passes the exact image byte view directly to the Blob constructor.
     Image zoom uses intrinsic width and a scrollable, non-shrinking surface.
     A fixed-width percentage keeps the zoom buttons in place across steps.

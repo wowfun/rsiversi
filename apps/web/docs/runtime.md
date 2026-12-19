@@ -515,6 +515,11 @@ the affected views. Closing the panel or switching Session stops all reads
 and streams and retires its controls. Queued events from the old navigator
 cannot launch a local app, restart a search or recreate directory watches.
 
+A line target is presentation state on the selected file, never part of
+its identity or read. A new target while the file is loading replaces the
+pending target. The loaded viewer can reveal another line using a location
+message alone. Find runs entirely inside the opaque document.
+
 A file action uses still-observed bytes or a fresh authorized read.
 The Mux binary view uses an ordinary `ArrayBuffer` and can start after
 a frame header. The Files pane hands that view directly to the browser
