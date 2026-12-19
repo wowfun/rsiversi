@@ -1,0 +1,46 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {packDocument} from "../src/plugins/document-preview.ts";
+import {relativeAsset,workspacePathText,workspacePathHex} from "../src/features/files/file-path.ts";
+
+const utf8 = new TextEncoder();
+const doc = "手册/intro.md";
+const pack = (source,read,signal = new AbortController().signal) =>
+  packDocument(null,"markdown",workspacePathHex(doc),utf8.encode(source),read,signal);
+
+test("preview links resolve once within the document's workspace",()=>{
+  assert.equal(relativeAsset(doc,"../charts/图%201.png?v=2#end"),"charts/图 1.png");
+  assert.equal(relativeAsset(doc,"./%252E.png"),"手册/%2E.png");
+  for (const ref of ["%","/etc/p.png","//cdn/x","http:x","C:\\p","%2Fetc","%00","../%2e%2e/x","data:a","\\\\host/x","#a"]) {
+    assert.equal(relativeAsset(doc,ref),undefined,ref);
+  }
+});
+
+test("only declared images are read, once per path, with no fallback from the confined image endpoint",async()=>{
+  const seen = [];
+  const contents = [
+    "![test](../a.png?different) ![two](../a.png)", "![bad](missing.png)", "![bad](missing.png)",
+    "![outside](../../file.png)", "![remote](https://example.org/a.png)", "`![code](not.png)`",
+    "```","![code](not.png)","```",
+  ].join("\n");
+  const assets = await pack(contents, async (path,image)=>{
+    seen.push(workspacePathText(path));
+    assert.equal(image,true);
+    if (seen.length > 1) throw new Error("missing");
+    return {mime:"image/png",bytes:Uint8Array.of(4,5,6)};
+  });
+  assert.deepEqual(seen,["a.png","手册/missing.png"]);
+  assert.equal(assets.size,2);
+  assert.equal(assets.get("../a.png"),assets.get("../a.png?different"));
+  assert.equal(assets.get("../a.png").data.size,3);
+  assert.equal(await pack("no diagrams",assert.fail),undefined);
+});
+
+test("many missing siblings cannot issue unlimited reads and cancellation stops collection",async()=>{
+  let reads=0;
+  const many = Array.from({length:100},(_,i)=>"![x]("+i+".png)").join("\n");
+  await pack(many,()=>{reads++; throw Error("missing");});
+  assert.equal(reads,64);
+  const active = new AbortController();
+  await assert.rejects(pack(many,()=>{active.abort(); throw Error();},active.signal),{name:"AbortError"});
+});

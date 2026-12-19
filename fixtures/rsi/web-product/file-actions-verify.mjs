@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { png } from './png.mjs';
 import { cleanupAll } from './cleanup.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
@@ -20,13 +21,19 @@ try {
   const renamed = folder + '/Notes 2.txt';
   const created = folder + '/New notes.txt';
   const htmlName = 'Quarterly summary with a long title.html';
-  const html = `<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style></head>
+  const html = `<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style><link rel="stylesheet" href="./style.css?v=2"></head>
     <body><h1>Review complete</h1><style>p{font-weight:600}</style><p>Text with an <a href="#link">inline link</a>.</p>
     <img alt="diagram" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
-    <script>window.fixtureScript = true</script><iframe></iframe></body></html>`;
+    <script src="code.js"></script><script>window.fixtureScript = true</script><iframe></iframe></body></html>`;
   await mkdir(join(service.workspace, folder));
   await writeFile(join(service.workspace, original), 'Recorded notes.');
   await writeFile(join(service.workspace, htmlName), html);
+  const script = "window.fixtureScript = 'external';";
+  await writeFile(join(service.workspace,"code.js"),script);
+  await writeFile(join(service.workspace,"style.css"),"p{color:rgb(21, 78, 133)}");
+  await writeFile(join(service.workspace,"sample image.png"),png(123,45,[32,120,145,255]));
+  await writeFile(join(service.workspace,folder,"Pictures.md"),
+    "# Local diagrams\n\n![Sample](../sample%20image.png?view=1)\n\n![Missing](missing.png)\n\n![External](https://example.invalid/x.png)");
   const large = 'x'.repeat(130 * 1024);
   for (const name of ['A','B','C']) await writeFile(join(service.workspace, name + '.txt'), name + large);
   await writeFile(join(service.workspace,'empty.txt'), '');
@@ -79,6 +86,8 @@ try {
   await listing.getByRole('option', {name:'@Documents/', selected:true, exact:true}).waitFor();
   await prompt.press('Tab');
   await child.waitFor();
+  await prompt.press("ArrowDown");
+  assert.equal(await child.getAttribute("aria-selected"), "true");
   await page.locator('.rsi-composer').screenshot({path:join(report,'path-completion.png')});
   await prompt.press('Enter');
   assert.equal(await prompt.inputValue(), 'Read @"' + original + '" later');
@@ -106,8 +115,8 @@ try {
   }
   assert.equal(toolbar[1].height, toolbar[0].height, 'folder creation must fit a single line');
   assert.equal(toolbar[1].y, toolbar[0].y);
+  const directory = nav.getByRole('button', {name:folder, exact:true});
   async function menu(name, action) {
-    const directory = nav.getByRole('button', {name:folder, exact:true});
     if (name !== folder && await directory.getAttribute('aria-expanded') !== 'true') await directory.click();
     await nav.getByRole('button', {name:'File actions: ' + name, exact:true}).click();
     await page.locator('[data-menu-action="' + action + '"]').click();
@@ -170,6 +179,15 @@ try {
   await page.setViewportSize({width:390,height:844});
   await nav.waitFor();
   assert.equal(documentReads - beforeClose,1);
+  if (await directory.getAttribute("aria-expanded") !== "true") await directory.click();
+  await nav.getByRole("button",{name:"Pictures.md",exact:true}).click();
+  const embedded = viewer.getByRole("img",{name:"Sample"});
+  assert.equal(await embedded.evaluate(async image=>{await image.decode();return image.naturalWidth;}),123);
+  await viewer.getByText("Missing",{exact:true}).waitFor();
+  await viewer.getByText("External",{exact:true}).waitFor();
+  assert.equal(await viewer.locator(".md-body img").count(),1);
+  await page.screenshot({path:join(report,"markdown-image.png")});
+  await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   await nav.getByRole('button', {name:htmlName, exact:true}).click();
   const title = viewer.getByRole('heading',{name:'Review complete'});
   await title.waitFor();
@@ -197,14 +215,18 @@ try {
       styles:[...shadow.querySelectorAll("style")].map(style => style.previousElementSibling?.tagName ?? null),
       foreground:getComputedStyle(node).color,
       weight:getComputedStyle(shadow.querySelector("p")).fontWeight,
+      stylesheet:getComputedStyle(shadow.querySelector("p")).color,
       href:shadow.querySelector("a").getAttribute("href"),
       isolated:window.origin === "null" && !window.fixtureScript,
     };
   });
-  assert.deepEqual(preview,{styles:[null,"H1"], foreground:"rgb(11, 93, 83)", weight:"600", href:"#link", isolated:true});
+  assert.deepEqual(preview,{styles:[null,"STYLE","H1"], foreground:"rgb(11, 93, 83)", weight:"600", stylesheet:"rgb(21, 78, 133)", href:"#link", isolated:true});
   await page.screenshot({path:join(report,'html-preview.png')});
   await viewer.getByRole('button',{name:'Source'}).click();
   assert.equal(await viewer.locator('pre').textContent(),html);
+  await viewer.getByRole("combobox",{name:"Source"}).selectOption("code.js");
+  assert.equal(await viewer.locator("pre").textContent(),script);
+  assert(await viewer.locator("pre").evaluate(()=>!window.fixtureScript));
   await viewer.getByRole('button',{name:'Static safe'}).click();
   await title.waitFor();
   assert.equal(await viewer.locator('.html-sandbox-host :is(script, iframe, [href])').count(),0);
@@ -215,7 +237,7 @@ try {
   await writeBrowserResult(join(report, 'result.json'), browser, {
     ok:true, emptyWorkbench, toolbar, original, renamed, created, downloaded:true, watchedPreview:true, pathCompletion:true,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
-    preview,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
+    preview,relativeImage:true,linkedScriptSource:true,staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   });
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});

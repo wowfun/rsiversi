@@ -515,6 +515,17 @@ the affected views. Closing the panel or switching Session stops all reads
 and streams and retires its controls. Queued events from the old navigator
 cannot launch a local app, restart a search or recreate directory watches.
 
+For local documents the pane resolves relative asset paths against the
+selected file's directory. Use the Session's confined workspace reads.
+Ignore malformed escapes, absolute paths, URL schemes and attempts to
+leave the workspace. A Markdown image goes through the workspace image
+reader. Direct HTML dependencies are limited to local stylesheets and
+classic JavaScript sources. A base URL disables collection. Each document
+can reference 64 distinct local assets, with a 32 MiB combined limit and
+at most 4 MiB per text asset. Resolve duplicate paths once. A missing
+asset leaves the document usable. Do not cache a bundle against a watch
+of only its main file.
+
 A line target is presentation state on the selected file, never part of
 its identity or read. A new target while the file is loading replaces the
 pending target. The loaded viewer can reveal another line using a location

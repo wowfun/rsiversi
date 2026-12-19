@@ -436,9 +436,9 @@ function parseFrontmatter(source) {
   return { fields, body: source.slice(m[0].length) };
 }
 
-const INLINE_MD_RE = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
+const INLINE_MD_RE = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|(?<!\\)!?\[([^\[\]]*)\]\(([^()]+)\))/g;
 
-function appendInlineMarkdown(parent, text) {
+function appendInline(parent, text, assets) {
   if (!text) return;
   if (text.indexOf("*") < 0 && text.indexOf("`") < 0 && text.indexOf("[") < 0) {
     parent.textContent = text;
@@ -452,7 +452,21 @@ function appendInlineMarkdown(parent, text) {
     if (tok.startsWith("**")) parent.append(node("strong", "", tok.slice(2, -2)));
     else if (tok.startsWith("`")) parent.append(node("code", "", tok.slice(1, -1)));
     else if (tok.startsWith("*")) parent.append(node("em", "", tok.slice(1, -1)));
-    else if (m[2] && m[3]) {
+    else if (tok.startsWith("!")) {
+      const asset = assets?.get(m[3].trim());
+      if (asset) {
+        const image = node("img");
+        image.alt = m[2];
+        image.loading = "lazy";
+        image.decoding = "async";
+        if (!asset.url) {
+          asset.url = URL.createObjectURL(asset.data);
+          activeBlobUrls.add(asset.url);
+        }
+        image.src = asset.url;
+        parent.append(image);
+      } else parent.append(m[2] || m[3]);
+    } else if (m[3]) {
       const href = m[3].trim();
       if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
         const a = node("a", "", m[2]);
@@ -469,7 +483,8 @@ function appendInlineMarkdown(parent, text) {
   if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
 }
 
-function renderMarkdownDom(source, strings) {
+function renderMarkdownDom(source, strings, assets) {
+  const appendInlineMarkdown = (parent,text) => appendInline(parent,text,assets);
   const { fields, body } = parseFrontmatter(source);
   const article = node("article", "md-body");
   let blockCount = 0;
@@ -592,7 +607,7 @@ function renderMarkdownDom(source, strings) {
   return { article, hlTargets, appendTail };
 }
 
-function mountMarkdown(text, strings) {
+function mountMarkdown(text, strings, assets) {
   const shell = node("div", "preview-shell");
   const bar = node("div", "preview-bar");
   const stage = node("div", "preview-stage");
@@ -610,7 +625,7 @@ function mountMarkdown(text, strings) {
       CSS.highlights?.clear();
       sourceView = mountSource(stage,text,"text",strings,applyTokenHighlights,true);
     } else {
-      const { article, hlTargets, appendTail } = renderMarkdownDom(text, strings);
+      const { article, hlTargets, appendTail } = renderMarkdownDom(text, strings, assets);
       stage.replaceChildren(article);
       const eager = Math.min(6,hlTargets.length);
       applyTokenHighlights(hlTargets, "ts", false, 0, eager);
@@ -648,41 +663,54 @@ function mountMarkdown(text, strings) {
 }
 
 /* ---------- Sandboxed HTML Preview ---------- */
-function staticHtml(text) {
-  return DOMPurify.sanitize(text, {
-    RETURN_DOM_FRAGMENT: true,
-    FORCE_BODY: true,
-    FORBID_TAGS: ["noscript", "base", "link", "meta", "iframe", "frame", "object", "embed",
-      "set", "animate", "animateMotion", "animateTransform", "template"],
-    FORBID_ATTR: ["href", "xlink:href"],
+function packedHtml(text, assets, preview) {
+  const fragment = DOMPurify.sanitize(text, {
+    RETURN_DOM_FRAGMENT:true,
+    FORCE_BODY:true,
+    FORBID_TAGS:["noscript","base","meta","iframe","frame","object","embed",
+      "set","animate","animateMotion","animateTransform","template"],
+    FORBID_ATTR:preview ? ["xlink:href"] : ["href","xlink:href"],
+    ADD_TAGS:preview && assets ? ["link"] : [],
   });
+  for (const link of fragment.querySelectorAll("link")) {
+    const asset = assets?.get(link.getAttribute("href"));
+    if (preview && asset?.kind === "stylesheet" && link.rel.toLowerCase().split(/\s+/).includes("stylesheet")) {
+      const sheet = node("style","",asset.data);
+      if (link.media) sheet.media = link.media;
+      link.replaceWith(sheet);
+    } else link.remove();
+  }
+  for (const anchor of fragment.querySelectorAll('[href]:not([href^="#"])')) anchor.removeAttribute("href");
+  return fragment;
 }
 
-function mountHtml(text, strings) {
-  const shell = node("div", "preview-shell");
-  const bar = node("div", "preview-bar");
-  const stage = node("div", "preview-stage");
+function mountHtml(text, strings, name, assets) {
+  const shell = node("div","preview-shell");
+  const bar = node("div","preview-bar");
+  const stage = node("div","preview-stage");
   let mode = "static";
+  let file;
+  if (assets?.size) {
+    file = node("select","linked-source");
+    file.setAttribute("aria-label",strings.source);
+    file.add(new Option(name,""));
+    for (const key of assets.keys()) file.add(new Option(key,key));
+    file.addEventListener("change",render);
+    shell.append(file);
+  }
 
   function render() {
     sourceView?.dispose();
     sourceView = undefined;
+    if (file) file.hidden = mode !== "source";
     if (mode === "source") {
-      CSS.highlights?.clear();
-      sourceView = mountSource(stage,text,"text",strings,applyTokenHighlights,true);
+      const source = assets?.get(file?.value);
+      sourceView = mountSource(stage,source?.data ?? text,source?.kind === "script" ? "js" : "text",
+        strings,applyTokenHighlights,true);
       return;
     }
-    const host = node("div", "html-sandbox-host");
-    const shadow = host.attachShadow({ mode: "open" });
-    if (mode === "static") {
-      shadow.append(staticHtml(text));
-    } else {
-      const parsed = new DOMParser().parseFromString(text, "text/html");
-      for (const style of parsed.head.querySelectorAll("style")) shadow.append(style);
-      const body = parsed.createRange();
-      body.selectNodeContents(parsed.body);
-      shadow.append(body.extractContents());
-    }
+    const host = node("div","html-sandbox-host");
+    host.attachShadow({mode:"open"}).append(packedHtml(text,assets,mode === "preview"));
     stage.replaceChildren(host);
   }
 
@@ -695,12 +723,17 @@ function mountHtml(text, strings) {
       render();
     }, mode === value);
     if (value === "source") revealLine = line => {
+      if (file?.value) {
+        file.value = "";
+        if (mode === "source") render();
+      }
       if (mode !== "source") button.click();
       sourceView.scrollToLine(line);
     };
     bar.append(button);
   }
-  shell.append(bar, stage);
+  shell.prepend(bar);
+  shell.append(stage);
   document.body.replaceChildren(shell);
   render();
 }
@@ -1586,9 +1619,9 @@ if (window !== window.top) {
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
       mountImage(bytes, mime, name, strings);
     } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
-      mountMarkdown(new TextDecoder().decode(bytes), strings);
+      mountMarkdown(new TextDecoder().decode(bytes), strings, event.data.assets);
     } else if (ext === "html" || ext === "htm") {
-      mountHtml(new TextDecoder().decode(bytes), strings);
+      mountHtml(new TextDecoder().decode(bytes), strings, name, event.data.assets);
     } else if (ext === "diff" || ext === "patch") {
       mountDiff(new TextDecoder().decode(bytes), name, strings);
     } else if (mime === "text/plain" || typeof mime === "string") {

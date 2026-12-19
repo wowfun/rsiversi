@@ -95,6 +95,10 @@
   ::highlight(rsi-tok-typ) { color: light-dark(#0369a1, #7dd3fc); }
   ::highlight(rsi-tok-tag) { color: light-dark(#be123c, #fda4af); }
 
+  .linked-source { margin: 4px 10px; min-height: 32px; font: inherit; }
+  @media (pointer: coarse) { .linked-source { min-height: 44px; } }
+  .md-body img { max-width: 100%; height: auto; }
+
   /* Markdown & Frontmatter */
   .md-body { max-width: 780px; margin: 0 auto; padding: 16px 20px; font: 14px/1.65 system-ui, sans-serif; }
   .md-frontmatter {

@@ -7,7 +7,7 @@ import {
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
-import { mountDocument, type WorkspaceFileSelection } from "./document-preview.ts";
+import { mountDocument, packDocument, type PreviewAssets, type WorkspaceFileSelection } from "./document-preview.ts";
 import { MuxCallError, parseFrameJson } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
@@ -31,6 +31,7 @@ interface CachedPreview extends WorkspaceFileSelection {
   bytes?: Uint8Array<ArrayBuffer>;
   format?: string;
   parser?: Blob;
+  assets?: PreviewAssets;
 }
 
 interface TreeEntry {
@@ -440,14 +441,14 @@ export function mountWorkspaceFiles(
 
   let downloadUrl: string | undefined;
 
-  async function fileBytes(path: string, image = false) {
+  async function fileBytes(path: string, image = false, signal = lifetime.signal) {
     const cached = viewerPool.get(path);
-    if (cached?.bytes) return {mime: cached.mime, bytes: cached.bytes};
+    if (cached?.bytes && (!image || cached.mime.startsWith("image/"))) return {mime: cached.mime, bytes: cached.bytes};
     const endpoint = image ? "workspace-image" : "workspace-body";
     const reply = await mux.callRaw(
       `/api/v2/${FILES_API}/files/${endpoint}/1/read`,
       {target, input: path},
-      lifetime.signal,
+      signal,
     );
     return {mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes};
   }
@@ -593,7 +594,7 @@ export function mountWorkspaceFiles(
   }
 
   async function readPreview({path, name}: WorkspaceFileSelection,
-    {format, image}: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<CachedPreview> {
+    {format, image, kind:viewerKind}: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<CachedPreview> {
     const ready = observePreview(path);
     if (ready) {
       const stop = () => stopPreviewWatch(path);
@@ -610,8 +611,12 @@ export function mountWorkspaceFiles(
     if (kind && !parser) [reply, parser] = await Promise.all([file, loadParser(kind, signal)]);
     else reply = await file;
     signal.throwIfAborted();
-    const entry = { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser };
-    if (entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) viewerPool.set(path, entry);
+    const assets = viewerKind === "markdown" || viewerKind === "html"
+      ? await packDocument(doc,viewerKind,path,reply.binaryBytes,(key,isImage)=>fileBytes(key,isImage,signal),signal)
+      : undefined;
+    signal.throwIfAborted();
+    const entry = { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser, assets };
+    if (!assets && entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES && previewWatches.has(path)) viewerPool.set(path, entry);
     return entry;
   }
 
@@ -669,7 +674,7 @@ export function mountWorkspaceFiles(
     const {bytes, name, path, mime, format, parser} = entry;
     const transfer = bytes && bytes.byteLength >= 128 * 1024 && bytes.byteLength === bytes.buffer.byteLength;
     const payload = {
-      name, mime, format, parser, bytes, line:selectedLine,
+      name, mime, format, parser, bytes, assets:entry.assets, line:selectedLine,
       pathKey: !bytes || (transfer && viewerPool.has(path)) ? path : undefined,
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),

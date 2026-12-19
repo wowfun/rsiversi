@@ -1,7 +1,7 @@
 import type { SlotAuthorityHandle, SlotOutletController } from "../kernel/slots.ts";
 import { mountPresentations } from "./presentations.ts";
 import { fileExtension } from "../primitives/file-type-icon.ts";
-import { workspacePathText } from "../features/files/file-path.ts";
+import { relativeAsset, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 
 export interface WorkspaceFileSelection {
@@ -75,6 +75,7 @@ export function mountDocument(
     get covered() { return body.covered; },
     format: kind === "pdf" || kind === "office" ? extension : undefined,
     image: kind === "image",
+    kind,
     clearFailure,
     ready() {
       action?.show(true);
@@ -102,4 +103,75 @@ export function mountDocument(
       row.remove();
     },
   };
+}
+
+type AssetKind = "image" | "script" | "stylesheet";
+type Asset = {kind:"image"; data:Blob} | {kind:"script" | "stylesheet"; data:string};
+export type PreviewAssets = Map<string,Asset>;
+type AssetRead = (path:string, image:boolean) => Promise<{mime:string; bytes:Uint8Array<ArrayBuffer>}>;
+
+function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
+  if (!/<(?:link|script)\b/i.test(source)) return;
+  // A template's inert owner document never fetches URLs or upgrades elements.
+  const template = doc.createElement("template");
+  template.innerHTML = source;
+  if (template.content.querySelector("base[href]")) return;
+  for (const el of template.content.querySelectorAll("link[href],script[src]")) {
+    if (el.localName === "script") {
+      const type = el.getAttribute("type")?.trim().toLowerCase();
+      if (!type || type === "text/javascript" || type === "application/javascript") {
+        yield [el.getAttribute("src")!,"script"];
+      }
+    } else if (el.getAttribute("rel")?.toLowerCase().split(/\s+/).includes("stylesheet")) {
+      yield [el.getAttribute("href")!,"stylesheet"];
+    }
+  }
+}
+
+function* markdownImages(source:string): Generator<[string,AssetKind]> {
+  let fenced = false;
+  for (const [line] of source.matchAll(/[^\n]+/g)) {
+    if (line.startsWith("```")) fenced = !fenced;
+    if (fenced || !line.includes("![")) continue;
+    for (const hit of line.matchAll(/`[^`]*`|(?<!\\)!\[[^\[\]]*\]\(([^()]+)\)/g)) {
+      if (hit[1]) yield [hit[1].trim(),"image"];
+    }
+  }
+}
+
+export async function packDocument(doc:Document, kind:"markdown"|"html", file:string, bytes:Uint8Array,
+  read:AssetRead, signal:AbortSignal):Promise<PreviewAssets | undefined> {
+  if (kind === "markdown" && !bytes.includes(33)) return;
+  const base = workspacePathText(file);
+  if (!base) return;
+  const decoder = new TextDecoder("utf-8",{fatal:true});
+  const source = new TextDecoder().decode(bytes);
+  const references = kind === "html" ? packHtml(doc,source) : markdownImages(source);
+  const assets:PreviewAssets = new Map();
+  const loaded = new Map<string,Asset | undefined>();
+  let remaining = 32 * 1024 * 1024 - bytes.length;
+  for (const [reference,type] of references) {
+    if (assets.has(reference)) continue;
+    const path = relativeAsset(base,reference);
+    if (!path || (type === "script" && !/\.js$/i.test(path)) || (type === "stylesheet" && !/\.css$/i.test(path))) continue;
+    if (!loaded.has(path)) {
+      if (loaded.size >= 64 || remaining <= 0) break;
+      signal.throwIfAborted();
+      let asset:Asset | undefined;
+      try {
+        const body = await read(workspacePathHex(path),type === "image");
+        remaining -= body.bytes.length;
+        if (remaining < 0) break;
+        if (type === "image") asset = {kind:type,data:new Blob([body.bytes],{type:body.mime})};
+        else if (body.bytes.length <= 4 * 1024 * 1024) asset = {kind:type,data:decoder.decode(body.bytes)};
+      } catch {
+        signal.throwIfAborted();
+        // A missing sibling leaves the original document available.
+      }
+      loaded.set(path,asset);
+    }
+    const asset = loaded.get(path);
+    if (asset) assets.set(reference,asset);
+  }
+  return loaded.size ? assets : undefined;
 }

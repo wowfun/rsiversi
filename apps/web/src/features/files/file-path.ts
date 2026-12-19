@@ -48,3 +48,21 @@ export function workspaceRelative(path:string, root?:string) {
   if (!path || /(?:^|\/)\.{0,2}(?:\/|$)|[\\:#?\0\r\n]/.test(path)) return;
   return path;
 }
+
+/** Decode a document-relative link once, allowing parents only within the workspace. */
+export function relativeAsset(documentPath:string, reference:string):string | undefined {
+  const end = reference.search(/[?#]/);
+  let path:string;
+  try { path = decodeURIComponent(end < 0 ? reference : reference.slice(0,end)); }
+  catch { return; }
+  if (!path || path.startsWith("/") || /[\\:\0\r\n]/.test(path)) return;
+  const parts = documentPath.split("/");
+  parts.pop();
+  for (const part of path.split("/")) {
+    if (part === "..") {
+      if (!parts.length) return;
+      parts.pop();
+    } else if (part && part !== ".") parts.push(part);
+  }
+  return parts.length ? parts.join("/") : undefined;
+}

@@ -1316,6 +1316,12 @@ or image through the Session Files binary read, including files with no Git
 changes. The [sandboxed viewer](renderers.md) loads on first use. Selecting
 the same path again keeps a pending read or a live preview. If the read
 failed or the file is no longer observed, selecting it reads fresh bytes.
+Rendered Markdown shows supported workspace-relative images with their
+alternative text. For a missing or disallowed image retain the text.
+HTML Preview applies direct local stylesheets. Source offers the original
+document and any linked classic scripts as readable text. Static Safe
+remains the initial view. Remote dependencies and script execution are
+unavailable in this viewer.
 A failed preview offers a retry in place, including when opened without
 the file tree. A timeout has its own localized explanation.
 An installed presentation can handle the selected file before the

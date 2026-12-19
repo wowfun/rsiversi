@@ -854,10 +854,13 @@ and enforce the complete client composition contract:
     directly inside the opaque preview document. Styles and data images may
     render. Active content, nested documents, navigation targets and metadata
     directives are excluded before mounting. Preview is an explicit choice
-    within the same network-isolated sandbox. Preview mounts head styles
-    and body contents once in document order, without serializing the
-    parsed nodes or replaying script tags. Source shows the original text.
-    No mode grants workspace access or resolves sibling files.
+    within the same network-isolated sandbox. Preview mounts styles and body
+    contents once in document order, including local stylesheets collected
+    by the [owning pane](runtime.md). Source shows the original text and
+    directly referenced classic scripts. Scripts remain inert in every mode.
+    The opaque document receives the finite assets with the original file.
+    It cannot request files. Markdown images use local Blob URLs released
+    with that document. No viewer follows nested CSS or module imports.
   - `apps/web/src/features/sidebar-browser/` implements the platform-conditioned
     right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`
     `empty | loading | known | unknown` state machine, temporary per-tab
