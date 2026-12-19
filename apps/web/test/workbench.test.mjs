@@ -489,9 +489,12 @@ test("desktop font steps commit only changed roles at the current profile revisi
   await Promise.all([prefs.adjustFontSizes(-1),prefs.adjustFontSizes(-1)]);
   assert.equal(writes.length, 3);
   assert.deepEqual(writes.at(-1).fields, {content_font_size:20,code_font_size:14,terminal_font_size:18});
+  await prefs.adjustFontSizes(0);
+  assert.deepEqual(writes.at(-1).fields,{content_font_size:14,code_font_size:11,terminal_font_size:13});
+  await prefs.adjustFontSizes(0);
   prefs.disconnect();
   await prefs.adjustFontSizes(-1);
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 4);
 });
 
 test("profile changes update composer preferences and an old save cannot replace a newer registration", async () => {

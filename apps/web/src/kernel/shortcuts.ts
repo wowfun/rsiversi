@@ -50,13 +50,24 @@ interface ParsedBinding {
   shift: boolean;
   meta: boolean;
   code: string;
+  secondCode?: string;
+}
+
+function physical(code:string) {
+  return SUPPORTED_CODE.test(code) || Object.hasOwn(KEY_NAMES, code);
 }
 
 function parseBindingString(binding: string, platform: ShortcutPlatform): ParsedBinding | null {
   if (!binding) return null;
   const parts = binding.split("+");
-  const code = parts.pop();
-  if (!code || (!SUPPORTED_CODE.test(code) && !Object.hasOwn(KEY_NAMES, code))) return null;
+  let code = parts.pop();
+  if (!code || !physical(code)) return null;
+  let secondCode:string | undefined;
+  if (parts.length && physical(parts.at(-1)!)) {
+    secondCode = parts.pop()!;
+    if (code === secondCode) return null;
+    if (secondCode < code) [code,secondCode] = [secondCode,code];
+  }
   let ctrl = false;
   let alt = false;
   let shift = false;
@@ -77,16 +88,19 @@ function parseBindingString(binding: string, platform: ShortcutPlatform): Parsed
       return null;
     }
   }
-  return { binding, ctrl, alt, shift, meta, code };
+  return { binding, ctrl, alt, shift, meta, code, secondCode };
 }
 
-function recordable(binding: string): boolean {
-  const parts = /^(Mod\+)?(Control\+)?(Alt\+)?(Shift\+)?(Meta\+)?([A-Za-z][A-Za-z0-9]{0,31})$/.exec(binding);
+function recordable(binding:string): boolean {
+  const parts = /^(Mod\+)?(Control\+)?(Alt\+)?(Shift\+)?(Meta\+)?([A-Za-z][A-Za-z0-9]{0,31})(?:\+([A-Za-z][A-Za-z0-9]{0,31}))?$/.exec(binding);
   if (!parts) return false;
-  const code = parts[6]!;
-  if (/^(?:Tab|Escape|Unidentified|(?:Alt|Shift|Control|Meta)(?:Left|Right))$/.test(code)) return false;
-  if (!SUPPORTED_CODE.test(code) && !Object.hasOwn(KEY_NAMES, code)) return false;
-  return Boolean(parts[1] || parts[2] || parts[3] || parts[5] || /^F(?:[1-9]|1\d|2[0-4])$/.test(code));
+  const code = parts[6]!, second = parts[7];
+  if (!assignable(code) || (second && (!assignable(second) || code >= second))) return false;
+  return Boolean(parts[1] || parts[2] || parts[3] || parts[5] || /^F\d+$/.test(code));
+}
+
+function assignable(code:string) {
+  return code !== "Tab" && code !== "Escape" && physical(code);
 }
 
 export function isWebBindingAllowed(binding: string, platform: ShortcutPlatform): boolean {
@@ -100,6 +114,7 @@ function countModifiers(keys: ParsedBinding) {
 }
 
 function allowedOnWeb(parsed: ParsedBinding, platform: ShortcutPlatform, modifierCount: number): boolean {
+  if (parsed.secondCode) return false;
   const primary = platform === "macos" ? parsed.meta : parsed.ctrl;
   if (platform === "windows" || platform === "macos") {
     if (modifierCount >= 3) return true;
@@ -124,6 +139,11 @@ export function bindingIssue(binding: string, runtime: ShortcutRuntime, platform
 
 function issueFor(parsed: ParsedBinding | null, runtime: ShortcutRuntime, platform: ShortcutPlatform): ShortcutIssue | null {
   if (!parsed) return "unsupported-key";
+  if (parsed.secondCode) {
+    if (runtime === "web") return "unsupported-browser";
+    const issue = issueFor({...parsed,code:parsed.secondCode,secondCode:undefined},runtime,platform);
+    if (issue) return issue;
+  }
   if (runtime === "desktop" && (platform === "windows" || platform === "macos")) return null;
   const modifierCount = countModifiers(parsed);
   const onlyShift = modifierCount === 1 && parsed.shift;
@@ -205,6 +225,7 @@ function keyLabelsFor(parsed: ParsedBinding | null, platform: ShortcutPlatform):
   if (parsed.shift) keys.push(symbols.shift);
   if (parsed.meta) keys.push(symbols.meta);
   keys.push(KEY_NAMES[parsed.code] ?? parsed.code.replace(/^(?:Key|Digit)/, ""));
+  if (parsed.secondCode) keys.push(KEY_NAMES[parsed.secondCode] ?? parsed.secondCode.replace(/^(?:Key|Digit)/,""));
   return keys;
 }
 
@@ -222,8 +243,10 @@ function ariaShortcutFor(parsed: ParsedBinding): string {
 }
 
 function overlaps(item: Item, keys: ParsedBinding | null, other: ParsedBinding) {
-  return keys !== null && keys.code === other.code && keys.ctrl === other.ctrl && keys.meta === other.meta
-    && keys.alt === other.alt && (keys.shift === other.shift || item.fixed === "also-shifted");
+  if (!keys || keys.ctrl !== other.ctrl || keys.meta !== other.meta || keys.alt !== other.alt
+      || (keys.shift !== other.shift && item.fixed !== "also-shifted")) return false;
+  if (keys.secondCode && other.secondCode) return keys.code === other.code && keys.secondCode === other.secondCode;
+  return keys.code === other.code || keys.secondCode === other.code || keys.code === other.secondCode;
 }
 
 function bind(item: Item, keys: ParsedBinding | null, platform: ShortcutPlatform) {
@@ -232,14 +255,16 @@ function bind(item: Item, keys: ParsedBinding | null, platform: ShortcutPlatform
   item.binding = keys?.binding ?? "";
   const button = item.button;
   if (!button) return;
-  if (keys) button.setAttribute("aria-keyshortcuts", ariaShortcutFor(keys));
+  if (keys && !keys.secondCode) button.setAttribute("aria-keyshortcuts", ariaShortcutFor(keys));
   else button.removeAttribute("aria-keyshortcuts");
   showButtonHint(item, button, platform);
 }
 
 function showButtonHint(item: Item, button: HTMLButtonElement, platform: ShortcutPlatform) {
   const hint = button.querySelector("kbd");
-  const label = keyLabelsFor(item.keys, platform).join(platform === "windows" ? " + " : " ");
+  const labels = keyLabelsFor(item.keys, platform);
+  if (platform === "windows" && item.keys?.secondCode) labels.push(labels.splice(-2).join(" "));
+  const label = labels.join(platform === "windows" ? " + " : " ");
   if (hint) hint.textContent = label;
   else {
     const name = item.label();
@@ -255,6 +280,10 @@ export class ShortcutRegistry {
   #channel?: BroadcastChannel;
   #overrides: Overrides = Object.create(null);
   #ready = false;
+  #held?: {code:string; target:EventTarget|null};
+  releaseKey = (event?:KeyboardEvent) => {
+    if (this.#held && (!event || event.code === this.#held.code || /^(Alt|Shift|Control|Meta)/.test(event.code))) this.#held = undefined;
+  };
   onBindingsChanged?: () => void;
 
   constructor(options?: { runtime?: ShortcutRuntime; platform?: ShortcutPlatform }) {
@@ -299,7 +328,7 @@ export class ShortcutRegistry {
 
   keyLabels(row: ShortcutCommand): string[] { return keyLabelsFor(row.keys, this.#platform); }
 
-  recorded(event: KeyboardEvent): string | null {
+  recorded(event: KeyboardEvent, held?:string): string | null {
     if (event.getModifierState("AltGraph")) return null;
     const code = event.code;
     if (!code || /^(?:Alt|Shift|Control|Meta)(?:Left|Right)$/.test(code)) return null;
@@ -310,7 +339,8 @@ export class ShortcutRegistry {
     if (event.altKey) parts.push("Alt");
     if (event.shiftKey) parts.push("Shift");
     if (!apple && event.metaKey) parts.push("Meta");
-    parts.push(code);
+    if (held && held !== code) parts.push(...(held < code ? [held,code] : [code,held]));
+    else parts.push(code);
     return parts.join("+");
   }
 
@@ -322,6 +352,7 @@ export class ShortcutRegistry {
 
   #effective(item: Item, values: Overrides, keys = this.#claim(item, values)) {
     if (!keys || item.fixed) return keys;
+    if (keys.secondCode && this.#runtime === "web") return null;
     if (item.id in values) {
       for (const row of this.#items.values()) {
         if (row.fixed && overlaps(row, this.#claim(row, values), keys)) return null;
@@ -336,6 +367,7 @@ export class ShortcutRegistry {
   }
 
   #apply(values: Overrides) {
+    this.#held = undefined;
     this.#overrides = values;
     this.#ready = true;
     for (const item of this.#items.values()) bind(item, this.#effective(item, values), this.#platform);
@@ -445,9 +477,11 @@ export class ShortcutRegistry {
     const code = event.code || (/^[a-z]$/i.test(event.key) ? "Key" + event.key.toUpperCase()
       : event.key === "/" ? "Slash" : event.key);
 
+    const held = this.#held;
+    this.#held = undefined;
     for (const spec of this.#items.values()) {
       const keys = spec.keys;
-      if (!spec.handler || !keys || keys.code !== code) continue;
+      if (!spec.handler || !keys || (keys.code !== code && keys.secondCode !== code)) continue;
       if (!this.#ready && !spec.fixed) continue;
       if (spec.target && spec.target !== target) continue;
       if (inEditable && !spec.allowInInput && !spec.target) continue;
@@ -458,11 +492,21 @@ export class ShortcutRegistry {
         keys.alt === event.altKey &&
         (!dialog || spec.dialogs?.includes(dialog)) && (!spec.available || spec.available(event))
       ) {
+        if (keys.secondCode) {
+          const other = keys.code === code ? keys.secondCode : keys.code;
+          if (held?.code !== other || held.target !== target) {
+            this.#held = {code, target};
+            continue;
+          }
+        }
         event.preventDefault();
+        this.#held = undefined;
         spec.handler(event, dialog);
         return true;
       }
     }
-    return false;
+    if (!this.#held) return false;
+    event.preventDefault();
+    return true;
   };
 }

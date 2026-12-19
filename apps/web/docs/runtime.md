@@ -343,6 +343,11 @@ A published conversation's sidebar row supports pinning and unpinning by mouse,
 keyboard or touch. A pinned row keeps its pin control visible. The navigation
 owner supplies the pin order and preserves both custom and first-prompt titles.
 
+The keyboard Stop gesture uses the same Session cancellation and queue
+pause as the visible Stop button. Only the current occurrence of a running
+conversation can complete the gesture. No pending key survives a Session
+switch, a Turn boundary, a modal interaction or loss of focus.
+
 The header observes running and stopping background jobs when the active
 Session publishes and reconnects the roster when its transport returns.
 Opening that control focuses the job list in Tasks. The header and Tasks share

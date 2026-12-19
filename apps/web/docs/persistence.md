@@ -12,7 +12,10 @@ leaves a command unassigned and accessible from its ordinary control. A saved
 chord takes precedence over a newly registered default. Releasing the chord
 makes that default available again without a second preference entry. Restoring
 the last default removes the file. The workbench never reads or modifies
-per-command keys in browser storage.
+per-command keys in browser storage. Desktop records simultaneous keys as
+two distinct physical codes in ascending order after the modifiers, joined
+with `+`. Only a completed, changed binding modifies the file. Partial
+input, held keys and the Escape sequence stay in memory.
 
 Opening a workbench, resuming a cached page and receiving a peer
 notification read the committed file without taking a Web Lock. A fresh

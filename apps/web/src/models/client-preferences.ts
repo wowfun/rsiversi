@@ -162,11 +162,11 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
   function saveLocale(locale: LocaleCode) {
     return preview("locale", {locale});
   }
-  function adjustFontSizes(delta: 1 | -1) {
+  function adjustFontSizes(delta: 1 | 0 | -1) {
     return edit("appearance", ({appearance}) => {
       let fields: Record<string,number> | undefined;
-      for (const {field,min,max} of fontSizeRoles) {
-        const value = Math.max(min, Math.min(max, appearance[field] + delta));
+      for (const {field,min,max,initial} of fontSizeRoles) {
+        const value = delta === 0 ? initial : Math.max(min, Math.min(max, appearance[field] + delta));
         if (value !== appearance[field]) (fields ??= {})[field] = value;
       }
       return fields;

@@ -4174,6 +4174,7 @@ export function mountWorkbenchApp(
     updateComposer();
   }
   let unsubReferences = controller.store.getSnapshot().draft.references.subscribe(renderReferences);
+  let firstEscape: {target:Element; at:number; released:boolean} | undefined;
   const unsubModel = controller.store.subscribe(() => {
     const prevModel = observedModel;
     const next = controller.store.getSnapshot();
@@ -4184,6 +4185,10 @@ export function mountWorkbenchApp(
       reviewView = {mode:reviewView.mode, page:1};
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (firstEscape && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn ||
+        !next.activeSessionRunning || next.approvals.length || next.questions.length || next.viewMode !== prevModel.viewMode)) {
+      firstEscape = undefined;
+    }
     const previousInteraction = interactionKey;
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
       interactionKey = interactions.render();
@@ -4575,6 +4580,7 @@ export function mountWorkbenchApp(
         !(event.target instanceof Element && event.target.closest("[data-terminal-pane]"));
       for (const [id, combo, delta] of [
         ["increase-font-size", "Mod+Equal", 1], ["decrease-font-size", "Mod+Minus", -1],
+        ["reset-font-size", "Mod+Digit0", 0],
       ] as const) {
         shortcuts.register({
           id, combo, group: "application", label: () => t("shortcuts." + id),
@@ -4810,7 +4816,12 @@ export function mountWorkbenchApp(
       const focused = doc.activeElement;
       if (focused && leftAside.contains(focused)) focused.scrollIntoView({block:"nearest"});
     };
+    const resetKeys = () => {
+      firstEscape = undefined;
+      shortcuts.releaseKey();
+    };
     const startComposition = (event: CompositionEvent) => {
+      resetKeys();
       compositionTarget = event.target;
       if (compositionTarget === promptInput) refreshHint();
     };
@@ -4822,10 +4833,13 @@ export function mountWorkbenchApp(
     };
     const release = () => { compositionEnded = false; };
     const reset = () => {
+      resetKeys();
       if (compositionTarget) endComposition();
       release();
     };
     const onKey = (ev: KeyboardEvent) => {
+      const previousEscape = firstEscape;
+      firstEscape = undefined;
       const guarded = isCompositionKey(ev);
       release();
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
@@ -4840,6 +4854,19 @@ export function mountWorkbenchApp(
         return;
       }
       if (suggestions.keyDown(ev)) return;
+      if (ev.key === "Escape" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && target
+          && (composerCard.contains(target) || transcript.contains(target))
+          && !historySearch && drawerScrim.hidden && panelArea.hidden
+          && (sessionPanel.getLayoutMode() !== "overlay" || sessionPanel.panel.hidden)) {
+        const state = controller.store.getSnapshot();
+        if (state.activeSessionRunning && state.activeSessionId && !state.approvals.length && !state.questions.length) {
+          ev.preventDefault();
+          if (previousEscape?.released && previousEscape.target === target && ev.timeStamp - previousEscape.at <= 500) {
+            void controller.cancelActiveTurn();
+          } else firstEscape = {target,at:ev.timeStamp,released:false};
+          return;
+        }
+      }
       if (target === promptInput && (ev.key === "ArrowUp" || ev.key === "ArrowDown") &&
           !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey && recallPrompt(ev.key === "ArrowUp")) {
         ev.preventDefault();
@@ -4867,7 +4894,13 @@ export function mountWorkbenchApp(
     window.addEventListener("input", event => {
       if (compositionEnded && !(event as InputEvent).isComposing) release();
     }, { ...options, capture: true });
-    window.addEventListener("keyup", release, { ...options, capture: true });
+    window.addEventListener("keyup", event => {
+      release();
+      shortcuts.releaseKey(event);
+      if (firstEscape && event.key === "Escape") firstEscape.released = true;
+    }, { ...options, capture: true });
+    window.addEventListener("pointerdown", resetKeys, { ...options, capture: true });
+    window.addEventListener("focusout", resetKeys, { ...options, capture: true });
     window.addEventListener("blur", reset, options);
     window.addEventListener("keydown", onKey, options);
     localizeShortcutButtons();

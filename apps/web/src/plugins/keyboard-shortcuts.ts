@@ -49,9 +49,10 @@ function appendKeycaps(
   doc: Document,
   labels: readonly string[],
   withPlus: boolean,
+  pair = false,
 ): void {
   labels.forEach((label, idx) => {
-    if (withPlus && idx > 0) {
+    if (withPlus && idx > 0 && (!pair || idx < labels.length - 1)) {
       const sep = doc.createElement("span");
       sep.className = "rsi-shortcut-sep";
       sep.setAttribute("aria-hidden", "true");
@@ -149,7 +150,7 @@ export function toggleKeyboardShortcuts(
   customCount.className = "rsi-shortcut-modified-count";
   footer.append(resetAll, customCount);
 
-  let recording: { id: string; expected: string } | undefined;
+  let recording: { id: string; expected: string; held?:{code:string; value:string} } | undefined;
   let saving = false;
   interface RenderedRow {
     entry: HTMLLIElement;
@@ -335,7 +336,7 @@ export function toggleKeyboardShortcuts(
         if (!labels.length) {
           keys.textContent = t("shortcuts.unassigned");
         } else {
-          appendKeycaps(keys, doc, labels, shortcuts.usesPlusSeparator);
+          appendKeycaps(keys, doc, labels, shortcuts.usesPlusSeparator, !!row.keys?.secondCode);
         }
         binding.append(keys);
         primaryButton = keys;
@@ -481,7 +482,7 @@ export function toggleKeyboardShortcuts(
   });
 
   dialog.addEventListener("keydown", event => {
-    if (!recording || isCompositionKey(event)) return;
+    if (!recording || saving || isCompositionKey(event)) return;
     if (event.key === "Escape") {
       const id = recording.id;
       recording = undefined;
@@ -493,9 +494,28 @@ export function toggleKeyboardShortcuts(
     if (event.key === "Tab" || (event.target as HTMLElement | null)?.dataset.shortcut !== recording.id) return;
     event.preventDefault();
     if (event.repeat || ["Control", "Meta", "Alt", "Shift", "AltGraph"].includes(event.key)) return;
-    const value = shortcuts.recorded(event);
-    if (value) void save(recording.id, recording.expected, value);
-    else status.textContent = t("shortcuts.unsupported-key");
+    const held = recording.held;
+    const value = shortcuts.recorded(event, held?.code);
+    if (!value) {
+      status.textContent = t("shortcuts.unsupported-key");
+    } else if (shortcuts.runtime === "desktop" && !held) {
+      recording.held = {code:event.code,value};
+      status.textContent = t("shortcuts.chord");
+    } else {
+      recording.held = undefined;
+      void save(recording.id, recording.expected, value);
+    }
+  });
+  dialog.addEventListener("keyup", event => {
+    if (!recording?.held || event.code !== recording.held.code) return;
+    const {value} = recording.held;
+    recording.held = undefined;
+    void save(recording.id, recording.expected, value);
+  });
+  dialog.addEventListener("focusout", () => {
+    if (!recording?.held) return;
+    recording.held = undefined;
+    status.textContent = "";
   });
 
   shortcuts.onBindingsChanged = () => render();

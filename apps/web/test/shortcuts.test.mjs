@@ -149,3 +149,40 @@ test("a saved primary alias hides a later default and yields to fixed keys witho
   assert.deepEqual(operations, ["read", "read", "read", "read", "remove"]);
   assert.deepEqual(state(), ["Mod+KeyS", "Mod+Shift+Equal", "Mod+KeyT"]);
 });
+
+test("desktop chords require overlap, work in either order and reserve both singles", async t => {
+  const operations = shortcutStorage(t,{});
+  const registry = new ShortcutRegistry({runtime:"desktop",platform:"linux"});
+  const hits = [];
+  for (const id of ["first","also","single"]) registry.register({id,label:()=>id,handler:()=>hits.push(id)});
+  const event = code => ({code,key:code,ctrlKey:true,shiftKey:false,altKey:false,metaKey:false,
+    target:null,getModifierState:()=>false,preventDefault(){}});
+  const chord = registry.recorded(event("KeyJ"),"KeyK");
+  assert.equal(chord, "Mod+KeyJ+KeyK");
+  assert.equal(await registry.change("first","",chord),"saved");
+  assert.equal(await registry.change("also","","Mod+KeyJ+KeyL"),"saved");
+  for (const [binding, owners] of [
+    ["Mod+KeyK",["first"]], ["Mod+KeyJ",["first","also"]], ["Control+KeyJ+KeyK",["first"]],
+  ]) {
+    const result = await registry.change("single","",binding);
+    assert.deepEqual(result.map(row=>row.id),owners);
+  }
+  assert.equal(await registry.change("single","","Mod+KeyL+KeyL"),"unsupported-key");
+  assert.equal(bindingIssue("Mod+KeyK+KeyZ","desktop","linux"),"reserved");
+  assert.equal(bindingIssue("Mod+Alt+KeyK+KeyL","web","windows"),"unsupported-browser");
+  assert.equal(isWebBindingAllowed("Mod+Alt+KeyK+KeyL","windows"),false);
+  const [row] = registry.bindings();
+  assert.deepEqual(registry.keyLabels(row), ["Ctrl","J","K"]);
+  const press = code => assert.equal(registry.handleKeyDown(event(code)),true);
+  press("KeyJ");
+  registry.releaseKey(event("KeyJ"));
+  press("KeyK");
+  assert.deepEqual(hits,[]);
+  press("KeyJ");
+  press("KeyJ");
+  press("KeyL");
+  press("KeyJ");
+  press("KeyK");
+  assert.deepEqual(hits,["first","also","first"]);
+  assert.equal(operations.filter(op=>op==="write").length,2);
+});

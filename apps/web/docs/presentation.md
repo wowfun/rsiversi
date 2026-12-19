@@ -599,6 +599,12 @@ another input or editing an input in place retains the existing row controls.
 A claim moves the input to the transcript. The current queue
 survives a reconnect or reopening the conversation. Stop requests cancellation
 and pauses the queue. A new waking message lets retained input run first.
+Two separate unmodified Escape presses within 500 ms in the same focused
+composer or transcript region activate Stop for the running conversation.
+A changed Session, completed Turn, pending approval or question, other key,
+focus or pointer interaction breaks the sequence. Composition, terminal
+input, dialogs, suggestion lists, menus and open overlays keep their own
+Escape handling.
 The paused queue explains how to resume it. Activating a queued item reads
 that exact message. A single text block can be edited in place. Mixed
 content remains intact and can be withdrawn as a unit. An edit preserves the
@@ -1611,15 +1617,20 @@ removed control temporarily leaves focus on the document. Rebindable commands
 wait for the saved bindings.
 On Desktop, the primary modifier with Equal or Plus increases the conversation,
 code and terminal font sizes together. The primary modifier with Minus decreases
-them. Each role stops at its own limit. A gesture saves the changed sizes in
+them. Primary with 0 restores the three initial sizes. Each role stops at its own limit. A gesture saves the changed sizes in
 one Profile edit. These fixed keys leave composition and terminal input alone.
 In an ordinary browser these gestures retain browser zoom.
 Commands and the recorder resolve the primary modifier on the current
 platform. Dispatch, keycaps, accessible shortcut labels and conflict
 checks use those same physical keys. A conflict names only the commands
 using those keys at save time. Suppressed bindings stay out of the message.
-Shift variants of
-fixed commands reserve both forms.
+On Desktop hold two distinct physical keys together with the same modifiers
+to record a chord. Release the first key alone to record a single key. The
+order of the two keys has no effect. A single key conflicts with either
+member under the same modifiers. Two different chords may share one key.
+On Windows the two non-modifier keycaps stay adjacent. Omit
+`aria-keyshortcuts` for simultaneous pairs. Web keeps single-key bindings.
+Shift variants of fixed commands reserve both forms.
 The recorder reserves Escape for cancellation and keeps text entry, composition and Tab
 navigation available. Reserved or browser-unsupported combinations, conflicts
 with another command, or write failures show status feedback and keep the

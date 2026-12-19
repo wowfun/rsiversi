@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkReadingColumn(page);
     await checkTurnOutline(page, locale);
     await checkAnswerActions(page, locale);
+    await checkConversationKeys(browser, serverOrigin, locale, webWinUa);
     await checkShortcutConflict(browser, serverOrigin, locale, webWinUa);
     await checkImportSelection(context, serverOrigin);
     await checkSessionPreset(context, serverOrigin, locale);
@@ -17078,5 +17079,73 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await timeline.press('Home');
     await timeline.press('Enter');
     assert.equal(await table.locator('[data-entry-id=u0] .rsi-record-toggle').getAttribute("aria-expanded"),"true");
+  } finally { await page.close(); }
+}
+
+async function checkConversationKeys(browser, origin, locale, userAgent) {
+  const page = await browser.newPage({locale,userAgent,viewport:{width:1100,height:820}});
+  try {
+    await page.addInitScript(() => { window.__DesktopTest = true; });
+    await page.goto(origin + "/workbench");
+    await page.waitForFunction(() => !!window.__E2E__);
+    const input = page.locator("textarea[name=prompt]");
+    const calls = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes("/session/cancel/")).map(call=>call.req));
+    await page.evaluate(()=>{
+      const controller = window.__E2E__.controller;
+      controller.store.setState(state=>({...state,activeSessionRunning:true}));
+    });
+    await input.focus();
+    await page.keyboard.down("Escape");
+    await page.keyboard.down("Escape");
+    await page.keyboard.up("Escape");
+    await page.keyboard.press("Escape");
+    assert.equal((await calls()).length,0,"a key repeat cannot act as a second press");
+    await page.keyboard.press("x");
+    await page.keyboard.press("Escape");
+    await page.evaluate(()=>{
+      window.__E2E__.controller.store.setState(state=>({...state,lastTerminalTurn:"next"}));
+    });
+    await page.keyboard.press("Escape");
+    assert.equal((await calls()).length,0,"an earlier occurrence cannot stop a later Turn");
+    await page.keyboard.press("Escape");
+    const stops = await calls();
+    assert.equal(stops.length,1);
+    assert.deepEqual(stops[0].input.target,{kind:"session",id:{keep_inbox:true}});
+    await input.press("Escape");
+    await input.press("Control+/");
+    const dialog = page.locator("dialog.rsi-shortcuts[open]");
+    const command = dialog.locator('[data-shortcut="search-history"]');
+    await command.click();
+    await page.keyboard.down("Control");
+    await page.keyboard.down("k");
+    assert(await dialog.locator(".rsi-shortcut-recorder").isVisible());
+    await page.keyboard.press("j");
+    await page.keyboard.up("k");
+    await page.keyboard.up("Control");
+    await dialog.locator(".rsi-shortcut-recorder").waitFor({state:"hidden",timeout:3000});
+    assert.deepEqual(await command.locator("kbd").allTextContents(),["Ctrl","J","K"]);
+    assert.equal(await command.locator(".rsi-shortcut-sep").count(),1);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    await input.press("Escape");
+    assert.equal((await calls()).length,1,"a dialog breaks the pending gesture");
+    const search = page.locator('#rsi-navigation [data-action=search-history]');
+    assert.equal(await search.getAttribute("aria-keyshortcuts"),null);
+    assert.match(await search.getAttribute("title"),/Ctrl \+ J K/);
+    await page.keyboard.down("Control");
+    await page.keyboard.down("j");
+    await page.keyboard.press("k");
+    await page.keyboard.up("j");
+    await page.keyboard.up("Control");
+    assert(await page.evaluate(()=> document.activeElement.closest("#rsi-navigation") && document.activeElement.tagName==="INPUT"));
+    await page.keyboard.press("Escape");
+    const sizes = () => page.evaluate(()=>{
+      const {content_font_size,code_font_size,terminal_font_size} = window.__E2E__.controller.preferences.store.getSnapshot().appearance;
+      return [content_font_size,code_font_size,terminal_font_size];
+    });
+    await input.press("Control+=");
+    assert.deepEqual(await sizes(),[15,12,14]);
+    await input.press("Control+0");
+    assert.deepEqual(await sizes(),[14,11,13]);
   } finally { await page.close(); }
 }
