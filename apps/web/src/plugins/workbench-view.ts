@@ -10,6 +10,7 @@ import { agentPresetPicker, mountPresetLabel } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
+import { createMessageSlots, releaseMessage, type MessageRow } from "../features/conversation/message-slots.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
 import { createChildChat } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
@@ -2296,9 +2297,7 @@ export function mountWorkbenchApp(
     return button;
   };
 
-  type TranscriptRow = {
-    el: HTMLElement;
-    entry: ConversationEntry;
+  type TranscriptRow = MessageRow & {
     displayText?: string;
     outcome?: HTMLElement;
     stream?: ReturnType<typeof streamMarkdown>;
@@ -2309,7 +2308,6 @@ export function mountWorkbenchApp(
     reasoning?: ReturnType<typeof reasoningBlock>;
     bodyEl?: HTMLElement;
     tool?: ReturnType<typeof createToolDisclosure>;
-    actions?: HTMLElement;
   };
   const copyText = (text: string) => bridge.copyText(text);
   const actionCards = createActionCards(panes, controller, copyText, () => {
@@ -2435,7 +2433,6 @@ export function mountWorkbenchApp(
     viewMode: "chat" | "trajectory",
     localeChanged = false,
     showReasoning = false,
-    turnNumber = 0,
     displayText?: string,
   ) => {
     const previous = row.entry;
@@ -2459,11 +2456,6 @@ export function mountWorkbenchApp(
     const article = row.el;
     article.className = `rsi-entry rsi-entry-${entry.role}`;
     article.dataset.entryId = entry.id;
-    if (turnNumber > 0) {
-      article.dataset.turnNumber = String(turnNumber);
-    } else {
-      delete article.dataset.turnNumber;
-    }
     if (entry.turnId) {
       article.dataset.turnId = entry.turnId;
     } else {
@@ -2547,6 +2539,7 @@ export function mountWorkbenchApp(
       actions.className = "rsi-entry-actions";
       clocks.append(actions, entry.timestampMs);
       actions.append(copyButton(doc, "message", () => entry.text, copyText));
+      row.actions = actions;
       article.append(actions);
     } else if (entry.role === "tool") {
       row.tool = createToolDisclosure(doc, entry,
@@ -2621,7 +2614,10 @@ export function mountWorkbenchApp(
     const MAX_RETAINED_ROWS = 96;
     const reconciledEntries = new Map<string, TranscriptRow>();
     const clearRows = () => {
-      for (const row of reconciledEntries.values()) row.tool?.setMounted(false);
+      for (const row of reconciledEntries.values()) {
+        row.tool?.setMounted(false);
+        releaseMessage(row);
+      }
       reconciledEntries.clear();
     };
     let previous: ConversationEntry[] | undefined;
@@ -2690,6 +2686,11 @@ export function mountWorkbenchApp(
     }
 
     let lastTurns: readonly AssembledTurn[] = [];
+    const messages = ownHistory ? createMessageSlots(slots, composition.handles, reconciledEntries, (entry, turnNumber) => {
+      const turn = lastTurns[turnNumber - 1]!;
+      return entry === turn.finalAssistantEntry && !turn.isStreaming
+        && !(lastRunning && turnNumber === lastTurns.length);
+    }) : undefined;
 
     const projectItems = (
       entries: ConversationEntry[],
@@ -2793,7 +2794,13 @@ export function mountWorkbenchApp(
       onUnmountItem: (_key, el) => {
         statistics.release(el, transcript);
         if (el.dataset.actionCard) actionCards.unmount(el);
-        if (el.dataset.entryId) reconciledEntries.get(el.dataset.entryId)?.tool?.setMounted(false);
+        if (el.dataset.entryId) {
+          const row = reconciledEntries.get(el.dataset.entryId);
+          if (row) {
+            row.tool?.setMounted(false);
+            releaseMessage(row);
+          }
+        }
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;
         for (const [k, r] of reconciledEntries) {
           if (!r.el.parentNode) {
@@ -2852,7 +2859,6 @@ export function mountWorkbenchApp(
               mode,
               rowLocaleChanged,
               showReasoning,
-              turnNumber,
               displayText,
             );
           } else if (entry.reasoning && existing.showReasoning !== showReasoning) {
@@ -2866,7 +2872,7 @@ export function mountWorkbenchApp(
           }
           existing.renderedMode = mode;
         } else {
-          buildOrUpdateArticle(row, entry, mode, false, showReasoning, turnNumber, displayText);
+          buildOrUpdateArticle(row, entry, mode, false, showReasoning, displayText);
           reconciledEntries.set(entry.id, row);
         }
         const outcome = item?.outcome && entry.turnId && ownHistory
@@ -2886,7 +2892,13 @@ export function mountWorkbenchApp(
           row.outcome.remove();
           row.outcome = undefined;
         }
-        if (row.actions) renderTurnTail(row.actions, item?.tail);
+        if (row.turnNumber !== turnNumber) {
+          row.turnNumber = turnNumber;
+          if (turnNumber) el.dataset.turnNumber = String(turnNumber);
+          else delete el.dataset.turnNumber;
+        }
+        if (row.actions && entry.role === "assistant") renderTurnTail(row.actions, item?.tail);
+        messages?.render(row);
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", item?.nested === true);
           row.tool?.setMounted(true);
@@ -2895,7 +2907,7 @@ export function mountWorkbenchApp(
       },
     });
     return {
-      root,
+      root, messages,
       render(
         entries: ConversationEntry[],
         mode: "chat" | "trajectory",
@@ -2968,6 +2980,7 @@ export function mountWorkbenchApp(
       isVirtualized: () => virtualList.isVirtualized(),
       isPinnedToEnd: () => virtualList.isPinnedToEnd(),
       dispose: () => {
+        messages?.dispose();
         clearRows();
         virtualList.dispose();
       },
@@ -3035,6 +3048,7 @@ export function mountWorkbenchApp(
           inheritedHistory.divider.hidden = replaced;
         }
         if (replaced) {
+          durableRows.messages?.show(false);
           lastDurableTurns = [];
           turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
         } else if (!transcript.hidden && displayedChat && displayedChat === controller.store.getSnapshot().activeSessionId) {
@@ -3096,6 +3110,7 @@ export function mountWorkbenchApp(
     const changed = displayedChat !== chat;
     if (changed) {
       displayedChat = chat;
+      if (!chat) durableRows.messages?.show(false);
       chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
       syncStatistics();
@@ -3129,6 +3144,7 @@ export function mountWorkbenchApp(
       trajectoryQuery,
       { anchorToEnd, anchor, resetMeasurements: sessionChanged },
     );
+    if (chat) durableRows.messages?.show(true);
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
@@ -3162,6 +3178,7 @@ export function mountWorkbenchApp(
     trajectoryTools.hidden = true;
     if (displayedChat !== null) {
       displayedChat = null;
+      durableRows.messages?.show(false);
       chatFlow?.show(false);
       readingWidth.setActive(false);
       syncStatistics();
@@ -3938,6 +3955,7 @@ export function mountWorkbenchApp(
       showHeaderActions(undefined);
       sessionPanel.releaseSession();
       chatFlow?.show(false);
+      durableRows.messages?.show(false);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {

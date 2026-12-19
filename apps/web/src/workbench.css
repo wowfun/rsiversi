@@ -2144,6 +2144,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   gap: 4px 8px;
 }
 .rsi-entry-user > .rsi-entry-actions { justify-content: flex-end; }
+.rsi-entry-actions > [data-slot], .rsi-entry-actions > [data-slot] > * { display: contents; }
+.rsi-entry-user > [data-slot] { text-align: end; color: var(--rsi-text-muted); }
 .rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 16px; }
 @media (pointer: coarse) {
   .rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 8px; }
@@ -2187,7 +2189,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   }
 }
 @media (pointer: coarse) {
-  .rsi-message-action { min-width: 44px; min-height: 44px; }
+  .rsi-message-action,
+  .rsi-entry [data-slot] :is(.rsi-btn, .rsi-btn-ghost) { min-width: 44px; min-height: 44px; }
   .rsi-transcript { gap: 8px; }
   .rsi-entry-actions { column-gap: 3px; margin-top: 0; }
 }

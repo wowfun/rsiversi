@@ -274,6 +274,17 @@ and enforce the complete client composition contract:
   retiring a generation release the affected renderers. When a focused
   surface retires, move focus into its replacement. Use 44 pixel touch
   targets for its buttons.
+- Native Chat appends `conversation.chat.user-actions` and
+  `conversation.chat.assistant-actions` to the respective action rows,
+  alongside copy. Their `messageId` is the stable entry ID in the current
+  Session. Only recorded user messages and the last recorded assistant
+  response of a finished turn offer actions. `conversation.chat.user.before`
+  elects one decoration above a user bubble with `kind: "user"` and
+  `source: "human"`. None of these sites reads message text as a prop.
+  Inherited, imported and temporary rows have no such action authority.
+  Leaving native Chat or the mounted list window revokes row contributions
+  even when the DOM row is cached. Standard buttons in these sites keep
+  the native 44 px minimum touch target.
 - `conversation.chat.flow` supplies the message list for a nonblank
   native Chat view. The workbench keeps earlier history, the panel and
   decision controls. A mounted renderer reads `flow.getSnapshot()` and

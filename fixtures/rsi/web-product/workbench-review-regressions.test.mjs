@@ -1446,6 +1446,7 @@ window.__E2E__ = {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkMessageActions(context, serverOrigin, locale);
     await checkChatFlow(context, serverOrigin, locale);
     await checkActivityGlyph(context, serverOrigin, locale);
     await checkChatAside(context, serverOrigin, locale);
@@ -6165,6 +6166,136 @@ async function checkWorkflowSettlement(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkMessageActions(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    const chat = page.locator("#rsi-conversation-transcript");
+    const ext = chat.locator("[data-extra]");
+    const user = chat.locator('[data-entry-id="q"]');
+    const reply = chat.locator('[data-entry-id="a"]');
+    const counts=()=>page.evaluate(()=>{
+      const seen=window.__E2E__.rowActions;
+      const valid=seen.filter(c=>c.isActionValid());
+      return [seen.length,valid.length,valid.filter(c=>!c.button.isConnected).length];
+    });
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.rowActions=[];
+      env.controller.store.setState(s=>({...s,
+        inheritedEntries:[{id:"older",role:"user",text:"Parent",factSeq:1}],
+        entries:[
+          {id:"import",role:"user",text:"Archive",factSeq:1,imported:"question"},
+          {id:"q",role:"user",text:"Read this message",turnId:"x",factSeq:2},
+          {id:"step",role:"assistant",text:"Draft",turnId:"x",factSeq:3},
+          {id:"a",role:"assistant",text:"Ready",turnId:"x",factSeq:4},
+        ],
+      }));
+    });
+    await reply.waitFor();
+    assert.equal(await chat.locator('[data-slot^="conversation.chat.user"]').count(),0);
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      const owner=env.slots.forGeneration("mark@1","mark");
+      env.mark=(kind,title,order=0)=>owner.register({
+        id:kind+order,slot:"conversation.chat."+kind,order,
+        select:kind==="user.before"?({props})=>props.kind==="user" && props.source==="human":undefined,
+        render(host,ctx) {
+          const button=document.createElement("button");
+          button.className="rsi-btn-ghost";
+          button.textContent=title;
+          button.dataset.extra=ctx.props.messageId??"source";
+          button.onclick=()=>{if(ctx.isActionValid()) button.setAttribute("aria-pressed","true");};
+          host.append(button);
+          env.rowActions.push({button,isActionValid:ctx.isActionValid,session:ctx.sessionId});
+        },
+      });
+      env.mark("user-actions",locale==="zh-CN"?"收藏":"Save");
+      env.mark("assistant-actions",locale==="zh-CN"?"标记":"Mark");
+      env.mark("user.before",locale==="zh-CN"?"我":"Me");
+    },locale);
+    assert.equal(await ext.count(),3,"recorded messages accept late actions");
+    const q=user.locator('[data-extra="q"]');
+    await q.click();
+    assert.equal(await q.getAttribute("aria-pressed"),"true");
+    await q.focus();
+    assert(await user.evaluate(el=>el.firstElementChild.contains(el.querySelector('[data-extra="source"]'))));
+    assert.equal(await reply.locator('[data-extra="a"]').count(),1);
+    await page.evaluate(()=>window.__E2E__.mark("user-actions","☆",1));
+    assert(await q.first().evaluate(el=>document.activeElement===el));
+    assert.deepEqual(await counts(),[4,4,0]);
+    const initialTurn=Number(await reply.getAttribute("data-turn-number"));
+    const sizes=await ext.evaluateAll(nodes=>nodes.map(el=>[el.offsetWidth,el.offsetHeight]));
+    console.info("mark size",JSON.stringify(sizes));
+    if (await page.evaluate(()=>matchMedia("(pointer: coarse)").matches)) assert(sizes.every(([w,h])=>w>=44 && h>=44));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"message-actions-"+locale+".png")});
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      controller.store.setState(s=>({...s, entries:[{id:"pre",role:"system",turnId:"intro",text:"Start"},...s.entries]}));
+    });
+    assert.equal(Number(await reply.getAttribute("data-turn-number")),initialTurn+1);
+    assert(await q.first().evaluate(el=>document.activeElement===el));
+    assert.deepEqual(await counts(),[4,4,0]);
+    await page.locator("#rsi-tab-trajectory").click();
+    assert.deepEqual(await counts(),[4,0,0]);
+    await page.locator("#rsi-tab-chat").click();
+    await q.first().waitFor();
+    assert.deepEqual(await counts(),[8,4,0]);
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      controller.store.setState(s=>({...s,activeSessionRunning:true}));
+    });
+    assert.equal(await reply.locator('[data-extra]').count(),0);
+    assert.deepEqual(await counts(),[8,3,0]);
+    await page.evaluate(()=>{
+      const {slots}=window.__E2E__;
+      slots.forGeneration("other@1","other").register({id:"flow",slot:"conversation.chat.flow",order:1,
+        render(host){host.textContent="Other";}});
+    });
+    assert.deepEqual(await counts(),[8,0,0]);
+    await page.evaluate(()=>{
+      const {controller,slots}=window.__E2E__;
+      controller.store.setState(s=>({...s,activeSessionRunning:false}));
+      slots.discardGeneration("other@1");
+    });
+    await q.first().waitFor();
+    assert.deepEqual(await counts(),[12,4,0]);
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      controller.store.setState(s=>({...s,inheritedEntries:[],
+        entries:Array.from({length:240},(_,i)=>({id:"r"+i,turnId:"t"+(i>>1),factSeq:i+1,
+          text:"Row "+i,role:i%2?"assistant":"user"})),
+      }));
+    });
+    const atStart=chat.locator('[data-extra="r0"]').first();
+    await chat.evaluate(el=>{el.scrollTop=0;});
+    await atStart.waitFor();
+    const first=await counts();
+    assert(first[1]>0 && first[1]<120 && first[2]===0);
+    await chat.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await chat.locator('[data-extra="r239"]').waitFor();
+    await atStart.waitFor({state:"detached"});
+    const last=await counts();
+    assert(last[0]>first[0] && last[1]<120 && last[2]===0);
+    assert.equal(await ext.count(),last[1]);
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    const expired=await counts();
+    assert.equal(expired[1],0);
+    assert(await page.evaluate(()=>window.__E2E__.rowActions.every(row=>row.session==="sess_a")));
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      controller.store.setState(s=>({...s,entries:[{id:"other",role:"user",factSeq:1,text:"New"}]}));
+    });
+    await chat.locator('[data-extra="other"]').first().focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("mark@1"));
+    assert.equal(await ext.count(),0);
+    assert(await chat.locator(".rsi-copy-message").evaluate(el=>el===document.activeElement));
+    assert.equal((await counts())[1],0);
+    console.info("message windows",JSON.stringify({first,last,expired}));
+  } finally { await page.close(); }
 }
 
 async function checkChatFlow(context, origin, locale) {
