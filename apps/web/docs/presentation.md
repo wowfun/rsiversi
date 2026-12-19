@@ -965,6 +965,7 @@ source and reveals the required SSH target only for SSH. Browse reads the direct
 picker on request and displays the returned physical directory and its
 selectable children. A new selection, edit, registration or dismissal cancels
 an outstanding browse. Only the current result may update the dialog.
+On Desktop the Host source offers one native chooser at a time.
 Selecting a folder in the native desktop dialog clears the previous listing
 and Back history and focuses the new path. Cancelling the native dialog
 preserves the prior selection. When navigation removes the focused directory

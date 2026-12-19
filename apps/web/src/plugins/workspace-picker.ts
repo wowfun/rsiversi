@@ -196,6 +196,32 @@ export function openWorkspacePicker(
     };
     target.oninput = path.oninput = resetBrowse;
 
+    let releaseNative: (() => void) | undefined;
+    function mountNative(actions: HTMLElement, onPicked: (path: string) => void) {
+      const label = t("workspace.pickNative");
+      const nativePick = button("");
+      nativePick.setAttribute("aria-label", label);
+      nativePick.dataset.action = "pick-native-directory";
+      actions.append(nativePick);
+      return slots.mountFactory("directory.browser.native", nativePick, valid => ({
+        label,
+        async choose() {
+          if (!valid() || !live() || fields.disabled || nativePick.disabled) return;
+          const signal = beginBrowse();
+          nativePick.disabled = true;
+          status.textContent = "";
+          try {
+            const picked = await bridge.pickDirectory();
+            if (valid() && !signal.aborted && picked !== null) onPicked(picked);
+          } catch (error) {
+            if (valid() && !signal.aborted && live()) status.textContent = error instanceof Error ? error.message : String(error);
+          } finally {
+            nativePick.disabled = false;
+          }
+        },
+      }));
+    }
+
     function source(valid: () => boolean) {
       const active = () => valid() && live() && !fields.disabled;
       function onPicked(value: string) {
@@ -228,23 +254,7 @@ export function openWorkspacePicker(
         const actions = doc.createElement("div");
         actions.className = "rsi-inline-row";
         if (bridge.isDesktop && location.value === "local") {
-          const nativePick = button(t("workspace.pickNative"));
-          nativePick.dataset.action = "pick-native-directory";
-          nativePick.onclick = async () => {
-            if (!active() || nativePick.disabled) return;
-            const signal = beginBrowse();
-            nativePick.disabled = true;
-            status.textContent = "";
-            try {
-              const picked = await bridge.pickDirectory();
-              if (!signal.aborted && picked !== null) onPicked(picked);
-            } catch (error) {
-              if (!signal.aborted && active()) status.textContent = error instanceof Error ? error.message : String(error);
-            } finally {
-              nativePick.disabled = false;
-            }
-          };
-          actions.append(nativePick);
+          releaseNative = mountNative(actions, onPicked);
         }
         actions.append(browse, back);
         host.append(actions, directories);
@@ -289,6 +299,8 @@ export function openWorkspacePicker(
           focusOnRemoval:() => path.focus(),
           releaseContent() {
             pending?.abort();
+            releaseNative?.();
+            releaseNative = undefined;
             clearListing = undefined;
             status.textContent = "";
           },

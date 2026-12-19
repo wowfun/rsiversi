@@ -1030,6 +1030,14 @@ change or replacement cancels the preceding read. A superseded listing
 resolves without a value. Invalid SSH targets stay in the form for correction.
 The dialog owns location, manual entry, errors and final confirmation.
 
+Only the default Host controls on Desktop mount `directory.browser.native`
+in the Choose folder button. The factory can render the localized `label`
+and bind `choose()` to activation. The owner supplies the accessible name
+and holds the button disabled until the chooser settles. The factory has
+no bridge object. Multiple activations share one pending choice. Replacing
+the renderer, editing the form or leaving this source withdraws the result
+without relaunching the chooser.
+
 The root list `sidebar.workspaces.header.action` follows Add workspace in the
 expanded sidebar and open drawer. Each entry supplies one named icon button
 and owns any separate chooser it opens. The owner disables the group for

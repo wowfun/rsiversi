@@ -8,7 +8,6 @@ import { createUserText } from "../features/secret-mask/user-message.ts";
 import {
   ALL_SLOT_CATALOG,
   type FactoryName,
-  type FactoryRenderContext,
   type FactoryRenderer,
   type SlotAuthorityHandle,
   type SlotName,
@@ -26,30 +25,6 @@ function asBoolean(value: unknown, fallback = false): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
-function asCallback<A extends unknown[]>(
-  value: unknown,
-): ((...args: A) => void) | undefined {
-  return typeof value === "function" ? (value as (...args: A) => void) : undefined;
-}
-
-function mountLocalSlot(
-  ctx: FactoryRenderContext,
-  key: string,
-  host: HTMLElement,
-  disposers: (() => void)[],
-): boolean {
-  const fn = ctx.localSlots?.[key];
-  if (!fn) return false;
-  const cleanup = fn(host, {
-    sessionId: ctx.sessionId,
-    instanceId: `${ctx.instanceId}:${key}`,
-    isActionValid: ctx.isActionValid,
-    props: ctx.props,
-  });
-  if (typeof cleanup === "function") disposers.push(cleanup);
-  return true;
-}
-
 function withCleanup(disposers: (() => void)[]): () => void {
   return () => {
     for (let i = disposers.length - 1; i >= 0; i -= 1) {
@@ -60,46 +35,6 @@ function withCleanup(disposers: (() => void)[]): () => void {
       }
     }
     disposers.length = 0;
-  };
-}
-
-function createDirectoryBrowserRenderer(mode: "native"): FactoryRenderer {
-  return (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const form = doc.createElement("form");
-    form.className = `rsi-factory-directory rsi-factory-directory-${mode}`;
-    form.dataset.factory = `directory.browser.${mode}`;
-
-    const input = doc.createElement("input");
-    input.type = "text";
-    input.name = "directory";
-    input.value = asString(ctx.props?.initialPath);
-    input.placeholder = asString(ctx.props?.placeholder, "/path/to/workspace");
-    input.setAttribute("aria-label", asString(ctx.props?.label, "Directory path"));
-
-    const submit = doc.createElement("button");
-    submit.type = "submit";
-    submit.textContent = asString(ctx.props?.submitLabel, mode === "native" ? "Browse…" : "Select");
-
-    const onSelect = asCallback<[string]>(ctx.props?.onSelect);
-    const onSubmit = (ev: Event) => {
-      ev.preventDefault();
-      if (!ctx.isActionValid()) return;
-      const value = input.value.trim();
-      if (value) onSelect?.(value);
-    };
-    form.addEventListener("submit", onSubmit);
-    disposers.push(() => form.removeEventListener("submit", onSubmit));
-
-    form.append(input, submit);
-    if (ctx.localSlots?.footer) {
-      const footer = doc.createElement("div");
-      mountLocalSlot(ctx, "footer", footer, disposers);
-      form.append(footer);
-    }
-    container.replaceChildren(form);
-    return withCleanup(disposers);
   };
 }
 
@@ -180,7 +115,12 @@ const sharedFactories = {
 
   "directory.browser": placeContent,
   "directory.browser.dialog": placeContent,
-  "directory.browser.native": createDirectoryBrowserRenderer("native"),
+  "directory.browser.native": (button, {props}) => {
+    const {label, choose} = props as {label: string; choose(): void};
+    button.textContent = label;
+    button.addEventListener("click", choose);
+    return () => button.removeEventListener("click", choose);
+  },
   "directory.browser.web": placeContent,
 
   "plugins.detail.shell": (container, ctx) => {

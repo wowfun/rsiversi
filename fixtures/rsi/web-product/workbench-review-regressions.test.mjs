@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkNativePicker(context, serverOrigin, locale);
     await checkDirectorySources(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkWorkspacePicker(context, serverOrigin, locale);
@@ -6355,6 +6356,93 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkNativePicker(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    const size=page.viewportSize();
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.pickCalls=0;
+      env.nativeViews=[];
+      env.bridge.pickDirectory=()=>{
+        env.pickCalls++;
+        return new Promise(resolve=>{env.finishPick=resolve;});
+      };
+      const plugin=env.slots.forGeneration("native@1","native");
+      env.installChooser=()=>plugin.registerFactory("directory.browser.native",{
+        render(host,ctx) {
+          env.nativeViews.push(ctx);
+          host.textContent=ctx.props.label;
+          host.onclick=ctx.props.choose;
+          return ()=>{host.onclick=null;};
+        },
+      });
+      env.dropChooser=env.installChooser();
+    });
+    const opener=page.locator('[data-action="add-workspace"]:visible').first();
+    const picker=page.locator("dialog.rsi-workspace-picker");
+    const native=picker.locator('[data-action="pick-native-directory"]');
+    const path=picker.locator("input[name=directory]");
+    await opener.click();
+    assert.equal(await native.count(),0);
+    await page.keyboard.press("Escape");
+    await picker.waitFor({state:"detached"});
+    await page.evaluate(()=>{window.__E2E__.bridge.isDesktop=true;});
+    await opener.click();
+    await picker.waitFor();
+    await page.setViewportSize(size);
+    const counts=()=>page.evaluate(()=>[window.__E2E__.pickCalls,window.__E2E__.nativeViews.length]);
+    console.log("chooser start",JSON.stringify(await counts()));
+    assert.deepEqual(await counts(),[0,1]);
+    await path.fill("/manual");
+    if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"native-"+locale+".png")});
+    await native.click();
+    assert(await native.isDisabled());
+    await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      await env.nativeViews[0].props.choose();
+      env.dropChooser();
+      env.finishPick("/old");
+    });
+    assert.equal(await path.inputValue(),"/manual");
+    assert.deepEqual(await counts(),[1,1]);
+    await page.evaluate(()=>window.__E2E__.nativeViews[0].props.choose());
+    assert.deepEqual(await counts(),[1,1]);
+    await native.click();
+    await page.evaluate(()=>window.__E2E__.finishPick(null));
+    assert.equal(await path.inputValue(),"/manual");
+    await native.click();
+    await page.evaluate(()=>window.__E2E__.finishPick("/selected"));
+    assert.equal(await path.inputValue(),"/selected");
+    assert(await path.evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>{window.__E2E__.installChooser();});
+    await native.click();
+    const location=picker.locator("select");
+    await location.selectOption("ssh");
+    assert.equal(await native.count(),0);
+    await path.fill("/remote");
+    await page.evaluate(()=>window.__E2E__.finishPick("/ignored"));
+    assert.equal(await path.inputValue(),"/remote");
+    await location.selectOption("local");
+    await native.click();
+    await page.keyboard.press("Escape");
+    await picker.waitFor({state:"detached"});
+    const result=await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      env.finishPick("/closed");
+      await env.nativeViews.at(-1).props.choose();
+      return [env.pickCalls,env.nativeViews.map(ctx=>ctx.isActionValid())];
+    });
+    console.log("chooser release",JSON.stringify(result));
+    assert.deepEqual(result,[5,[false,false,false]]);
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkDirectorySources(context,origin,locale) {

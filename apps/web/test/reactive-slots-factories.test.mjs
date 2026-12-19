@@ -1315,7 +1315,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     "conversation.user.text": { text: "Token ghp_" + "a".repeat(36), interactive: true },
     "directory.browser": { placeContent: host => host.append(doc.createElement("fieldset")) },
     "directory.browser.dialog": { placeContent: host => host.append(doc.createElement("button")) },
-    "directory.browser.native": { initialPath: "/tmp/n", onSelect: p => factoryEvents.push(`dir:native:${p}`) },
+    "directory.browser.native": { label:"Choose folder", choose: () => factoryEvents.push("dir:native") },
     "directory.browser.web": { placeContent: host => host.append(doc.createElement("button")) },
     "plugins.detail.shell": {
       title: "Build tools", statusTag: "Local", description: "Run a build",
@@ -1339,7 +1339,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   let mountedFactories = 0;
   for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
     assert.equal(slots.hasFactory(name), true, `factory ${name} must be registered`);
-    const host = doc.createElement("div");
+    const host = doc.createElement(name === "directory.browser.native" ? "button" : "div");
     if (name === "sidebar.files.navigator") host.hidden = true;
     const unmount = slots.mountFactory(name, host, samplePropsByFactory[name]);
     if (name === "sidebar.files.navigator") assert.equal(host.hidden,true);
@@ -1364,7 +1364,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
       assert.equal(host.find(el => el.tagName === "CODE").textContent, "compiler");
     }
     // Exercise interactive controls where present
-    const btn = host.find(el => el.tagName === "BUTTON");
+    const btn = host.tagName === "BUTTON" ? host : host.find(el => el.tagName === "BUTTON");
     const form = host.find(el => el.tagName === "FORM");
     const select = host.find(el => el.tagName === "SELECT");
     if (form) form.dispatchEvent({ type: "submit" });
@@ -1384,7 +1384,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   removeMark();
   assert.equal(mountedFactories, Object.keys(CLIENT_FACTORY_CATALOG).length);
   assert.ok(factoryEvents.includes("ctx:menu"));
-  assert.ok(factoryEvents.includes("dir:native:/tmp/n"));
+  assert.equal(factoryEvents.filter(event => event === "dir:native").length,1);
   assert.ok(factoryEvents.includes("plugin:open"));
 
   comp.dispose();
