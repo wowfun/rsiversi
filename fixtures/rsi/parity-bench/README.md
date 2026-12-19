@@ -263,19 +263,36 @@ allocated file bytes before and after typing an unsent draft, live and
 stopped storage, and SQLite columns in each managed home after clean shutdown.
 The report counts non-shadow tables and virtual tables, including their hidden
 columns. It lists shadow tables and allocated schema root pages separately.
-Compare the native column count directly with the measured reference count.
-The 41-column design budget is reported separately.
+Both profiles report the measured schema on each side, including zero columns
+for a JSON backend. Keep the five-table, 18-column Session schema with no new
+tables or columns. The earlier 41-column design budget remains visible.
+Compare the **total** persistent fields on each side, adding that run's physical
+columns, nested state, Session log and browser fields. Report every component
+with its difference and comparison, including any local overrun. Only complete
+measurements can pass. The independent startup, private draft, shared blank
+and crash recovery checks apply to both profiles. Stopped home allocation
+must fit the reference in both runs. The default sample also has a 60,000-byte
+ceiling. Report that target separately for the extended sample.
 
-Use Python 3.14 for the standard Zstandard decoder. The 45-turn workload
-compares three more counts with the reference, independently. Each count is the
-union of observed object field paths within each owning record family. Repeated
+Use `--session-storage-extended` with the same inputs to repeat all 45
+prompts in fresh homes. After the last reply, resize the left sidebar on
+both products. Reload to verify the preference. On native also save a
+Session denial with the owner command and check the saved rule after
+reopening. The reference's ordinary tool approvals only support one-time
+answers. Charge native for the additional decision without seeding simulated
+reference state. The report distinguishes this extra action from the common
+work. Do not add these writes to the default or shared blank samples.
+
+Use Python 3.14 for the standard Zstandard decoder. Each structured count
+is the union of observed object field paths within each owning record family. Repeated
 array elements share paths. Fixed positions of Session index tuples are separate
 fields. This measures the exercised profile, not dormant schemas or all optional
 features. Missing samples and unsupported stores are unknown and fail their check.
 
 * After shutdown, count nested fields in durable state JSON, including the
-  Session catalog's JSON columns and compressed index. Exclude fixture startup
-  configuration, credentials, lock files and executable caches.
+  Session catalog's JSON columns and compressed index. Count product-written
+  settings in addition to the domains. Exclude the supplied model selection,
+  fixture startup configuration, credentials, lock files and executable caches.
 * Count Session log fields separately, including header and control records.
   Read the native [Session format](../../../crates/rsi-agent/store-sqlite/README.md)
   and the reference JSON lines after decompression. Keep record counts alongside

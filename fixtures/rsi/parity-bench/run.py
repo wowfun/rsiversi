@@ -54,6 +54,8 @@ def measure(name, directory, reference, binary, assets, captures, *, ceremony=Fa
     options = {}
     if name.startswith("visual-"):
         module, options["surface"] = "shell_visual", name.removeprefix("visual-")
+    elif name == "session-storage-extended":
+        module, options["extended"] = "session_storage", True
     elif name in ("conversation-open", "trajectory-switch"):
         module, options["timing"] = "session_storage", name.replace("-", "_")
     elif name == "browser-operations":

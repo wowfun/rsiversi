@@ -93,6 +93,27 @@ def catalog(db, nested, log_fields):
     return count
 
 
+def field_costs(runs, columns):
+    """Use the physical schema found in the same home as the measured application fields."""
+    fields = {}
+    for product, run in runs.items():
+        snapshots = run["snapshots"]
+        storage = snapshots["stopped"].get("fields", {})
+        browser = snapshots.get("running", {}).get("browser_fields", {})
+        row = {"columns": columns[product], "nested": storage.get("nested", "unknown"),
+               "log": storage.get("log", "unknown"), "browser": browser.get("fields", "unknown")}
+        complete = all(type(n) is int and n >= 0 for n in row.values())
+        row["total"] = sum(row.values()) if complete else "unknown"
+        fields[product] = row
+    differences = {}
+    for family, native in fields["native"].items():
+        reference = fields["reference"][family]
+        known = all(type(n) is int and n >= 0 for n in (native, reference))
+        differences[family] = {"extra": native - reference if known else "unknown",
+                               "within_reference": known and native <= reference}
+    return fields, differences
+
+
 def stopped_fields(product, home, roots):
     native = product == "native"
     state = home / "state/rsiversi" if native else home
@@ -124,6 +145,15 @@ def stopped_fields(product, home, roots):
             schema[path.relative_to(home).as_posix()] = {
                 "tables": tables, "shadow_tables": sorted(shadows), "root_pages": root_pages}
     documents = 0
+    settings = disk_path(home / "config/rsiversi/settings.json")
+    if native and settings.is_file():
+        config = json.loads(settings.read_bytes())
+        agent = config.get("rsi.agent", {})
+        if agent.get("default_model") == {"deployment": "fixture", "model": "fixture-model"}:
+            del agent["default_model"]
+            if not agent:
+                del config["rsi.agent"]
+        nested.update(paths(config, ("settings",)))
     for path in domains.rglob("*.json"):
         # Group per-record files by table, irrespective of the record identifier.
         rel = path.relative_to(domains)

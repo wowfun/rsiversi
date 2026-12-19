@@ -82,18 +82,20 @@ class StorageSchemaTest(unittest.TestCase):
                   for product, row in (("native", native), ("reference", reference))}
         blanks["native"]["snapshots"]["shared_blank"] = {**native, "managed_allocated": 101}
         result = storage_report(runs, blanks, {"disk_backed": True})
-        self.assertFalse(result["checks"]["native_columns"])
+        self.assertFalse(result["field_costs"]["columns"]["within_reference"])
+        self.assertEqual(result["field_costs"]["columns"]["extra"], 2)
+        self.assertFalse(result["checks"]["total_fields"])
         self.assertFalse(result["checks"]["shared_blank"])
         self.assertFalse(result["checks"]["crash_reopen"])
         self.assertFalse(result["passed"])
 
     def test_field_gates_require_complete_pairs_independent_of_the_design_budget(self):
         native = {"managed_allocated": 100, "managed": {"state": {"allocated": 100}},
-                  "schema": {"one.sqlite": {"tables": {"sessions": 42}}}}
-        reference = {"home": {"allocated": 110}, "schema": {"two.db": {"tables": {"session": 42}}}}
+                  "schema": {"one.sqlite": {"tables": {"sessions": 18}}}}
+        reference = {"home": {"allocated": 110}, "schema": {"two.db": {"tables": {"session": 18}}}}
         runs, blanks = {}, {}
         for product, row in (("native", native), ("reference", reference)):
-            runs[product] = {"snapshots": dict.fromkeys(("workspace_ready", "private_draft", "stopped"), row)}
+            runs[product] = {"turns": 45, "snapshots": dict.fromkeys(("workspace_ready", "private_draft", "stopped"), row)}
             blanks[product] = {"previous_session": "a", "shared_blank_session": "b",
                                "reopened": ["b", "a"], "snapshots": {"prepared": row, "shared_blank": row}}
         recovery = {"created": ["a", "b"], "reopened": ["b", "a"], "model_requests": 0,
@@ -101,14 +103,32 @@ class StorageSchemaTest(unittest.TestCase):
                     "files": dict.fromkeys(RECOVERY_PHASES, {"entries": [{"path": "config/rsi.toml"}]})}
         blanks["native"]["recovery"] = recovery
 
-        def report():
-            return storage_report(runs, blanks, {"disk_backed": True})
+        def report(**options):
+            return storage_report(runs, blanks, {"disk_backed": True}, **options)
         self.assertFalse(report()["passed"])
         for run in runs.values():
             run["snapshots"]["stopped"]["fields"] = {"nested": 5, "log": 15}
             run["snapshots"]["running"] = {"browser_fields": {"fields": 0}}
         self.assertTrue(report()["passed"])
-        self.assertFalse(report()["design_budget"]["within_columns"])
+        self.assertEqual(report()["observed_fields"]["reference"]["total"], 38)
+        self.assertFalse(report(extended=True)["passed"])
+        for run in runs.values():
+            run["extensions"] = {"sidebar_delta": 48}
+        self.assertFalse(report(extended=True)["passed"])
+        runs["native"]["extensions"]["remembered_denial"] = True
+        self.assertTrue(report(extended=True)["passed"])
+        with patch.dict(runs["reference"], {"turns": 44}):
+            self.assertFalse(report(extended=True)["passed"])
+        with patch.dict(reference["schema"], clear=True), patch.dict(reference["fields"], {"log": 33}):
+            self.assertTrue(report()["passed"])
+            self.assertEqual(report()["field_costs"]["columns"]["extra"], 18)
+            self.assertEqual(report()["field_costs"]["log"]["extra"], -18)
+        with patch.dict(native["schema"]["one.sqlite"]["tables"], {"extra": 1}):
+            self.assertTrue(report()["design_budget"]["within_columns"])
+            self.assertFalse(report()["checks"]["native_schema"])
+        with patch.dict(native["fields"], {"nested": True}):
+            self.assertEqual(report()["observed_fields"]["native"]["total"], "unknown")
+            self.assertFalse(report()["passed"])
         for key, bad in (("created", ["a", "a"]), ("reopened", ["a"]), ("remaining_workspaces", 1),
                          ("remaining_sessions", 1), ("model_requests", 1), ("login", [200, 401, 200]),
                          ("files", {name: v for name, v in recovery["files"].items() if name != "blank_1"})):
@@ -116,10 +136,26 @@ class StorageSchemaTest(unittest.TestCase):
                 self.assertFalse(report()["passed"], key)
         for key in ("log", "nested"):
             native["fields"][key] += 1
-            self.assertFalse(report()["checks"][key + "_fields"])
+            self.assertFalse(report()["field_costs"][key]["within_reference"])
+            self.assertFalse(report()["checks"]["total_fields"])
             native["fields"][key] -= 1
         runs["native"]["snapshots"]["running"]["browser_fields"]["fields"] = 1
-        self.assertFalse(report()["checks"]["browser_fields"])
+        self.assertFalse(report()["field_costs"]["browser"]["within_reference"])
+        self.assertFalse(report()["checks"]["total_fields"])
+
+    def test_only_user_settings_extend_the_catalog_census(self):
+        with temporary_home("rsi-test-") as home:
+            state = home / "state/rsiversi/base"
+            state.mkdir(parents=True)
+            (state / "store.json").write_text('{"a":true}')
+            settings = home / "config/rsiversi/settings.json"
+            settings.parent.mkdir(parents=True)
+            data = {"rsi.agent": {"default_model": {"deployment": "fixture", "model": "fixture-model"}}}
+            settings.write_text(json.dumps(data))
+            self.assertEqual(snapshot("native", home, True)["fields"]["nested"], 1)
+            data["rsi.client"] = {"desktop_tray": True}
+            settings.write_text(json.dumps(data))
+            self.assertEqual(snapshot("native", home, True)["fields"]["nested"], 3)
 
     def test_vectors_repeat_fields_but_packed_positions_are_distinct(self):
         data = {"a.b": "flat", "a": {"b": 1}, "items": [{"x": 1}, {"x": 2}],

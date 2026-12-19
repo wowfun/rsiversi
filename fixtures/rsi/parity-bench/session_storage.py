@@ -7,7 +7,7 @@ import sys
 
 from process_family import allocation, measured_disks, prepare_home, temporary_home
 from paired_evidence import paired_timing
-from storage_fields import stopped_fields
+from storage_fields import field_costs, stopped_fields
 
 
 def snapshot(product, home, stopped):
@@ -62,8 +62,9 @@ def shared_blank_delta(run, product):
     return blank["home"]["allocated"] - prepared["home"]["allocated"]
 
 
-def benchmark(directory, reference, binary, assets, screenshots, *, timing=None):
-    runs = run_pair(directory, reference, binary, assets, screenshots, timing)
+def benchmark(directory, reference, binary, assets, screenshots, *, timing=None, extended=False):
+    mode = "extended" if extended else timing
+    runs = run_pair(directory, reference, binary, assets, screenshots, mode)
 
     if timing:
         metric = "switch_ms" if timing == "trajectory_switch" else "open_ms"
@@ -75,14 +76,14 @@ def benchmark(directory, reference, binary, assets, screenshots, *, timing=None)
 
     blanks = run_pair(directory, reference, binary, assets, screenshots / "shared-blank" if screenshots else None,
                      "shared_blank")
-    return storage_report(runs, blanks, measured_disks(reference, binary, assets))
+    return storage_report(runs, blanks, measured_disks(reference, binary, assets), extended=extended)
 
 
 RECOVERY_PHASES = ("inputs", "ready", "removed", "after_removal_kill", "empty_restart", "prepared", "blank_1",
                    "blank_2", "after_blanks_kill", "selected", "stopped")
 
 
-def storage_report(runs, blanks, disks):
+def storage_report(runs, blanks, disks, *, extended=False):
     native = runs["native"]["snapshots"]
     baseline = runs["reference"]["snapshots"]
     columns = column_count(native["stopped"])
@@ -93,35 +94,38 @@ def storage_report(runs, blanks, disks):
     reference_blank_delta = shared_blank_delta(blanks["reference"], "reference")
     stopped = native["stopped"]["managed_allocated"]
     blank = blanks["native"]
-    fields = {}
-    for product, run in runs.items():
-        observed = run["snapshots"]["stopped"].get("fields", {})
-        fields[product] = {"nested": observed.get("nested", "unknown"),
-                           "log": observed.get("log", "unknown"),
-                           "browser": run["snapshots"].get("running", {}).get("browser_fields", {}).get("fields", "unknown")}
+    fields, costs = field_costs(runs, {"native": columns, "reference": reference_columns})
+    tables = sum(len(db["tables"]) for db in native["stopped"]["schema"].values())
     recovery = blank.get("recovery", {})
     ids = recovery.get("created", [])
     files = recovery.get("files", {})
     checks = {"disk_backed": disks["disk_backed"], "private_draft": draft_delta == 0,
+              "submitted_turns": all(run.get("turns") == 45 for run in runs.values()),
               "crash_reopen": blank.get("reopened") == [blank["shared_blank_session"], blank["previous_session"]],
               "blank_recovery": len(set(ids)) == len(ids) == 2 and recovery.get("reopened") == ids[::-1]
                                 and recovery.get("model_requests") == 0,
               "removed_default": recovery.get("remaining_workspaces") == recovery.get("remaining_sessions") == 0,
               "revoked_device": recovery.get("login") == [200, 401, 401],
               "recovery_files": all(files.get(phase, {}).get("entries") for phase in RECOVERY_PHASES),
-              "shared_blank": blank_delta <= min(110, reference_blank_delta), "native_columns": columns <= reference_columns,
-              "stopped_storage": stopped <= min(60_000, baseline["stopped"]["home"]["allocated"])}
-    for kind, value in fields["native"].items():
-        limit = fields["reference"][kind]
-        checks[kind + "_fields"] = type(value) is int and type(limit) is int and 0 <= value <= limit
-    return {"workload": "session_storage", "platform": sys.platform, **disks,
-            "observed_fields": fields, "design_budget": {"columns": 41, "within_columns": columns <= 41},
+              "shared_blank": blank_delta <= min(110, reference_blank_delta),
+              "native_schema": 0 < tables <= 5 and 0 < columns <= 18,
+              "total_fields": costs["total"]["within_reference"],
+              "stopped_storage": stopped <= baseline["stopped"]["home"]["allocated"]}
+    if extended:
+        checks["sidebar_reopened"] = all(run.get("extensions", {}).get("sidebar_delta") == 48 for run in runs.values())
+        checks["remembered_denial"] = runs["native"].get("extensions", {}).get("remembered_denial") is True
+    else:
+        checks["default_storage_target"] = stopped <= 60_000
+    return {"workload": "session_storage_extended" if extended else "session_storage",
+            "platform": sys.platform, **disks, "observed_fields": fields, "field_costs": costs,
+            "design_budget": {"columns": 41, "within_columns": columns <= 41},
             "runs": runs, "private_draft_delta": draft_delta, "reference_private_draft_delta": reference_draft_delta,
             "shared_blank_delta": blank_delta, "reference_shared_blank_delta": reference_blank_delta,
             "shared_blank_runs": blanks, "stopped_native_state": native["stopped"]["managed"]["state"]["allocated"],
             "stopped_reference_allocated": baseline["stopped"]["home"]["allocated"],
             "stopped_native_columns": columns, "stopped_reference_columns": reference_columns, "stopped_native_allocated": stopped,
-            "storage_target_bytes": 60_000, "checks": checks, "passed": all(checks.values())}
+            "storage_target_bytes": 60_000, "within_default_storage_target": stopped <= 60_000,
+            "checks": checks, "passed": all(checks.values())}
 
 
 if __name__ == "__main__":

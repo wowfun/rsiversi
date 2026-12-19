@@ -10,7 +10,8 @@ REQUIRED_SURFACES = ("blank", "shortcuts", "settings", "agent-presets", "preset-
                   "remote-pairing", "plugins", "discover", "connectors",
                   "conversation", "session-panel", "terminal", "file-preview",
                   "agent-team", "deliverables", "todo-and-plan", "trajectory", "sidebar-guide", "subagent-sidechat")
-WORKLOADS = ("credential-matching", "shell", "session-storage", "conversation-open", "trajectory-switch",
+WORKLOADS = ("credential-matching", "shell", "session-storage", "session-storage-extended",
+             "conversation-open", "trajectory-switch",
              "cold-workflow", "desktop-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
              "active-web-memory", "idle-desktop-memory", "active-desktop-memory")
 MEMORY_CASES = {"web_idle": "shell", "web_active": "active-web-memory",

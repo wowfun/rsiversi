@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -24,6 +25,7 @@ const measureOpen = process.argv.includes('--conversation-open');
 const measureSwitch = process.argv.includes('--trajectory-switch');
 const measureTiming = measureOpen || measureSwitch;
 const measureBlank = process.argv.includes('--shared-blank');
+const extended = process.argv.includes('--extended');
 const sampler = fileURLToPath(new URL('./session_storage.py', import.meta.url));
 const turns = measureBlank ? 1 : measureTiming ? 240 : 45;
 const prompts = Array.from({ length: turns }, (_, index) => 'Storage corpus turn ' + String(index + 1).padStart(2, '0'));
@@ -54,6 +56,38 @@ async function timeConversation(page, row, ready, readPage) {
   await captureConversation(page);
   await verifyChatBoundaries(page, product, prompts);
   return { ...samples, ...await verifyStoredTurns(prompts, readPage) };
+}
+
+async function resizeSidebar(page) {
+  const selector = product === 'native' ? '.rsi-sidebar-divider' : '[data-side=sidebar]';
+  const divider = page.locator(selector);
+  const before = await divider.boundingBox();
+  const x = before.x + before.width / 2;
+  const y = before.y + before.height / 2;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x + 48,y);
+  await page.mouse.up();
+  const resized = () => page.waitForFunction(({selector, expected}) =>
+    document.querySelector(selector)?.getBoundingClientRect().x === expected, {selector,expected:before.x + 48});
+  await resized();
+  await page.reload();
+  await resized();
+  return (await divider.boundingBox()).x - before.x;
+}
+
+async function rememberDenial(page, target, coordinates) {
+  const call = {arguments:{path:'notes.txt'}, name:'read_file'};
+  const scope = {tool_name:call.name, coordinates, sandbox:'read-only',
+    request_sha256:createHash('sha256').update(JSON.stringify(call)).digest('hex')};
+  const commands = await rsiApi(page, protocols.session, 'session', 'commands', 2, 'read', {target,input:null});
+  assert.equal(commands.status, 200);
+  assert.equal(commands.body.body.revision.kind, 'durable');
+  const saved = await rsiApi(page, protocols.session, 'session', 'execute-command', 3, 'mutation', {target,input:{
+    expected_revision:commands.body.body.revision, request_id:'store-denial', command:'rsi.permission.remember',
+    arguments:{action:'save',rule:{scope,allow:false}},
+  }});
+  assert.equal(saved.status, 200);
 }
 
 async function nativeCorpus(page) {
@@ -126,6 +160,19 @@ async function nativeCorpus(page) {
       await page.close();
       return {previous_session:fresh, shared_blank_session:id, reopened:[id,fresh], requests:seedRequests};
     }
+    let extensions;
+    if (extended) {
+      await rememberDenial(page, fresh, workspace.coordinates);
+      const sidebar_delta = await resizeSidebar(page);
+      await page.locator('[data-session-id="' + fresh + '"]').click();
+      await page.locator('[data-action="permission-options"]:enabled').click();
+      const denial = page.locator('[data-action=forget-tool]').filter({hasText:'Forget deny rule for read_file'});
+      await denial.waitFor();
+      assert((await denial.textContent()).includes(workspace.coordinates.path));
+      if (captureScreenshots) await page.screenshot({path:join(report,'saved-rule.png')});
+      await page.keyboard.press('Escape');
+      extensions = {sidebar_delta, remembered_denial:true};
+    }
     const history = measureTiming
       ? await timeConversation(page, page.locator('[data-session-id="' + fresh + '"]'),
         () => waitForWorkbench(page), before => nativeHistory(page, fresh, before))
@@ -136,7 +183,7 @@ async function nativeCorpus(page) {
     if (!measureTiming) await captureConversation(page);
     await page.close();
     finished = true;
-    return { ...history, requests: service.provider.requests.length, turn_calls: turnCalls };
+    return { ...history, requests: service.provider.requests.length, turn_calls: turnCalls, extensions };
   } catch (error) {
     failure = error;
     if (captureScreenshots && !page.isClosed()) {
@@ -150,7 +197,7 @@ async function nativeCorpus(page) {
 
 async function referenceCorpus(page) {
   const provider = await messagesProvider();
-  let history;
+  let history, extensions;
   try {
     const shell = launchShell({ product, home, reference, environment: {
       DEEPSEEK_API_KEY: 'isolated-fixture-secret', DEEPSEEK_BASE_URL: provider.origin } });
@@ -191,6 +238,12 @@ async function referenceCorpus(page) {
         await page.close();
         return {previous_session:previous, shared_blank_session:blank, requests:seedRequests};
       }
+      if (extended) {
+        const id = await selected.getAttribute('data-row-key');
+        extensions = {sidebar_delta:await resizeSidebar(page), remembered_denial:'one_time_only'};
+        await page.locator('[data-row-key=' + JSON.stringify(id) + ']').click();
+        await page.getByText('Reviewed: ' + prompts.at(-1), {exact:true}).last().waitFor();
+      }
       if (measureTiming) {
         const id = await selected.getAttribute('data-row-key');
         assert(id?.startsWith('session:'));
@@ -213,7 +266,7 @@ async function referenceCorpus(page) {
       await shell.close();
     }
     sample(home, 'stopped');
-    return { ...history, requests: provider.requests.length, request_labels: provider.requests };
+    return { ...history, requests: provider.requests.length, request_labels: provider.requests, extensions };
   } finally {
     await provider.close();
   }
