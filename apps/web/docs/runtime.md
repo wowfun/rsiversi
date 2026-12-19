@@ -178,7 +178,12 @@ Display converts each row directly to an entry, using the human message ID only
 to reconcile the corresponding optimistic send. A fork lookup that needs
 only the terminal Turn and pagination cursor creates no display entries.
 The selected attachment merges Turn usage at the same cut as its transcript. Earlier pages can complete a partial Turn. Live settlements
-extend the same counts without a second history read. Live terminal Facts
+extend the same counts without a second history read. The controller's
+monotonic `usageVersion` advances with changes to that window. Detailed
+usage, folding and available Turn controls belong to the projection key.
+With no manual disclosure, reuse frozen rows up to the first changed Turn
+or fold boundary. Never reuse counts across usage revisions.
+Live terminal Facts
 supply the same fields as historical Turn evidence. The Chat model discards
 diagnostic messages and partial output bodies when recording a failure.
 The workbench consumes [live surface](../../../crates/rsi/session-surfaces-api/README.md)

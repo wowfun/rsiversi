@@ -2896,6 +2896,7 @@ export function mountWorkbenchApp(
       }
       return projectFoldedChatItems(lastTurns, policy, manualDisclosures, {
         previous:previousTurns, lastTurnRunning:lastRunning,
+        usageVersion:detailed ? controller.usageVersion : undefined,
         turnUsage:detailed ? turn => controller.turnUsage(turn) : undefined,
         canOfferAction:ownHistory ? turn => controller.canOfferAction(turn) : undefined,
         turnControls:messages?.hasTurnControls(),

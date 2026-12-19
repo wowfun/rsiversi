@@ -1389,10 +1389,22 @@ test("projection reuses settled rows only within the same folding boundary", () 
   assert.deepEqual(rows,projectFoldedChatItems(next.slice(),policy,new Map()));
   const manual = projectFoldedChatItems(next,policy,new Map([["turn:t0",true]]),{previous});
   assert(manual.some(item=>item.key==="0s"));
-  const detailed = projectFoldedChatItems(next,policy,new Map(),{
-    previous,turnUsage:()=>({input_tokens:1,output_tokens:2}),
+  let reads = 0;
+  const details = usageVersion => ({
+    usageVersion, turnUsage:()=>{ reads++; return {input_tokens:1,output_tokens:usageVersion}; },
   });
+  const base = projectFoldedChatItems(previous,policy,new Map(),details(2));
+  const detailed = projectFoldedChatItems(next,policy,new Map(),{previous,...details(2)});
+  assert(Object.isFrozen(detailed));
+  assert.equal(detailed[0],base[0]);
   assert.equal(detailed.find(item=>item.key==="0a").tail.tokens.output_tokens,2);
+  const afterGrowth = reads;
+  assert.equal(projectFoldedChatItems(next,policy,new Map(),details(2)),detailed);
+  assert.equal(reads,afterGrowth);
+  const updated = projectFoldedChatItems(next,policy,new Map(),{previous,...details(3)});
+  assert.equal(updated.find(item=>item.key==="0a").tail.tokens.output_tokens,3);
+  assert.notEqual(updated[0],base[0]);
+  assert.equal(projectFoldedChatItems(next,policy,new Map()),rows);
 });
 
 test("history updates reuse the exact prefix of intact turns", () => {
@@ -1450,7 +1462,7 @@ test("a closed turn keeps its files and actions with the last reply or in one st
     toolResult:{value:{presented:{version:1, files:[{path_hex:"61",description:"Report"}]}}}};
   const reply = {id:"reply", role:"assistant", turnId:"work", text:"Done"};
   const project = (entries, running = false) =>
-    projectFoldedChatItems(assembleConversationTurns(entries), policy, new Map(), {lastTurnRunning:running,turnUsage:()=>tokens});
+    projectFoldedChatItems(assembleConversationTurns(entries), policy, new Map(), {lastTurnRunning:running,usageVersion:1,turnUsage:()=>tokens});
   const complete = project([tool, reply]);
   assert.deepEqual(complete.map(row => row.kind), ["turn-fold","entry"]);
   const tail = complete.at(-1).tail;

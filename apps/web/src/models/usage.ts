@@ -61,9 +61,18 @@ function combine(part: TurnUsagePart, settled: number, tokens?: TokenCounts) {
 export class TurnUsageWindow {
   readonly #parts = new Map<string, TurnUsagePart & {invalid?: true}>();
 
-  clear() { this.#parts.clear(); }
+  #version = 0;
+  get version() { return this.#version; }
+
+  clear() {
+    if (this.#parts.size) {
+      this.#parts.clear();
+      this.#version++;
+    }
+  }
 
   #part(turn: string) {
+    this.#version++;
     let part = this.#parts.get(turn);
     if (!part) {
       part = {started:0, settled:0};

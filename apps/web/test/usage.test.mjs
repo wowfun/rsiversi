@@ -212,3 +212,21 @@ test("local display changes in separate workbenches preserve unrelated choices",
   assert.equal(loaded.folded_replies,"final");
   assert.equal(writes.length,4);
 });
+
+test("a usage window invalidates folded rows only on observation changes", () => {
+  const turns = new TurnUsageWindow();
+  turns.clear();
+  turns.include({});
+  assert.equal(turns.version,0);
+  let seen = turns.version;
+  for (const apply of [() => turns.admit("t",1), () => turns.start("t"), () => turns.settle("t",first),
+    () => turns.finish("t",{status:"completed"}), () => turns.include({other:part}), () => turns.clear()]) {
+    apply();
+    assert(turns.version > seen);
+    seen = turns.version;
+    turns.complete("t");
+    turns.answered("t");
+    turns.result("t");
+    assert.equal(turns.version,seen);
+  }
+});

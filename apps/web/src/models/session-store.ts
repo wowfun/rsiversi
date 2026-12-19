@@ -1014,6 +1014,7 @@ export class WorkbenchController {
     this.#turnUsage.include(page.turnUsage);
     this.#rootSession = page.isRoot;
   }
+  get usageVersion() { return this.#turnUsage.version; }
   turnUsage(turn: string) { return this.#turnUsage.complete(turn); }
   turnResult(turn: string) { return this.#turnUsage.result(turn); }
 

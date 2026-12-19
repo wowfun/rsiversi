@@ -254,7 +254,7 @@ export function assembleConversationTurns(
   return turns;
 }
 
-const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, readonly FoldedChatItem[]>>();
+const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, {usageVersion?: number, rows: readonly FoldedChatItem[]}>>();
 
 export function turnOutcome(part?: Readonly<TurnUsagePart>): string | undefined {
   const end = part?.end;
@@ -285,30 +285,34 @@ export function projectFoldedChatItems(
   turns: readonly AssembledTurn[],
   policy: FoldingPolicy,
   manualDisclosures: ReadonlyMap<string, boolean | number>,
-  {previous, lastTurnRunning = false, turnUsage, canOfferAction, turnControls}: {
+  {previous, lastTurnRunning = false, usageVersion, turnUsage, canOfferAction, turnControls}: {
     previous?: readonly AssembledTurn[];
     lastTurnRunning?: boolean;
+    usageVersion?: number;
     turnUsage?(turnId: string): TokenCounts | undefined;
     canOfferAction?(turnId: string): boolean;
     turnControls?: boolean;
   } = {},
 ): readonly FoldedChatItem[] {
-  // Mutable observation state lives outside the memoized transcript.
-  let canCache = manualDisclosures.size === 0 && !turnUsage;
+  let canCache = manualDisclosures.size === 0;
   const policyKey = canCache
-    ? `${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}${turnControls ? "+" : ""}`
+    ? `${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}${turnControls ? "+" : ""}${turnUsage ? "u" : ""}`
     : "";
-  if (canCache) {
-    const hit = projectedCache.get(turns)?.get(policyKey);
-    if (hit) return hit;
+  // The full key is (policyKey, usageVersion). Retain only the latest
+  // revision per policy while observing the same array of Turns.
+  function cached(source: readonly AssembledTurn[]) {
+    const hit = projectedCache.get(source)?.get(policyKey);
+    if (hit && hit.usageVersion === usageVersion) return hit.rows;
   }
+  const hit = canCache && cached(turns);
+  if (hit) return hit;
 
   const isVerbose = policy.viewMode === "verbose";
   const foldBoundary = (list: readonly AssembledTurn[]) => policy.collapseTiming === "next-input" && !isVerbose
     ? Math.max(0, list.findLastIndex(turn => turn.userEntries.length > 0 || turn.interleaved)) : list.length;
   const delayFrom = foldBoundary(turns);
   const items: FoldedChatItem[] = [];
-  const prior = canCache && previous && projectedCache.get(previous)?.get(policyKey);
+  const prior = canCache && previous && cached(previous);
   let first = 0;
   if (prior && previous) {
     // A new input can close the preceding turn without changing its entries.
@@ -451,7 +455,7 @@ export function projectFoldedChatItems(
       byPolicy = new Map();
       projectedCache.set(turns, byPolicy);
     }
-    byPolicy.set(policyKey, items);
+    byPolicy.set(policyKey, {usageVersion, rows:items});
   }
 
   return items;
