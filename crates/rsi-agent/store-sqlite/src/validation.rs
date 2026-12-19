@@ -1361,7 +1361,7 @@ fn validate_agent_indexes_observed(
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     let mut terminals = 0_u64;
     let mut queue_receipts = 0_usize;
-    let mut feedback_changes = 0_usize;
+    let mut feedback = super::feedback::Replay::new(state);
     let mut last_settled_control_seq = 0_u64;
     let mut inbox_paused = false;
     let mut directory_control_seq = None;
@@ -1440,11 +1440,17 @@ fn validate_agent_indexes_observed(
             }
             previous_anchor = anchor;
             if let AgentControlRecordBody::MessageFeedbackChanged { change } = record.body() {
-                feedback_changes += 1;
-                super::feedback::validate_change_replay(
-                    root, connection, selected, state, change, decoded, anchor,
-                )
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                feedback.apply(change, decoded, || {
+                    super::feedback::valid_target(
+                        root,
+                        connection,
+                        selected,
+                        state,
+                        &[],
+                        change.message_seq.get(),
+                        anchor,
+                    )
+                })?;
             }
             if validate_terminal_control(&state.index, &record)? {
                 terminals += 1;
@@ -1550,12 +1556,7 @@ fn validate_agent_indexes_observed(
             "queue receipt index count differs".into(),
         ));
     }
-    let indexed_feedback: usize = state.index.message_feedback.values().map(Vec::len).sum();
-    if feedback_changes != indexed_feedback {
-        return Err(StoreError::Corrupt(
-            "message feedback index count differs".into(),
-        ));
-    }
+    feedback.finish()?;
     mailbox.finish(connection, selected, state)?;
     let actual = catalog_records::read_active_activation(connection, selected)?.map(Into::into);
     if activation != actual {

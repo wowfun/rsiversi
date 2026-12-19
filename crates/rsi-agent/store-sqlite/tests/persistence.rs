@@ -592,6 +592,45 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
 }
 
 #[tokio::test]
+async fn feedback_verification_and_cold_reads_require_exact_positions() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("feedback");
+    let store = SqliteStore::open(&path).unwrap();
+    execution::capture(&store, &path).await;
+    let id = header("model-tools").session_id().clone();
+    let message = 11.try_into().unwrap();
+    let saved = store.read_message_feedback(&id, message).await.unwrap();
+    let first = saved.current.unwrap().version.get();
+    let second = execution::feedback_change(&store, &id, 11, Some(first), Some("negative"))
+        .await
+        .unwrap();
+    drop(store);
+
+    for positions in [
+        serde_json::json!({"11": [second, first]}),
+        serde_json::json!({"11": [first]}),
+        serde_json::json!({"11": [first, second, second]}),
+        serde_json::json!({"11": [first, second], "12": []}),
+    ] {
+        let db = Connection::open(path.join("sessions.sqlite3")).unwrap();
+        log_tamper::mutate_index_json(&db, id.as_str(), |index| {
+            index["message_feedback"] = positions;
+        });
+        drop(db);
+
+        assert!(matches!(
+            SqliteStore::verify(&path),
+            Err(StoreError::Corrupt(_))
+        ));
+        let store = SqliteStore::open(&path).unwrap();
+        assert!(matches!(
+            store.read_message_feedback(&id, message).await,
+            Err(StoreError::Corrupt(_))
+        ));
+    }
+}
+
+#[tokio::test]
 async fn feedback_reopens_and_checks_local_answer_predecessors() {
     use rsi_agent_session_protocol::FeedbackRating;
     let root = tempfile::tempdir().unwrap();
@@ -651,6 +690,7 @@ async fn feedback_reopens_and_checks_local_answer_predecessors() {
     let reloaded = store.read_message_feedback(&id, message).await.unwrap();
     let item = reloaded.current.unwrap();
     assert_eq!(item.version.get(), third);
+    assert_eq!(reloaded.watermarks.durable_control_seq, third);
     assert_eq!(item.value.rating, FeedbackRating::Positive);
     assert_eq!(serde_json::to_value(item.value.note).unwrap(), "  多字节  ");
     assert_eq!(

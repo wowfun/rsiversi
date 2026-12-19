@@ -71,9 +71,16 @@ write transaction so revision admission observes the same state as publication.
 For each canonical request, replay checks its control position, originating
 Turn and logical byte count in one indexed lookup.
 
-Message feedback is stored once in its canonical control. A partial index on
-Session, answer sequence and control sequence seeks the last change for one
-answer. Appends and replay check the predecessor and local Fact anchor.
+Message feedback is stored once in its canonical control. The hot index and
+its archived pages retain control positions in order for each local answer.
+Replay folds changes in canonical order, checking each predecessor, the Fact
+anchor on creation and the exact sequence of indexed positions per answer.
+Replay keeps a predecessor only while that answer has another indexed change.
+After Session validation, a read selects the last change and both watermarks
+from one live snapshot. Fact-only pages cannot carry feedback positions.
+The lookup skips these pages and scans contiguous runs of pages containing
+controls in reverse. An append sees earlier changes
+in its own batch.
 
 A new Store acquires its exclusive writer lease at activation. Listing empty
 session and recovery queues does not create a catalog, WAL or shared-memory

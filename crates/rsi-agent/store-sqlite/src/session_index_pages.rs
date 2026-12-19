@@ -16,7 +16,7 @@ use rsi_agent_store_protocol::{StoreDomainHead, StoreProgramHead};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 pub(super) type PageBounds = (u64, u64, u64, u64);
 
@@ -894,40 +894,41 @@ fn visit_segments_fact_slice_rev(
     Ok(false)
 }
 
-/// Streams all `SessionIndexPage`s of `session_id` in ascending or descending `page_seq` order.
+/// Visits a range of archived pages in sequence order or reverse sequence order.
 fn stream_index_pages(
     connection: &Connection,
     session_id: &SessionId,
-    page_count: u64,
+    pages: Range<u64>,
     descending: bool,
-    mut visit: impl FnMut(u64, PageBounds, SessionIndexPage) -> Result<ControlFlow<()>>,
+    mut visit: impl FnMut(PageBounds, SessionIndexPage) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
-    if page_count == 0 {
+    if pages.is_empty() {
         return Ok(());
     }
     let sql = if descending {
-        "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
+        "SELECT CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
          FROM session_index_pages
-         WHERE session_id = ?1 AND page_seq < ?2
+         WHERE session_id = ?1 AND page_seq >= ?2 AND page_seq < ?3
          ORDER BY page_seq DESC"
     } else {
-        "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
+        "SELECT CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
          FROM session_index_pages
-         WHERE session_id = ?1 AND page_seq < ?2
+         WHERE session_id = ?1 AND page_seq >= ?2 AND page_seq < ?3
          ORDER BY page_seq"
     };
     let mut stmt = connection.prepare_cached(sql).map_err(sql_error)?;
     let mut rows = stmt
         .query(params![
             session_id.as_str(),
-            sqlite_u64("page_count", page_count)?,
+            sqlite_u64("first page", pages.start)?,
+            sqlite_u64("page end", pages.end)?,
             i64::try_from(MAXIMUM_INDEX_PAGE_BLOB_BYTES).expect("bounded page blob"),
         ])
         .map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         super::cold_validation::check()?;
-        let (pseq, bounds, page) = decode_page_row(row)?;
-        if visit(pseq, bounds, page)?.is_break() {
+        let (bounds, page) = decode_page_blob(row.get_ref(0).map_err(sql_error)?)?;
+        if visit(bounds, page)?.is_break() {
             break;
         }
     }
@@ -937,11 +938,11 @@ fn stream_index_pages(
 fn find_spilled<T>(
     connection: &Connection,
     session_id: &SessionId,
-    page_count: u64,
+    pages: Range<u64>,
     select: impl Fn(SessionIndexPage) -> Option<T>,
 ) -> Result<Option<T>> {
     let mut found = None;
-    stream_index_pages(connection, session_id, page_count, true, |_, _, page| {
+    stream_index_pages(connection, session_id, pages, true, |_, page| {
         found = select(page);
         Ok(if found.is_some() {
             ControlFlow::Break(())
@@ -964,7 +965,7 @@ pub(super) fn find_turn_anywhere<'a>(
     if index.first_turn_ord == 0 {
         return Ok(None);
     }
-    find_spilled(connection, session_id, index.page_count, |page| {
+    find_spilled(connection, session_id, 0..index.page_count, |page| {
         page.turns
             .into_iter()
             .enumerate()
@@ -990,7 +991,7 @@ pub(super) fn turn_contains_model_effect(
     }
     let ord_u32 = u32::try_from(turn_ord).unwrap_or(u32::MAX);
     let mut matched = false;
-    stream_index_pages(connection, session_id, page_count, true, |_, _, page| {
+    stream_index_pages(connection, session_id, 0..page_count, true, |_, page| {
         if let Some(effects) = page.turn_model_effects.get(&ord_u32)
             && (effects.get(effect_id).copied().unwrap_or(0) & bit) != 0
         {
@@ -1056,7 +1057,7 @@ pub(super) fn latest_command_fact_seq(
     if let Some(seq) = latest(&index.command_facts) {
         return Ok(Some(seq));
     }
-    find_spilled(connection, session_id, index.page_count, |page| {
+    find_spilled(connection, session_id, 0..index.page_count, |page| {
         latest(&page.command_facts)
     })
 }
@@ -1074,7 +1075,7 @@ pub(super) fn find_settled_message<'a>(
     {
         return Ok(Some(Cow::Borrowed(entry)));
     }
-    find_spilled(connection, session_id, index.page_count, |page| {
+    find_spilled(connection, session_id, 0..index.page_count, |page| {
         page.settled_messages
             .into_iter()
             .find(|entry| matches(&entry.message_id))
@@ -1105,9 +1106,9 @@ pub(super) fn latest_settled_for_slot<'a>(
     stream_index_pages(
         connection,
         session_id,
-        index.page_count,
+        0..index.page_count,
         true,
-        |_, bounds, page| {
+        |bounds, page| {
             if let Some(candidate) = page
                 .settled_messages
                 .into_iter()
@@ -1141,7 +1142,7 @@ pub(super) fn find_queue_mutation_seq(
     if index.spilled_queue_mutations == 0 {
         return Ok(None);
     }
-    find_spilled(connection, session_id, index.page_count, |page| {
+    find_spilled(connection, session_id, 0..index.page_count, |page| {
         page.queue_mutations.get(operation_id).copied()
     })
 }
@@ -1151,25 +1152,27 @@ pub(super) fn find_feedback_control_seq(
     session_id: &SessionId,
     index: &SessionIndex,
     message_seq: u64,
-    through: u64,
 ) -> Result<Option<u64>> {
-    if let Some(positions) = index.message_feedback.get(&message_seq)
-        && let Some(&seq) = positions.iter().rev().find(|&&seq| seq <= through)
-    {
-        return Ok(Some(seq));
+    let latest = |positions: &BTreeMap<u64, Vec<u64>>| positions.get(&message_seq)?.last().copied();
+    let hot = latest(&index.message_feedback);
+    if hot.is_some() || index.base_control_seq == 0 {
+        return Ok(hot);
     }
-    for (pseq, &bounds) in index.page_bounds.iter().enumerate().rev() {
-        let (_, _, fc, _) = bounds;
-        if fc == 0 || fc > through {
-            continue;
-        }
-        super::cold_validation::check()?;
-        let page = query_single_page_checked(connection, session_id, pseq, bounds)?;
-        if let Some(positions) = page.message_feedback.get(&message_seq)
-            && let Some(&seq) = positions.iter().rev().find(|&&seq| seq <= through)
+    let mut end = index.page_count;
+    for run in index
+        .page_bounds
+        .chunk_by(|a, b| (a.2 == 0) == (b.2 == 0))
+        .rev()
+    {
+        let start = end - run.len() as u64;
+        if run[0].2 != 0
+            && let Some(seq) = find_spilled(connection, session_id, start..end, |page| {
+                latest(&page.message_feedback)
+            })?
         {
             return Ok(Some(seq));
         }
+        end = start;
     }
     Ok(None)
 }
@@ -1183,7 +1186,7 @@ pub(super) fn find_domain_request_seq(
     if let Some(req) = index.domain_requests.get(request_id) {
         return Ok(Some(req.control_seq));
     }
-    find_spilled(connection, session_id, index.page_count, |page| {
+    find_spilled(connection, session_id, 0..index.page_count, |page| {
         page.domain_requests
             .get(request_id)
             .map(|req| req.control_seq)
@@ -1210,9 +1213,9 @@ pub(super) fn turn_domain_usage(
         stream_index_pages(
             connection,
             session_id,
-            index.page_count,
+            0..index.page_count,
             false,
-            |_, _, page| {
+            |_, page| {
                 for entry in page.domain_requests.values() {
                     if entry.source_turn_id.as_deref() == Some(turn_id) {
                         records += 1;
@@ -1249,9 +1252,9 @@ fn membership_at<'a>(
         stream_index_pages(
             connection,
             session,
-            index.page_count,
+            0..index.page_count,
             true,
-            |_, _, mut page| {
+            |_, mut page| {
                 let end = page
                     .domain_memberships
                     .partition_point(|entry| entry.0 <= horizon);
@@ -1300,7 +1303,7 @@ pub(super) fn domain_cut(
     // Each per-name vector and the generation stream spill ordered prefixes.
     // A retained entry can move later than its corresponding control.
     if versions.contains(&None) || (need_generation && generation.is_none()) {
-        stream_index_pages(connection, session, index.page_count, true, |_, _, page| {
+        stream_index_pages(connection, session, 0..index.page_count, true, |_, page| {
             if need_generation && generation.is_none() {
                 generation = last_at(&page.generation_selections, horizon, |&seq| seq).copied();
             }
@@ -1506,11 +1509,28 @@ fn spill_test_segment(db: &Connection, id: &SessionId, index: &mut SessionIndex,
 }
 
 #[test]
+fn feedback_cannot_be_hidden_on_a_fact_only_page() {
+    let db = page_database();
+    let id = SessionId::new("misplaced-feedback").unwrap();
+    let mut hot = SessionIndex::default();
+    spill_test_segment(&db, &id, &mut hot, 1);
+    hot.message_feedback.insert(1, vec![1]);
+    spill_test_segment(&db, &id, &mut hot, 0);
+    assert!(hot.message_feedback.is_empty());
+    assert!(matches!(
+        load_merged_session_index(&db, &id, hot),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[test]
 fn spilled_identities_match_the_merged_index() {
     let db = page_database();
     let id = SessionId::new("indexed-identities").unwrap();
     let mut hot = SessionIndex::default();
     hot.queue_mutations.insert("queued".into(), 1);
+    hot.message_feedback.insert(1, vec![1]);
+    hot.message_feedback.insert(2, vec![2, 3]);
     hot.domain_requests.insert(
         "request".into(),
         IndexedDomainRequest {
@@ -1541,6 +1561,10 @@ fn spilled_identities_match_the_merged_index() {
             find_domain_request_seq(&db, &id, index, "request").unwrap(),
             Some(2)
         );
+        let feedback = |message| find_feedback_control_seq(&db, &id, index, message).unwrap();
+        assert_eq!(feedback(1), Some(1));
+        assert_eq!(feedback(2), Some(3));
+        assert_eq!(feedback(3), None);
         let latest = |stage| latest_command_fact_seq(&db, &id, index, "compact", stage).unwrap();
         assert_eq!(latest(None), Some(2));
         assert_eq!(latest(Some("prepared")), Some(1));
@@ -1663,9 +1687,9 @@ pub(super) fn visit_program_runs_reverse<'a>(
     stream_index_pages(
         connection,
         session_id,
-        index.page_count,
+        0..index.page_count,
         true,
-        |_, _, page| {
+        |_, page| {
             for entry in page.program_runs.into_iter().rev() {
                 if visit(Cow::Owned(entry))?.is_break() {
                     return Ok(ControlFlow::Break(()));
@@ -1685,7 +1709,7 @@ pub(super) fn find_activation_controls<'a>(
     if let Some(seqs) = index.activation_controls.get(activation_id) {
         return Ok(Some(Cow::Borrowed(seqs)));
     }
-    find_spilled(connection, session_id, index.page_count, |mut page| {
+    find_spilled(connection, session_id, 0..index.page_count, |mut page| {
         page.activation_controls
             .remove(activation_id)
             .map(Cow::Owned)
@@ -1828,6 +1852,11 @@ pub(super) fn load_merged_session_index(
                     "duplicate activation entry in session_index_pages".into(),
                 ));
             }
+        }
+        if fc == 0 && !page.message_feedback.is_empty() {
+            return Err(StoreError::Corrupt(
+                "feedback index on a page without controls".into(),
+            ));
         }
         for (k, seqs) in page.message_feedback {
             merged.message_feedback.entry(k).or_default().extend(seqs);

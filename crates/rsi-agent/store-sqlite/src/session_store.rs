@@ -482,20 +482,19 @@ impl SessionStore for SqliteStore {
                 current: None,
             });
         }
+        self.ensure_catalog_validated(id).await?;
         let id = id.clone();
         let root = Arc::clone(&self.inner.root);
         self.with_reader(move |connection| {
             let tx = connection.transaction().map_err(sql_error)?;
-            let watermarks = live_watermarks(&tx, id)?;
-            let current = super::feedback::read(
-                &root,
-                &tx,
-                &watermarks.session_id,
-                message,
-                watermarks.durable_control_seq,
-            )?;
+            let state = session_log::load_live_session_log_state(&tx, &id)?;
+            let current = super::feedback::read(&root, &tx, &id, &state, &[], message)?;
             Ok(rsi_agent_store_protocol::StoreMessageFeedback {
-                watermarks,
+                watermarks: StoreSessionWatermarks {
+                    session_id: id,
+                    durable_fact_seq: state.durable_seq,
+                    durable_control_seq: state.control_seq,
+                },
                 current,
             })
         })
