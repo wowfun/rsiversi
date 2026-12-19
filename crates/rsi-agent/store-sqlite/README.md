@@ -415,6 +415,18 @@ at two pending evidence that a different policy improves the mixed workload; the
 first reader opens with the database, the second opens lazily on first concurrent
 read, and both writer and reader connections bound SQLite page cache to
 `PRAGMA cache_size = -512` (`512 KiB`).
+
+`RSI_STORE_BENCH_LIVE_ONLY=1` times 100 successive atomic Turn
+commits to one active Session after a 45-Fact prefix. Fixture construction
+and final offline verification are outside the samples.
+
+`RSI_STORE_BENCH_SEAL_ONLY=1` runs the optimized `store_scaling` benchmark
+with a short tail and a transaction that crosses the 512 KiB seal threshold.
+Each case reports append latency, logical bytes before and after offline
+compaction, and the time for compaction including final verification.
+Use a separate 45-Turn `session-storage` run for stopped allocation.
+Normal close and explicit compaction exercise different write paths.
+
 `RSI_STORE_BENCH_ACTIVITY_ONLY=1` compares sequential and batched activity reads
 on the same validated 128-Session fixture. `RSI_STORE_BENCH_EVIDENCE` retains the
 bounded raw lane samples; cold validation is reported separately from warm reads.

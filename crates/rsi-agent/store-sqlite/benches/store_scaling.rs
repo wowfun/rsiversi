@@ -48,6 +48,16 @@ async fn run() {
             |output| String::from_utf8_lossy(&output.stdout).trim().to_owned(),
         );
     println!("rust={rust} sqlite={}", rusqlite::version());
+    if std::env::var_os("RSI_STORE_BENCH_LIVE_ONLY").is_some() {
+        benchmark_live_appends().await;
+        return;
+    }
+    if std::env::var_os("RSI_STORE_BENCH_SEAL_ONLY").is_some() {
+        for count in [45, 144] {
+            benchmark_sealing(count).await;
+        }
+        return;
+    }
     let counts = std::env::var("RSI_STORE_BENCH_COUNTS").ok().map_or_else(
         || vec![1_000, 10_000, 100_000],
         |value| parse_counts(&value),
@@ -115,6 +125,105 @@ fn parse_counts(value: &str) -> Vec<usize> {
         .collect::<Vec<_>>();
     assert!(!counts.is_empty(), "at least one benchmark count");
     counts
+}
+
+fn completed_turn(
+    session_id: SessionId,
+    seq: u64,
+    control: u64,
+    sample: usize,
+) -> AtomicAgentCommit {
+    let turn = TurnId::new(format!("mixed-{sample}")).unwrap();
+    let accepted = SessionFact::new(
+        seq,
+        seq,
+        SessionFactBody::TurnAccepted {
+            reasoning_effort: None,
+            turn_id: turn.clone(),
+            text: "mixed write".into(),
+            model: None,
+            sandbox: SandboxMode::WorkspaceWrite,
+            require_approval: false,
+        },
+    )
+    .unwrap();
+    let terminal = SessionFact::new(
+        seq + 1,
+        seq + 1,
+        SessionFactBody::TurnTerminal {
+            turn_id: turn.clone(),
+            outcome: TurnOutcome::Completed,
+            result: None,
+        },
+    )
+    .unwrap();
+    let marker = AgentControlRecord::new(
+        control,
+        terminal.timestamp_ms(),
+        AgentControlRecordBody::TurnBoundaryRecorded {
+            turn_id: turn,
+            terminal_fact_seq: terminal.seq(),
+        },
+    )
+    .unwrap();
+    AtomicAgentCommit {
+        sessions: vec![AtomicSessionAppend {
+            session_id,
+            expected_fact_seq: seq - 1,
+            expected_control_seq: control - 1,
+            header: None,
+            facts: vec![accepted.into(), terminal.into()],
+            controls: vec![marker],
+        }],
+        required_active_activations: Vec::new(),
+        quiescent_descendants_of: None,
+    }
+}
+
+async fn benchmark_live_appends() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    append_session(&store, 0, 45, 4096, true).await;
+    let session = SessionId::new("session-000").unwrap();
+    let mut writes = Vec::with_capacity(SAMPLES);
+    for sample in 0..SAMPLES {
+        let offset = u64::try_from(sample).unwrap();
+        let commit = completed_turn(session.clone(), 46 + offset * 2, 2 + offset, sample);
+        let start = Instant::now();
+        store.commit_agent(commit).await.unwrap();
+        writes.push(start.elapsed());
+    }
+    drop(store);
+    verify_after_settlement(root.path()).await;
+    report("live_append", &writes);
+}
+
+async fn benchmark_sealing(count: usize) {
+    use rsi_agent_store_sqlite::store_footprint;
+    let mut writes = Vec::with_capacity(SAMPLES);
+    let mut seals = Vec::with_capacity(SAMPLES);
+    for index in 0..SAMPLES {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(root.path()).unwrap();
+        writes.push(timed_async(append_session(&store, 0, count, 4096, true)).await);
+        drop(store);
+        verify_after_settlement(root.path()).await;
+        let before = store_footprint(root.path()).unwrap();
+        seals.push(timed(|| {
+            SqliteStore::compact(root.path()).unwrap();
+        }));
+        let after = store_footprint(root.path()).unwrap();
+        assert_eq!(before.log_bytes > 0, count == 144);
+        assert!(after.log_bytes > 0);
+        if index == 0 {
+            println!(
+                "seal facts={count} payload=4096 before={} sealed_before={} after={} sealed_after={}",
+                before.total_bytes, before.log_bytes, after.total_bytes, after.log_bytes
+            );
+        }
+    }
+    report("append", &writes);
+    report("compact", &seals);
 }
 
 async fn benchmark_case(fact_count: usize, payload_bytes: usize, shape: Shape) {
@@ -416,67 +525,7 @@ async fn benchmark_metadata(sessions: usize) {
         let write_id = SessionId::new(format!("session-{sample:03}")).unwrap();
         mixed.push(
             timed_async(async {
-                let seq = 17;
-                let turn = TurnId::new(format!("mixed-{sample}")).unwrap();
-                let batch = AppendBatch {
-                    session_id: write_id,
-                    expected_seq: seq - 1,
-                    header: None,
-                    facts: (vec![
-                        SessionFact::new(
-                            seq,
-                            seq,
-                            SessionFactBody::TurnAccepted {
-                                reasoning_effort: None,
-                                turn_id: turn.clone(),
-                                text: "mixed write".into(),
-                                model: None,
-                                sandbox: SandboxMode::WorkspaceWrite,
-                                require_approval: false,
-                            },
-                        )
-                        .unwrap(),
-                        SessionFact::new(
-                            seq + 1,
-                            seq + 1,
-                            SessionFactBody::TurnTerminal {
-                                turn_id: turn,
-                                outcome: TurnOutcome::Completed,
-                                result: None,
-                            },
-                        )
-                        .unwrap(),
-                    ])
-                    .into_iter()
-                    .map(Into::into)
-                    .collect(),
-                };
-                let terminal = batch.facts.last().unwrap();
-                let marker = AgentControlRecord::new(
-                    2,
-                    terminal.timestamp_ms(),
-                    AgentControlRecordBody::TurnBoundaryRecorded {
-                        turn_id: terminal
-                            .body()
-                            .turn_id()
-                            .expect("turn-owned fixture fact")
-                            .clone(),
-                        terminal_fact_seq: terminal.seq(),
-                    },
-                )
-                .unwrap();
-                let commit = AtomicAgentCommit {
-                    sessions: vec![AtomicSessionAppend {
-                        session_id: batch.session_id,
-                        expected_fact_seq: batch.expected_seq,
-                        expected_control_seq: 1,
-                        header: batch.header,
-                        facts: batch.facts,
-                        controls: vec![marker],
-                    }],
-                    required_active_activations: Vec::new(),
-                    quiescent_descendants_of: None,
-                };
+                let commit = completed_turn(write_id, 17, 2, sample);
                 let locations = rsi_agent_store_protocol::ExecutionLocations::all();
                 let (read, write) = tokio::join!(
                     store.list_recent_sessions(&locations, None, 256, None),
