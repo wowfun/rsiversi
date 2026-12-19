@@ -4105,7 +4105,18 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   .rsi-composer, .rsi-entry-user .rsi-entry-body { outline: 1px solid CanvasText; }
 }
 
-.rsi-remote { max-width: 720px; overflow-wrap: anywhere; container-type: inline-size; }
+.rsi-remote-settings,
+.rsi-remote-settings > [data-slot="settings.remoteConnection.extensions"]:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  max-width: 720px;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .rsi-remote-settings :is(button, input, select) { min-height: 44px; }
+}
+.rsi-remote { container-type: inline-size; }
 .rsi-remote .rsi-settings-title,
 .rsi-settings-title:has(+ .rsi-preset-intro) { margin: 0; font-size: 16px; line-height: 24px; }
 .rsi-remote :is(p, small, span) { color: var(--rsi-text-muted); }
@@ -4162,7 +4173,9 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-remote label { display: grid; gap: 6px; font-weight: 500; }
 .rsi-remote :is(.rsi-select, .rsi-input) { min-width: 0; width: 100%; font-weight: 400; }
 .rsi-remote .rsi-btn { min-width: 44px; min-height: 44px; }
-.rsi-remote .rsi-btn:hover:not(:disabled, .rsi-btn-danger, .rsi-btn-primary) { background: var(--rsi-hover-bg); }
+@media (hover: hover) {
+  .rsi-remote .rsi-btn:hover:not(:disabled, .rsi-btn-danger, .rsi-btn-primary) { background: var(--rsi-hover-bg); }
+}
 .rsi-remote-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .rsi-remote-row > :first-child { margin-inline-end: auto; }
 .rsi-remote form { align-items: end; }

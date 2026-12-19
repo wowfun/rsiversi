@@ -1207,7 +1207,7 @@ export function mountWorkbenchApp(
   const removeWorkflowRun = registerWorkflowRun(slots, controller, childChat.open);
   const localLauncher = createLocalLauncher(root, controller.mux);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller, localLauncher);
-  let removeRemoteSettings = registerRemoteSettings(slots, controller.mux, bridge);
+  let removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge);
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
     if (controller.setup.store.getSnapshot().allowed) {
@@ -4326,7 +4326,7 @@ export function mountWorkbenchApp(
     quotePreview.refreshLabels();
     permissionPresets.refreshLabels();
     imageLightbox.refreshLabels();
-    removeRemoteSettings = registerRemoteSettings(slots, controller.mux, bridge);
+    removeRemoteSettings = registerRemoteSettings(slots, composition.handles, controller.mux, bridge);
     syncPresetSettings();
     preset.sync();
     panels.localize();

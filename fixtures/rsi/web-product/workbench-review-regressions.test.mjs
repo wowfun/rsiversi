@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkRemoteSections(context, serverOrigin, locale);
     await checkSectionFactory(context, serverOrigin, locale);
     await checkProviderLifetime(context, serverOrigin, locale);
     await checkSettingsMarks(context, serverOrigin, locale);
@@ -6333,8 +6334,85 @@ async function checkReviewRows(context, origin, locale) {
 }
 
 async function openSettingsPage(page) {
-  if (page.viewportSize().width<768) await page.locator('[data-action="toggle-navigation"]:visible').click();
-  await page.locator('[data-action="open-settings"]').click();
+  const open=page.locator('[data-action="open-settings"]');
+  if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+  await open.click();
+}
+
+async function checkRemoteSections(context, origin, locale) {
+  const page=await context.newPage();
+  const streams=()=>page.evaluate(()=>[...window.__E2E__.streams.values()].filter(s=>s.path.includes("/browser-pairing/")).length);
+  try {
+    await page.goto(origin+"/workbench");
+    await openSettingsPage(page);
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.parts=[];
+      env.remotePart=(key,id)=>env.slots.forGeneration("parts@1","parts").register({
+        slot:"settings.remoteConnection."+key,id,render(host,ctx) {
+          env.parts.push(ctx);
+          const button=document.createElement("button");
+          button.dataset.remote=id;
+          button.className="rsi-btn";
+          button.textContent=locale==="en"?"Done":"完成";
+          button.onclick=ctx.props.close;
+          host.append(button);
+        },
+      });
+      env.withdraw=env.remotePart("content","main");
+      env.removeEnd=env.remotePart("extensions","end");
+    },locale);
+    assert.equal(await streams(),0);
+    const remote=page.locator('[data-settings-tab="remote"]');
+    await remote.click();
+    const covered=await streams();
+    console.info("covered devices",covered);
+    assert.equal(covered,0);
+    const main=page.locator('[data-remote="main"]');
+    const end=page.locator('[data-remote="end"]');
+    assert.deepEqual(await page.locator("[data-remote]").evaluateAll(els=>els.map(el=>el.dataset.remote)),["main","end"]);
+    await main.focus();
+    await page.evaluate(()=>window.__E2E__.withdraw());
+    assert(await remote.evaluate(el=>el===document.activeElement));
+    assert.equal(await streams(),1);
+    const dialog=page.locator("dialog.rsi-modal");
+    await checkRemoteRecovery(page,dialog);
+    const field=dialog.locator(".rsi-remote form input");
+    const form=await field.elementHandle();
+    await end.focus();
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.removeEnd();
+      env.parts[0].props.close();
+    });
+    assert(await remote.evaluate(el=>el===document.activeElement));
+    assert(await form.evaluate(el=>el.isConnected&&el.value==="New device"));
+    assert.equal(await streams(),1);
+    await page.evaluate(()=>{const env=window.__E2E__;env.remotePart("extensions","end");});
+    const spacing=await end.evaluate(button=>{
+      const section=document.querySelector(".rsi-remote");
+      const gap=button.getBoundingClientRect().top-section.getBoundingClientRect().bottom;
+      const targets=[button,...section.querySelectorAll("input,select,button")].filter(el=>el.checkVisibility())
+        .map(el=>Math.floor(el.getBoundingClientRect().height));
+      return {gap,targets,touch:matchMedia("(pointer:coarse)").matches};
+    });
+    console.info("remote geometry",JSON.stringify(spacing));
+    assert(spacing.gap>=12&&(!spacing.touch||Math.min(...spacing.targets)>=44));
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"remote-extension-"+locale+".png")});
+    await page.evaluate(()=>{window.__E2E__.remotePart("content","main");});
+    assert.equal(await streams(),0);
+    assert(!(await form.evaluate(el=>el.isConnected)));
+    await end.click();
+    await dialog.waitFor({state:"detached"});
+    await openSettingsPage(page);
+    assert(await page.evaluate(()=>window.__E2E__.parts.every(ctx=>{
+      ctx.props.close();
+      return !ctx.isActionValid()&&Object.keys(ctx.props).join()==="close";
+    })));
+    assert(await dialog.isVisible());
+    console.info("retired devices",await streams());
+    assert.equal(await streams(),0);
+  } finally { await page.close(); }
 }
 
 async function checkSectionFactory(context, origin, locale) {

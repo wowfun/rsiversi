@@ -842,6 +842,15 @@ General, Models and contributed sections share this lifetime. Models reads
 providers only when its content is placed. Data refreshes leave its outer
 factory mounted. The factory receives no provider draft or credential data.
 
+While Remote connections is selected, `settings.remoteConnection.content`
+can replace device pairing. Only the native body observes devices.
+The ordered list `settings.remoteConnection.extensions` follows either
+body. Changing the list leaves a live invitation form and its subscription
+alone. Both slots receive only `close()` for this mount. Withdrawing focused
+content returns focus to the selected Settings tab. The extension rows
+use the same spacing as Settings sections. Touch controls in either
+remote slot are at least 44 CSS pixels tall.
+
 On the vertical Settings rail, each tab accepts inline
 `settings.section.icon` contributions with the same ID. They receive
 `{size: 16, active}`. These decorative marks do not change the tab name
