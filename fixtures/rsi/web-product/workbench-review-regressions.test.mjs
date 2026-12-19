@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkDirectorySources(context, serverOrigin, locale);
     await checkDirectoryRouter(context, serverOrigin, locale);
     await checkWorkspacePicker(context, serverOrigin, locale);
     await checkActivityFold(context, serverOrigin, locale);
@@ -6354,6 +6355,93 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkDirectorySources(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    const size=page.viewportSize();
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto(origin+"/workbench");
+    await page.waitForFunction(()=>Boolean(window.__E2E__));
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const plugin=env.slots.forGeneration("sources@1","sources");
+      env.sources=[];
+      for (const name of ["web","dialog"]) {
+        env[name+"Drop"]=plugin.registerFactory("directory.browser."+name,{
+          render(host,ctx) {
+            env.sources.push({name,ctx});
+            ctx.props.placeContent(host);
+          },
+        });
+      }
+    });
+    const picker=page.locator("dialog.rsi-workspace-picker");
+    await page.locator('[data-action="add-workspace"]:visible').first().click();
+    await picker.waitFor();
+    await page.setViewportSize(size);
+    const location=picker.locator("select");
+    const path=picker.locator("input[name=directory]");
+    const reads=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(r=>r.path.includes("/directory-picker/list/")).length);
+    await location.selectOption("ssh");
+    const selected=await page.evaluate(()=>window.__E2E__.sources.map(({name,ctx})=>[name,ctx.isActionValid()]));
+    console.log("folder sources",JSON.stringify(selected));
+    assert.deepEqual(selected,[["web",false],["dialog",true]]);
+    assert.equal(await reads(),0);
+    await page.evaluate(async()=>{
+      const [web,ssh]=window.__E2E__.sources;
+      web.ctx.props.onPicked("/wrong");
+      await ssh.ctx.props.listDirectory(null);
+    });
+    assert.equal(await path.inputValue(),"");
+    assert.equal(await reads(),0);
+    await picker.locator("[name=sshTarget]").fill("remote");
+    const listing=await page.evaluate(()=>window.__E2E__.sources[1].ctx.props.listDirectory(null));
+    assert.equal(listing.path,"/srv");
+    await page.evaluate(()=>window.__E2E__.sources[1].ctx.props.onPicked("/srv/demo"));
+    assert.equal(await path.inputValue(),"/srv/demo");
+    assert(await path.evaluate(el=>el===document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"source-"+locale+".png")});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.waiting=env.sources[1].ctx.props.listDirectory("/pending");
+    });
+    await page.waitForFunction(()=>Boolean(window.__E2E__.finishBrowse));
+    const cleared=await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      env.dialogDrop();
+      env.finishBrowse();
+      env.sources[1].ctx.props.onPicked("/late");
+      return [env.browseSignal.aborted,(await env.waiting)===undefined,env.sources[1].ctx.isActionValid()];
+    });
+    assert.deepEqual(cleared,[true,true,false]);
+    assert.equal(await path.inputValue(),"/srv/demo");
+    await location.selectOption("local");
+    assert.equal(await path.inputValue(),"");
+    const edited=await page.evaluate(async()=>{
+      const {controller}=window.__E2E__;
+      const field=document.querySelector("input[name=directory]");
+      const browse=field.closest("fieldset").querySelector(".rsi-directory-browser button");
+      const listing=Promise.resolve({path:"/old",entries:[]});
+      controller.browseWorkspace=()=>listing;
+      browse.click();
+      await listing;
+      field.value="/typed";
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+      await Promise.resolve();
+      return field.value;
+    });
+    console.log("edited path",edited);
+    assert.equal(edited,"/typed");
+    await page.keyboard.press("Escape");
+    await picker.waitFor({state:"detached"});
+    const after=await page.evaluate(()=>window.__E2E__.sources.map(({name,ctx})=>[name,ctx.isActionValid()]));
+    console.log("folder requests",JSON.stringify([await reads(),after]));
+    assert.deepEqual([await reads(),after],[2,[["web",false],["dialog",false],["web",false]]]);
+  } finally {
+    await page.close();
+  }
 }
 
 async function checkDirectoryRouter(context,origin,locale) {

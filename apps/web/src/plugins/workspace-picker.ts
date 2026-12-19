@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
-import type { WorkbenchController, WorkspaceLocation } from "../models/session-store.ts";
+import type { DirectoryListing, WorkbenchController, WorkspaceLocation } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
@@ -123,17 +123,16 @@ export function openWorkspacePicker(
   dialog.append(form);
   root.append(dialog);
 
-  let pending: AbortController | undefined;
-  let submit: (() => void) | undefined;
+  let manual: ReturnType<typeof directoryForm> | undefined;
   form.onsubmit = event => {
     event.preventDefault();
-    submit?.();
+    manual?.submit();
   };
 
   async function register(location: WorkspaceLocation, path: string, live: () => boolean) {
     if (fields.disabled || !live()) return;
     add.disabled = fields.disabled = true;
-    pending?.abort();
+    manual?.abort();
     status.textContent = "";
     try {
       const id = await controller.registerWorkspace(location, path);
@@ -149,7 +148,8 @@ export function openWorkspacePicker(
     }
   }
 
-  function directoryForm() {
+  function directoryForm(parent: HTMLElement) {
+    let pending: AbortController | undefined;
     add.hidden = false;
     const location = doc.createElement("select");
     location.className = "rsi-select";
@@ -170,20 +170,9 @@ export function openWorkspacePicker(
     path.required = true;
     path.autofocus = true;
     const live = () => dialog.open && path.isConnected;
-    const nativePick = button(t("workspace.pickNative"));
-    nativePick.dataset.action = "pick-native-directory";
-    nativePick.hidden = !bridge.isDesktop;
-    const browse = button(t("workspace.browse"));
-    const back = button(t("workspace.back"));
-    back.hidden = true;
-    const directories = doc.createElement("div");
-    directories.className = "rsi-directory-list";
-    const browseActions = doc.createElement("div");
-    browseActions.className = "rsi-inline-row";
-    browseActions.append(nativePick, browse, back);
-    const content = doc.createDocumentFragment();
-    content.append(field(t("nav.workspaces"), location), targetField,
-      field(t("workspace.path"), path), browseActions, directories);
+    const browser = doc.createElement("div");
+    browser.className = "rsi-directory-browser";
+    parent.append(field(t("workspace.location"), location), targetField, field(t("workspace.path"), path), browser);
     const selectedLocation = (): WorkspaceLocation => location.value === "ssh"
       ? { kind: "ssh", target: target.value }
       : { kind: "local" };
@@ -192,81 +181,128 @@ export function openWorkspacePicker(
       pending = new AbortController();
       return pending.signal;
     }
-    let current: string | null = null;
-    const history: string[] = [];
+    let clearListing: (() => void) | undefined;
     function resetBrowse() {
       pending?.abort();
-      current = null;
-      history.length = 0;
-      back.hidden = true;
-      directories.replaceChildren();
+      clearListing?.();
       status.textContent = "";
     }
-    location.addEventListener("change", () => {
+    location.onchange = () => {
       targetField.hidden = location.value !== "ssh";
       target.required = !targetField.hidden;
-      nativePick.hidden = !bridge.isDesktop || location.value !== "local";
       path.value = "";
-      resetBrowse();
-    });
-    target.addEventListener("input", resetBrowse);
-    path.addEventListener("input", resetBrowse);
+      releaseBrowser();
+      releaseBrowser = mountBrowser();
+    };
+    target.oninput = path.oninput = resetBrowse;
 
-    nativePick.addEventListener("click", async () => {
-      if (!live() || !bridge.isDesktop || nativePick.disabled || selectedLocation().kind !== "local") return;
-      const signal = beginBrowse();
-      nativePick.disabled = true;
-      status.textContent = "";
-      try {
-        const picked = await bridge.pickDirectory();
-        if (signal.aborted || !dialog.open) return;
-        if (picked !== null) {
-          resetBrowse();
-          path.value = picked;
-          path.focus({ preventScroll: true });
-        }
-      } catch (error) {
-        if (!signal.aborted && dialog.open) {
-          status.textContent = error instanceof Error ? error.message : String(error);
-        }
-      } finally {
-        if (dialog.open) nativePick.disabled = false;
+    function source(valid: () => boolean) {
+      const active = () => valid() && live() && !fields.disabled;
+      function onPicked(value: string) {
+        if (!active()) return;
+        resetBrowse();
+        path.value = value;
+        path.focus({preventScroll:true});
       }
-    });
-
-    async function list(directory: string | null, goingBack = false) {
-      if (!live() || (target.required && !target.reportValidity())) return;
-      const signal = beginBrowse();
-      try {
-        const listing = await controller.browseWorkspace(selectedLocation(), directory, signal);
-        if (signal.aborted || !dialog.open) return;
-        if (goingBack) history.pop();
-        else if (current && current !== listing.path) history.push(current);
-        current = path.value = listing.path;
-        if (directories.contains(doc.activeElement) || (!history.length && doc.activeElement === back)) {
-          path.focus({preventScroll:true});
-        }
-        back.hidden = !history.length;
-        directories.replaceChildren();
-        for (const entry of listing.entries) {
-          const open = button(entry.name);
-          open.value = entry.path;
-          directories.append(open);
-        }
-        status.textContent = listing.truncated || listing.unrepresentable ? t("workspace.partial") : "";
-      } catch (error) {
-        if (!signal.aborted && dialog.open) {
-          status.textContent = t("workspace.manual") + " " + (error instanceof Error ? error.message : String(error));
+      async function listDirectory(directory: string | null, display?: (listing: DirectoryListing) => void) {
+        if (!active() || (target.required && !target.reportValidity())) return;
+        const signal = beginBrowse();
+        try {
+          const listing = await controller.browseWorkspace(selectedLocation(), directory, signal);
+          if (signal.aborted || !dialog.open) return;
+          display?.(listing);
+          return listing;
+        } catch (error) {
+          if (!signal.aborted && dialog.open) {
+            status.textContent = t("workspace.manual") + " " + (error instanceof Error ? error.message : String(error));
+          }
         }
       }
+      function placeContent(host: HTMLElement) {
+        if (!valid() || clearListing) return;
+        const browse = button(t("workspace.browse"));
+        const back = button(t("workspace.back"));
+        back.hidden = true;
+        const directories = doc.createElement("div");
+        directories.className = "rsi-directory-list";
+        const actions = doc.createElement("div");
+        actions.className = "rsi-inline-row";
+        if (bridge.isDesktop && location.value === "local") {
+          const nativePick = button(t("workspace.pickNative"));
+          nativePick.dataset.action = "pick-native-directory";
+          nativePick.onclick = async () => {
+            if (!active() || nativePick.disabled) return;
+            const signal = beginBrowse();
+            nativePick.disabled = true;
+            status.textContent = "";
+            try {
+              const picked = await bridge.pickDirectory();
+              if (!signal.aborted && picked !== null) onPicked(picked);
+            } catch (error) {
+              if (!signal.aborted && active()) status.textContent = error instanceof Error ? error.message : String(error);
+            } finally {
+              nativePick.disabled = false;
+            }
+          };
+          actions.append(nativePick);
+        }
+        actions.append(browse, back);
+        host.append(actions, directories);
+        let current: string | null = null;
+        const history: string[] = [];
+        clearListing = () => {
+          current = null;
+          history.length = 0;
+          back.hidden = true;
+          directories.replaceChildren();
+        };
+        function list(directory: string | null, goingBack = false) {
+          void listDirectory(directory, listing => {
+            if (goingBack) history.pop();
+            else if (current && current !== listing.path) history.push(current);
+            current = path.value = listing.path;
+            if (directories.contains(doc.activeElement) || (!history.length && doc.activeElement === back)) {
+              path.focus({preventScroll:true});
+            }
+            back.hidden = !history.length;
+            directories.replaceChildren();
+            for (const entry of listing.entries) {
+              const open = button(entry.name);
+              open.value = entry.path;
+              directories.append(open);
+            }
+            status.textContent = listing.truncated || listing.unrepresentable ? t("workspace.partial") : "";
+          });
+        }
+        directories.onclick = event => {
+          if (event.target instanceof HTMLButtonElement) list(event.target.value);
+        };
+        browse.onclick = () => list(path.value || null);
+        back.onclick = () => list(history.at(-1)!, true);
+      }
+      return {get path() { return path.value; }, get busy() { return fields.disabled; },
+        listDirectory:(directory: string | null) => listDirectory(directory), onPicked, placeContent};
     }
-    directories.addEventListener("click", event => {
-      if (event.target instanceof HTMLButtonElement) void list(event.target.value);
-    });
-    browse.addEventListener("click", () => void list(path.value || null));
-    back.addEventListener("click", () => void list(history.at(-1)!, true));
-    submit = () => void register(selectedLocation(), path.value, live);
-    return content;
+    function mountBrowser() {
+      return slots.mountFactory(location.value === "local" ? "directory.browser.web" : "directory.browser.dialog",
+        browser, source, {
+          focusOnRemoval:() => path.focus(),
+          releaseContent() {
+            pending?.abort();
+            clearListing = undefined;
+            status.textContent = "";
+          },
+        });
+    }
+    let releaseBrowser = mountBrowser();
+    return {
+      abort() { pending?.abort(); },
+      submit() { void register(selectedLocation(), path.value, live); },
+      dispose() {
+        location.onchange = target.oninput = path.oninput = null;
+        releaseBrowser();
+      },
+    };
   }
 
   function flow(valid: () => boolean, placeContent?: (host: HTMLElement) => void) {
@@ -284,10 +320,11 @@ export function openWorkspacePicker(
   const focusOnRemoval = () => cancel.focus();
   function mountFallback(host: HTMLElement) {
     return slots.mountFactory("directory.browser", host, valid => flow(valid, parent => {
-      if (valid() && !submit) parent.append(directoryForm());
+      if (valid()) manual ??= directoryForm(parent);
     }), {focusOnRemoval, releaseContent() {
-      pending?.abort();
-      submit = undefined;
+      manual?.dispose();
+      manual = undefined;
+      add.hidden = true;
     }});
   }
   const release = owner?.mountOutlet(fields, {mountFallback, focusOnRemoval, props:flow}).dispose ?? mountFallback(fields);

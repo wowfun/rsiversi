@@ -1019,6 +1019,17 @@ precedence over this shared factory. The dialog releases the previous
 form and cancels any pending listing before handing over. Only the manual
 form uses the dialog's Add workspace submit button.
 
+The manual form offers one directory source at a time. The Host uses
+`directory.browser.web`, SSH uses `directory.browser.dialog`. Both root
+factories receive the current `path` and the registration state `busy`
+through getters. `placeContent(host)` places the default browsing controls.
+A renderer can instead request `listDirectory(path)` and call
+`onPicked(path)` to fill the path without registering it. A null
+listing path means the source's home. Each new listing, form edit, source
+change or replacement cancels the preceding read. A superseded listing
+resolves without a value. Invalid SSH targets stay in the form for correction.
+The dialog owns location, manual entry, errors and final confirmation.
+
 The root list `sidebar.workspaces.header.action` follows Add workspace in the
 expanded sidebar and open drawer. Each entry supplies one named icon button
 and owns any separate chooser it opens. The owner disables the group for

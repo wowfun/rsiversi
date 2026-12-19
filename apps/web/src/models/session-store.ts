@@ -58,7 +58,7 @@ interface WorkspaceRecord {
   coordinates: WorkspaceCoordinates;
 }
 
-interface DirectoryListing {
+export interface DirectoryListing {
   path: string;
   entries: Array<{ name: string; path: string }>;
   truncated: boolean;

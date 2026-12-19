@@ -4790,8 +4790,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow: hidden;
 }
 .rsi-history-excerpt { white-space: pre-wrap; padding: 4px 8px; }
-.rsi-workspace-picker :is(form, fieldset, label) { display: grid; gap: 8px; }
-.rsi-workspace-picker fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
+.rsi-workspace-picker :is(form, fieldset, label, .rsi-directory-browser) { display: grid; gap: 8px; min-width: 0; }
+.rsi-workspace-picker :is(select, input) { min-width: 0; }
+.rsi-workspace-picker fieldset { margin: 0; border: 0; padding: 0; }
 .rsi-workspace-picker h2 { margin: 0 0 4px; }
 .rsi-directory-list { display: grid; gap: 4px; max-height: 32vh; overflow-y: auto; }
 .rsi-directory-list button { text-align: start; overflow-wrap: anywhere; }

@@ -1314,9 +1314,9 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     "conversation.session.panel.fold": { label:"Show fewer", expanded:true },
     "conversation.user.text": { text: "Token ghp_" + "a".repeat(36), interactive: true },
     "directory.browser": { placeContent: host => host.append(doc.createElement("fieldset")) },
-    "directory.browser.dialog": { initialPath: "/tmp/d", onSelect: p => factoryEvents.push(`dir:dialog:${p}`) },
+    "directory.browser.dialog": { placeContent: host => host.append(doc.createElement("button")) },
     "directory.browser.native": { initialPath: "/tmp/n", onSelect: p => factoryEvents.push(`dir:native:${p}`) },
-    "directory.browser.web": { initialPath: "/tmp/w", onSelect: p => factoryEvents.push(`dir:web:${p}`) },
+    "directory.browser.web": { placeContent: host => host.append(doc.createElement("button")) },
     "plugins.detail.shell": {
       title: "Build tools", statusTag: "Local", description: "Run a build",
       primaryAction: {label:"Configure", onClick: () => factoryEvents.push("plugin:open")},
@@ -1348,6 +1348,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
     if (name === "directory.browser" || name === "connector.account" || name === "conversation.approval.card") assert.equal(host.firstChild.tagName,"FIELDSET");
     if (name === "conversation.session.panel.details") assert.equal(host.firstChild.textContent,"child");
     if (name === "conversation.session.panel.fold") assert.equal(host.textContent,"Show fewer");
+    if (name === "directory.browser.web" || name === "directory.browser.dialog") assert.equal(host.firstChild.tagName,"BUTTON");
     if (name === "workspace.picker") assert.equal(host.firstChild.tagName,"SELECT");
     if (name === "settings.section.view") assert.equal(host.firstChild.tagName,"FORM");
     if (name === "sidebar.files.navigator") assert.equal(host.firstChild.tagName,"INPUT");
@@ -1383,7 +1384,7 @@ test("installWorkbenchComposition declares the catalog with operable mount and d
   removeMark();
   assert.equal(mountedFactories, Object.keys(CLIENT_FACTORY_CATALOG).length);
   assert.ok(factoryEvents.includes("ctx:menu"));
-  assert.ok(factoryEvents.includes("dir:web:/tmp/w"));
+  assert.ok(factoryEvents.includes("dir:native:/tmp/n"));
   assert.ok(factoryEvents.includes("plugin:open"));
 
   comp.dispose();

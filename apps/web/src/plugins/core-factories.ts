@@ -63,7 +63,7 @@ function withCleanup(disposers: (() => void)[]): () => void {
   };
 }
 
-function createDirectoryBrowserRenderer(mode: "native" | "web" | "dialog"): FactoryRenderer {
+function createDirectoryBrowserRenderer(mode: "native"): FactoryRenderer {
   return (container, ctx) => {
     const doc = container.ownerDocument ?? document;
     const disposers: (() => void)[] = [];
@@ -179,9 +179,9 @@ const sharedFactories = {
   },
 
   "directory.browser": placeContent,
-  "directory.browser.dialog": createDirectoryBrowserRenderer("dialog"),
+  "directory.browser.dialog": placeContent,
   "directory.browser.native": createDirectoryBrowserRenderer("native"),
-  "directory.browser.web": createDirectoryBrowserRenderer("web"),
+  "directory.browser.web": placeContent,
 
   "plugins.detail.shell": (container, ctx) => {
     const doc = container.ownerDocument;

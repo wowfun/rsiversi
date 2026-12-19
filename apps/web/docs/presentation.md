@@ -960,7 +960,8 @@ The title of each button includes its current shortcut when assigned, and
 `aria-keyshortcuts` exposes the same keys. An unassigned action keeps its
 name alone. Search keeps its binding in the collapsed rail.
 The folder with a plus sign beside the workspace selector opens Add workspace
-for a directory on the Host or a named SSH target. Browse reads the directory
+for a directory on the Host or a named SSH target. Location selects the
+source and reveals the required SSH target only for SSH. Browse reads the directory
 picker on request and displays the returned physical directory and its
 selectable children. A new selection, edit, registration or dismissal cancels
 an outstanding browse. Only the current result may update the dialog.
