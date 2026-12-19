@@ -86,7 +86,11 @@ async function exercise(locale, width, height, colorScheme) {
     }));
     await owner.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', {value:{
-        async writeText(text) { window.copiedAddress = text; },
+        async writeText(text) {
+          if (window.denyCopy) throw new Error('clipboard access denied');
+          if (window.deferCopy) await new Promise(resolve => { window.finishCopy = resolve; });
+          window.copiedAddress = text;
+        },
       }});
     });
     await connectWithLocalLaunch(owner, service.launchUrl);
@@ -147,6 +151,30 @@ async function exercise(locale, width, height, colorScheme) {
     }
     await panel.locator('[data-state="exhausted"]').waitFor({state:'attached'});
     const cancelled = await invitation(panel, 'Second browser');
+    const copyLink = panel.getByRole('button', {name:/^(Copy invitation link|复制邀请链接)$/});
+    const toast = owner.locator('.rsi-pairing-notice');
+    const dismiss = toast.getByRole('button');
+    await owner.evaluate(() => { window.denyCopy = true; });
+    await copyLink.press('Enter');
+    const linkField = panel.getByRole('textbox', {name:/^(Invitation link|邀请链接)$/});
+    await linkField.waitFor();
+    assert((await linkField.inputValue()) === cancelled.url);
+    assert(await linkField.evaluate(el => el.readOnly && el === document.activeElement
+      && el.selectionStart === 0 && el.selectionEnd === el.value.length));
+    assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await dismiss.click();
+    assert(await copyLink.evaluate(el => el === document.activeElement));
+    await owner.evaluate(() => { window.denyCopy = false; });
+    await copyLink.press('Enter');
+    await toast.getByText(/Invitation link copied|邀请链接已复制/).waitFor();
+    assert(await owner.evaluate(url => window.copiedAddress === url, cancelled.url));
+    assert.equal(await linkField.count(), 0);
+    await owner.keyboard.press('Escape');
+    await panel.waitFor({state:'detached'});
+    await dismiss.waitFor();
+    assert(!(await toast.textContent()).includes(cancelled.code));
+    await dismiss.click();
+    await remotePanel(owner);
     await openInvitation(first, cancelled);
     assert.equal(await exchange(first,'claim'), 'pending');
     assert.equal(await exchange(first,'cancel'), 'cancelled');
@@ -155,6 +183,26 @@ async function exercise(locale, width, height, colorScheme) {
     assert.equal((await first.context().cookies()).length, 0);
 
     const invite = await invitation(panel, 'Office laptop');
+    const risk = panel.getByText(/Share only with someone you trust|仅与信任的人分享/);
+    await risk.waitFor();
+    await copyLink.focus();
+    await copyLink.scrollIntoViewIfNeeded();
+    assert((await risk.boundingBox()).y < (await copyLink.boundingBox()).y);
+    assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await owner.screenshot({path:join(dir,'waiting.png'), mask:[panel.locator('strong'), panel.locator('canvas')]});
+    await owner.evaluate(() => { window.deferCopy = true; });
+    await copyLink.press('Enter');
+    await owner.waitForFunction(() => !!window.finishCopy);
+    await owner.keyboard.press('Escape');
+    await panel.waitFor({state:'detached'});
+    await owner.evaluate(() => window.finishCopy());
+    await toast.getByText(/Invitation link copied|邀请链接已复制/).waitFor();
+    assert(await owner.evaluate(url => window.copiedAddress === url, invite.url));
+    assert(!(await toast.textContent()).includes(invite.code));
+    await owner.screenshot({path:join(dir,'copied.png')});
+    await dismiss.click();
+    await remotePanel(owner);
+    await copyLink.waitFor();
     const applicants = [first, second];
     const claims = [0,0];
     for (const [index, page] of applicants.entries()) {
@@ -170,6 +218,8 @@ async function exercise(locale, width, height, colorScheme) {
     const refused = applicants[answers.indexOf('used')];
     const pending = panel.locator('[data-state="pending"]');
     await pending.waitFor();
+    assert.equal(await copyLink.count(), 0);
+    assert.equal(await linkField.count(), 0);
     const confirmation = await pending.locator('strong').textContent();
     assert(/^[0-9]{6}$/.test(confirmation));
     assert(confirmation === await accepted.locator('#pair-number').textContent());
@@ -260,9 +310,10 @@ async function exercise(locale, width, height, colorScheme) {
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await owner.keyboard.press('Escape');
     await panel.waitFor({state:'detached'});
-    assert.deepEqual({subscribed, closed, statusReads}, {subscribed:1, closed:1, statusReads:0});
+    assert.deepEqual({subscribed, closed, statusReads}, {subscribed:3, closed:3, statusReads:0});
     results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, overlappingTabs:true, revokeFocusRetained:true, rejectedRequests:invalid,
-      attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, explicitClaims:claims.length, approvals:1,
+      attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, invitationCopies:2, clipboardFallback:true,
+      copyAfterClose:true, noLinkWhilePending:true, explicitClaims:claims.length, approvals:1,
       pendingFocusRetained:true, guestManagement:denied.status, guestImport:attempted.status, reloaded:true, revoked:true});
   } finally {
     await Promise.all(contexts.map(context => context.close()));

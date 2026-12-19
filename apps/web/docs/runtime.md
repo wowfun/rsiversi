@@ -86,8 +86,9 @@ configured development HTTP listener without ticket bootstrap also accepts devic
 receipts.
 
 The anonymous launcher also accepts an owner-issued six-digit invitation.
-A locally generated QR image points only to the selected listener and
-its `#rsi-pair=` display code. The launcher removes the fragment immediately,
+The QR image and Copy invitation link action share the same
+[waiting invitation](../../../crates/rsi-api/device-api/README.md#owner-approved-browsers).
+Copy address always copies the listener origin alone. The launcher removes the fragment immediately,
 prefills the code and waits for a deliberate request. This also applies
 when following a QR link on an already open login page. A pending claim
 keeps its current identity and ignores a second invitation. A launch ticket or
@@ -769,4 +770,8 @@ locally from the supplied remaining duration. Only the Host admits claims
 and decides expiry. Keep the subscription through ordinary updates.
 A failed stream retires its controls. A refresh or reopening subscribes
 once for current state without replaying a write. Closing the section
-releases the subscription.
+releases the subscription. A copy started by the owner can finish after
+closing Settings. The workbench keeps its dismissible outcome visible across
+that close, with no invitation data or extra subscription. The owner can
+select the link manually when clipboard access fails. The panel warns about
+sharing an invitation and about HTTP on non-loopback addresses.

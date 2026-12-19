@@ -24,7 +24,7 @@ another device's credential.
 
 ## Owner-approved browsers
 
-When the deployment supplies its managed browser slot, device API v4 also
+When the deployment supplies its managed browser slot, device API v5 also
 publishes `browser-pairing/{observe,invite,decide,revoke}/1`. Only Local or
 the current credential of that managed slot may manage pairing. Decisions
 check the original credential before looking up an invitation. Sharing the
@@ -41,6 +41,13 @@ applicant retains a private random 256-bit key and can retry a lost reply
 using that key without extending the deadline. Both screens show a fresh
 comparison number. The owner approves the exact request and number, or
 cancels it. Neither displayed number grants access.
+
+An owner may share an invitation as the listener origin followed by
+`/#rsi-pair=` and the waiting code. The QR and clipboard use the same value.
+Following it prefills a claim. Credential issuance still requires the owner
+to compare the fresh six digits on both screens and approve that exact claim.
+The link carries no launch ticket, claimant key or device credential. The
+listener and its deadline stay fixed across copies.
 
 The first decision reserves publication before awaiting the registry.
 The existing Device owner issues at most one credential for the invitation.

@@ -704,17 +704,17 @@ pre,
 }
 .rsi-archive-result { display: flex; gap: 6px; }
 .rsi-archive-result button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.rsi-archive-notice { position: fixed; z-index: 35; inset-inline: 16px; bottom: 16px; margin-inline: auto; width: max-content; max-width: min(640px, 100% - 32px); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 10px; background: var(--rsi-surface); color: var(--rsi-text); box-shadow: 0 4px 18px #0002; }
-.rsi-archive-notice > div { display: contents; }
-.rsi-archive-notice [role="status"] {
+:is(.rsi-archive-notice, .rsi-pairing-notice) { position: fixed; z-index: 35; inset-inline: 16px; bottom: 16px; margin-inline: auto; width: max-content; max-width: min(640px, 100% - 32px); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 10px; background: var(--rsi-surface); color: var(--rsi-text); box-shadow: 0 4px 18px #0002; }
+:is(.rsi-archive-notice, .rsi-pairing-notice) > div { display: contents; }
+:is(.rsi-archive-notice, .rsi-pairing-notice) [role="status"] {
   min-width: 0;
   max-height: min(40vh, 6lh);
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.rsi-archive-notice button { flex: none; white-space: nowrap; }
+:is(.rsi-archive-notice, .rsi-pairing-notice) button { flex: none; white-space: nowrap; }
 @media (pointer: coarse) {
-  .rsi-archive-notice button { min-width: 44px; min-height: 44px; }
+  :is(.rsi-archive-notice, .rsi-pairing-notice) button { min-width: 44px; min-height: 44px; }
 }
 
 .rsi-session-item.is-active {
@@ -4774,6 +4774,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 @media (hover: hover) {
   .rsi-remote .rsi-btn:hover:not(:disabled, .rsi-btn-danger, .rsi-btn-primary) { background: var(--rsi-hover-bg); }
 }
+.rsi-pairing-notice button { display: grid; place-items: center; width: 36px; height: 36px; }
 .rsi-remote-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .rsi-remote-row > :first-child { margin-inline-end: auto; }
 .rsi-remote form { align-items: end; }
@@ -4784,7 +4785,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   gap: 16px;
   align-items: center;
 }
-.rsi-remote [data-state] > div { flex: 1 1 170px; min-width: 0; }
+.rsi-remote-card .rsi-remote-hint { margin: 0; }
+.rsi-remote [data-state] > div { flex: 1 1 156px; min-width: 0; }
 .rsi-remote [data-state] .rsi-remote-row { margin-top: 12px; justify-content: start; }
 .rsi-remote [data-state] button { margin: 0; }
 .rsi-remote strong {
