@@ -309,6 +309,16 @@ and enforce the complete client composition contract:
   Copy and attachments stay with the row. Leaving native Chat or evicting
   a row retires its renderers and conceals revealed values. Imports,
   inherited messages and Trajectory use the native text renderer.
+- In native Chat, `conversation.chat.markdown.fence` wraps the source of
+  each assistant code block. The key is the lower-case language token
+  (default `text`). Layers can call `renderChildren` to retain the literal
+  block. They read `lang`, current `code` and `streaming`, and return the
+  cleanup from `subscribe(listener)` for changes to an unfinished block.
+  The native bar always copies the original code and remains available
+  when a layer replaces the body. Closing the fence or settling a reply
+  ends the live updates. A corrected reply, unmount or view change
+  revokes the old source. Copy and standard layer buttons are at least
+  44 px on touch.
 - An open, mounted Tool result in the native transcript offers
   `tool.call.toolview` keyed by the recorded Tool name. Its default
   presents `tool.call.images` for image content with `images` in

@@ -2294,7 +2294,6 @@ export function mountWorkbenchApp(
   type TranscriptRow = MessageRow & {
     displayText?: string;
     outcome?: HTMLElement;
-    stream?: ReturnType<typeof streamMarkdown>;
     hydrated?: boolean;
     showReasoning?: boolean;
     renderedLocale?: string;

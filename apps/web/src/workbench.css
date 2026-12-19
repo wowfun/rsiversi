@@ -3319,6 +3319,9 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   min-height: 24px;
   padding: 2px 4px;
 }
+@media (pointer: coarse) {
+  .rsi-md-codeblock :is(.rsi-btn, .rsi-btn-ghost) { min-height: 44px; min-width: 44px; }
+}
 .rsi-md-codeblock pre {
   padding: 16px;
   white-space: pre-wrap;

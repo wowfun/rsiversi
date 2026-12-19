@@ -303,13 +303,24 @@ function extendFence(fence: OpenFence, markdown: string): number {
   return close < 0 ? -1 : markdown.indexOf("\n", close + 1);
 }
 
+export interface MarkdownStream {
+  (markdown: string): void;
+  open?: HTMLElement;
+  fences?: {
+    reset(): void;
+    add(block: HTMLElement, open: boolean): void;
+    update(open: boolean): void;
+  };
+}
+
 /** Keep completed blocks mounted while the current reply grows. */
 export function streamMarkdown(container: HTMLElement, onCopyCode?: CopyText) {
   let tail: MarkdownTail | undefined;
   let previous = "";
-  return (markdown: string) => {
+  const stream: MarkdownStream = markdown => {
     if (markdown === previous) return;
     if (!tail || !markdown.startsWith(previous)) {
+      stream.fences?.reset();
       container.replaceChildren();
       tail = { offset: 0 };
     } else if (tail.restoreHeader) {
@@ -320,18 +331,21 @@ export function streamMarkdown(container: HTMLElement, onCopyCode?: CopyText) {
       tail.partial = undefined;
     }
     previous = markdown;
-    appendMarkdown(container, markdown, onCopyCode, tail);
+    appendMarkdown(container, markdown, onCopyCode, tail, stream.fences);
+    if (tail.fence || stream.open) stream.open = tail.fence?.block;
   };
+  return stream;
 }
 
 function appendMarkdown(
   container: HTMLElement, markdown: string, onCopyCode?: CopyText,
-  tail?: MarkdownTail,
+  tail?: MarkdownTail, fences?: MarkdownStream["fences"],
 ) {
   const doc = container.ownerDocument;
   let start = tail?.offset ?? 0;
   if (tail?.fence) {
     const end = extendFence(tail.fence, markdown);
+    fences?.update(end < 0);
     if (end < 0) return;
     start = end + 1;
     tail.fence = undefined;
@@ -419,6 +433,7 @@ function appendMarkdown(
       if (lf < 0) break;
       const fence = openFence(container, line.slice(3).trim(), start, onCopyCode);
       const closedAt = extendFence(fence, markdown);
+      fences?.add(fence.block, closedAt < 0);
       if (closedAt < 0) {
         if (tail) {
           tail.fence = fence;

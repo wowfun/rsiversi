@@ -1447,6 +1447,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkFenceLayers(context, serverOrigin, locale);
     await checkToolImages(context, serverOrigin, locale);
     await checkSentImages(context, serverOrigin, locale);
     await checkUserExtensions(context, serverOrigin, locale);
@@ -6224,6 +6225,107 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkFenceLayers(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.fences=[];
+      env.grow=(text,live=true)=>{
+        const entry={id:"code",turnId:"t",factSeq:2,role:"assistant",text,streaming:live};
+        env.controller.store.setState(s=>({...s,activeSessionRunning:live,
+          entries:live?[]:[entry],liveEntries:live?[entry]:[],
+        }));
+      };
+      env.addLayer=()=>env.slots.forGeneration("snippet@1","snippet").register({
+        slot:"conversation.chat.markdown.fence",id:"example",key:"ts",order:1,
+        render(host,ctx) {
+          const size=document.createElement("button");
+          size.dataset.layer=ctx.props.lang;
+          size.className="rsi-btn-ghost";
+          size.title=locale==="en"?"Select code":"选择代码";
+          const update=()=>{size.textContent=size.title+" · "+ctx.props.code.length+(ctx.props.streaming?"…":"");};
+          update();
+          const inside=document.createElement("div");
+          size.onclick=()=>window.getSelection().selectAllChildren(inside);
+          host.append(size,inside);
+          ctx.renderChildren(inside);
+          env.fences.push(ctx);
+          return ctx.props.subscribe(update);
+        },
+      });
+      env.grow("```TS example\nlet value");
+    },locale);
+    const row=page.locator('[data-entry-id=code]');
+    const pre=row.locator(".rsi-md-codeblock pre");
+    const copy=row.locator(".rsi-copy-code");
+    const size=row.locator("[data-layer=ts]");
+    const line='let value = "Clipboard contents stay with this block."';
+    const title=(locale==="en"?"Select code":"选择代码")+" · ";
+    const source=await pre.elementHandle();
+    await page.evaluate(()=>window.__E2E__.addLayer());
+    assert.equal(await size.count(),1,"late language layer mounts on a streaming fence");
+    assert.equal(await size.innerText(),title+"9…");
+    await size.focus();
+    await page.evaluate(line=>{
+      const {grow}=window.__E2E__;
+      for(let i=10;i<=line.length;i++) grow("```TS example\n"+line.slice(0,i));
+    },line);
+    assert(await size.evaluate(el=>el===document.activeElement));
+    assert(await source.evaluate((el,t)=>el.isConnected && el.textContent===t,line));
+    await size.press("Enter");
+    assert.equal(await page.evaluate(()=>window.getSelection().toString()),line);
+    await page.evaluate(()=>window.getSelection().removeAllRanges());
+    await copy.press("Enter");
+    assert.equal(await page.evaluate(()=>window.__E2E__.copied),line);
+    console.info("copy height",(await copy.boundingBox()).height);
+    const base="```TS example\n" + line + "\n```\n\n```js\nexample\n```\n\n";
+    const grow=(text,live)=>page.evaluate(([s,b])=>window.__E2E__.grow(s,b),[text,live]);
+    await grow(base);
+    assert.equal(await size.innerText(),title+"54");
+    assert.equal(await pre.count(),2);
+    await grow(base+"```ts\nnext");
+    assert.deepEqual(await size.allTextContents(),[title+"54",title+"4…"]);
+    await grow(base+"```ts\nnext",false);
+    assert.deepEqual(await size.allTextContents(),[title+"54",title+"4"]);
+    const traces=()=>page.evaluate(()=>window.__E2E__.fences.map(c=>[c.isActionValid(),c.props.code.length]));
+    assert.deepEqual(await traces(),[[true,54],[true,4]]);
+    await page.locator("#rsi-conversation-transcript").evaluate(el=>{el.scrollTop=0;});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"fences-"+locale+".png")});
+    await size.first().focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("snippet@1"));
+    assert(await copy.first().evaluate(el=>el===document.activeElement));
+    assert(await source.evaluate(el=>el.isConnected));
+    assert.deepEqual(await traces(),[[false,0],[false,0]]);
+    await page.evaluate(()=>window.__E2E__.addLayer());
+    await page.locator("#rsi-tab-trajectory").click();
+    assert.equal(await size.count(),0);
+    await page.locator("#rsi-tab-chat").click();
+    await size.last().waitFor();
+    await grow("No code",false);
+    assert((await traces()).every(([valid,n])=>!valid && !n));
+    await grow("```ts\nold",true);
+    await grow("```ts\nrevised",true);
+    assert.deepEqual((await traces()).slice(-2),[[false,0],[true,7]]);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.discardGeneration("snippet@1");
+      env.slots.forGeneration("bad@1","bad").register({
+        slot:"conversation.chat.markdown.fence",id:"stale",order:1,render(host,ctx) {
+          env.failedLayer=ctx;
+          host.textContent="stale";
+          return ctx.props.subscribe(()=>{throw Error("update failed");});
+        },
+      });
+    });
+    await grow("```ts\nrevised source",true);
+    assert.equal(await pre.innerText(),"revised source");
+    assert.equal(await page.evaluate(()=>window.__E2E__.failedLayer.isActionValid()),false);
   } finally { await page.close(); }
 }
 
@@ -11425,14 +11527,16 @@ async function checkCodeBlockLayout(page) {
     const rect = button.getBoundingClientRect();
     button.click();
     return {
-      gap: rect.left - label.getBoundingClientRect().right,
+      gap: parseFloat(getComputedStyle(label.parentElement).columnGap),
+      separated: Math.round((rect.left - label.getBoundingClientRect().right) * devicePixelRatio)
+        >= Math.round(12 * devicePixelRatio),
       clippedLabel: label.scrollWidth > label.clientWidth,
       wrappedSource: pre.scrollWidth <= pre.clientWidth + 1,
       buttonFits: rect.right <= innerWidth && rect.height >= 24,
       copied: window.__E2E__.copied === line,
     };
   });
-  assert(layout.gap >= 12 && layout.clippedLabel && layout.wrappedSource && layout.buttonFits && layout.copied, JSON.stringify(layout));
+  assert(layout.gap >= 12 && layout.separated && layout.clippedLabel && layout.wrappedSource && layout.buttonFits && layout.copied, JSON.stringify(layout));
 }
 
 async function checkReadingColumn(page) {

@@ -1,5 +1,7 @@
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
 import type { SlotName } from "../../kernel/slot-catalog.ts";
+import { mountFences } from "./markdown-fences.ts";
+import type { MarkdownStream } from "../../plugins/markdown.ts";
 import type { createToolDisclosure } from "./tool-output.ts";
 import type { TurnTail } from "./process-folding.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
@@ -14,6 +16,8 @@ export interface MessageRow {
     release(): void;
     setChat(active: boolean): void;
   };
+  stream?: MarkdownStream;
+  fences?: ReturnType<typeof mountFences>;
   tool?: ReturnType<typeof createToolDisclosure>;
   actions?: HTMLElement;
   bodyEl?: HTMLElement;
@@ -55,7 +59,15 @@ export function releaseGallery(row: MessageRow) {
   mounted.element.remove();
 }
 
+function releaseFences(row: MessageRow) {
+  if (!row.fences) return;
+  if (row.stream) row.stream.fences = undefined;
+  row.fences.reset();
+  row.fences = undefined;
+}
+
 export function releaseMessage(row: MessageRow) {
+  releaseFences(row);
   row.tool?.setMounted(false);
   releaseGallery(row);
   releaseUser(row);
@@ -120,6 +132,19 @@ export function createMessageSlots(
     if (factory && mode !== "chat") return;
     if (!row.bodyEl || (factory ? typeof row.userContent === "function" : row.userContent === "native")) return;
     options.renderUser(row, factory);
+  }
+
+  const fenceOwner = watch("conversation.chat.markdown.fence", () => {
+    if (mode === "chat") refresh();
+  });
+  function updateFences(row: MessageRow) {
+    const owner = mode === "chat" && row.renderedMode === "chat" && !row.entry.imported && fenceOwner();
+    if (row.fences && (!owner || row.fences.body !== row.bodyEl)) releaseFences(row);
+    if (!owner || !row.bodyEl) return;
+    if (!row.fences) {
+      row.fences = mountFences(row.bodyEl, owner, row.stream?.open);
+      if (row.stream) row.stream.fences = row.fences;
+    } else if (!row.stream) row.fences.update(false);
   }
 
   const turnControls = watch("conversation.chat.turnTail", options.refreshTurns);
@@ -216,6 +241,7 @@ export function createMessageSlots(
       if (!row.el.parentNode) continue;
       row.tool?.setMounted(!!mode);
       row.reasoning?.setChat(visible);
+      if (row.entry.role === "assistant") updateFences(row);
       if (row.entry.role === "user") {
         if (visible) updateUser(row);
         else releaseUser(row);
@@ -243,6 +269,7 @@ export function createMessageSlots(
     render(row: MessageRow) {
       const visible = mode === "chat";
       row.reasoning?.setChat(visible);
+      if (row.entry.role === "assistant") updateFences(row);
       if (row.entry.role === "user") {
         updateUser(row);
         updateImages(row);
