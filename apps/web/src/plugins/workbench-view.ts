@@ -2649,7 +2649,6 @@ export function mountWorkbenchApp(
         actions.appendChild(forkBtn);
       }
 
-      clocks.append(actions, entry.timestampMs);
       row.actions = actions;
       article.appendChild(actions);
     }
@@ -2660,6 +2659,7 @@ export function mountWorkbenchApp(
       });
       inspect.dataset.action = "inspect-trajectory";
       row.actions.append(inspect);
+      if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
     }
     if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
     if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
