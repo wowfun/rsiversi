@@ -557,6 +557,15 @@ and enforce the complete client composition contract:
   lists receive `subject: {kind: "row", row: {rowId, moduleName, enabled}}`.
   Configuration stays with the renderer's existing settings API. The
   directory supplies no mutation callback or raw configuration.
+  In Discover, only an installed package with a matching
+  `plugins.bundle.config` entry has a configuration action. Its key is the
+  package name. It receives `view: "page"`. Detail lists get
+  `subject: {kind: "bundle", pkg: {name, installed: true}}`.
+  They receive no listing, key, digest or install handle. The row and bundle
+  configurations both use `plugins.detail.shell`. Back preserves the list
+  and search. If an open configuration disappears, the directory regains
+  focus without making another request.
+
   The root factory `plugins.detail.shell` renders a title, optional status,
   description, notice, action, local artwork, preview and labelled facts.
   Artwork uses same-origin resources or object URLs owned by the caller.

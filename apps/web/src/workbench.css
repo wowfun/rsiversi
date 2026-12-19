@@ -5089,6 +5089,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   display: contents;
 }
 .rsi-inline-row > [data-slot^="plugins.detail."] > div:empty { display: none; }
+.rsi-plugin-detail [data-slot="plugins.detail.section"] > div:not(:empty) { margin-top: 16px; }
 .rsi-plugin-detail { max-width: 40rem; overflow-wrap: anywhere; }
 .rsi-plugin-heading {
   display: flex;

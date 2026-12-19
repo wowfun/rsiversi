@@ -1,6 +1,7 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { createPanelDrag, createWidthDivider } from "../primitives/inspector-divider.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
+import { focusPluginDetail, mountPluginConfig, mountPluginDetail } from "./plugin-detail.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
 import { pluginControls } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
@@ -94,9 +95,6 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController, si
 }
 
 type HostInstance = HostPluginPage["plugins"][number];
-type PluginSubject =
-  | {kind: "item"; pluginId: string; id: string}
-  | {kind: "row"; row: {rowId: string; moduleName: string; enabled: boolean}};
 
 function instanceState(row: HostInstance) {
   return row.observed?.state ?? (row.enabled ? "unobserved" : "disabled");
@@ -104,35 +102,6 @@ function instanceState(row: HostInstance) {
 
 function moduleOf(row: HostInstance) {
   return row.desired_plugin ?? row.observed?.plugin;
-}
-
-function mountPluginDetail(
-  panel: HTMLElement,
-  handles: InstalledWorkbenchComposition["handles"],
-  subject: PluginSubject,
-  back: HTMLButtonElement,
-) {
-  const doc = panel.ownerDocument;
-  const head = doc.createElement("div");
-  head.className = "rsi-inline-row";
-  const body = doc.createElement("div");
-  const actions = doc.createElement("div");
-  const badges = doc.createElement("div");
-  const sections = doc.createElement("div");
-  head.append(back, actions, badges);
-  panel.replaceChildren(head, body, sections);
-  const options = {props:{subject}, focusOnRemoval:() => back.focus()};
-  const controls = handles["plugins.detail.actions"]?.mountOutlet(actions, options);
-  const tags = handles["plugins.detail.badge"]?.mountOutlet(badges, options);
-  const tail = handles["plugins.detail.section"]?.mountOutlet(sections, options);
-  return {
-    body,
-    dispose() {
-      controls?.dispose();
-      tags?.dispose();
-      tail?.dispose();
-    },
-  };
 }
 
 const tabs = ["installed", "discover", "workspace", "connectors", "profile"] as const;
@@ -230,12 +199,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     overview.hidden = false;
   }
 
-  function focusDetail() {
-    const target = detail.querySelector("h2") ?? detail;
-    target.tabIndex = -1;
-    target.focus();
-  }
-
   function openSettings(page: PluginPage | RegisteredSlotContribution | HostInstance, entry: HTMLButtonElement) {
     if (page === "mcp") {
       select("connectors");
@@ -243,7 +206,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       return;
     }
     if (settings?.entry === entry) {
-      focusDetail();
+      focusPluginDetail(detail);
       return;
     }
     closeDetail();
@@ -264,26 +227,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     const back = button(t("pluginSettings.back"), backToList, "rsi-btn-ghost");
     if ("instance" in page) {
       const row = {rowId:page.instance, moduleName:moduleOf(page)!, enabled:page.enabled};
-      const parts = mountPluginDetail(detail, handles, {kind:"row", row}, back);
-      const heading = element("div");
-      const form = element("div");
-      parts.body.append(heading, form);
-      const release = slots.mountFactory("plugins.detail.shell", heading, {
-        title:row.rowId, description:row.moduleName, statusTag:t("plugin.state." + instanceState(page)),
-      }, {focusOnRemoval:() => back.focus()});
-      const config = handles["plugins.row.config"]!.mountOutlet(form, {
-        entryKey:entry.dataset.configureRow, props:{view:"page"},
-        onSelection(view, hadFocus) {
-          if (!view && settings?.entry === entry) backToList();
-          else if (hadFocus) focusDetail();
-        },
-      });
-      settings = {entry, dispose() {
-        config.dispose();
-        release();
-        parts.dispose();
-      }};
-      focusDetail();
+      const dispose = mountPluginConfig(detail, slots, handles, {kind:"row", row}, back,
+        t("plugin.state." + instanceState(page)));
+      settings = {entry, dispose};
       return;
     }
 
@@ -306,14 +252,14 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       slots.mountContribution(page, host, "page:" + pluginId + ":" + id, props, "root");
     const section = handles["plugins.section.detail"]?.mountOutlet(parts.body, {
       entryKey: pluginId, props, mountFallback: ownPage,
-      onSelection(_, hadFocus) { if (hadFocus) focusDetail(); },
+      onSelection(_, hadFocus) { if (hadFocus) focusPluginDetail(detail); },
     });
     const release = section?.dispose ?? ownPage(parts.body);
     settings = {entry, dispose() {
       release();
       parts.dispose();
     }};
-    focusDetail();
+    focusPluginDetail(detail);
   }
 
   const entries = pluginPages.map(page => {
@@ -537,7 +483,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     if (typeof tab !== "string") releaseTab = mountTabPage(tab, panel);
     if (tab === "installed") panel.append(directory, listSize.divider, overview, detail);
-    if (tab === "discover") market = mountPackageMarket(panel, controller.mux, handles);
+    if (tab === "discover") market = mountPackageMarket(panel, controller.mux, slots, handles);
     if (tab === "connectors") {
       const servers = doc.createElement("div");
       servers.className = "rsi-plugin-detail";

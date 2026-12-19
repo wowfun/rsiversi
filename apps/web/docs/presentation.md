@@ -1847,7 +1847,8 @@ lasts until the service restarts. Removal identifies the exact installed
 generation and asks for confirmation. Changes affect future launches.
 After a lost response the user can refresh the selection without replay.
 Installed opens individual settings for Shell, Agent loop, Subagent,
-Web search and fetch, MCP and local diagnostics. An Installed detail page offers
+Web search and fetch, MCP and local diagnostics. An extension section starts at least 12px below the preceding
+configuration. An empty section takes no space. An Installed detail page offers
 `plugins.item.control` beside its title, keyed by the page ID. It releases
 the root control on return to the list or when the detail page closes.
 

@@ -1,3 +1,5 @@
+import type { SlotRegistry } from "../kernel/slots.ts";
+import { mountPluginConfig } from "./plugin-detail.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { pluginControls } from "./plugin-configuration.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
@@ -15,6 +17,7 @@ type Operation = "status" | "discover" | "install" | "remove";
 export function mountPackageMarket(
   panel: HTMLElement,
   mux: MuxClient,
+  slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"],
 ) {
   const doc = panel.ownerDocument;
@@ -22,6 +25,7 @@ export function mountPackageMarket(
   let state: Selection | undefined;
 
   const {element, button} = pluginControls(doc);
+  const catalog = element("div");
   const header = element("div", "", "rsi-market-header");
   const title = element("h2");
   const refresh = button("", () => void request("status", {}));
@@ -75,7 +79,7 @@ export function mountPackageMarket(
     focusOnRemoval:() => summary.focus(),
   });
   function syncActions() {
-    extra?.show(source.open && !panel.hidden && !controls.hidden);
+    extra?.show(source.open && !panel.hidden && !catalog.hidden && !controls.hidden);
   }
   source.addEventListener("toggle", syncActions, {signal:lifetime.signal});
   form.addEventListener("submit", event => {
@@ -92,7 +96,50 @@ export function mountPackageMarket(
   const listed = new Set<string>();
   const more = button("", () => void request("status", { after: state!.installed.at(-1)!.name }));
   controls.append(intro, source, search, offers, empty, more);
-  panel.append(header, notice, controls);
+  catalog.append(header, notice, controls);
+  panel.append(catalog);
+
+  let releaseConfig: (() => void) | undefined;
+  function configure(name: string, trigger: HTMLButtonElement) {
+    const scroll = panel.scrollTop;
+    const detail = element("div", "", "rsi-plugin-detail");
+    const back = button(t("plugins.backToTab", {name:t("plugins.discover")}), () => {
+      releaseConfig?.();
+      releaseConfig = undefined;
+      detail.remove();
+      catalog.hidden = false;
+      syncActions();
+      panel.scrollTop = scroll;
+      (trigger.isConnected ? trigger : search).focus();
+    }, "rsi-btn-ghost");
+    catalog.hidden = true;
+    syncActions();
+    panel.append(detail);
+    releaseConfig = mountPluginConfig(detail, slots, handles,
+      {kind:"bundle", pkg:{name, installed:true}}, back, t("plugins.installed"));
+  }
+
+  const owner = handles["plugins.bundle.config"];
+  let configs = slots.contributionsFor("plugins.bundle.config");
+  function syncConfig(actions: HTMLElement, name: string, existing?: Element | null) {
+    if (configs.some(item => item.key === name)) {
+      if (existing) return;
+      const action = button(t("plugins.configure"), () => configure(name, action));
+      action.dataset.configurePackage = name;
+      action.setAttribute("aria-label", t("plugins.configureInstance", {name}));
+      actions.prepend(action);
+    } else if (existing) {
+      if (doc.activeElement === existing) search.focus();
+      existing.remove();
+    }
+  }
+
+  const stopConfigs = slots.subscribe("plugins.bundle.config", () => {
+    configs = slots.contributionsFor("plugins.bundle.config");
+    for (const node of offers.querySelectorAll<HTMLElement>("[data-installed]")) {
+      syncConfig(node, node.dataset.installed!, node.querySelector("[data-configure-package]"));
+    }
+  });
 
   function review(item: Package, listing?: Listing, previous?: string | null) {
     const action = t(!listing ? "market.remove" : previous ? "market.replace" : "market.install");
@@ -130,6 +177,10 @@ export function mountPackageMarket(
     node.dataset.package = item.name;
     const actions = element("div", "", "rsi-inline-row");
     if (installed) {
+      if (owner) {
+        actions.dataset.installed = item.name;
+        if (configs.length) syncConfig(actions, item.name);
+      }
       actions.append(element("span", t("plugins.installed"), "rsi-pill is-ok"));
       actions.append(button(t("market.remove"), () => review({name: item.name, digest: installed})));
     }
@@ -265,6 +316,8 @@ export function mountPackageMarket(
     syncActions,
     dispose() {
       lifetime.abort();
+      stopConfigs();
+      releaseConfig?.();
       extra?.dispose();
       stop();
     },

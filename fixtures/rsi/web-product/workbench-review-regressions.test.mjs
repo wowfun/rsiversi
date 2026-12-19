@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkBundleSettings(context, serverOrigin, locale);
     await checkMarketPages(context, serverOrigin, locale);
     await checkAddActions(context, serverOrigin, locale);
     await checkPluginRows(context, serverOrigin, locale);
@@ -6347,6 +6348,96 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkBundleSettings(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    const opener=page.locator('[data-action="open-plugins"]');
+    if (!await opener.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
+    await opener.click();
+    const installed=page.locator('[data-plugin-tab="installed"]');
+    await installed.waitFor();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,mux=env.controller.mux;
+      const call=mux.call.bind(mux);
+      env.marketOps=[];
+      env.installed=false;
+      mux.call=(path,...args)=>{
+        if (!path.includes("/package-market/")) return call(path,...args);
+        const op=path.split("/").at(-3);
+        env.marketOps.push(op);
+        if (op==="install") env.installed=true;
+        return Promise.resolve({
+          installed:[{name:"planner",digest:"saved"}],more:false,default_source:null,
+          listing:{id:"fixture",source:{name:"Library",url:"https://example.invalid/",public_key:"fixture"},
+            packages:[{name:"paper",digest:"current",selected:env.installed?"current":null}]},
+        });
+      };
+    });
+    const market=page.locator("#rsi-plugins-discover");
+    const discover=page.locator('[data-plugin-tab="discover"]');
+    await discover.click();
+    await market.locator('[data-package="planner"]').waitFor();
+    const search=market.locator(".rsi-market > input");
+    await search.fill("plan");
+    await page.evaluate(()=>{
+      const env=window.__E2E__,scope=env.slots.forGeneration("package@1","package");
+      env.bundleVisits=[];
+      for(const name of ["planner","paper"]) {
+        scope.register({
+          id:name,slot:"plugins.bundle.config",key:name,
+          render(host,ctx) {
+            env.bundleVisits.push(ctx);
+            const field=document.createElement("input");
+            field.className="rsi-input";
+            field.id="package-field";
+            field.setAttribute("aria-label",name);
+            host.append(field);
+          },
+        });
+      }
+      scope.register({
+        id:"facts",slot:"plugins.detail.section",
+        render(host,ctx) {
+          const {subject}=ctx.props;
+          if (subject.kind==="bundle"&&subject.pkg.installed) host.textContent="Local "+subject.pkg.name;
+        },
+      });
+    });
+    const configure=market.locator("[data-configure-package]");
+    const buttons=await configure.count();
+    console.info("package settings",buttons);
+    assert.equal(buttons,1);
+    assert.equal(await page.evaluate(()=>window.__E2E__.bundleVisits.length),0);
+    await configure.click();
+    const title=market.locator('[data-factory="plugins.detail.shell"] h2');
+    assert.ok(await title.evaluate(el=>el===document.activeElement&&el.textContent==="planner"));
+    const section=market.getByText("Local planner",{exact:true});
+    assert.ok(await section.isVisible());
+    const field=market.locator("#package-field");
+    await field.fill("Label");
+    const rect=await field.boundingBox();
+    const gap=(await section.boundingBox()).y-rect.y-rect.height;
+    console.info("package spacing",gap);
+    assert.ok(gap>=12);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"bundle-"+locale+".png")});
+    await market.getByRole("button",{name:locale==="en"?"Back to Discover":"返回 发现",exact:true}).click();
+    assert.ok(await configure.evaluate(el=>el===document.activeElement));
+    await configure.click();
+    await field.focus();
+    const reads=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.discardGeneration("package@1");
+      return [env.bundleVisits.map(ctx=>ctx.props.view),env.bundleVisits.filter(ctx=>ctx.isActionValid()).length,env.marketOps];
+    });
+    console.info("package lifetime",JSON.stringify(reads));
+    assert.deepEqual(reads,[["page","page"],0,["status"]]);
+    assert.equal(await configure.count(),0);
+    assert.equal(await search.inputValue(),"plan");
+    assert.ok(await search.evaluate(el=>el===document.activeElement));
+  } finally { await page.close(); }
 }
 
 async function checkMarketPages(context,origin,locale) {
