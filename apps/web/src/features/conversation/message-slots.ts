@@ -345,11 +345,15 @@ export function createMessageSlots(
     tail: TurnTail; outlet?: SlotOutletController; files?: PresentedFilesView;
   }>();
 
+  const deliveries = watch("deliverables.file.actions", () => {
+    if (mode === "chat") for (const {files} of mounted.values()) files?.show(deliveries());
+  });
+
   function releaseTurn(row: HTMLElement) {
     const old = mounted.get(row);
     if (!old) return;
     mounted.delete(row);
-    old.files?.show(false);
+    old.files?.show();
     if (!old.outlet) return;
     const host = old.outlet.element;
     const focused = host.contains(host.ownerDocument.activeElement);
@@ -373,7 +377,7 @@ export function createMessageSlots(
     if (!actions || !tail) return;
     const handle = tail.seq && turnControls();
     if (!handle && !files) return;
-    files?.show(mode === "chat");
+    if (mode === "chat") files?.show(deliveries());
     if (!handle) {
       mounted.set(row,{tail,files});
       return;
@@ -469,7 +473,7 @@ export function createMessageSlots(
       const visible = mode === "chat";
       for (const {outlet,files} of mounted.values()) {
         outlet?.show(visible);
-        files?.show(visible);
+        files?.show(visible ? deliveries() : undefined);
       }
       refresh();
     },

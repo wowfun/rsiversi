@@ -1,7 +1,7 @@
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
-import { fileActions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
+import { createFileActions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
 import { mountPresentations } from "./presentations.ts";
 import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
@@ -2654,7 +2654,6 @@ export function mountWorkbenchApp(
           deliveries = renderPresentedFiles(doc, files, localLauncher,
             () => current() ? controller.localSessionWorkspace : undefined,
             (path, name) => { if (current()) openPresentedFile({path, name}); },
-            ownHistory ? composition.handles["deliverables.file.actions"] : undefined,
           );
           actions.before(deliveries.region);
         }
@@ -3480,23 +3479,27 @@ export function mountWorkbenchApp(
 
   let reviewView: ReviewView = {mode:"unified", page:1};
 
-  let reviewActions: SlotOutletController | undefined;
+  let reviewActions: (() => void) | undefined;
   function releaseReview() {
-    reviewActions?.dispose();
+    reviewActions?.();
     reviewActions = undefined;
     clearReviewHighlights();
   }
 
   function renderReviewResult(content: HTMLElement, state: WorkbenchModelState) {
-    reviewActions?.dispose();
+    reviewActions?.();
     reviewActions = undefined;
     const owner = composition.handles["deliverables.review.file.actions"];
     const path = state.reviewFile;
     if (owner && path && state.reviewStatus === "ready") {
       const name = path.slice(path.lastIndexOf("/") + 1);
-      reviewActions = fileActions(owner, content, name, path,
+      const show = createFileActions(content, name, path,
         () => openPresentedFile({path:workspacePathHex(path), name}),
         () => doc.getElementById("rsi-inspector-selected")?.focus());
+      const sync = () => show(slots.contributionsFor(owner.name).length ? owner : undefined);
+      const stop = slots.subscribe(owner.name, sync);
+      reviewActions = () => { stop(); show(); };
+      sync();
     }
     const review = state.reviewPage;
     if (state.reviewTurn) {

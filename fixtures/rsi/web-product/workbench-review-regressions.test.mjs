@@ -6768,7 +6768,7 @@ async function checkDeliveryActions(context, origin, locale) {
       const env=window.__E2E__;
       env.delivery=[];
       const owner=env.slots.forGeneration("delivery@1","delivery");
-      for(const slot of ["deliverables.file.actions","deliverables.review.file.actions"]) {
+      env.offerFiles=()=>["deliverables.file.actions","deliverables.review.file.actions"].map(slot=>
         owner.register({slot,id:slot,render(host,ctx){
           env.delivery.push(ctx);
           const b=document.createElement("button");
@@ -6777,8 +6777,7 @@ async function checkDeliveryActions(context, origin, locale) {
           b.dataset.file=ctx.props.name;
           b.onclick=ctx.props.preview;
           host.append(b);
-        }});
-      }
+        }}));
       const files=["space dir/笔记 1.txt","notes.txt","readme.txt","summary.txt","intro.txt","end.txt"];
       env.controller.store.setState(s=>({...s,viewMode:"chat",activeSessionRunning:false,entries:[
         {id:"delivery-user",turnId:"delivery",role:"user",text:"Share the review files."},
@@ -6791,6 +6790,26 @@ async function checkDeliveryActions(context, origin, locale) {
     },locale);
     const actions=page.locator('[data-slot="deliverables.file.actions"] button');
     const more=page.locator(".rsi-deliveries summary");
+    await more.click();
+    const last=page.locator(".rsi-delivery-card").nth(5);
+    await last.waitFor();
+    const empty=await page.locator(".rsi-delivery .rsi-file-actions").count();
+    console.info("empty action rows",empty);
+    assert.equal(empty,0);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.hideFiles=env.offerFiles();
+    });
+    await actions.nth(5).focus();
+    await page.evaluate(()=>window.__E2E__.hideFiles.forEach(stop=>stop()));
+    assert(await last.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.locator(".rsi-delivery .rsi-file-actions").count(),0);
+    await more.click();
+    await last.waitFor({state:"detached"});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.hideFiles=env.offerFiles();
+    });
     await actions.nth(3).waitFor();
     assert.equal(await actions.count(),4);
     const height=(await actions.first().boundingBox()).height;
@@ -6845,6 +6864,13 @@ async function checkDeliveryActions(context, origin, locale) {
       return env.controller.loadDiffReview();
     });
     const review=page.locator('[data-slot="deliverables.review.file.actions"] button');
+    await review.and(page.locator('[data-file="one.txt"]')).waitFor();
+    await review.focus();
+    await page.evaluate(()=>window.__E2E__.hideFiles[1]());
+    await review.waitFor({state:"detached"});
+    assert.equal(await page.locator('[data-slot="deliverables.review.file.actions"]').count(),0);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"rsi-inspector-selected");
+    await page.evaluate(()=>{window.__E2E__.offerFiles();});
     await review.and(page.locator('[data-file="one.txt"]')).waitFor();
     await page.locator('[data-review-control="file"]').selectOption("two.txt");
     await review.and(page.locator('[data-file="two.txt"]')).waitFor();

@@ -230,6 +230,9 @@ and enforce the complete client composition contract:
   `preview()`. Preview opens the current workspace file through Files,
   using the original byte path for a delivery. A removed file can be
   absent in the workspace. Neither action accepts a replacement path.
+  Empty command lists occupy no row. Late registration or withdrawal
+  keeps the native cards, expansion and comparison intact. Removing a
+  focused command returns focus to its card or the selected tab.
   Folding, leaving Chat, recycling a row, changing comparison or closing
   the corresponding pane retires the affected actions.
 - After a successful child history read, `sidebar.chat.conversation`
