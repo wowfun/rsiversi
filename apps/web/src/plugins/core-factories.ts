@@ -317,6 +317,7 @@ const sharedFactories = {
       disposers.push(() => button.removeEventListener("click", toggle));
     } : null);
     container.replaceChildren(span);
+    disposers.push(() => userText.conceal(span));
     return withCleanup(disposers);
   },
 

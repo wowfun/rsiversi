@@ -1542,7 +1542,10 @@ test("User text factories share the mask control and retire its disclosure with 
 
   const retire = mount(true);
   const stale = host.find(el => el.tagName === "BUTTON");
+  stale.click();
+  assert.equal(stale.getAttribute("aria-pressed"), "true");
   slots.setActiveSession("two");
+  assert.equal(stale.getAttribute("aria-pressed"), "false");
   stale.click();
   assert.equal(host.textContent, masked);
   retire();

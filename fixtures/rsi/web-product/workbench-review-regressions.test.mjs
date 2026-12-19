@@ -1446,6 +1446,8 @@ window.__E2E__ = {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkAuxiliaryMasks(context, serverOrigin);
+    await checkMaskLifetime(context, serverOrigin, locale);
     await checkReasoningBody(context, serverOrigin, locale);
     await checkTurnActions(context, serverOrigin, locale);
     await checkMessageActions(context, serverOrigin, locale);
@@ -6170,6 +6172,128 @@ async function checkWorkflowSettlement(context, origin, locale) {
   }
 }
 
+async function checkAuxiliaryMasks(context, origin) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(async()=>{
+      const env=window.__E2E__;
+      const {controller}=env;
+      const example="gh"+"p_"+"q".repeat(36);
+      const request=controller.mux.call.bind(controller.mux);
+      controller.mux.call=(path,...args)=>path.endsWith("/history/discover_query/2/mutation")
+        ? Promise.resolve({matches:[{scope:{conversation:{kind:"external",id:"source"}},
+          hit:{preview:example},label:"History"}],progress:{discovery_complete:true,pending_sources:0}})
+        : request(path,...args);
+      controller.readChildHistory=async()=>({before:null,entries:[{role:"user",text:example}]});
+      const {createChildChat}=await import("/document/assets/features/conversation/child-chat.js");
+      env.openHistory=createChildChat(controller,env.slots,env.app.dock);
+    });
+    const inspect=async root=>{
+      const control=root.locator(".rsi-mask-toggle");
+      await control.first().press("Enter");
+      assert.equal(await control.first().getAttribute("aria-pressed"),"true");
+      return control.first().elementHandle();
+    };
+    const expired=async control=>{
+      assert(await control.evaluate(eye=>{
+        eye.click();
+        return !eye.isConnected && eye.getAttribute("aria-pressed")==="false" &&
+          !eye.previousElementSibling?.textContent.includes("q".repeat(36));
+      }));
+    };
+    await page.locator('[data-action="search-history"]:visible').first().click();
+    const search=page.locator("search.rsi-history-search");
+    const input=search.getByRole("searchbox");
+    await input.fill("History");
+    await input.press("Enter");
+    const match=await inspect(search);
+    await input.fill("Other");
+    await expired(match);
+    await input.press("Escape");
+    await page.evaluate(()=>window.__E2E__.openHistory.open("sess_a","child","Child"));
+    const child=page.locator(".rsi-child-chat");
+    const initial=await inspect(child);
+    await child.locator(".rsi-child-history-actions button:visible").first().click();
+    await expired(initial);
+    const again=await inspect(child);
+    await page.evaluate(()=>window.__E2E__.openHistory.close());
+    await expired(again);
+    console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkMaskLifetime(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    await page.setViewportSize({width:390,height:844});
+    const chat=page.locator("#rsi-conversation-transcript");
+    const row=chat.locator('[data-entry-id="first"]');
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const sample="gh"+"p_"+"q".repeat(36);
+      env.controller.store.setState(s=>({...s,entries:[
+        {id:"first",role:"user",turnId:"first",text:sample},
+        ...Array.from({length:239},(_,i)=>({id:"u"+i,role:"user",turnId:"u"+i,text:"Question "+i})),
+      ]}));
+    });
+    const reveal=row.locator(".rsi-mask-toggle");
+    const capture=async()=>{
+      const handle=await reveal.elementHandle();
+      await reveal.press("Enter");
+      assert.equal(await reveal.getAttribute("aria-pressed"),"true");
+      return handle;
+    };
+    const test=handle=>handle.evaluate(eye=>{
+      const visible=()=>eye.previousElementSibling?.textContent.includes("q".repeat(36))??false;
+      const retained=visible();
+      eye.click();
+      const exposed=visible();
+      if (exposed) eye.click();
+      return [retained,exposed];
+    });
+    const start=async()=>{
+      await chat.evaluate(el=>{el.scrollTop=0;});
+      await reveal.waitFor();
+      assert.equal(await reveal.getAttribute("aria-pressed"),"false");
+    };
+    await start();
+    const first=await capture();
+    await chat.focus();
+    await chat.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await row.waitFor({state:"detached"});
+    const eviction=await test(first);
+    assert.deepEqual(eviction,[false,false],"a detached message must conceal its value and ignore the old control");
+    await start();
+    const second=await capture();
+    await page.evaluate(()=>window.__E2E__.slots.forGeneration("cover@1","cover").register({
+      slot:"conversation.chat.flow",order:1,id:"cover",render(host){host.textContent="Reading";},
+    }));
+    const cover=await test(second);
+    assert.deepEqual(cover,[false,false]);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("cover@1"));
+    await start();
+    await capture();
+    await page.locator("#rsi-tab-trajectory").click();
+    await row.locator(".rsi-record-toggle").click();
+    assert.equal(await reveal.getAttribute("aria-pressed"),"true");
+    await reveal.click();
+    await row.locator(".rsi-record-toggle").click();
+    assert.equal(await reveal.getAttribute("aria-pressed"),"false");
+    await reveal.evaluate(eye=>eye.click());
+    assert.equal(await reveal.getAttribute("aria-pressed"),"false","a folded record cannot reveal text");
+    await page.locator("#rsi-tab-chat").click();
+    await start();
+    const last=await capture();
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    const retired=await test(last);
+    assert.deepEqual(retired,[false,false]);
+    console.info("mask lifetime",JSON.stringify({eviction,cover,retired}));
+  } finally { await page.close(); }
+}
+
 async function checkReasoningBody(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -10589,6 +10713,9 @@ https://operator:${password}@example.invalid  `;
   assert.equal(await filter.count(), 1);
   await filter.fill('NEEDLE');
   assert(await article.isHidden());
+  assert(await firstToggle.evaluate(el => !el.isConnected && el.getAttribute('aria-pressed')==='false'));
+  await firstToggle.evaluate(el=>el.click());
+  assert(await firstToggle.evaluate(el=>el.getAttribute('aria-pressed')==='false'));
   assert(await page.getByText(locale === 'en' ? 'No matching records' : '没有匹配的记录', {exact:true}).isVisible());
   await page.evaluate(() => {
     window.__E2E__.controller.store.setState(state => ({ ...state, liveEntries: [

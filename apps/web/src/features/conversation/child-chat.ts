@@ -35,7 +35,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
   host.append(region);
   const scope = new AbortController();
   const { signal } = scope;
-  const renderUser = createUserText().render;
+  const {render:renderUser, conceal} = createUserText();
   let before: number | null = null;
   async function load(earlier: boolean, target: string | Subagent = child) {
     refresh.disabled = older.disabled = true;
@@ -61,7 +61,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
         rows.append(row);
       }
       if (earlier) scroll.prepend(rows);
-      else scroll.replaceChildren(rows);
+      else { conceal(); scroll.replaceChildren(rows); }
       before = page.before;
       older.hidden = before === null;
       notice.textContent = scroll.childElementCount ? "" : t("childChat.empty");
@@ -70,6 +70,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
       if (!earlier) {
         before = null;
         older.hidden = true;
+        conceal();
         scroll.replaceChildren();
       }
       notice.textContent = error instanceof Error ? error.message : String(error);
@@ -81,7 +82,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
   older.onclick = () => void load(true);
   refresh.onclick = () => void load(false);
   void load(false, initial);
-  return () => { scope.abort(); region.remove(); };
+  return () => { scope.abort(); conceal(); region.remove(); };
 }
 
 export function createChildChat(controller: WorkbenchController, slots: SlotRegistry, dock: ReturnType<typeof createDockStore>) {

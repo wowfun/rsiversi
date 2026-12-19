@@ -2303,6 +2303,7 @@ export function mountWorkbenchApp(
     outcome?: HTMLElement;
     stream?: ReturnType<typeof streamMarkdown>;
     hydrated?: boolean;
+    restoreMasks?: () => void;
     showReasoning?: boolean;
     renderedMode?: "chat" | "trajectory";
     renderedLocale?: string;
@@ -2407,6 +2408,10 @@ export function mountWorkbenchApp(
     displayText?: string,
   ) => {
     const previous = row.entry;
+    if (previous.role === "user") {
+      row.restoreMasks = undefined;
+      userTextRenderer.conceal(row.el);
+    }
     row.actions = undefined;
     row.displayText = displayText;
     row.entry = entry;
@@ -2585,6 +2590,7 @@ export function mountWorkbenchApp(
     const MAX_RETAINED_ROWS = 96;
     const reconciledEntries = new Map<string, TranscriptRow>();
     const clearRows = () => {
+      userTextRenderer.conceal(root);
       messages?.clearTurns();
       for (const row of reconciledEntries.values()) {
         row.tool?.setMounted(false);
@@ -2599,6 +2605,7 @@ export function mountWorkbenchApp(
     let historyItems: readonly TranscriptItem[] = [];
     let activeLocale = localeStore.getSnapshot();
     let activeQuery: RegExp | undefined;
+    let filtering = false;
     let lastRunning = false;
     const tails = new WeakMap<HTMLElement, {tail: TurnTail; session: string | null; locale: LocaleCode}>();
 
@@ -2784,6 +2791,7 @@ export function mountWorkbenchApp(
         if (el.dataset.entryId) {
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {
+            if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, filtering);
             row.tool?.setMounted(false);
             releaseMessage(row);
           }
@@ -2890,6 +2898,10 @@ export function mountWorkbenchApp(
           if (row.actions) renderTurnTail(row.actions, item?.tail);
           messages?.renderTurn(el, row.actions, item?.tail);
         }
+        if (row.restoreMasks) {
+          row.restoreMasks();
+          row.restoreMasks = undefined;
+        }
         messages?.render(row);
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", item?.nested === true);
@@ -2956,7 +2968,9 @@ export function mountWorkbenchApp(
           }));
         }
         const items = replies.length ? historyItems.concat(replies) : historyItems;
+        filtering = filterChanged && !!query;
         virtualList.update(items, mode, layoutOpts);
+        filtering = false;
         return items.length;
       },
       releaseSession() {
@@ -3043,6 +3057,7 @@ export function mountWorkbenchApp(
           inheritedHistory.divider.hidden = replaced;
         }
         if (replaced) {
+          userTextRenderer.conceal();
           durableRows.messages?.show(false);
           lastDurableTurns = [];
           turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
@@ -3066,6 +3081,7 @@ export function mountWorkbenchApp(
     if (transcript.hidden) return;
     const locale = localeStore.getSnapshot();
     const modeChanged = previousTranscriptMode !== state.viewMode;
+    if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
     if (nativeOffset !== undefined && !flowSource) {
       transcript.scrollTop = nativeOffset;
@@ -3170,6 +3186,7 @@ export function mountWorkbenchApp(
   function syncNativeReading() {
     syncStagePanels();
     if (!transcript.hidden) return renderTranscript(false, true);
+    userTextRenderer.conceal();
     trajectoryTools.hidden = true;
     if (displayedChat !== null) {
       displayedChat = null;

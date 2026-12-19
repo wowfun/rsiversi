@@ -69,7 +69,11 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   const actions = doc.createElement("footer");
   scroll.append(recent, status, results, actions);
   element.append(form, scroll);
-  const mask = createUserText().render;
+  const {render:mask, conceal} = createUserText();
+  function clearResults() {
+    conceal();
+    results.replaceChildren();
+  }
   const range = { kind: "accessible_host" };
   const api = "/api/v2/rsi-history-api/6/history/";
   const titles = new Map<string, ConversationLabel>();
@@ -220,7 +224,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     submit.hidden = archived.checked;
     submit.disabled = !query || archived.checked;
     form.removeAttribute("aria-busy");
-    results.replaceChildren();
+    clearResults();
     actions.replaceChildren();
     status.textContent = "";
   }
@@ -239,7 +243,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       );
       if (signal.aborted) return;
       if (!offset) {
-        results.replaceChildren();
+        clearResults();
         status.textContent = match.label;
       }
       const text = doc.createElement("div");
@@ -260,7 +264,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     form.setAttribute("aria-busy", "true");
     actions.replaceChildren();
     if (request.operation === "discover_query") {
-      results.replaceChildren();
+      clearResults();
       scroll.scrollTop = 0;
     }
     status.textContent = t("history.loading");
@@ -271,7 +275,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       );
       if (signal.aborted) return;
       if (page.kind === "stale") {
-        results.replaceChildren();
+        clearResults();
         status.textContent = page.reason;
         return;
       }
@@ -330,5 +334,5 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
     element.scrollIntoView({block:"nearest"});
     input.focus({preventScroll:true});
   }
-  return { element, scroll, focus, dismiss: () => close(false), dispose: cancel };
+  return { element, scroll, focus, dismiss: () => close(false), dispose() { cancel(); conceal(); } };
 }
