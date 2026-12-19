@@ -309,7 +309,13 @@ export interface RecordedToolResult {
   raw: {text:string; more:boolean};
 }
 
+export type ConversationNotice =
+  | {kind:"context" | "system_prompt" | "plugin_compaction" | "compact_command" | "max_tokens"}
+  | {kind:"compaction"; summary_seq:number}
+  | {kind:"retry"; number:number; delay_ms:number};
+
 export interface ConversationEntry {
+  notice?: ConversationNotice;
   imported?: ImportedRow;
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -517,7 +523,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/74";
+export const SESSION_API = "rsi-session-api/75";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -599,6 +605,9 @@ function projectConversationFact(
   let entry: ConversationEntry | undefined;
   let messageId: string | undefined;
   let settledId: string | undefined;
+  const system = (notice: ConversationNotice): ConversationEntry => ({
+    id:"system-" + seq, role:"system", factSeq:seq, turnId, notice, text:"",
+  });
   let sawTurnAccepted = kind === "message_turn_accepted" || kind === "turn_accepted";
   let failureCode: string | undefined;
 
@@ -648,6 +657,25 @@ function projectConversationFact(
         };
       }
     }
+    else entry = system({kind:"context"});
+  } else if (kind === "step_inputs_prepared") {
+    const decision = factBody.decision as {messages?:{kind:string}[]};
+    if (decision.messages?.some(item => item.kind !== "claimed")) entry = system({kind:"context"});
+  } else if (kind === "step_prepared") {
+    const prompt = factBody.prompt as {sections:unknown[]} | null;
+    if (prompt?.sections.length) entry = system({kind:"system_prompt"});
+  } else if (kind === "step_ended" && (factBody.outcome as TurnEnd).status === "max_tokens") {
+    entry = system({kind:"max_tokens"});
+  } else if (kind === "context_compaction_installed") {
+    entry = system({kind:"compaction", summary_seq:factBody.settlement_seq as number});
+  } else if (kind === "plugin_context_compacted") {
+    entry = system({kind:"plugin_compaction"});
+  } else if (kind === "manual_compaction") {
+    const event = factBody.event as {stage:string; attempt?:{records:{k:string; e?:{type:string}}[]}};
+    if (event.stage === "settled") {
+      entry = system({kind:"compact_command"});
+      if (event.attempt?.records.at(-1)?.e?.type === "failed") entry.isError = true;
+    }
   } else if (kind === "model_started" && turnId) {
     turnUsage.start(turnId);
   } else if (kind === "model_attempt_settled" && turnId && typeof factBody.effect_id === "string") {
@@ -666,6 +694,12 @@ function projectConversationFact(
         ...(decoded.failed && { isError: true }),
         reasoning: decoded.reasoning || undefined,
       };
+    }
+    const retry = (factBody.attempt as {scheduled_retry?:{number:number; delay_ms:number}})?.scheduled_retry;
+    if (retry) {
+      const notice = {kind:"retry" as const, number:retry.number, delay_ms:retry.delay_ms};
+      if (entry) entry.notice = notice;
+      else entry = system(notice);
     }
   } else if (kind === "tool_intent" && turnId && typeof factBody.effect_id === "string") {
     const name = String(factBody.name ?? "tool");
@@ -914,9 +948,10 @@ class ComposerDraft {
 }
 
 interface HistoryEntryWire {
-  role: "user" | "assistant" | "tool";
+  role: ConversationEntry["role"];
+  notice?: ConversationNotice;
   imported?: ImportedRow;
-  turn_id: string;
+  turn_id?: string;
   effect_id?: string;
   subcall?: ConversationSubcall;
   fact_seq: number;
@@ -936,8 +971,9 @@ interface HistoryEntryWire {
 function historyEntry(row: HistoryEntryWire): ConversationEntry {
   return {
     id: row.role !== "assistant" ? `${row.role}-${row.fact_seq}`
-      : row.effect_id ? assistantEntryId(row.turn_id, row.effect_id) : `imported-${row.fact_seq}`,
+      : row.effect_id ? assistantEntryId(row.turn_id!, row.effect_id) : `imported-${row.fact_seq}`,
     role: row.role,
+    ...(row.notice && {notice:row.notice}),
     ...(row.imported && { imported:row.imported }),
     text: row.text,
     turnId: row.turn_id,
@@ -2191,7 +2227,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/12/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/13/read`,
       {
         target: sessionId,
         input: {
@@ -2913,6 +2949,19 @@ export class WorkbenchController {
     } catch {
       return [];
     }
+  }
+
+  async recordedFact(seq: number, signal: AbortSignal) {
+    const target = this.store.getSnapshot().activeSessionId;
+    if (!target) throw new Error(t("history.unavailable"));
+    const attachment = this.#attachAbort?.signal;
+    const reply = await this.mux.call<{
+      target:string; body:{facts:({seq:number; timestamp_ms:number; type:string} & Record<string,unknown>)[]};
+    }>(`/api/v2/${SESSION_API}/session/history/11/read`, {target,input:{before:seq + 1,limit:1}},
+      attachment ? AbortSignal.any([signal, attachment]) : signal);
+    const source = reply.body.facts[0];
+    if (reply.target !== target || source?.seq !== seq) throw new Error(t("history.unavailable"));
+    return source;
   }
 
   recordedToolFor({ intentSeq, factSeq }: ConversationEntry) {

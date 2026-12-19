@@ -87,7 +87,7 @@ export async function verifyRecovery(browser, binary, assets, report, inventory)
       const row = group.locator('.rsi-session-item[data-session-id="' + id + '"]');
       await row.click();
       await row.and(page.locator('[aria-current="page"]')).waitFor();
-      const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 12, 'read',
+      const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 13, 'read',
         {target:id, input:{before:null, limit:1, include_inherited:false}});
       assert.equal(history.status, 200);
       assert.equal(history.body.target, id);

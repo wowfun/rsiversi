@@ -163,7 +163,7 @@ attempt outside the transcript
 needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
 the original event boundary. Initial conversation opens and earlier-page loads request the
-server-derived [`session/conversation-history/12/read`](../../../crates/rsi/session-api/README.md)
+server-derived [`session/conversation-history/13/read`](../../../crates/rsi/session-api/README.md)
 projection. Selecting a Session starts its history read before publishing
 the pending view, including when opened by keyboard. The selected view
 publishes loaded history only after the reply. Browsing the directory,
@@ -216,6 +216,16 @@ complete an unpaired result. Settled results keep their original intent.
 Terminal Turns retain no pending intents in the live attachment. No tool argument
 buffer is needed to join these events. The resumable streams cover events
 that arrive between taking the snapshot and subscribing.
+
+The inspector restores a document from its owning Session. Switching
+documents retires the preceding viewer and cancels its current read.
+Window-level browser checkpoints convey no workspace or Session authority.
+
+Boot and live observation use the same [system notice](../../../crates/rsi/session-protocol/README.md)
+coordinates. Expanding a context, prompt, summary or raw Trajectory record
+uses one `session/history/11/read` with limit one and the exclusive cursor
+immediately after the indicated Fact. The result stays with the mounted
+detail. A Session change or a different record invalidates a pending read.
 
 The same control stream signals terminal Program events to expanded
 [workflow details](presentation.md) by Session and run ID. A live detail

@@ -3,6 +3,7 @@ import { createUsageControls } from "../features/conversation/usage-controls.ts"
 import { workspacePathHex } from "../features/files/file-path.ts";
 import { createFileActions, renderPresentedFiles, type PresentedFilesView } from "../features/conversation/presented-files.ts";
 import { mountPresentations } from "./presentations.ts";
+import { mountHistoryDocument, planCard, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
@@ -95,6 +96,7 @@ import {
   pluginDockKey,
   rightDockTabDatasetValue,
   rightDockTabEquals,
+  selectedDocument,
   type DockLayoutState,
   type RightDockTab,
   type BuiltinRightDockTab,
@@ -180,6 +182,7 @@ export function mountWorkbenchApp(
   const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
   const windowMenu = shortcuts.profile === "desktop:windows" || shortcuts.profile === "desktop:linux";
   const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440, windowMenu);
+  dock.selectSession(slots.activeSessionId);
   if (browserFeatureEnabled) dock.resetBrowserTabs(loadBrowserCheckpoints(browserOrigin));
 
   let settingsOpener: "configure-models" | "model-options" | "open-settings" | "application-menu" | HTMLElement = "open-settings";
@@ -557,7 +560,7 @@ export function mountWorkbenchApp(
   let telemetryAbort: AbortController | undefined;
   let displayedChat: string | null = null;
   let lastDurableTurns: readonly AssembledTurn[] = [];
-  const manualDisclosures = new Map<string, boolean>();
+  const manualDisclosures = new Map<string, boolean | number>();
   let foldRevision = 0;
 
   const readingWidth = createReadingWidthController({
@@ -786,7 +789,7 @@ export function mountWorkbenchApp(
     if (!blocked && compositionTarget !== promptInput) {
       if (!state.activeSessionId) next = state.activeWorkspaceId ? "composer.blank" : "composer.chooseWorkspace";
       else next = state.connected && !text && state.activeSessionId === slots.activeSessionId
-        ? "session" : "composer.placeholder";
+        ? observations?.plan.getSnapshot() ? "composer.planPrompt" : "session" : "composer.placeholder";
     }
     if (next === guidance) return;
     const changeOutlet = next === "session" || guidance === "session";
@@ -1815,6 +1818,7 @@ export function mountWorkbenchApp(
   let leaving: SessionObservations | undefined;
   function updatePlanMode() {
     const active = Boolean(observations?.plan.getSnapshot());
+    refreshHint();
     if (!active && planOutlet.contains(doc.activeElement)) promptInput.focus();
     if (active === planOutlet.hidden) {
       if (planSlot) planSlot.show(active);
@@ -2337,6 +2341,7 @@ export function mountWorkbenchApp(
   };
 
   type TranscriptRow = MessageRow & {
+    inherited?: boolean;
     outcome?: HTMLElement;
     hydrated?: boolean;
     showReasoning?: boolean;
@@ -2583,6 +2588,7 @@ export function mountWorkbenchApp(
       else renderSafeMarkdown(body, displayText ?? entry.text, copyText);
     }
 
+    if (entry.notice) renderNotice(article, entry, row.inherited ? undefined : openHistoryDocument);
     if (entry.previewOnly) {
       const note = doc.createElement("small");
       note.textContent = t("history.truncated");
@@ -2658,7 +2664,7 @@ export function mountWorkbenchApp(
     let activeQuery: RegExp | undefined;
     let filtering = false;
     let lastRunning = false;
-    const tails = new WeakMap<HTMLElement, {tail: TurnTail; session: string | null; locale: LocaleCode; deliveries?: PresentedFilesView}>();
+    const tails = new WeakMap<HTMLElement, {plan?: HTMLElement; tail: TurnTail; session: string | null; locale: LocaleCode; deliveries?: PresentedFilesView}>();
 
     function renderTurnTail(actions: HTMLElement, tail?: TurnTail) {
       const previous = tails.get(actions);
@@ -2668,6 +2674,12 @@ export function mountWorkbenchApp(
       const old = previous?.tail;
       const sameTurn = tail && previous && previous.session === session && previous.locale === activeLocale
         && old?.turnId === tail.turnId && old.turnNumber === tail.turnNumber;
+      let plan = previous?.plan;
+      if (ownHistory && (!sameTurn || old?.plan?.seq !== tail?.plan?.seq)) {
+        plan?.remove();
+        plan = tail?.plan && planCard(doc, tail.plan, openHistoryDocument);
+        if (plan) actions.before(plan);
+      }
       const files = tail?.files;
       let deliveries = previous?.deliveries;
       const sameFiles = sameTurn && (files === old?.files || (files && old?.files && files.length === old.files.length
@@ -2690,6 +2702,7 @@ export function mountWorkbenchApp(
         if (tail.compare && !actions.isConnected) updateTurnComparison(actions.querySelector(".rsi-turn-changes")!, state);
         if (old !== tail) previous.tail = tail;
         previous.deliveries = deliveries;
+        previous.plan = plan;
         return deliveries;
       }
       if (old?.tokens) {
@@ -2716,7 +2729,7 @@ export function mountWorkbenchApp(
         updateTurnComparison(button, state);
         actions.insertBefore(button, clock);
       }
-      tails.set(actions, {tail, session, locale:activeLocale, deliveries});
+      tails.set(actions, {tail, session, locale:activeLocale, deliveries, plan});
       return deliveries;
     }
 
@@ -2801,8 +2814,9 @@ export function mountWorkbenchApp(
       const disclosureKey = turn?.turnKey ?? item.key;
       const result = turn?.turnId && ownHistory ? controller.turnResult(turn.turnId) : undefined;
       const outcome = turnOutcome(result);
+      const limit = item.kind === "tool-fold" ? item.limit : undefined;
       const summary = item.kind === "tool-fold"
-        ? t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
+        ? limit ? t("tool.showMore", {count:item.count}) : t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
         : stepSummary(item, outcome);
       const el = existing ?? doc.createElement("div");
       if (!existing) {
@@ -2815,17 +2829,23 @@ export function mountWorkbenchApp(
         btn.dataset.turnKey = disclosureKey;
         btn.addEventListener("click", () => {
           btn.focus({preventScroll: true});
-          manualDisclosures.set(disclosureKey, btn.getAttribute("aria-expanded") !== "true");
+          manualDisclosures.set(disclosureKey, btn.dataset.limit
+            ? Number(btn.dataset.limit) * 2 : btn.getAttribute("aria-expanded") !== "true");
           foldRevision += 1;
           renderTranscript(false, false, true);
         });
         el.append(btn);
       }
-      const btn = el.firstElementChild!;
+      const btn = el.firstElementChild as HTMLButtonElement;
+      if (limit) {
+        btn.dataset.action = "more-subcalls";
+        btn.dataset.limit = String(limit);
+      }
+      if (item.kind === "tool-fold") el.style.setProperty("--depth", String(item.depth + 1));
       const turnStr = String(item.turnNumber);
       if (el.dataset.turnNumber !== turnStr) el.dataset.turnNumber = turnStr;
       const expandedStr = String(item.expanded);
-      if (btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
+      if (!limit && btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
       btn.classList.toggle("is-error", Boolean(turn?.hasError && result?.end?.status !== "completed"));
       btn.classList.toggle("is-streaming", Boolean(turn?.isStreaming));
       const label = outcome ?? summary;
@@ -2917,7 +2937,7 @@ export function mountWorkbenchApp(
         const showReasoning = item?.showReasoning ?? true;
         const displayText = item?.displayText;
         const existing = reconciledEntries.get(entry.id);
-        const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry};
+        const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry, inherited:!ownHistory};
         const el = row.el;
         if (existing) {
           if (!existingEl) {
@@ -2990,7 +3010,8 @@ export function mountWorkbenchApp(
         else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
         else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
         if (entry.role === "tool") {
-          el.classList.toggle("rsi-subcall", item?.nested === true);
+          el.classList.toggle("rsi-subcall", !!item?.nested);
+          if (item?.nested) el.style.setProperty("--depth", String(item.nested));
           row.tool?.setMounted(true);
         }
         return el;
@@ -3378,27 +3399,34 @@ export function mountWorkbenchApp(
 
   let nativeRequest = false;
   function openNativeInspector(tab: BuiltinRightDockTab) {
+    requestPane(() => dock.selectRightTab({kind:"builtin", tab}));
+  }
+
+  function requestPane(select:() => void) {
     nativeRequest = true;
     try {
-      dock.selectRightTab({kind:"builtin", tab});
+      select();
       if (rightbar?.covered) renderRightDock();
       else if (customPane) paneOutlet?.show(false);
     } finally { nativeRequest = false; }
   }
 
-  let fileOnMount: WorkspaceFileSelection | undefined;
-  function openPresentedFile(file: WorkspaceFileSelection) {
-    if (readPane?.openFile) {
+  const openHistoryDocument:OpenHistory = ({type, seq}) =>
+    requestPane(() => dock.openDocument({type, seq, id:type + "-" + seq}));
+
+  function openPresentedFile(file?: WorkspaceFileSelection) {
+    if (!file) return openNativeInspector("files");
+    const active = selectedDocument(dock.store.getSnapshot());
+    if (readPane?.openFile && active?.type === "file" && active.path === file.path && active.line === file.line) {
       void readPane.openFile(file);
       return;
     }
-    fileOnMount = file;
-    try { openNativeInspector("files"); }
-    finally { fileOnMount = undefined; }
+    requestPane(() => dock.openDocument({type:"file", ...file, id:"file-" + file.path}));
   }
 
   let readPane: {
-    tab: "files" | "tasks" | "terminal";
+    tab: "files" | "tasks" | "terminal" | "document";
+    closePreview?: () => void;
     layout?: (compact: boolean) => void;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
     syncFiles?: () => void;
@@ -3457,7 +3485,7 @@ export function mountWorkbenchApp(
         activateInspectorTab(tab, true);
       },
       icon:iconButton,
-      close:closeAndForgetBrowserTab,
+      close:tab => tab.kind === "browser" ? closeAndForgetBrowserTab(tab.id) : dock.closeDocument(tab.id),
       add() {
         const id = dock.openBrowserTab();
         mountedBrowsers.get(id)?.handle.focusAddress();
@@ -3689,7 +3717,7 @@ export function mountWorkbenchApp(
 
   function mountFiles(content: HTMLElement, close: HTMLButtonElement, sessionId: string, file?: WorkspaceFileSelection) {
     return mountWorkspaceFiles(content, close, controller, observationsFor(sessionId)!, fileTransfers, localLauncher,
-      slots, composition.handles, file);
+      slots, composition.handles, file, openPresentedFile);
   }
 
   function showSecondary(dockState: DockLayoutState) {
@@ -3704,7 +3732,8 @@ export function mountWorkbenchApp(
       secondaryDispose = releaseReview;
     } else if (state.activeSessionId) {
       const close = rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')!;
-      const files = mountFiles(secondary, close, state.activeSessionId);
+      const files = mountWorkspaceFiles(secondary, close, controller, observationsFor(state.activeSessionId)!,
+        fileTransfers, localLauncher, slots, composition.handles);
       syncSecondaryFiles = files.syncFiles;
       secondaryDispose = () => {
         syncSecondaryFiles = undefined;
@@ -3883,11 +3912,16 @@ export function mountWorkbenchApp(
     }
 
     unmountRightPlugin();
-    const activeBuiltinTab = dockState.rightTab.tab;
+    const item = selectedDocument(dockState);
+    if (item && item.type !== "file") {
+      readPane = {tab:"document", ...mountHistoryDocument(content, item, controller, copyText, markdownFiles)};
+      return content;
+    }
+    const activeBuiltinTab = dockState.rightTab.kind === "builtin" ? dockState.rightTab.tab : "files";
     if (activeBuiltinTab === "files") {
       const { activeSessionId: sessionId } = state;
       if (sessionId) {
-        readPane = {tab:"files", ...mountFiles(content, closeBtn, sessionId, fileOnMount)};
+        readPane = {tab:"files", ...mountFiles(content, closeBtn, sessionId, item)};
       } else {
         content.textContent = t("files.session");
       }
@@ -4140,6 +4174,7 @@ export function mountWorkbenchApp(
       quotePreview.dismiss();
       releaseRightDock();
       clearChoices();
+      dock.selectSession(next.activeSessionId);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {
@@ -4207,6 +4242,16 @@ export function mountWorkbenchApp(
         (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
         next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
       renderTranscript(prepended, historyControlsChanged);
+      if (!sessionChanged && !prepended && prevModel.historyLoaded && next.entries.length > prevModel.entries.length &&
+          !dock.store.getSnapshot().isCompactViewport) {
+        for (let i = next.entries.length - 1; i >= prevModel.entries.length; i--) {
+          const plan = writtenPlan(next.entries[i]!);
+          if (plan) {
+            openHistoryDocument({type:"plan", seq:plan.seq});
+            break;
+          }
+        }
+      }
     }
     if (flowSource) {
       const previous = flowSource.get();
@@ -4324,15 +4369,29 @@ export function mountWorkbenchApp(
     else if (compactChanged) renderDrawerScrim();
     const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
     const secondaryChanged = next.secondaryTab !== prevDock.secondaryTab;
-    const tabsChanged = next.browserTabs !== prevDock.browserTabs;
+    const documentsChanged = next.documents !== prevDock.documents;
+    const tabsChanged = next.browserTabs !== prevDock.browserTabs || documentsChanged;
     if (primaryChanged || tabsChanged) clearChoices();
     if (compactChanged || next.rightOpen !== prevDock.rightOpen) syncHeaderEdges(next);
+    if (slots.activeSessionId !== observedModel.activeSessionId) {
+      // The Session switch already released both panes. Remount after rebinding the slots.
+      prevDock = next;
+      return;
+    }
     if (primaryChanged && (!dockTabs || !rightbar || !next.rightOpen)) {
       renderRightDock();
     } else {
       if (secondaryChanged) clearSecondary();
       if (primaryChanged || tabsChanged) dockTabs?.update(next, browserFeatureEnabled);
-      if (primaryChanged) {
+      const file = readPane?.tab === "files" && (primaryChanged || documentsChanged)
+        ? selectedDocument(next) : undefined;
+      if (file?.type === "file" && (primaryChanged || selectedDocument(prevDock) !== file)) {
+        void readPane!.openFile!(file);
+        revealSelectedTab();
+      } else if (primaryChanged && readPane?.tab === "files" && next.rightTab.kind === "builtin" && next.rightTab.tab === "files") {
+        readPane.closePreview!();
+        revealSelectedTab();
+      } else if (primaryChanged) {
         const previous = doc.getElementById("rsi-inspector-content")!;
         readPane?.layout?.(false);
         releasePrimary();

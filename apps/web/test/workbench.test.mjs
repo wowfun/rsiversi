@@ -2138,7 +2138,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/12\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/13\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -2308,7 +2308,7 @@ test("human claims in one turn resolve only their own optimistic message", async
   const claim = (seq, source, text) => publish({body:{kind:"fact", durable_fact_seq:seq, fact:{seq,
     type:"input_message_claimed", turn_id:"one-turn", source, content:[{type:"text",text}],
   }}});
-  const ids = () => controller.store.getSnapshot().entries.map(e => e.id);
+  const ids = () => controller.store.getSnapshot().entries.filter(row => row.role === "user").map(e => e.id);
   const claimed = () => publish({body:{kind:"control", durable_control_seq:1,
     record:{type:"message_claimed",message_id:"alpha",claimed_fact_seq:2}}});
   claimed();
@@ -2325,7 +2325,9 @@ test("human claims in one turn resolve only their own optimistic message", async
     publish({body:{kind:"fact", durable_fact_seq:seq, fact:{seq, type:"input_message_claimed",
       turn_id:"one-turn", source:{type:"human",message_id:"mixed-"+seq}, content}}});
   }
-  const rows = controller.store.getSnapshot().entries;
+  const all = controller.store.getSnapshot().entries;
+  assert.deepEqual(all.filter(row => row.role === "system").map(row => [row.id,row.notice]), [["system-1",{kind:"context"}]]);
+  const rows = all.filter(row => row.role === "user");
   assert.equal(rows[0].files, undefined);
   assert.deepEqual(rows.slice(2).map(e => [e.text,e.promptText,e.files]), [
     ["[map.png]", "", [file.file]], ["left \n[map.png]\nright", "left right", [file.file]],
@@ -2716,4 +2718,63 @@ test("a slow or failed turn comparison never shows the previous turn's files", a
   await controller.loadDiffReview({kind:"refresh"});
   assert.equal(controller.store.getSnapshot().reviewPage.turn, "second");
   assert.deepEqual(requests, ["first", "second", "second"]);
+});
+
+test("live history and reattachment retain notice addresses, with one read for a selected summary", async t => {
+  const {historyText} = await import("../src/features/conversation/plan-view.ts");
+  let publish;
+  let page = [];
+  let reads = 0;
+  const attempt = {v:2,records:[{k:"text",i:0,s:["## Summary"]}]};
+  const settlement = {type:"model_attempt_settled",effect_id:"shorten",purpose:"context_compaction",attempt};
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:()=>()=>{}, close() {},
+    subscribe(path, request, handlers) {
+      if (path.includes("/session/observe/")) publish = handlers.onItem;
+      return () => {};
+    },
+    async call(path, req) {
+      if (path.includes("/session/conversation-history/")) return {target:req.target,body:{
+        durable_control_seq:0, durable_seq:page.at(-1)?.fact_seq ?? 0, entries:page, running:false,
+      }};
+      if (path.endsWith("/session/history/11/read")) {
+        assert.deepEqual(req.input,{before:4,limit:1});
+        reads++;
+        return {target:"first",body:{facts:[{seq:3,...settlement}]}};
+      }
+      return {entries:[]};
+    },
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession("first");
+  const facts = [
+    {type:"turn_accepted",turn_id:"t"},
+    {type:"step_prepared",turn_id:"t",prompt:{sections:[{text:"system"}]}},
+    {...settlement,turn_id:"t"},
+    {type:"context_compaction_installed",turn_id:"t",settlement_seq:3},
+    {type:"step_inputs_prepared",turn_id:"t",decision:{messages:[
+      {kind:"claimed"}, {kind:"added",message:{content:[{type:"text",text:"addition"}]}},
+    ]}},
+    {type:"model_attempt_settled",turn_id:"t",purpose:"conversation",effect_id:"retry",
+      attempt:{...attempt,scheduled_retry:{number:2,delay_ms:750}}},
+    {type:"step_ended",turn_id:"t",outcome:{status:"max_tokens"}},
+    {type:"manual_compaction",event:{stage:"settled",attempt}},
+  ];
+  facts.forEach((body, i) => publish({body:{kind:"fact",fact:{seq:i+1,body}}}));
+  const entries = () => controller.store.getSnapshot().entries;
+  const expected = entries().map(row => row.notice);
+  assert.deepEqual(expected.map(item => item.kind), ["system_prompt","compaction","context","retry","max_tokens","compact_command"]);
+  assert.equal(entries().at(-1).turnId, undefined);
+  assert.equal(historyText("system_prompt",facts[1]), "system");
+  assert.equal(historyText("context",facts[4]), "addition");
+  assert.equal(historyText("compact_command",facts[7]), "## Summary");
+  assert.equal(historyText("compaction",facts[5]), undefined);
+  page = entries().map(({role,notice,factSeq,text,turnId}) => ({role,notice,fact_seq:factSeq,text,turn_id:turnId}));
+  await controller.selectSession("second");
+  await controller.selectSession("first");
+  assert.deepEqual(entries().map(row=>row.notice), expected);
+  assert.equal(reads,0);
+  const source = await controller.recordedFact(expected[1].summary_seq,new AbortController().signal);
+  assert.equal(historyText("compaction",source), "## Summary");
+  assert.equal(reads,1);
 });

@@ -4997,7 +4997,31 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   white-space: nowrap;
 }
 .rsi-tool-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.rsi-tool-fold, .rsi-subcall { margin-inline-start: 20px; }
+.rsi-tool-fold, .rsi-subcall { margin-inline-start: min(calc(var(--depth, 1) * 20px), 22%); }
+.rsi-entry-system .rsi-entry-body:empty { display: none; }
+.rsi-history-notice {
+  color: var(--rsi-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+button.rsi-history-notice { padding: 4px 8px; border-radius: 8px; }
+button.rsi-history-notice::after { content: " ›"; }
+button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-hover-bg); }
+.rsi-history-document { padding: 4px 20px 24px; line-height: 1.65; overflow-wrap: anywhere; max-width: 72ch; margin-inline: auto; }
+.rsi-plan-card {
+  padding: 12px 16px;
+  border: 1px solid var(--rsi-border);
+  border-radius: 12px;
+  display: grid;
+  gap: 4px;
+  text-align: start;
+  min-width: min(260px, 100%);
+  max-width: 100%;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.rsi-plan-card small { color: var(--rsi-text-muted); }
+.rsi-review-document.rsi-entry-body { white-space: normal; }
 .rsi-subcall { padding-inline-start: 12px; border-inline-start: 1px solid var(--rsi-border); }
 
 .rsi-tool-output {

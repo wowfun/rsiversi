@@ -251,3 +251,32 @@ test("file drag accepts only the current gesture in its session", async t => {
   transfers.cancel();
   assert.deepEqual(revoked, [1, 2, 3, 4, 5, 6].map(n => "blob:test/" + n));
 });
+
+test("document tabs retain selection only within their Session and reuse each file path", () => {
+  const dock = createDockStore(1440);
+  const state = dock.store.getSnapshot;
+  const plan = {id:"plan-12",type:"plan",seq:12};
+  const file = {id:"file-78",type:"file",path:"78",name:"x"};
+  dock.selectSession("A");
+  dock.openDocument(plan);
+  dock.openDocument(file);
+  const selected = state();
+  dock.openDocument(file);
+  assert.equal(state(), selected);
+  dock.openDocument({...file,line:6});
+  assert.equal(state().documents.length, 2);
+  dock.selectSession("B");
+  assert(!state().rightOpen);
+  assert.deepEqual(state().documents, []);
+  dock.openDocument(plan);
+  dock.selectSession("A");
+  assert.equal(state().rightTab.id, file.id);
+  assert.equal(state().documents[1].line, 6);
+  dock.closeDocument(file.id);
+  assert.equal(state().rightTab.id, plan.id);
+  dock.closeDocument(plan.id);
+  assert.equal(state().rightTab.tab, "files");
+  dock.selectSession("B");
+  assert.equal(state().rightTab.id, plan.id);
+  assert.equal(state().documents.length, 1);
+});

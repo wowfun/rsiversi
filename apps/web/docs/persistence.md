@@ -91,6 +91,12 @@ Presentation-only layout and transcript view preferences live in browser-local
   tabs cause no checkpoint writes. Disabling the feature releases all its
   pages and keeps the saved addresses available for re-enabling.
 
+Session-specific inspector state lasts only for the workbench mount. Keep
+the selection and document coordinates (path or Fact sequence) in memory.
+Plan and summary tabs re-read their source from the Session. Do not write
+them, their bodies or transient tab IDs to application storage. Browser
+checkpoints above retain their separate window-level ownership.
+
 ## Chat archive ownership
 
 The [chat importer](runtime.md#deepseek-chat-archives) retains its file selection

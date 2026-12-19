@@ -1161,7 +1161,12 @@ const mockMux = {
         ...Array.from({length:12}, (_,i) => ({task_name:"Older "+i, parent_session_id:"sess_a",status:{session_id:"old_"+i}})),
       ]}};
     }
-    if (path.includes("session/conversation-history/12") && req.target === "sess_child_1") {
+    if (path.endsWith("/session/history/11/read")) {
+      if (req.input.before !== 3 || req.input.limit !== 1) throw Error("Unexpected history window");
+      return {target:req.target,body:{facts:[{seq:2,timestamp_ms:1,type:"model_attempt_settled",purpose:"context_compaction",
+        attempt:{v:2,records:[{k:"text",i:0,s:["## Stored summary"]}]}}]}};
+    }
+    if (path.includes("session/conversation-history/13") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -1174,7 +1179,7 @@ const mockMux = {
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/12")) {
+    if (path.includes("session/conversation-history/13")) {
       const target = req.target;
       if (mockMux.queueFirst) {
         const {message_id} = rpcLog.findLast(c => c.path.includes("/session/submit/")).req.input;
@@ -1507,6 +1512,7 @@ window.__E2E__ = {
     await checkInspectorTitles(context, serverOrigin, locale);
     await checkInspectorPeers(context, serverOrigin, locale);
     await checkCommandResult(context, serverOrigin, locale);
+    await checkHistoryDocuments(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
     await checkReplyImages(context, serverOrigin, locale);
@@ -8917,7 +8923,9 @@ async function checkInspectorTitles(context, origin, locale) {
     assert.equal(await page.locator('.rsi-dock-tab[tabindex="0"]').count(),1);
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     const after=await inspect();
-    assert.equal(after.filter(r=>r[2]).length,1);
+    assert(after.every(r=>!r[2]), "the new Session starts with its own closed inspector");
+    await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
+    assert.equal((await inspect()).filter(r=>r[2]).length,1);
     await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
     const closed=await inspect();
     assert(closed.every(r=>!r[2]));
@@ -16887,4 +16895,43 @@ async function checkDesktopMenus(context, origin, locale, platform) {
   } finally {
     await page.close();
   }
+}
+
+async function checkHistoryDocuments(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + "/workbench");
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      controller.store.setState(s => ({...s, entries:[
+        {id:"user-1",turnId:"start",factSeq:1,role:"user",text:"Make a plan."},
+        {id:"system-3",turnId:"start",factSeq:3,role:"system",text:"",notice:{kind:"compaction",summary_seq:2}},
+        {id:"tool-4",turnId:"start",factSeq:4,role:"tool",text:"",toolName:"plan_write",
+          toolResult:{value:{document:{title:"Test plan",body:"## Review\n\n- **Run tests**"}}}},
+        {id:"a",turnId:"start",factSeq:5,role:"assistant",text:"Ready for review."},
+      ]}));
+    });
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.path.includes("/session/history/")).length);
+    const document = page.locator(".rsi-history-document");
+    await document.locator("strong").filter({hasText:"Run tests"}).waitFor();
+    assert.equal(await reads(), 0);
+    await page.locator('[data-notice="compaction"]').click();
+    await document.getByRole("heading", {name:"Stored summary"}).waitFor();
+    assert.equal(await reads(), 1);
+    assert.equal(await page.locator('[data-close-document-tab]').count(), 2);
+    await page.locator(".rsi-plan-card").click();
+    await document.locator("strong").waitFor();
+    assert.equal(await page.locator('[data-close-document-tab]').count(), 2);
+    await page.locator('[data-close-document-tab="compaction-2"]').click();
+    assert.equal(await reads(), 1);
+    const session = id => page.evaluate(id=>window.__E2E__.controller.selectSession(id), id);
+    await session("sess_b");
+    assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
+    await session("sess_a");
+    assert.equal(await page.locator('[data-close-document-tab="plan-4"]').count(), 1);
+    await page.locator('[data-close-document-tab="plan-4"]').click();
+    await page.locator('[data-dock-strip-tab="files"][aria-selected=true]').waitFor();
+    assert.equal(await page.locator('[data-close-document-tab]').count(), 0);
+  } finally { await page.close(); }
 }

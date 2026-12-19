@@ -2253,6 +2253,15 @@ Dismissing the overlay preserves focus in the editor. When the panel hides
 with focus inside, focus returns to the available toggle. Dismissing an overlay
 leaves the dock preference intact.
 
+### Inspector documents
+
+The right pane keeps each Session's selected tab and open documents while
+switching Sessions in this window. A file, plan or compaction summary gets
+one tab per source. Opening the same source selects its existing tab.
+Close by button, middle click or context menu. Keep the selected tab visible
+and restore focus to its neighbor on close. Only the selected document
+mounts its viewer. Browser addresses remain an explicit window preference.
+
 ### Conversation evidence
 
 Chat renders GitHub Flavored Markdown, including nested lists, read-only
@@ -2263,6 +2272,25 @@ source intact for copying. Complete inline and display math in settled
 replies can replace their TeX source with accessible MathML. Keep the
 source on failure. A local file mention opens its workspace preview,
 including a requested line when available.
+
+Identify context, system, retry, token limit and compaction records where
+they occur. A compaction's summary opens in the document panel. Display
+recorded Program calls under their own parent in execution order. Show
+the first 20 children when a group exceeds 24 and double that window
+on demand.
+Expanded results use line numbers for file reads, insertions and deletions
+for patches, and terminal colors and exit status for commands. ANSI output
+cannot execute control sequences. A running terminal can open the session
+terminal from its recorded identifier.
+
+Close the turn with its recorded file changes, linked deliverables and
+plan when present. Keep a current checklist near the draft, with the
+active task visible while folded. Show task changes in the corresponding
+tool result. Plan mode explains the next step, previews the proposed
+Markdown in the document panel, and keeps the review decision at the
+prompt. Session changes retire those views. Derive all these views from
+the loaded session. Opening a file or an individual detail may load its
+content. Rendering a summary never replays a tool or scans the workspace.
 
 General and the Session panel offer the same four Work details modes.
 Web starts in **Detailed** and Desktop in **Standard**. **Compact** and

@@ -9,9 +9,10 @@ import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { tabList } from "../primitives/tab-list.ts";
 
 export function inspectorKey(tab: RightDockTab) {
-  return tab.kind === "plugin" ? tab.key : tab.kind === "builtin" ? tab.tab : "browser";
+  return tab.kind === "plugin" ? tab.key : tab.kind === "builtin" ? tab.tab : tab.kind;
 }
 
+type ClosableTab = Extract<RightDockTab, {kind:"browser" | "document"}>;
 type Tab = {button:HTMLButtonElement; current?:boolean; close?:HTMLButtonElement; title?:SlotOutletController};
 
 function eachInspectorTab(state: DockLayoutState,
@@ -19,6 +20,9 @@ function eachInspectorTab(state: DockLayoutState,
   show: (tab: RightDockTab, title: string, pluginId?: string) => void) {
   for (const tab of BUILTIN_RIGHT_DOCK_TABS) show({kind:"builtin",tab}, t(`dock.${tab}`));
   for (const {id, target} of state.browserTabs) show({kind:"browser",id}, target?.title || t("dock.browser"));
+  for (const item of state.documents) {
+    show({kind:"document", id:item.id}, item.type === "file" ? item.name : t("history." + item.type));
+  }
   for (const [key, item] of plugins) show({kind:"plugin",key}, item.title?.trim() || item.id, item.pluginId);
 }
 
@@ -101,7 +105,7 @@ export function createInspectorTabs(doc: Document,
     select(tab: RightDockTab, keyboard: boolean): void;
     add(): void;
     hide(): void;
-    close(id: string): void;
+    close(tab: ClosableTab): void;
     icon(glyph: "plus" | "close", label: string, invoke: () => void): HTMLButtonElement;
   }) {
   const strip = tabList(doc, "manual");
@@ -119,8 +123,8 @@ export function createInspectorTabs(doc: Document,
     event.preventDefault();
     const commands: ContextAction[] = [];
     if (!current) commands.push({id:"show", label:t("dock.showTab"), onSelect:() => actions.select(tab, true)});
-    if (tab.kind === "browser") {
-      commands.push({id:"close-tab", label:t("dock.closeTab"), onSelect:() => closeBrowser(tab.id)});
+    if (tab.kind === "browser" || tab.kind === "document") {
+      commands.push({id:"close-tab", label:t("dock.closeTab"), onSelect:() => closeTab(tab)});
     } else if (current) {
       commands.push({id:"hide", label:t("dock.hidePanel"), onSelect:actions.hide});
     }
@@ -153,8 +157,8 @@ export function createInspectorTabs(doc: Document,
     });
   }
 
-  function closeBrowser(id: string) {
-    actions.close(id);
+  function closeTab(tab: ClosableTab) {
+    actions.close(tab);
     doc.getElementById("rsi-inspector-selected")?.focus();
   }
 
@@ -171,15 +175,15 @@ export function createInspectorTabs(doc: Document,
     button.oncontextmenu = event => openMenu(row, tab, event);
     button.onkeydown = event => { if (isMenuKey(event)) openMenu(row, tab, event); };
     const row: Tab = {button};
-    if (tab.kind === "browser") {
+    if (tab.kind === "browser" || tab.kind === "document") {
       button.onauxclick = event => {
         if (event.button !== 1) return;
         event.preventDefault();
-        actions.close(tab.id);
+        actions.close(tab);
       };
-      const close = row.close = actions.icon("close", "", () => closeBrowser(tab.id));
+      const close = row.close = actions.icon("close", "", () => closeTab(tab));
       close.className = "rsi-dock-tab-close";
-      close.dataset.closeBrowserTab = tab.id;
+      close.dataset[tab.kind === "browser" ? "closeBrowserTab" : "closeDocumentTab"] = tab.id;
     }
     rows.set(tabId, row);
     return row;
@@ -257,7 +261,7 @@ export function createInspectorTabs(doc: Document,
     }
     if (focused && doc.activeElement !== focused) {
       const next = strip.contains(focused) ? focused : selected();
-      if (next !== add && !next.dataset.closeBrowserTab) next.tabIndex = 0;
+      if (next.dataset.dockStripTab) next.tabIndex = 0;
       next.focus();
     }
   }

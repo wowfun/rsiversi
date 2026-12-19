@@ -155,18 +155,19 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v11 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v12 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v13 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with Turn, Fact sequence, assembled visible text, optional ordered [file
-references](../session-protocol/README.md), reasoning, tool results and
+references](../session-protocol/README.md), reasoning, optional [system notices](../session-protocol/README.md), tool results and
 historical `ui_mount` surface summaries, optional `last_settled_seq`, `running`,
 `last_terminal_turn`, `before_seq`, optional `next_before_seq`, and exact `(durable_seq,
 durable_control_seq)` watermarks) without sending raw step snapshots or Base64
 `ModelAttemptSettled` chunks to Chat views. Remote Session handles request this projection directly and check the attached
 target, requested window and progress of the scan cursor before exposing the
 page. Follow `next_before_seq` to request the preceding page, even when
-this page has no visible entries.
+this page has no visible entries. A manual compaction row omits `turn_id`.
+Read the source of a notice by requesting its exact fact with `history` v11.
 Omission ends local pagination. For a latest page, optional
 `pending` and `inbox_paused` convey the
 [conversation queue](../session-protocol/README.md) at those watermarks.

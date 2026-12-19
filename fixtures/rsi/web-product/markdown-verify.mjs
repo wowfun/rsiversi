@@ -49,6 +49,14 @@ try {
   await page.waitForFunction(() => CSS.highlights.get('rsi-md-add')?.size && CSS.highlights.get('rsi-md-del')?.size);
   assert.equal(await page.evaluate(() => !!window.untrustedExecuted), false);
   assert.equal(imports, 0);
+  const prompt = page.locator('button[data-notice="system_prompt"]').first();
+  if (!await prompt.count()) await page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]').first().click();
+  await prompt.click();
+  const source = page.locator('.rsi-history-document');
+  await source.locator('p, ul, ol, pre, h2, h3').first().waitFor();
+  assert((await source.innerText()).length > 30);
+  await page.locator('[data-action="close-inspector"]').click();
+  await source.waitFor({state:'detached'});
   const formulas = await turn('Two formulas\n\nThe identity $a^2+b^2=c^2$ and $$\\frac{1}{2}$$', 'Two formulas');
   await formulas.locator('math').nth(1).waitFor();
   assert.equal(await formulas.locator('mfrac').count(), 1);
@@ -59,7 +67,7 @@ try {
   await page.screenshot({path:join(report, 'workspace-link.png')});
   assert.deepEqual(errors, []);
   await writeBrowserResult(join(report, 'result.json'), browser,
-    {status:'passed', ordinaryImports:0, formulaImports:imports, formulas:2, workspacePreview:true});
+    {status:'passed', ordinaryImports:0, formulaImports:imports, formulas:2, workspacePreview:true, systemPromptPreview:true});
 } finally {
   await browser?.close();
   try { await service?.close(); } finally { await closePaired(); }

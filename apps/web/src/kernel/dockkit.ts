@@ -37,7 +37,13 @@ export interface BrowserDockTab {
   readonly target?: BrowserTarget;
 }
 
+export type InspectorDocument = {id:string} & (
+  | {type:"file"; path:string; name:string; line?:number}
+  | {type:"plan" | "context" | "system_prompt" | "compaction" | "compact_command" | "plugin_compaction"; seq:number}
+);
+
 export type RightDockTab =
+  | { kind:"document"; id:string }
   | { kind: "builtin"; tab: BuiltinRightDockTab }
   | { kind: "browser"; id: string }
   | { kind: "plugin"; key: string };
@@ -96,14 +102,15 @@ export function rightDockTabEquals(a: RightDockTab, b: RightDockTab): boolean {
   if (a === b) return true;
   switch (a.kind) {
     case "builtin": return b.kind === "builtin" && a.tab === b.tab;
-    case "browser": return b.kind === "browser" && a.id === b.id;
+    case "document":
+    case "browser": return b.kind === a.kind && a.id === b.id;
     case "plugin": return b.kind === "plugin" && a.key === b.key;
   }
 }
 
 export function rightDockTabDatasetValue(tab: RightDockTab): string {
   if (tab.kind === "builtin") return tab.tab;
-  if (tab.kind === "browser") return `browser:${tab.id}`;
+  if (tab.kind === "browser" || tab.kind === "document") return `${tab.kind}:${tab.id}`;
   return `plugin:${tab.key}`;
 }
 
@@ -119,6 +126,7 @@ export interface DockLayoutState {
   rightTab: RightDockTab;
   rightAutoOpenedByPlugin: boolean;
   browserTabs: readonly BrowserDockTab[];
+  documents: readonly InspectorDocument[];
   secondaryTab: "files" | "review" | null;
   splitRatio: number;
   floatMode: boolean;
@@ -126,6 +134,10 @@ export interface DockLayoutState {
   fullscreen: boolean;
   isCompactViewport: boolean;
   sidebarMode: "wide" | "narrow" | "drawer";
+}
+
+export function selectedDocument({rightTab, documents}: DockLayoutState) {
+  if (rightTab.kind === "document") return documents.find(doc => doc.id === rightTab.id);
 }
 
 function secondaryBeside({secondaryTab}: DockLayoutState, primary: RightDockTab) {
@@ -157,6 +169,8 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
   const initialMode = modeFor(initialViewportWidth);
   let wideLeftPref = true;
   let nextBrowserSeq = 1;
+  let sessionId: string | null = null;
+  const sessions = new Map<string, Pick<DockLayoutState, "rightOpen" | "rightTab" | "documents" | "secondaryTab">>();
   const browserId = () => 'browser-' + nextBrowserSeq++;
   const defaultFloat = clampFloatRect(
     { x: Math.max(16, initialViewportWidth - 620), y: 56, width: 580, height: 640 },
@@ -169,6 +183,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     rightTab: DEFAULT_RIGHT_DOCK_TAB,
     rightAutoOpenedByPlugin: false,
     browserTabs: [],
+    documents: [],
     secondaryTab: null,
     splitRatio: 0.5,
     floatMode: false,
@@ -192,6 +207,54 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         ? { ...s, rightOpen: false, rightAutoOpenedByPlugin: false, fullscreen: false }
         : showInspector(s, tab ?? s.rightTab)),
     selectRightTab: (tab: RightDockTab) => store.setState(s => showInspector(s, tab)),
+    selectSession(next: string | null) {
+      if (next === sessionId) return;
+      const s = store.getSnapshot();
+      if (sessionId && (s.documents.length || (s.rightOpen && !s.rightAutoOpenedByPlugin))) {
+        sessions.set(sessionId, {
+          rightTab:s.rightTab.kind === "plugin" ? DEFAULT_RIGHT_DOCK_TAB : s.rightTab,
+          documents:s.documents, rightOpen:s.rightOpen && !s.rightAutoOpenedByPlugin,
+          secondaryTab:s.secondaryTab,
+        });
+      }
+      sessionId = next;
+      const prior = next ? sessions.get(next) : undefined;
+      if (next && prior) sessions.delete(next);
+      const rightTab = prior?.rightTab ?? DEFAULT_RIGHT_DOCK_TAB;
+      if (!prior && !s.rightOpen && !s.documents.length && rightDockTabEquals(s.rightTab, rightTab)) return;
+      store.setState({...s,
+        rightOpen:!!prior?.rightOpen && !s.isCompactViewport,
+        rightTab:rightTab.kind === "browser" && !s.browserTabs.some(item => item.id === rightTab.id)
+          ? DEFAULT_RIGHT_DOCK_TAB : rightTab,
+        documents:prior?.documents ?? [],
+        secondaryTab:s.isCompactViewport ? null : prior?.secondaryTab ?? null,
+        rightAutoOpenedByPlugin:false, fullscreen:false,
+      });
+    },
+    openDocument(document: InspectorDocument) {
+      const tab: RightDockTab = {kind:"document", id:document.id};
+      store.setState(s => {
+        const index = s.documents.findIndex(item => item.id === document.id);
+        const next = showInspector(s, tab);
+        const saved = s.documents[index];
+        if (!saved) return {...next, documents:[...s.documents, document]};
+        if (saved.type === "file" && document.type === "file" && saved.line !== document.line) {
+          return {...next, documents:s.documents.with(index, document)};
+        }
+        return next;
+      });
+    },
+    closeDocument(id:string) {
+      store.setState(s => {
+        const index = s.documents.findIndex(item => item.id === id);
+        if (index < 0) return s;
+        const documents = s.documents.toSpliced(index, 1);
+        if (s.rightTab.kind !== "document" || s.rightTab.id !== id) return {...s, documents};
+        const neighbor = documents[index] ?? documents[index - 1];
+        const tab: RightDockTab = neighbor ? {kind:"document", id:neighbor.id} : DEFAULT_RIGHT_DOCK_TAB;
+        return {...s, documents, rightTab:tab, secondaryTab:secondaryBeside(s, tab)};
+      });
+    },
     resetBrowserTabs: (targets: readonly BrowserTarget[]) =>
       store.setState(s => ({
         ...s,

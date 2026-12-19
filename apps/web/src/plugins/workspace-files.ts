@@ -67,6 +67,7 @@ export function mountWorkspaceFiles(
   slots: SlotRegistry,
   handles: InstalledWorkbenchComposition["handles"],
   initialFile?: WorkspaceFileSelection,
+  selectFile?: (file?:WorkspaceFileSelection) => void,
 ) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
@@ -580,7 +581,7 @@ export function mountWorkspaceFiles(
     showNavigator(false);
     toggle.focus();
   }, listeners);
-  back.addEventListener("click", closePreviewPane, listeners);
+  back.addEventListener("click", selectFile ? () => selectFile() : closePreviewPane, listeners);
 
   async function loadParser(kind: "xls" | "delimited", signal: AbortSignal) {
     const response = await fetch(`assets/preview-${kind}.js`, { signal });
@@ -633,7 +634,8 @@ export function mountWorkspaceFiles(
       if (expanded) expanded.dispose();
       else directory(item, entry.path);
     } else {
-      void open({path: entry.path, name: entry.name, button});
+      if (selectFile) selectFile({path:entry.path, name:entry.name});
+      else void open({path:entry.path, name:entry.name, button});
     }
   }, listeners);
 
@@ -1027,7 +1029,11 @@ export function mountWorkspaceFiles(
 
   return {
     syncFiles,
-    openFile: open,
+    openFile(file:WorkspaceFileSelection) {
+      const item = (browse.hidden ? matches : browse).querySelector<HTMLButtonElement>(`button[value="${CSS.escape(file.path)}"]`);
+      return open(item ? {...file, button:item} : file);
+    },
+    closePreview:closePreviewPane,
     focusFiles() {
       showNavigator(true);
       search.focus();

@@ -2849,3 +2849,44 @@ test("GFM stream treats an invalid closing fence as code and leaves incomplete m
   stream("**$unfinished and `$code$`");
   assert.equal(host.querySelector(".rsi-math"), null);
 });
+
+test("large nested programs expand in order, independently at each depth", () => {
+  const tool = (id, parent, ordinal) => ({id, effectId:id, role:"tool", toolName:"read",
+    turnId:"one", text:"", ...(parent && {subcall:{parent_effect_id:parent, ordinal}})});
+  const nested = Array.from({length:48}, (_, i) => tool("child-" + i, "inner", i)).reverse();
+  const turns = assembleConversationTurns([...nested, tool("inner", "outer", 1), tool("outer")]);
+  const policy = {viewMode:"detailed", collapseTiming:"next-input", foldedReplies:"all"};
+  const state = new Map();
+  const rows = () => projectFoldedChatItems(turns, policy, state).filter(item => item.kind !== "turn-tail");
+  const outer = rows()[1];
+  state.set(outer.key, true);
+  const inner = rows()[3];
+  assert.equal(inner.count, 48);
+  assert.equal(inner.depth, 1);
+  state.set(inner.key, true);
+  const more = rows().at(-1);
+  assert.equal(more.count, 28);
+  assert.equal(more.limit, 20);
+  assert.equal(rows()[4].nested, 2);
+  assert.equal(rows()[4].key, "child-0");
+  state.set(more.key, 40);
+  assert.equal(rows().at(-1).count, 8);
+  state.set(more.key, 80);
+  assert.equal(rows().at(-1).key, "child-47");
+});
+
+test("compaction, output limits and written plans survive collapsing work", () => {
+  const entries = [
+    {id:"prompt", role:"system", notice:{kind:"system_prompt"}},
+    {id:"plan", role:"tool", toolName:"plan_write", factSeq:2, toolResult:{value:{document:{title:"Next",body:"## Ready"}}}},
+    {id:"auto", role:"system", notice:{kind:"compaction",summary_seq:3}},
+    {id:"reply", role:"assistant", text:"partial"},
+    {id:"end", role:"system", notice:{kind:"max_tokens"}},
+  ].map(entry => ({text:"", turnId:"one", ...entry}));
+  entries.push({id:"manual",role:"system",text:"",notice:{kind:"compact_command"}});
+  const turns = assembleConversationTurns(entries);
+  const rows = projectFoldedChatItems(turns, {viewMode:"compact", collapseTiming:"immediate", foldedReplies:"final"}, new Map());
+  assert.deepEqual(rows.filter(row=>row.kind==="entry").map(row=>row.key), ["auto","reply","end","manual"]);
+  assert.equal(rows.find(row=>row.kind==="turn-tail").tail.plan.seq, 2);
+  assert.equal(turns.at(-1).turnId, undefined);
+});

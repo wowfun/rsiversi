@@ -8,6 +8,7 @@ import type {
 import type { ConversationEntry } from "../../models/session-store.ts";
 
 import { collectPresentedFiles, type PresentedFile } from "./presented-files.ts";
+import { writtenPlan } from "./plan-view.ts";
 import { proposedAction, type ActionCard } from "./action-cards.ts";
 
 export interface AssembledTurn {
@@ -23,6 +24,8 @@ export interface AssembledTurn {
   interleaved: boolean;
   hasTool: boolean;
   presentedFiles?: readonly PresentedFile[];
+  plan?: ReturnType<typeof writtenPlan>;
+  hasNotice?: boolean;
   card?: ActionCard;
   reasoningPreview: string;
   stepCount: number;
@@ -42,13 +45,14 @@ export interface TurnTail {
   turnNumber: number;
   tokens?: TokenCounts;
   files?: readonly PresentedFile[];
+  plan?: ReturnType<typeof writtenPlan>;
   compare: boolean;
 }
 
 export type FoldedChatItem =
   | {kind: "action-card"; key: string; turnNumber: number; card: ActionCard}
   | {kind: "turn-tail"; key: string; tail: TurnTail}
-  | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean}
+  | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean; depth:number; limit?:number}
   | {
       kind: "entry";
       key: string;
@@ -58,7 +62,7 @@ export type FoldedChatItem =
       tail?: TurnTail;
       showReasoning: boolean;
       outcome?: "before" | "after";
-      nested?: boolean;
+      nested?: number;
     }
   | {
       kind: "turn-fold";
@@ -104,6 +108,7 @@ export function reasoningPreview(text: string, streaming = false): string {
 const singleArrayCache = new WeakMap<readonly ConversationEntry[], AssembledTurn[]>();
 
 function beginsTurn(previous: Pick<AssembledTurn, "turnId" | "body">, entry: ConversationEntry) {
+  if (entry.notice?.kind === "compact_command" || previous.body[0]?.notice?.kind === "compact_command") return true;
   return entry.turnId && previous.turnId
     ? entry.turnId !== previous.turnId
     : entry.role === "user" && previous.body.length > 0;
@@ -154,6 +159,8 @@ export function assembleConversationTurns(
     let hasTool = false;
     let presented: Map<string, PresentedFile> | undefined;
     let subcallsByEffect: Map<string, ConversationEntry[]> | undefined;
+    let plan:AssembledTurn["plan"];
+    let hasNotice = false;
     let preview = "";
     let stepCount = 0;
     let isStreaming = false;
@@ -161,6 +168,7 @@ export function assembleConversationTurns(
 
     for (const item of current.body) {
       if (item.streaming) isStreaming = true;
+      if (item.notice && item.notice.kind !== "context" && item.notice.kind !== "system_prompt") hasNotice = true;
       if (item.isError) hasError = true;
       if (item.reasoning && /\S/.test(item.reasoning)) {
         stepCount += 1;
@@ -169,6 +177,7 @@ export function assembleConversationTurns(
       if (item.role === "tool") {
         hasTool = true;
         if (item.toolName === "present") presented = collectPresentedFiles(item, presented);
+        if (item.toolName === "plan_write") plan = writtenPlan(item) ?? plan;
         if (item.subcall) {
           subcallsByEffect ??= new Map();
           const parent = item.subcall.parent_effect_id;
@@ -177,7 +186,8 @@ export function assembleConversationTurns(
         }
         stepCount += 1;
       } else if (item.role === "system") {
-        stepCount += 1;
+        if (item.notice?.kind === "context" || item.notice?.kind === "system_prompt") stepCount += 1;
+
       } else if (item.role === "user") {
         interleaved = true;
       } else if (item.text || item.historicalSurface) {
@@ -212,6 +222,7 @@ export function assembleConversationTurns(
       interleaved,
       hasTool,
       presentedFiles: presented && Array.from(presented.values()),
+      plan, hasNotice,
       card,
       reasoningPreview: preview,
       stepCount,
@@ -268,7 +279,7 @@ export function stepSummary(item: Extract<FoldedChatItem, {kind:"turn-fold"}>, o
 export function projectFoldedChatItems(
   turns: readonly AssembledTurn[],
   policy: FoldingPolicy,
-  manualDisclosures: ReadonlyMap<string, boolean>,
+  manualDisclosures: ReadonlyMap<string, boolean | number>,
   {previous, lastTurnRunning = false, turnUsage, canOfferAction, turnControls}: {
     previous?: readonly AssembledTurn[];
     lastTurnRunning?: boolean;
@@ -325,7 +336,7 @@ export function projectFoldedChatItems(
     const stepCount = turn.stepCount + (foldReplies ? turn.intermediateReplies?.length ?? 0 : 0);
     const grouped = stepCount > 0 && !isVerbose && !turn.interleaved &&
       (historical || policy.viewMode !== "detailed");
-    const expanded = !grouped || (manualDisclosures.get(turn.turnKey) ?? turn.hasError);
+    const expanded = !grouped || (manualDisclosures.get(turn.turnKey) ?? turn.hasError) === true;
     if (grouped) {
       items.push({
         kind: "turn-fold",
@@ -346,19 +357,13 @@ export function projectFoldedChatItems(
     if (expanded) {
       for (const entry of turn.body) {
         if (entry.subcall && turn.subcallsByEffect?.has(entry.subcall.parent_effect_id)) continue;
-        items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry,
-          showReasoning:Boolean(entry.reasoning)});
-        const children = entry.effectId && turn.subcallsByEffect?.get(entry.effectId);
-        if (!children) continue;
-        if (!isVerbose) {
-          const key = `subcalls:${turn.turnKey}:${entry.effectId}`;
-          const open = manualDisclosures.get(key) ?? false;
-          items.push({kind:"tool-fold", key, turnNumber:turn.turnNumber, count:children.length, expanded:open});
-          if (!open) continue;
-        }
-        for (const child of children) {
-          items.push({kind:"entry", key:child.id, turnNumber:turn.turnNumber, entry:child,
-            nested:true, showReasoning:false});
+        appendCall(entry, 0);
+      }
+    } else if (turn.hasNotice) {
+      for (const entry of turn.body) {
+        if (entry === turn.finalAssistantEntry || (entry.role === "assistant" && !foldReplies && entry.text) ||
+          (entry.notice && entry.notice.kind !== "context" && entry.notice.kind !== "system_prompt")) {
+          items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry, showReasoning:false});
         }
       }
     } else {
@@ -369,6 +374,25 @@ export function projectFoldedChatItems(
       }
       const entry = turn.finalAssistantEntry;
       if (entry) items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry, showReasoning:false});
+    }
+    function appendCall(entry:ConversationEntry, depth:number) {
+      items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry,
+        nested:depth, showReasoning:Boolean(entry.reasoning)});
+      const children = entry.effectId && turn.subcallsByEffect?.get(entry.effectId);
+      if (!children) return;
+      const key = `subcalls:${turn.turnKey}:${entry.effectId}`;
+      if (!isVerbose) {
+        const expanded = manualDisclosures.get(key) === true;
+        items.push({kind:"tool-fold", key, turnNumber:turn.turnNumber, depth, count:children.length, expanded});
+        if (!expanded) return;
+      }
+      const more = "more:" + key;
+      const limit = children.length <= 24 ? children.length : Number(manualDisclosures.get(more) ?? 20);
+      for (let i = 0; i < children.length && i < limit; i++) appendCall(children[i]!, depth + 1);
+      if (limit < children.length) items.push({
+        kind:"tool-fold", key:more, depth, turnNumber:turn.turnNumber, count:children.length - limit,
+        expanded:false, limit,
+      });
     }
     if (!running && !grouped && turn.turnId) {
       const first = items[bodyStart];
@@ -398,7 +422,7 @@ export function projectFoldedChatItems(
     if (!tokens && !turn.hasTool && !seq) continue;
     const tail: TurnTail = {
       turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.hasTool,
-      files:turn.presentedFiles, tokens,
+      files:turn.presentedFiles, plan:turn.plan, tokens,
     };
     if (seq) tail.seq = seq;
     const last = items.at(-1);

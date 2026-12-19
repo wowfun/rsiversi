@@ -1,8 +1,8 @@
 //! Server-derived conversation transcript projection for fast Chat and Trajectory open.
 
 use rsi_agent_session_protocol::{
-    AgentMessageContent, EffectId, ImportedReply, InputMessageSource, ModelEventPurpose,
-    SessionFactBody, ToolOrigin, TurnId,
+    AgentMessageContent, EffectId, ImportedReply, InputMessageSource, ManualCompactionEvent,
+    ModelEventPurpose, SessionFactBody, StepOutcome, ToolOrigin, TurnId,
 };
 use rsi_ai_protocol::TokenUsage;
 use rsi_media_protocol::FileRef;
@@ -19,6 +19,36 @@ pub enum ConversationEntryRole {
     Assistant,
     /// Settled tool execution result.
     Tool,
+    /// A recorded transition or an expandable reference to its source.
+    System,
+}
+
+/// Small display coordinates. Read the corresponding Fact only on disclosure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConversationNotice {
+    /// Prepared instructions with explicit sections.
+    SystemPrompt,
+    /// An authored input or a non-human delivery.
+    Context,
+    /// Installed automatic summary, potentially outside this page.
+    Compaction {
+        /// The settlement containing the summary text.
+        summary_seq: u64,
+    },
+    /// Plugin-provided replacement with an optional summary range.
+    PluginCompaction,
+    /// Settled explicit command, independent of any Turn.
+    CompactCommand,
+    /// A step exhausted its output allowance.
+    MaxTokens,
+    /// Recorded decision to wait before another provider attempt.
+    Retry {
+        /// One-based attempt number in the retry policy.
+        number: u8,
+        /// Planned wait in milliseconds.
+        delay_ms: u64,
+    },
 }
 
 /// Admission relationship recorded by a coordinator for a nested Tool call.
@@ -78,8 +108,12 @@ pub struct ConversationEntryView {
     /// Historical source when this is not a local interaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<ImportedRow>,
-    /// Owning Turn, including the derived Turn of an imported exchange.
-    pub turn_id: TurnId,
+    /// Owning Turn. An explicit idle compaction has no Turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    /// For expandable evidence and retry notices on partial replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<ConversationNotice>,
     /// Owning effect identifier for assistant and tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect_id: Option<EffectId>,
@@ -329,13 +363,14 @@ pub fn project_conversation_window(
 }
 
 impl ConversationEntryView {
-    fn at(role: ConversationEntryRole, turn: TurnId, seq: u64) -> Self {
+    fn at(role: ConversationEntryRole, turn: impl Into<Option<TurnId>>, seq: u64) -> Self {
         Self {
             role,
             imported: None,
             fact_seq: seq,
             intent_seq: None,
-            turn_id: turn,
+            turn_id: turn.into(),
+            notice: None,
             effect_id: None,
             timestamp_ms: None,
             message_id: None,
@@ -348,6 +383,19 @@ impl ConversationEntryView {
             subcall: None,
             historical_surface: None,
             is_error: false,
+        }
+    }
+
+    fn system(
+        turn: impl Into<Option<TurnId>>,
+        seq: u64,
+        ms: u64,
+        notice: ConversationNotice,
+    ) -> Self {
+        Self {
+            notice: Some(notice),
+            timestamp_ms: Some(ms),
+            ..Self::at(ConversationEntryRole::System, turn, seq)
         }
     }
 
@@ -367,7 +415,12 @@ impl ConversationEntryView {
         content: Vec<AgentMessageContent>,
     ) -> Option<Self> {
         let InputMessageSource::Human { message_id, .. } = source else {
-            return None;
+            return Some(Self::system(
+                turn.clone(),
+                seq,
+                ms,
+                ConversationNotice::Context,
+            ));
         };
         let (text, prompt_text, files) = claimed_content(content);
         (!text.is_empty()).then(|| Self {
@@ -623,6 +676,79 @@ impl ConversationHistoryPage {
                         &turn_id, seq, ms, source, content,
                     ));
                 }
+                SessionFactBody::StepInputsPrepared {
+                    turn_id, decision, ..
+                } if decision.authored_content().next().is_some() => {
+                    self.entries.push(ConversationEntryView::system(
+                        turn_id,
+                        seq,
+                        ms,
+                        ConversationNotice::Context,
+                    ));
+                }
+                SessionFactBody::StepPrepared {
+                    turn_id,
+                    prompt: Some(prompt),
+                    ..
+                } if !prompt.sections().is_empty() => {
+                    self.entries.push(ConversationEntryView::system(
+                        turn_id,
+                        seq,
+                        ms,
+                        ConversationNotice::SystemPrompt,
+                    ));
+                }
+                SessionFactBody::StepEnded {
+                    turn_id,
+                    outcome: StepOutcome::MaxTokens,
+                    ..
+                } => {
+                    self.entries.push(ConversationEntryView::system(
+                        turn_id,
+                        seq,
+                        ms,
+                        ConversationNotice::MaxTokens,
+                    ));
+                }
+                SessionFactBody::ContextCompactionInstalled {
+                    turn_id,
+                    settlement_seq,
+                    ..
+                } => {
+                    self.entries.push(ConversationEntryView::system(
+                        turn_id,
+                        seq,
+                        ms,
+                        ConversationNotice::Compaction {
+                            summary_seq: settlement_seq,
+                        },
+                    ));
+                }
+                SessionFactBody::PluginContextCompacted { turn_id, .. } => {
+                    self.entries.push(ConversationEntryView::system(
+                        turn_id,
+                        seq,
+                        ms,
+                        ConversationNotice::PluginCompaction,
+                    ));
+                }
+                SessionFactBody::ManualCompaction {
+                    event: ManualCompactionEvent::Settled { attempt },
+                    ..
+                } => {
+                    self.entries.push(ConversationEntryView {
+                        is_error: matches!(
+                            attempt.terminal(),
+                            rsi_ai_protocol::LanguageEvent::Failed { .. }
+                        ),
+                        ..ConversationEntryView::system(
+                            None,
+                            seq,
+                            ms,
+                            ConversationNotice::CompactCommand,
+                        )
+                    });
+                }
                 SessionFactBody::ModelStarted { turn_id, .. } => {
                     self.turn_usage.entry(turn_id).or_default().started += 1;
                 }
@@ -632,12 +758,29 @@ impl ConversationHistoryPage {
                     attempt,
                     purpose,
                 } => {
-                    if purpose == ModelEventPurpose::Conversation {
+                    let mut entry = if purpose == ModelEventPurpose::Conversation {
                         self.last_settled_seq = Some(seq);
-                        self.entries.extend(ConversationEntryView::answer(
-                            &turn_id, seq, ms, effect_id, &attempt,
-                        ));
+                        ConversationEntryView::answer(&turn_id, seq, ms, effect_id, &attempt)
+                    } else {
+                        None
+                    };
+                    if let Some(retry) = attempt.scheduled_retry() {
+                        let notice = ConversationNotice::Retry {
+                            number: retry.number,
+                            delay_ms: retry.delay_ms,
+                        };
+                        if let Some(reply) = &mut entry {
+                            reply.notice = Some(notice);
+                        } else {
+                            entry = Some(ConversationEntryView::system(
+                                turn_id.clone(),
+                                seq,
+                                ms,
+                                notice,
+                            ));
+                        }
                     }
+                    self.entries.extend(entry);
                     self.turn_usage
                         .entry(turn_id)
                         .or_default()
@@ -742,6 +885,50 @@ mod tests {
         assert_eq!(rows.iter().filter(|entry| entry.is_error).count(), 3);
     }
 
+    #[test]
+    fn notices_keep_source_coordinates_without_loading_a_summary_or_creating_a_turn() {
+        let (turn, facts) = usage_facts();
+        let SessionFactBody::ModelAttemptSettled { attempt, .. } =
+            facts.into_iter().nth(2).unwrap().into_body()
+        else {
+            panic!()
+        };
+        let source = [
+            SessionFactBody::ContextCompactionInstalled {
+                turn_id: turn.clone(),
+                effect_id: EffectId::new("summary").unwrap(),
+                settlement_seq: 3,
+            },
+            SessionFactBody::StepEnded {
+                turn_id: turn,
+                step_id: rsi_agent_session_protocol::StepId::new("step").unwrap(),
+                outcome: StepOutcome::MaxTokens,
+            },
+            SessionFactBody::ManualCompaction {
+                command_id: rsi_agent_session_protocol::DomainRequestId::new("command").unwrap(),
+                effect_id: EffectId::new("manual").unwrap(),
+                event: ManualCompactionEvent::Settled { attempt },
+            },
+        ];
+        let facts = source
+            .into_iter()
+            .enumerate()
+            .map(|(i, body)| SessionFact::new(i as u64 + 4, 100, body).unwrap())
+            .collect();
+        let page = project_facts(true, 0, 6, 6, Some(4), facts);
+        assert_eq!(page.entries.len(), 3);
+        let entries = serde_json::to_value(&page.entries).unwrap();
+        assert_eq!(
+            entries[0]["notice"],
+            json!({"kind":"compaction","summary_seq":3})
+        );
+        assert_eq!(entries[1]["notice"]["kind"], "max_tokens");
+        assert_eq!(entries[2]["notice"]["kind"], "compact_command");
+        assert!(entries[2].get("turn_id").is_none());
+        assert!(page.entries.iter().all(|item| item.text.is_empty()));
+        assert_eq!(page.last_settled_seq, None);
+    }
+
     fn usage_facts() -> (TurnId, Vec<SessionFact>) {
         use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
         let mut facts = Vec::new();
@@ -830,7 +1017,7 @@ mod tests {
         let page = project_facts(true, 0, 7, 6, None, facts);
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[1].text, "answer");
-        assert_eq!(page.entries[1].turn_id, turn_id);
+        assert_eq!(page.entries[1].turn_id.as_ref(), Some(&turn_id));
         assert_eq!(
             page.entries[1].effect_id.as_ref().map(EffectId::as_str),
             Some("answer")

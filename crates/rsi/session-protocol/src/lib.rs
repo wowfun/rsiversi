@@ -45,9 +45,9 @@ mod recorded_tool;
 pub use recorded_tool::{RecordedToolContract, RecordedToolRead, RecordedToolResult};
 mod conversation_history;
 pub use conversation_history::{
-    ConversationEntryRole, ConversationEntryView, ConversationHistoryPage, ConversationQueuedInput,
-    ConversationSubcall, ConversationToolIntentView, ConversationTurnEnd, ConversationTurnUsage,
-    ImportedRow, project_conversation_window,
+    ConversationEntryRole, ConversationEntryView, ConversationHistoryPage, ConversationNotice,
+    ConversationQueuedInput, ConversationSubcall, ConversationToolIntentView, ConversationTurnEnd,
+    ConversationTurnUsage, ImportedRow, project_conversation_window,
 };
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};

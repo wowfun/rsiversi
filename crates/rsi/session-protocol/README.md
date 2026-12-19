@@ -112,6 +112,17 @@ does not expose a copy of any queued message body. The projected page's
 optional `next_before_seq` is the earliest scanned Fact sequence when earlier
 local Facts remain. Filtering every row still advances that cursor.
 
+A System row names a specific fact in that same window. Prepared system
+sections, authored input context and non-human deliveries expose a disclosure,
+with content read only on demand. An installed automatic compaction names
+the settlement containing its summary. Plugin checkpoints and explicit
+compaction settlements name their own fact. A manual command is independent
+of a Turn. A token-limit marker belongs to the exact Step. A scheduled retry
+carries its recorded number and delay on the visible attempt or on a
+standalone row when the attempt produced no text. A retry conveys no final
+Turn outcome. No prompt, summary or raw model stream is duplicated in the
+conversation projection.
+
 One finite `SessionHandle::recorded_tool` read pairs the exact Tool argument and result
 source coordinates in one attached Session. Turn, effect and retained identity
 must agree. Read-only consumers use the same coordinate check before

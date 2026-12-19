@@ -1,5 +1,6 @@
 import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../kernel/slots.ts";
+import { renderSafeMarkdown } from "./markdown.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController } from "../models/session-store.ts";
 
 async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, send: () => Promise<boolean>) {
@@ -139,8 +140,8 @@ function reviewCard(doc: Document, controller: WorkbenchController, question: Pe
   card.dataset.questionId = question.id;
   const heading = doc.createElement("strong");
   const documentText = doc.createElement("div");
-  documentText.className = "rsi-review-document";
-  documentText.textContent = question.questions[0]!.prompt;
+  documentText.className = "rsi-review-document rsi-entry-body";
+  renderSafeMarkdown(documentText, question.questions[0]!.prompt);
   documentText.tabIndex = 0;
   const controls = doc.createElement("fieldset");
   controls.className = "rsi-review-controls";
