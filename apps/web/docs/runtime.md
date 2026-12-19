@@ -667,6 +667,13 @@ lookup as the main conversation, addressed to the child. Cancelling uses
 the observed Turn ID. Neither operation rebinds the parent or changes its
 model. The Host still enforces Session access.
 
+## Sidebar preference
+
+The browser keeps a non-default expanded navigation width in
+`rsi.sidebar.width` as an integer number of CSS pixels within the
+[divider range](presentation.md). Ignore invalid values. If local storage
+is unavailable, resizing still works for the current window.
+
 ## Shared reading positions
 
 One connected workbench follows the [Host attention page](../../../crates/rsi/navigation-api/README.md)

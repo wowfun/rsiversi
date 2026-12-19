@@ -5,7 +5,7 @@ const CENTER_MIN = 400;
 /** Expanded navigation width. */
 export const SIDEBAR_DEFAULT = 280;
 export const SIDEBAR_MIN = 264;
-const SIDEBAR_MAX = 420;
+export const SIDEBAR_MAX = 420;
 const SIDEBAR_CENTER_MIN = 240;
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56;

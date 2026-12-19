@@ -4,7 +4,7 @@ import {
   clampWidth,
 } from "../kernel/dockkit.ts";
 
-type Move = (event: PointerEvent) => void;
+type Move = (event: PointerEvent, final: boolean) => void;
 
 type BindDrag = (handle: HTMLElement, start: (event: PointerEvent) => Move) => void;
 
@@ -32,12 +32,12 @@ export function createPanelDrag(doc: Document) {
       };
       stop = finish;
       view.addEventListener("pointermove", e => {
-        if (e.pointerId === pointerId) move(e);
+        if (e.pointerId === pointerId) move(e, false);
       }, {signal});
       view.addEventListener("pointerup", e => {
         if (e.pointerId !== pointerId) return;
         finish();
-        move(e);
+        move(e, true);
       }, {signal});
       view.addEventListener("pointercancel", e => {
         if (e.pointerId === pointerId) finish();
@@ -91,6 +91,7 @@ export function createWidthDivider(panel: HTMLElement, bindDrag: BindDrag, optio
   edge: "left" | "right";
   minimum: number;
   resize(width: number): void;
+  commit?(width: number): void;
 }) {
   const {minimum} = options;
   const direction = options.edge === "right" ? 1 : -1;
@@ -120,6 +121,7 @@ export function createWidthDivider(panel: HTMLElement, bindDrag: BindDrag, optio
     display(next);
   }
   divider.addEventListener("keydown", event => {
+    const initial = width;
     switch (event.key) {
       case "ArrowLeft": set(width - direction * 16); break;
       case "ArrowRight": set(width + direction * 16); break;
@@ -128,10 +130,14 @@ export function createWidthDivider(panel: HTMLElement, bindDrag: BindDrag, optio
       default: return;
     }
     event.preventDefault();
+    if (width !== initial) options.commit?.(width);
   });
   bindDrag(divider, event => {
     const initial = width;
-    return move => set(initial + direction * (move.clientX - event.clientX));
+    return (move, final) => {
+      set(initial + direction * (move.clientX - event.clientX));
+      if (final && width !== initial) options.commit?.(width);
+    };
   });
   return { divider, sync };
 }

@@ -96,7 +96,6 @@ import {
   RIGHTBAR_DEFAULT_RATIO,
   RIGHTBAR_MIN,
   SIDEBAR_COLLAPSED,
-  SIDEBAR_DEFAULT,
   SIDEBAR_MIN,
   maxSidebarWidth,
   createDockStore,
@@ -123,7 +122,7 @@ import {
   canReference,
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
-import { submitDelivery } from "../models/client-preferences.ts";
+import { readSidebarWidth, saveSidebarWidth, submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { reasoningBlock } from "./reasoning-body.ts";
@@ -223,9 +222,10 @@ export function mountWorkbenchApp(
     className: "rsi-inspector-divider", edge: "left", minimum: RIGHTBAR_MIN,
     resize: width => shell.style.setProperty("--rsi-inspector-width", width + "px"),
   });
-  let sidebarWidth = SIDEBAR_DEFAULT;
+  let sidebarWidth = readSidebarWidth();
   const sidebarSize = createWidthDivider(leftAside, inspectorDrag.bind, {
     className:"rsi-sidebar-divider", edge:"right", minimum:SIDEBAR_MIN,
+    commit:saveSidebarWidth,
     resize(width) {
       sidebarWidth = width;
       shell.style.setProperty("--rsi-sidebar-width",width + "px");
@@ -236,7 +236,7 @@ export function mountWorkbenchApp(
     const state = dock.store.getSnapshot();
     sidebarSize.divider.hidden = !state.leftOpen || state.sidebarMode === "drawer";
     if (!sidebarSize.divider.hidden) {
-      sidebarSize.sync(maxSidebarWidth(window.innerWidth, state.rightOpen && !state.floatMode), SIDEBAR_DEFAULT);
+      sidebarSize.sync(maxSidebarWidth(window.innerWidth, state.rightOpen && !state.floatMode), sidebarWidth);
     }
     syncInspectorWidth();
   }

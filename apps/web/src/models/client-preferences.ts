@@ -1,3 +1,4 @@
+import { SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX } from "../kernel/dockkit.ts";
 import { t, type LocaleCode } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { createStore } from "../kernel/store.ts";
@@ -41,6 +42,23 @@ const displayKeys = {
   folded_replies: "rsi.transcript.replies",
   performance_usage: "rsi.transcript.usage",
 };
+
+const sidebarKey = "rsi.sidebar.width";
+
+export function readSidebarWidth(): number {
+  try {
+    const width = Number(globalThis.localStorage?.getItem(sidebarKey));
+    if (Number.isInteger(width) && width >= SIDEBAR_MIN && width <= SIDEBAR_MAX) return width;
+  } catch {}
+  return SIDEBAR_DEFAULT;
+}
+
+export function saveSidebarWidth(width: number): void {
+  try {
+    if (width === SIDEBAR_DEFAULT) globalThis.localStorage?.removeItem(sidebarKey);
+    else globalThis.localStorage?.setItem(sidebarKey, String(width));
+  } catch {}
+}
 
 function loadTranscriptDisplay(): DisplayPreferences {
   const display = { ...defaultDisplayPreferences };
