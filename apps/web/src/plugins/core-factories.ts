@@ -173,22 +173,9 @@ const sharedFactories = {
     container.append(identity);
   },
 
-  "conversation.session.panel.fold": (container, ctx) => {
-    const doc = container.ownerDocument ?? document;
-    const disposers: (() => void)[] = [];
-    const details = doc.createElement("details");
-    details.className = "rsi-session-panel-fold";
-    details.dataset.factory = "conversation.session.panel.fold";
-    details.open = asBoolean(ctx.props?.open, true);
-    const summary = doc.createElement("summary");
-    summary.textContent = asString(ctx.props?.title, "Section");
-    const body = doc.createElement("div");
-    if (!mountLocalSlot(ctx, "body", body, disposers)) {
-      body.textContent = asString(ctx.props?.description);
-    }
-    details.append(summary, body);
-    container.replaceChildren(details);
-    return withCleanup(disposers);
+  "conversation.session.panel.fold": (button, {props}) => {
+    const {label} = props as {label:string};
+    button.append(icon(button.ownerDocument, "chevron-down"), label);
   },
 
   "directory.browser": createDirectoryBrowserRenderer("auto"),

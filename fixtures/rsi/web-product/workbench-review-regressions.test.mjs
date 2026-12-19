@@ -1469,6 +1469,7 @@ window.__E2E__ = {
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
     await checkReviewRows(context, serverOrigin, locale);
+    await checkActivityFold(context, serverOrigin, locale);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
     await checkSelectionGuide(context, serverOrigin, locale);
@@ -6351,6 +6352,56 @@ async function openSettingsPage(page) {
   const open=page.locator('[data-action="open-settings"]');
   if (!await open.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').click();
   await open.click();
+}
+
+async function checkActivityFold(context,origin,locale) {
+  const page=await context.newPage();
+  try {
+    await page.goto(origin+"/workbench");
+    await page.evaluate(()=>{window.__E2E__.childPaneProbe=true;});
+    const toggle=page.locator('[data-action="toggle-session-panel"]');
+    if(await toggle.getAttribute("aria-expanded")==="true") await toggle.click();
+    await toggle.click();
+    const section=page.locator('[data-panel-section="activity"]');
+    const fold=section.locator(".rsi-activity-fold");
+    await fold.waitFor();
+    const before=await fold.elementHandle();
+    const summary=section.locator("li summary").first();
+    await page.evaluate(()=>{
+      const env=window.__E2E__,plugin=env.slots.forGeneration("fold@1","fold");
+      env.folds=[];
+      plugin.register({
+        slot:"conversation.session.panel.activity.item.details",id:"task",key:"subagents",
+        render(host) { host.id="parent-facts"; host.textContent="Parent task"; },
+      });
+      env.dropFold=plugin.registerFactory("conversation.session.panel.fold",{
+        render(host,ctx) {
+          env.folds.push(ctx);
+          host.textContent=ctx.props.label;
+        },
+      });
+    });
+    await summary.click();
+    await page.locator("#parent-facts").waitFor();
+    const initial=await page.evaluate(()=>{
+      const facts=document.getElementById("parent-facts"), list=facts.closest("details").querySelector("ul");
+      return [window.__E2E__.folds.length,!!(facts.compareDocumentPosition(list)&Node.DOCUMENT_POSITION_FOLLOWING)];
+    });
+    console.info("parent before children",JSON.stringify(initial));
+    assert.deepEqual(initial,[1,true]);
+    await fold.press("Enter");
+    assert.equal(await section.locator("li").count(),14);
+    assert.ok(await before.evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>window.__E2E__.dropFold());
+    assert.ok(await before.evaluate(el=>el===document.activeElement&&el.getAttribute("aria-expanded")==="true"));
+    await fold.press("Space");
+    assert.equal(await section.locator("li").count(),2);
+    assert.equal(await fold.getAttribute("aria-expanded"),"false");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"fold-"+locale+".png")});
+    const retired=await page.evaluate(()=>window.__E2E__.folds.map(ctx=>[ctx.props.expanded,ctx.isActionValid()]));
+    console.info("fold labels",JSON.stringify(retired));
+    assert.deepEqual(retired,[[false,false],[true,false]]);
+  } finally { await page.close(); }
 }
 
 async function checkActivityDetails(context,origin,locale) {

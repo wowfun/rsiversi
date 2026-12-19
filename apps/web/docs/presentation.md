@@ -2175,7 +2175,8 @@ action. Keep short labels readable through all eight supported levels,
 including on touch screens.
 Up to ten siblings appear together. Longer lists initially show up to four
 running or waiting rows, then branches with children if there is room.
-Each list has its own Show all control before the rows. Expanding reveals
+Each list has its own Show all control before the rows. Its chevron
+points down when collapsed and up when expanded. Expanding reveals
 every sibling, preserving the order within each group. It never fetches
 another subtree or changes a different list's expansion. Folding releases
 the omitted rows and their plugin controls. If a refresh removes the focused
@@ -2188,7 +2189,8 @@ changing the parent. An entry in `conversation.session.panel.activity.item.actio
 keyed by `subagents` replaces this button for the activity. Opening either
 destination dismisses an overlay and leaves a docked panel in place when
 space permits. Only an open disclosure creates the Session identity,
-item details and expanded content. Collapsing a branch
+item details and expanded content. Keep these parts together before
+the child list so that details stay with their owner. Collapsing a branch
 releases its descendant rows. Closing the panel or switching Sessions releases
 all item outlets. With at least `348px` of end gutter and `32px`
 of start clearance the panel follows the [docking preference](persistence.md).

@@ -194,6 +194,11 @@ and enforce the complete client composition contract:
   release the outgoing body. A focused control returns to the panel toggle
   when its renderer is removed. Keep the keyboard focus outline visible
   even at the bottom of the scrollable panel.
+- In each long sibling list `conversation.session.panel.fold` renders
+  the contents of its Show all or Show fewer button from `label` and
+  `expanded`. The owner keeps the button, accessible name, expansion state
+  and keyboard action. The contents can be replaced independently without
+  recreating the rows. Leave the button free of nested controls.
 - An open subagent disclosure mounts the root
   `conversation.session.panel.details` factory with its Session identity
   as `title`. The built-in view displays that ID as code.

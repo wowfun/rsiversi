@@ -82,12 +82,11 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
     branch.level.update();
   };
   const toggle = () => {
-    syncBranch();
     releaseDetails?.();
     releaseDetails = undefined;
-    if (!disclosure.open) return;
+    if (!disclosure.open) return releaseBranch();
     const identity = doc.createElement("div");
-    disclosure.insertBefore(identity, branch?.host ?? null);
+    disclosure.append(identity);
     const release = registry.mountFactory("conversation.session.panel.details", identity, {title:item.sessionId}, {
       focusOnRemoval:() => summary.focus(),
     });
@@ -100,6 +99,7 @@ function subagentRow(doc: Document, registry: SlotRegistry, slots: ActivitySlots
         expanded.push(handle.mountOutlet(host, { entryKey: "subagents", props }));
       }
     }
+    syncBranch();
     releaseDetails = () => {
       release();
       identity.remove();
@@ -169,9 +169,12 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
   function mountLevel(host: HTMLElement, parent: string): ActivityLevel {
     let rows = new Map<string, ReturnType<typeof subagentRow>>();
     let fold: HTMLButtonElement | undefined;
+    let releaseLabel: (() => void) | undefined;
     let expanded = false;
     function releaseFold() {
       if (!fold) return;
+      releaseLabel?.();
+      releaseLabel = undefined;
       fold.onclick = null;
       fold.remove();
       fold = undefined;
@@ -190,8 +193,13 @@ export function createSessionActivity(doc: Document, registry: SlotRegistry, slo
           fold.onclick = () => { expanded = !expanded; update(false); };
           host.parentNode!.insertBefore(fold, host);
         }
-        fold.textContent = expanded ? t("sessionPanel.showFewer") : t("sessionPanel.showAll", {count:agents.length});
-        fold.setAttribute("aria-expanded", String(expanded));
+        const label = expanded ? t("sessionPanel.showFewer") : t("sessionPanel.showAll", {count:agents.length});
+        if (fold.getAttribute("aria-label") !== label) {
+          releaseLabel?.();
+          fold.setAttribute("aria-label", label);
+          fold.setAttribute("aria-expanded", String(expanded));
+          releaseLabel = registry.mountFactory("conversation.session.panel.fold", fold, {label, expanded});
+        }
       } else releaseFold();
 
       const previous = rows;

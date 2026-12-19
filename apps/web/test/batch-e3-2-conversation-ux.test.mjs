@@ -1,3 +1,4 @@
+import { installWorkbenchComposition } from "../src/plugins/core-factories.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -1167,6 +1168,7 @@ test("long subagent lists mount active rows and retire folded actions independen
     actions.set(ctx.props.itemId,ctx);
     return () => actions.delete(ctx.props.itemId);
   }});
+  const composition = installWorkbenchComposition(slots);
   const panel = createSessionPanel({doc,slots,storage:null,panelSlots:handles,onSelectFoldMode() {}});
   doc.body.append(panel.panel);
   panel.resize(1600,700);
@@ -1186,6 +1188,10 @@ test("long subagent lists mount active rows and retire folded actions independen
   details.dispatchEvent({type:"toggle"});
   const fold = panel.panel.querySelector(".rsi-activity-fold");
   const nested = details.querySelector(".rsi-activity-fold");
+  assert.equal(fold.textContent,"Show all 128 subagents");
+  const label = fold.firstChild;
+  refresh();
+  assert.equal(fold.firstChild,label);
   assert.equal(actions.size,3);
   fold.click();
   assert.equal(actions.size,129);
@@ -1213,6 +1219,7 @@ test("long subagent lists mount active rows and retire folded actions independen
   assert.ok(doc.activeElement === panel.panel.querySelector("li").querySelector("button"),"focus leaves a retired fold control");
   assert.equal(fold.isConnected,false);
   panel.dispose();
+  composition.dispose();
   assert.equal(actions.size,0);
 });
 
