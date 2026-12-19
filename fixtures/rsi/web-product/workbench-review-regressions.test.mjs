@@ -1449,6 +1449,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkInspectorBodies(context, serverOrigin, locale);
     await checkInspectorTitles(context, serverOrigin, locale);
     await checkInspectorPeers(context, serverOrigin, locale);
     await checkCommandResult(context, serverOrigin, locale);
@@ -6233,6 +6234,86 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkInspectorBodies(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:1120,height:860});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__;
+      env.bodies=[];
+      env.renderTab=key=>{
+        const owner=env.slots.forGeneration("custom-"+key+"@1","custom-"+key);
+        return owner.register({
+          id:"panel",slot:"sidebar.right.pane.tab",key,
+          render(host,ctx) {
+            env.bodies.push(ctx);
+            const button=document.createElement("button");
+            button.dataset.nativeTab=ctx.props.tabId;
+            button.className="rsi-btn";
+            button.textContent=locale==="en"?"Show original":"显示原视图";
+            button.onclick=ctx.props.showNative;
+            host.append(button);
+          },
+        });
+      };
+      env.renderTab("files");
+      env.renderTab("terminal");
+      env.renderTab("ext.notes:scratchpad");
+      env.app.dock.selectRightTab({kind:"builtin",tab:"files"});
+    },locale);
+    const panel=page.locator("#rsi-inspector-content");
+    const selected=page.locator("#rsi-inspector-selected");
+    const native=key=>panel.locator('[data-native-tab="'+key+'"]');
+    const clickTab=key=>page.locator('[data-dock-strip-tab="'+key+'"]').click();
+    const rpc=()=>page.evaluate(()=>{
+      const calls=window.__E2E__.rpcLog;
+      return ["/files/tree/1/read","/session/terminal/4/mutation","/session/terminal-shells/1/read"]
+        .map(tail=>calls.filter(c=>c.path.endsWith(tail)).length);
+    });
+    await native("files").waitFor();
+    assert(!await panel.getByRole("searchbox").count());
+    await clickTab("terminal");
+    await native("terminal").waitFor();
+    await clickTab("plugin:ext.notes:scratchpad");
+    await native("plugin:ext.notes:scratchpad").focus();
+    const covered=await rpc();
+    assert.deepEqual(covered,[0,0,0]);
+    assert.equal((await page.evaluate(()=>window.__E2E__.getDockStats())).dockMountCount,0);
+    await page.evaluate(()=>window.__E2E__.bodies[0].props.showNative());
+    assert(await native("plugin:ext.notes:scratchpad").isVisible());
+    await page.setViewportSize({width:390,height:844});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"bodies-"+locale+".png")});
+    const height=(await native("plugin:ext.notes:scratchpad").boundingBox()).height;
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(height>=44);
+    await native("plugin:ext.notes:scratchpad").press("Enter");
+    await panel.locator("#rsi-e2e-dock-input").waitFor();
+    assert(await selected.evaluate(el=>el===document.activeElement));
+    await clickTab("files");
+    const shortcut=await page.evaluate(()=>/Windows/.test(navigator.userAgent));
+    await native("files").press(shortcut ? "Control+Alt+p" : "Enter");
+    const search=panel.getByRole("searchbox");
+    await search.waitFor();
+    assert(await (shortcut ? search : selected).evaluate(el=>el===document.activeElement));
+    await page.waitForFunction(()=>window.__E2E__.rpcLog.some(c=>c.path.endsWith("/files/tree/1/read")));
+    const restored=await rpc();
+    assert.deepEqual(restored,[1,0,0]);
+    await clickTab("terminal");
+    await native("terminal").focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("custom-terminal@1"));
+    await panel.locator(".rsi-terminal-pane").waitFor();
+    assert.equal(await page.locator(".rsi-dock-header").count(),1);
+    await page.evaluate(()=>{window.__E2E__.removeTerminal=window.__E2E__.renderTab("terminal");});
+    await native("terminal").waitFor();
+    assert(!await panel.locator(".rsi-terminal-pane").count());
+    await selected.waitFor({state:"attached"});
+    await page.evaluate(()=>window.__E2E__.app.dock.toggleRight());
+    const retired=await page.evaluate(()=>window.__E2E__.bodies.map(ctx=>ctx.isActionValid()));
+    assert(retired.length>=6 && retired.every(active=>!active));
+    console.info("covered reads",JSON.stringify({covered,restored,retired:retired.length,height,shortcut}));
   } finally { await page.close(); }
 }
 

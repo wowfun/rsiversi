@@ -174,6 +174,14 @@ and enforce the complete client composition contract:
   viewport on touch screens. Removing the icon leaves
   keyboard focus on the toggle. Idle Agents and a different Session do
   not keep the old indicator.
+- `sidebar.right.pane.tab` may present the selected inspector body under
+  the same key as its title. Props supply the occurrence `tabId` and
+  `showNative()` to release this presentation for the current opening.
+  Replacement removes the native body and its subscriptions. A covered
+  terminal does not start a shell. Files, running job and comparison
+  shortcuts that target native controls open the native view directly.
+  The header and secondary pane stay independent. A failed contribution
+  yields to the next renderer or the built-in body.
 - `sidebar.right.pane.tab.title` presents inline, noninteractive content
   inside an inspector tab. Its key is the built-in tab name, `browser`
   or the full plugin dock key. The renderer receives `tabId` (including
