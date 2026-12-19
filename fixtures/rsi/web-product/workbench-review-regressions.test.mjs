@@ -459,13 +459,15 @@ async function checkSidebarBrowser(browser, origin, locale) {
     const selected = page.locator(".rsi-dock-tab[aria-selected=true]");
     const focusedTab = () => page.locator(".rsi-dock-tab:focus").getAttribute("data-dock-strip-tab");
     await selected.focus();
-    for (const [key, id] of [["Home","files"],["ArrowRight","review"],["ArrowRight","terminal"],["ArrowLeft","review"]]) {
+    for (const [key, id] of [["Home","guide"],["ArrowRight","files"],["ArrowRight","review"],["ArrowRight","terminal"],["ArrowLeft","review"]]) {
       await page.keyboard.press(key);
       assert.equal(await focusedTab(),id);
       assert.equal(await selected.textContent(),"three.example");
     }
     await page.keyboard.press("End");
     assert.equal(await focusedTab(),"plugin:ext.notes:scratchpad");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await focusedTab(),"guide");
     await page.keyboard.press("ArrowRight");
     assert.equal(await focusedTab(),"files");
     assert.deepEqual(requests.slice(before),["three.example"]);
