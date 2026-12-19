@@ -2906,7 +2906,18 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 /* The model list already has its own scroll limit. */
 .rsi-model-menu { --menu-limit: 100dvh; }
 .rsi-model-menu label { display: grid; gap: 2px; }
-.rsi-model-menu label + label { margin-top: 8px; }
+.rsi-model-menu [data-action="select-effort"] {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: 6px;
+}
+.rsi-model-menu [data-action="select-effort"]::after { content: "›" / ""; }
+.rsi-model-menu [data-effort] { width: 100%; text-align: start; }
+.rsi-model-menu [data-effort][aria-pressed="true"] {
+  color: var(--rsi-accent-ink);
+  background: var(--rsi-surface-muted);
+}
 .rsi-model-menu label:has([hidden]) { display: none; }
 .rsi-model-menu select { width: 100%; }
 .rsi-model-menu [role="status"] { overflow-wrap: anywhere; }
@@ -6933,7 +6944,7 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 180px;
+  max-height: clamp(144px, 34dvh, 300px);
   overflow-y: auto;
 }
 .rsi-model-candidate {
@@ -6971,7 +6982,11 @@ button.rsi-history-notice:hover, .rsi-plan-card:hover { background: var(--rsi-ho
   justify-content: space-between;
   gap: 6px;
 }
+.rsi-model-candidates [role="group"] { flex: none; }
 .rsi-model-candidate-provider {
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+  font-weight: 600;
   font-size: 0.75rem;
   color: var(--rsi-text-muted);
 }

@@ -2477,7 +2477,15 @@ localized explanation with its alt text, omitting the destination. A linked
 image keeps its link. A standalone failure offers no preview. A failure in
 the open viewer keeps the explanation and Close, without zoom controls.
 
-The model picker retains each route's deployment and model as separate values
+The model picker groups routes under their provider (deployment) in catalog
+order, with one heading per group. Filtering and arrow navigation traverse
+the visible groups in order. Selecting reasoning effort opens a detail pane
+with the provider default and supported overrides. Back or Escape restores
+the filtered catalog and the effort button. A selection applies to the chosen
+scope, without changing the search. As with extension panes, closing the
+popover releases the detail controls.
+
+The picker retains each route's deployment and model as separate values
 for mouse and keyboard selection. The search field announces the active
 option on arrow navigation. Enter applies it in the chosen scope. An unavailable
 route has no selected option. Search uses cached descriptions and leaves the
