@@ -19,6 +19,7 @@ import {
   LiveTurnReconciler,
   ModelLiveDecoder,
   decodeSettledAttempt,
+  type LiveCursors,
   type ModelLivePage,
 } from "./model-live.ts";
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
@@ -327,7 +328,7 @@ export type ConversationNotice =
   | {kind:"compaction"; summary_seq:number}
   | {kind:"retry"; number:number; delay_ms:number};
 
-export interface ConversationEntry {
+export interface ConversationEntry extends LiveCursors {
   notice?: ConversationNotice;
   imported?: ImportedRow;
   id: string;

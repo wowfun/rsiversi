@@ -2553,7 +2553,7 @@ export function mountWorkbenchApp(
     row.needsMarkdown = false;
     if (row.entry.streaming && row.renderedMode === "chat") {
       row.stream = streamMarkdown(body, copyText, markdownFiles);
-      row.stream(source);
+      row.stream(source, row.entry.textCursor);
     } else if (row.closing && source.includes("`")) {
       const mentions = fileMentions(row.closing.files, row.closing.edits, markdownFiles.root);
       renderSafeMarkdown(body, source, copyText, {...markdownFiles, mentions});
@@ -2586,7 +2586,7 @@ export function mountWorkbenchApp(
     const streaming = chatReply && entry.streaming;
     let streamedBody: HTMLElement | undefined;
     if (previous.streaming && row.bodyEl && chatReply && !localeChanged && previous.turnId === entry.turnId) {
-      row.stream?.(displayText ?? entry.text);
+      row.stream?.(displayText ?? entry.text, entry.textCursor);
       if (streaming) {
         if (previous.reasoning !== entry.reasoning) syncReasoning(row, showReasoning);
         return;

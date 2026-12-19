@@ -1,4 +1,5 @@
 import { imageThumbnail } from "../features/conversation/image-lightbox.ts";
+import type { AppendCursor } from "../models/model-live.ts";
 import { streamMarkdown } from "./markdown.ts";
 import type { CopyText } from "../features/conversation/copy-button.ts";
 import { workspaceToast } from "./archive-session.ts";
@@ -77,9 +78,9 @@ const sharedFactories = {
   "conversation.approval.card": placeContent,
 
   "conversation.chat.reasoning.content": (container, {props}) => {
-    const data = props as {text: string; copyCode?: CopyText; subscribe?(listener: () => void): () => void};
+    const data = props as {text: string; cursor?: AppendCursor; copyCode?: CopyText; subscribe?(listener: () => void): () => void};
     const render = streamMarkdown(container, data.copyCode);
-    const update = () => render(data.text);
+    const update = () => render(data.text, data.cursor);
     update();
     return data.subscribe?.(update);
   },

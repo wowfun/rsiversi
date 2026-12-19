@@ -26,7 +26,7 @@ export function reasoningBlock(
     details.append(host);
     if (!chat || !handle) {
       const render = streamMarkdown(host, copy);
-      return { update:() => render(row.entry.reasoning!), dispose:() => host.remove() };
+      return { update:() => render(row.entry.reasoning!, row.entry.reasoningCursor), dispose:() => host.remove() };
     }
     let current: Signal<ConversationEntry> | undefined;
     let rejectFactory: (() => void) | undefined;
@@ -35,6 +35,7 @@ export function reasoningBlock(
       const source = current = createSignal(row.entry);
       return {
         get rawText() { return valid() ? source.get().reasoning : undefined; },
+        get cursor() { return valid() ? source.get().reasoningCursor : undefined; },
         get text() { return valid() ? source.get().reasoning : undefined; },
         get running() { return valid() && !!source.get().streaming; },
         subscribe:source.subscribe,

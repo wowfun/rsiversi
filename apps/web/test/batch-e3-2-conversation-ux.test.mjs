@@ -2593,6 +2593,19 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
 // 6. Native `<dialog closedby="any">` ImageLightbox & Safe Markdown Images/Tables
 // =========================================================================
 
+function appendStream(host, copy) {
+  const render = streamMarkdown(host, copy);
+  let previous = "", cursor;
+  return text => {
+    if (text !== previous) {
+      cursor = {blockId:0, streamId:cursor?.streamId ?? Symbol(), appendSeq:(cursor?.appendSeq ?? 0) + 1,
+        appendedFrom:text.startsWith(previous) ? previous.length : 0};
+      previous = text;
+    }
+    render(text, cursor);
+  };
+}
+
 test("code copy reports only the latest write and allows new streaming text", async ctx => {
   ctx.mock.timers.enable({ apis: ["setTimeout"] });
   setLocale("en");
@@ -2600,7 +2613,7 @@ test("code copy reports only the latest write and allows new streaming text", as
   const host = doc.createElement("div");
   doc.body.append(host);
   const writes = [];
-  const update = streamMarkdown(host, text => {
+  const update = appendStream(host, text => {
     const write = Promise.withResolvers();
     writes.push({ text, ...write });
     return write.promise;
@@ -2633,7 +2646,7 @@ test("code copy reports only the latest write and allows new streaming text", as
 test("inline additions leave earlier tokens mounted and reparse unfinished markup", () => {
   const { doc } = createFakeDoc();
   const host = doc.createElement("div");
-  const update = streamMarkdown(host, () => {});
+  const update = appendStream(host, () => {});
   for (const prefix of ["", "- ", "### "]) {
     let source = prefix + "[Guide](https://example.com)";
     update(source);
@@ -2663,7 +2676,7 @@ test("inline additions leave earlier tokens mounted and reparse unfinished marku
 test("appending bullets keeps completed list items and replaces only a partial row", () => {
   const { doc } = createFakeDoc();
   const host = doc.createElement("div");
-  const update = streamMarkdown(host, () => {});
+  const update = appendStream(host, () => {});
   const start = "- **one**\r\n";
   update(start);
   const first = host.querySelector("li");
@@ -2682,7 +2695,7 @@ test("chat paragraphs preserve soft lines, blank separation and inert markup whi
   const { doc } = createFakeDoc();
   const host = doc.createElement("div");
   const source = "line one\r\nline two\n\nNew paragraph\n\n<div>[inert](https://example.com)</div>";
-  const update = streamMarkdown(host, () => {});
+  const update = appendStream(host, () => {});
   update("line one\r\nli");
   const first = host.firstChild;
   update(source);
@@ -2901,7 +2914,7 @@ test("workspace file links resolve only within the selected root and preserve so
 test("GFM stream treats an invalid closing fence as code and leaves incomplete math alone", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");
-  const stream = streamMarkdown(host);
+  const stream = appendStream(host);
   const start = "```diff\n+added\n-removed\n";
   stream(start);
   stream(start + "```ignored\nmore\n```");
@@ -2983,4 +2996,39 @@ test("the panel retains chosen order and places a new contribution after its reg
     ["build/run","build/check","tasks","activity","logs/details"]);
   assert.deepEqual(sectionOrder(["tasks","tasks","missing","activity"],registered),
     ["tasks","build/run","build/check","logs/details","activity"]);
+});
+
+test("only contiguous appends can retain the frozen Markdown prefix", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const update = streamMarkdown(host);
+  const start = "# Title\n\nFirst\n\nSecond\n\nThird";
+  let cursor = {streamId:Symbol(),blockId:1,appendSeq:1,appendedFrom:0};
+  update(start,cursor);
+  const title = host.firstChild;
+  let text = start;
+  for (const part of [" grows", " more"]) {
+    cursor = {...cursor,appendSeq:cursor.appendSeq+2,appendedFrom:text.length};
+    text += part;
+    update(text,cursor);
+    assert.equal(host.firstChild,title);
+  }
+  for (const change of [{appendSeq:cursor.appendSeq}, {appendedFrom:0}, {appendedFrom:text.length+80},
+    {streamId:Symbol()}, {blockId:2}]) {
+    const first = host.firstChild;
+    cursor = {...cursor,appendSeq:cursor.appendSeq+1,appendedFrom:text.length,...change};
+    text += "!";
+    update(text,cursor);
+    assert.notEqual(host.firstChild,first);
+    const fresh = doc.createElement("div");
+    renderSafeMarkdown(fresh,text);
+    assert.equal(host.textContent,fresh.textContent);
+  }
+  const before = host.firstChild;
+  update(text);
+  assert.equal(host.firstChild,before);
+  update(text + " settled");
+  assert.notEqual(host.firstChild,before);
+  update("# Corrected");
+  assert.equal(host.textContent,"Corrected");
 });

@@ -159,7 +159,10 @@ test("only the first page carries the accepted Fact head, including on reconnect
   assert.equal(next.after_seq,8);
   assert.equal(next.content.text,"AA");
   decoder.resetForReconnect();
-  assert.deepEqual(decoder.push(page),first);
+  const reconnected = decoder.push(page);
+  assert.notEqual(reconnected.textCursor.streamId,first.textCursor.streamId);
+  assert.deepEqual(reconnected,{...first,textCursor:{...first.textCursor,streamId:reconnected.textCursor.streamId}});
+  assert.deepEqual(next.textCursor,{...first.textCursor,appendSeq:2,appendedFrom:1});
 });
 
 test("settling an old Turn leaves the new Turn's reply with the same effect in place", () => {
@@ -445,7 +448,8 @@ test("settled and live transcripts project mixed blocks in index order", () => {
   const first = decoder.push(page);
   reconciler.applyLiveSnapshot(first, 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
-    { id: "assistant-t/e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected },
+    { id: "assistant-t/e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected,
+      textCursor:first.textCursor, reasoningCursor:first.reasoningCursor },
   ]);
   const suffix = [
     {k:"text",i:0,t0:1,s:["middle "]},
@@ -457,6 +461,10 @@ test("settled and live transcripts project mixed blocks in index order", () => {
   const next = decoder.push({...page,revision:2,after_seq:undefined,offset:records.length,events:all.length,
     encoded_bytes:page.encoded_bytes+500,records:suffix});
   assert.deepEqual(next.content,{text:"first middle third second last",reasoning:"why?"});
+  assert.notEqual(next.textCursor.streamId,first.textCursor.streamId);
+  assert.equal(next.textCursor.appendedFrom,0);
+  assert.equal(next.textCursor.blockId,0xffffffff);
+  assert.deepEqual(next.reasoningCursor,{...first.reasoningCursor,appendSeq:all.length,appendedFrom:3});
   assert.deepEqual(next.content,decodeSettledAttempt({v:2,records:all}));
   assert.deepEqual(first.content,expected);
 });
@@ -500,6 +508,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
       streaming: true,
       effectId: effect_id,
       turnId: turn_id,
+      textCursor:snap1.textCursor, reasoningCursor:snap1.reasoningCursor,
       text: "Hello, world! ",
       reasoning: "Analyzing invariants...",
     },
@@ -532,6 +541,8 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
   const snap2 = decoder.push(pagesRev2[1]);
   assert.ok(snap2);
   assert.deepEqual(snap1.content,{text:"Hello, world! ",reasoning:"Analyzing invariants..."});
+  assert.equal(snap2.reasoningCursor,snap1.reasoningCursor);
+  assert.deepEqual(snap2.textCursor,{...snap1.textCursor,appendedFrom:snap1.content.text.length,appendSeq:snap2.eventCount});
   const expectedFullText = `Hello, world! ${partA}${partB}`;
   reconciler.applyLiveSnapshot(snap2, 0);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
@@ -674,4 +685,21 @@ test("ModelLiveDecoder rejects out-of-order pages, non-monotonic revisions, and 
   const partialDecoder = new ModelLiveDecoder();
   assert.equal(partialDecoder.push(pages[0]), null);
   assert.throws(() => partialDecoder.finish(), /Incomplete multi-page/);
+});
+
+test("restarting a visible model block cannot reuse an append cursor of the same length", () => {
+  const decoder = new ModelLiveDecoder();
+  const [page] = buildModelLivePages({
+    revision:1, offset:0, status:{state:"streaming"}, eventCount:1,
+    pages:[[{k:"text",i:1,t0:0,s:["old"]}]],
+  });
+  const first = decoder.push(page);
+  const second = decoder.push({...page,after_seq:undefined,revision:2,offset:1,events:3,
+    encoded_bytes:page.encoded_bytes+200, records:[
+      {k:"event",t:1,e:{type:"content_started",index:1,content:{type:"text"}}},
+      {k:"text",i:1,t0:2,s:["new"]},
+    ]});
+  assert.equal(second.content.text,"new");
+  assert.equal(second.textCursor.appendedFrom,0);
+  assert.notEqual(second.textCursor.streamId,first.textCursor.streamId);
 });

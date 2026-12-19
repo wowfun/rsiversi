@@ -51,6 +51,25 @@ interface Transcript {
   readonly reasoning: string;
 }
 
+export interface AppendCursor {
+  readonly streamId: symbol;
+  readonly blockId: number;
+  readonly appendSeq: number;
+  readonly appendedFrom: number;
+}
+
+export interface LiveCursors {
+  textCursor?: AppendCursor;
+  reasoningCursor?: AppendCursor;
+}
+
+function advance(cursor: AppendCursor | undefined, blockId: number, appendSeq: number,
+  previous: string, current: string): AppendCursor | undefined {
+  if (!current) return;
+  if (cursor && previous.length === current.length) return cursor;
+  return {streamId:cursor?.streamId ?? Symbol(), blockId, appendSeq, appendedFrom:cursor ? previous.length : 0};
+}
+
 interface ModelBlock {
   index: number;
   kind: "text" | "reasoning" | "tool_call";
@@ -58,7 +77,7 @@ interface ModelBlock {
   finished: boolean;
 }
 
-export interface ModelLiveSnapshot {
+export interface ModelLiveSnapshot extends LiveCursors {
   id: string;
   after_seq: number;
   session_id: string;
@@ -90,6 +109,9 @@ class ModelContent {
   readonly #blocks = new Map<number, ModelBlock>();
   #ordered?: readonly ModelBlock[];
   #visible?: Transcript;
+  #dirty = false;
+  textCursor?: AppendCursor;
+  reasoningCursor?: AppendCursor;
 
   #start(index: number, kind: ModelBlock["kind"]): ModelBlock {
     const block = {index, kind, text: "", finished: false};
@@ -106,7 +128,12 @@ class ModelContent {
         if (!isValidU32(event.index) || (kind !== "text" && kind !== "reasoning" && kind !== "tool_call")) {
           throw new Error("Malformed content start");
         }
-        if (this.#blocks.get(event.index)?.text) this.#visible = undefined;
+        const replaced = this.#blocks.get(event.index);
+        if (replaced?.text) {
+          this.#dirty = true;
+          if (replaced.kind === "text") this.textCursor = undefined;
+          else this.reasoningCursor = undefined;
+        }
         this.#start(event.index, kind);
         return;
       }
@@ -134,21 +161,36 @@ class ModelContent {
     if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
     if (block.finished) throw new Error("ContentDelta after block end");
     if (text) {
+      // A delta to an earlier block inserts text before the visible suffix.
+      if (kind === "text" && this.textCursor && index < this.textCursor.blockId) this.textCursor = undefined;
+      if (kind === "reasoning" && this.reasoningCursor && index < this.reasoningCursor.blockId) this.reasoningCursor = undefined;
       block.text += text;
-      this.#visible = undefined;
+      this.#dirty = true;
     }
   }
 
-  transcript(): Transcript {
-    if (this.#visible) return this.#visible;
+  transcript(appendSeq?: number): Transcript {
+    if (!this.#dirty && this.#visible) return this.#visible;
     const blocks = this.#blocks.size < 2
       ? this.#blocks.values()
       : (this.#ordered ??= Array.from(this.#blocks.values()).sort((a, b) => a.index - b.index));
     let text = "", reasoning = "";
+    let textEnd = 0, reasoningEnd = 0;
     for (const block of blocks) {
-      if (block.kind === "text") text += block.text;
-      else if (block.kind === "reasoning") reasoning += block.text;
+      if (!block.text) continue;
+      if (block.kind === "text") {
+        text += block.text;
+        textEnd = block.index;
+      } else if (block.kind === "reasoning") {
+        reasoning += block.text;
+        reasoningEnd = block.index;
+      }
     }
+    if (appendSeq !== undefined) {
+      this.textCursor = advance(this.textCursor, textEnd, appendSeq, this.#visible?.text ?? "", text);
+      this.reasoningCursor = advance(this.reasoningCursor, reasoningEnd, appendSeq, this.#visible?.reasoning ?? "", reasoning);
+    }
+    this.#dirty = false;
     this.#visible = {text, reasoning};
     return this.#visible;
   }
@@ -170,7 +212,7 @@ class PrefixAccumulator {
   #decodedChars = 0;
   #lastElapsed = 0;
   #activePart: ActivePart | null = null;
-  readonly #content = new ModelContent();
+  readonly content = new ModelContent();
 
   #charge(length: number, limit: number) {
     this.#decodedChars += length;
@@ -197,10 +239,10 @@ class PrefixAccumulator {
         this.#charge(record.s.length, byteLimit);
         if (kind === "event_part") {
           part.json += record.s;
-          if (!record.more) this.#content.event(JSON.parse(part.json));
+          if (!record.more) this.content.event(JSON.parse(part.json));
         } else {
           const block = deltaBlockKind(kind);
-          this.#content.delta(record.i, block, block === "tool_call" ? "" : record.s);
+          this.content.delta(record.i, block, block === "tool_call" ? "" : record.s);
         }
         if (!record.more) {
           this.#lastElapsed = record.t;
@@ -247,7 +289,7 @@ class PrefixAccumulator {
         }
         if (!Number.isSafeInteger(elapsed)) throw new Error("Invalid delta timing gap");
         this.#charge(length, byteLimit);
-        this.#content.delta(record.i, blockKind, blockKind === "tool_call" ? "" : fragments.join(""));
+        this.content.delta(record.i, blockKind, blockKind === "tool_call" ? "" : fragments.join(""));
         this.#lastElapsed = elapsed;
         this.#eventCount += fragments.length;
         continue;
@@ -260,7 +302,7 @@ class PrefixAccumulator {
         if (record.t < this.#lastElapsed) {
           throw new Error("Model stream clock moved backwards");
         }
-        this.#content.event(record.e);
+        this.content.event(record.e);
         this.#lastElapsed = record.t;
         this.#eventCount += 1;
         continue;
@@ -279,7 +321,7 @@ class PrefixAccumulator {
         `Model prefix event count mismatch: decoded ${this.#eventCount}, expected ${expectedEvents}`,
       );
     }
-    return this.#content.transcript();
+    return this.content.transcript(expectedEvents);
   }
 }
 
@@ -404,6 +446,7 @@ export class ModelLiveDecoder {
     current.prefix.appendRecords(records, current.encoded_bytes);
     this.#current = current;
     if (++current.index < current.count) return null;
+    const content = current.prefix.snapshot(current.events);
     return {
       id: current.id,
       after_seq: current.after_seq,
@@ -413,7 +456,9 @@ export class ModelLiveDecoder {
       purpose: current.purpose,
       revision: current.revision,
       eventCount: current.events,
-      content: current.prefix.snapshot(current.events),
+      content,
+      textCursor: current.prefix.content.textCursor,
+      reasoningCursor: current.prefix.content.reasoningCursor,
       encodedBytes: current.encoded_bytes,
       status: current.status,
     };
@@ -426,7 +471,7 @@ export class ModelLiveDecoder {
   }
 }
 
-interface LiveMessage {
+interface LiveMessage extends LiveCursors {
   id: string;
   role: "assistant";
   streaming: true;
@@ -473,6 +518,8 @@ export class LiveTurnReconciler {
       streaming: true,
       effectId: effect_id,
       turnId: snapshot.turn_id,
+      textCursor: snapshot.textCursor,
+      reasoningCursor: snapshot.reasoningCursor,
       text,
       reasoning,
     });

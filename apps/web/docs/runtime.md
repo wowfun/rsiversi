@@ -307,7 +307,14 @@ page order and the last complete revision under the
 The decoder checks the declared prefix bound and event offset before publishing
 a complete snapshot. The decoder owns mutable block state. A snapshot
 exposes only the immutable text and reasoning in block index order, using
-the same projection as a settled attempt. The first observation establishes
+the same projection as a settled attempt. Each visible text and reasoning
+append carries a local cursor (`streamId`, `blockId`, `appendSeq`,
+`appendedFrom`). Only the same stream and block, an advancing sequence and
+an exact previous length authorize continuing the Markdown tail. A replaced
+block or snapshot, an edit before the tail, a missed append or divergent
+settlement discards the tail and parses from the beginning. Reference
+definitions can invalidate even earlier blocks. Cursors never cross the wire.
+The first observation establishes
 a running reply. Later timing, usage and argument fragments advance the
 decoder without rebuilding or republishing that projection. A Turn terminal or stream error cannot
 cancel a queued update from a complete live revision. When the matching

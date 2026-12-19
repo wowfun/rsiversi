@@ -1,6 +1,7 @@
 import { Marked, type MarkedToken, type Token, type Tokens } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import { decodeHTMLStrict } from "entities/decode";
+import type { AppendCursor } from "../models/model-live.ts";
 import { workspaceLink } from "../features/files/file-path.ts";
 import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
 import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
@@ -118,7 +119,7 @@ export interface MarkdownFiles {
 }
 
 export interface MarkdownStream {
-  (markdown: string): void;
+  (markdown: string, cursor?: AppendCursor): void;
   open?: FenceBlock;
   fences?: {
     reset(): void;
@@ -379,28 +380,34 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
   let before: Token[] | undefined;
   let retained = 0;
   let previous = "";
+  let prior: AppendCursor | undefined;
   let references = false;
-  const stream: MarkdownStream = markdown => {
-    if (markdown === previous) return;
-    const reset = !previous || !markdown.startsWith(previous) || references
-      || /(?:^|\n) {0,3}\[[^\]\n]+\]:/.test(markdown.slice(offset));
-    if (reset) {
-      references = /(?:^|\n) {0,3}\[[^\]\n]+\]:/.test(markdown);
+  const definition = /(?:^|\n) {0,3}\[[^\]\n]+\]:/;
+  const stream: MarkdownStream = (markdown, cursor) => {
+    if (cursor ? cursor === prior : markdown === previous) return;
+    const append = prior && cursor && cursor.streamId === prior.streamId && cursor.blockId === prior.blockId
+      && cursor.appendSeq > prior.appendSeq && cursor.appendedFrom === previous.length;
+    const from = previous.length;
+    prior = cursor;
+    previous = markdown;
+    if (append && stream.open && !/[`~\r]/.test(markdown.charAt(from - 1))) {
+      const delta = markdown.slice(from);
+      if (!/[`~\r]/.test(delta)) {
+        const block = stream.open;
+        block.source.appendData(delta);
+        block.highlight?.(delta);
+        stream.fences?.update(true);
+        return;
+      }
+    }
+    if (!append || references || definition.test(markdown.slice(offset))) {
+      references = definition.test(markdown);
       stream.fences?.reset();
       stream.open = undefined;
       container.replaceChildren();
       offset = 0;
       before = undefined;
       retained = 0;
-    }
-    const delta = markdown.slice(previous.length);
-    previous = markdown;
-    if (stream.open && delta && !/[`~\r]/.test(delta) && !/[`~\r]$/.test(stream.open.source.data)) {
-      const block = stream.open;
-      block.source.appendData(delta);
-      block.highlight?.(delta);
-      stream.fences?.update(true);
-      return;
     }
     const source = markdown.slice(offset);
     const tokens = parse(source, true);

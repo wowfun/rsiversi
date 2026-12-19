@@ -1395,7 +1395,31 @@ const app = mountWorkbenchApp(document.getElementById("root"), { controller, slo
 await controller.initialize();
 await controller.selectSession("sess_a");
 
+const {ModelLiveDecoder} = await import('/document/assets/models/model-live.js');
 window.__E2E__ = {
+  textStream() {
+    const decoder = new ModelLiveDecoder();
+    let source = "", events = 0, cursor;
+    return text => {
+      if (source === text) return cursor;
+      if (!text.startsWith(source)) {
+        decoder.resetForReconnect();
+        source = "";
+        events = 0;
+        cursor = undefined;
+      }
+      if (!text) return;
+      cursor = decoder.push({
+        session_id:"sess_a",turn_id:"turn",effect_id:"reply",purpose:"conversation",
+        revision:events+1,after_seq:events ? undefined : 0,offset:events,count:1,index:0,
+        events:events+1,encoded_bytes:128+text.length*4,status:{state:"streaming"},
+        records:[{k:"text",i:0,t0:events,s:[text.slice(source.length)]}],
+      }).textCursor;
+      events++;
+      source = text;
+      return cursor;
+    };
+  },
   wsA,
   wsB,
   controller,
@@ -9430,8 +9454,9 @@ async function checkReplyImages(context, origin, locale) {
           },
         });
       };
+      const append=env.textStream();
       env.picture=(text,streaming=true)=>{
-        const entry={id:"graph",turnId:"plot",role:"assistant",streaming,text};
+        const entry={id:"graph",turnId:"plot",role:"assistant",streaming,text,textCursor:streaming ? append(text) : undefined};
         env.controller.store.setState(s=>({...s,entries:streaming?[]:[entry],liveEntries:streaming?[entry]:[]}));
       };
       const zh=locale!=="en";
@@ -9495,8 +9520,9 @@ async function checkFenceLayers(context, origin, locale) {
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.fences=[];
+      const append=env.textStream();
       env.grow=(text,live=true)=>{
-        const entry={id:"code",turnId:"t",factSeq:2,role:"assistant",text,streaming:live};
+        const entry={id:"code",turnId:"t",factSeq:2,role:"assistant",text,streaming:live,textCursor:live ? append(text) : undefined};
         env.controller.store.setState(s=>({...s,activeSessionRunning:live,
           entries:live?[]:[entry],liveEntries:live?[entry]:[],
         }));
@@ -14675,9 +14701,11 @@ async function checkStreamingMarkdown(page) {
     const {renderSafeMarkdown, renderedMarkdownPrefix} = await import('/document/assets/plugins/markdown.js');
     const store = window.__E2E__.controller.store;
     const prefix = '# Heading\r\n\n```js\r\nanswer()\r\n```\r\n';
+    const append=window.__E2E__.textStream();
     function show(text, reasoning = '') {
+      const textCursor=append(text);
       store.setState(state => ({...state, viewMode:'chat', liveEntries:[
-        {id:'stream-markdown',role:'assistant',streaming:true,text,reasoning},
+        {id:'stream-markdown',role:'assistant',streaming:true,text,reasoning,textCursor},
       ]}));
       return document.querySelector('[data-entry-id="stream-markdown"] .rsi-entry-body');
     }
@@ -14845,7 +14873,9 @@ async function checkCodeFenceHighlights(page) {
     const tokens = kind => Array.from(CSS.highlights.get('rsi-md-' + kind) ?? []);
     const source = node => tokens('kw').filter(range => range.startContainer === node);
     try {
-      const stream = streamMarkdown(host, () => {});
+      const render = streamMarkdown(host, () => {});
+      const append=window.__E2E__.textStream();
+      const stream=text=>render(text,append(text));
       const prefix = '```typescript\nconst n = 1;\nret';
       stream(prefix);
       const text = host.querySelector('pre code').firstChild;
@@ -14867,7 +14897,7 @@ async function checkCodeFenceHighlights(page) {
       clearReviewHighlights();
       other.remove();
       const retained = source(text).length;
-      stream('Replaced');
+      render('Replaced');
       return { offscreen, growing, stable, counts, retained, released:source(text).length === 0 };
     } finally { host.remove(); }
   });
