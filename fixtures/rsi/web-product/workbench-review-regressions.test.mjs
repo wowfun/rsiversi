@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkReviewRows(context, serverOrigin, locale);
     await checkRightbar(context, serverOrigin, locale);
     await checkInspectorGuide(context, serverOrigin, locale);
     await checkTabMenu(context, serverOrigin, locale);
@@ -6259,6 +6260,62 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkReviewRows(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:800});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.app.dock.selectRightTab({kind:"builtin",tab:"review"});
+      env.reviewSummary={id:"short-fragments"};
+      env.largeReview={counts:{added:180,removed:0},text:Array.from({length:180},(_,i)=>
+        "@@ -0,0 +"+(i+1)+" @@\n+fragment "+(i+1)+(i===1?" sample".repeat(32):"")+"\n").join("")};
+      return env.controller.loadDiffReview({kind:"open",path:"two.txt"});
+    });
+    const pageBody=page.locator('[data-diff-view="unified"]');
+    const lines=pageBody.locator(".rsi-diff-add");
+    await lines.first().waitFor();
+    assert.equal(await lines.count(),48);
+    const metrics=await pageBody.evaluate(el=>{
+      const rows=el.querySelectorAll(".rsi-diff-add");
+      const range=new Range();
+      range.selectNodeContents(rows[0]);
+      const selection=window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const text=selection.toString();
+      selection.removeAllRanges();
+      el.scrollLeft=96;
+      return {elements:el.querySelectorAll("*").length,scroll:el.scrollLeft,
+        full:Math.abs(rows[0].offsetWidth-el.scrollWidth)<=1 && rows[0].offsetWidth===rows[1].offsetWidth,text};
+    });
+    console.info("review rows",JSON.stringify(metrics));
+    assert(metrics.full && metrics.scroll===96);
+    assert.equal(metrics.text,"+fragment 1");
+    const touchTargets=await page.locator(".rsi-diff-toolbar button,.rsi-review-files button,.rsi-review-files select").evaluateAll(nodes=>
+      nodes.map(el=>el.getBoundingClientRect().height));
+    console.info("review targets",JSON.stringify(touchTargets));
+    if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(touchTargets.every(h=>h>=44));
+    const pager=page.locator(".rsi-diff-pager");
+    await pager.locator("button").last().click();
+    await lines.first().filter({hasText:"+fragment 49"}).waitFor();
+    assert.equal(await pageBody.evaluate(el=>el.scrollLeft),0);
+    await pager.locator("button").first().click();
+    await page.locator('[data-diff-mode="split"]').click();
+    const split=page.locator('[data-diff-view="split"]');
+    assert.equal(await split.locator(".rsi-diff-empty").count(),48);
+    const first=split.locator(".rsi-diff-add").first();
+    const blank=split.locator(".rsi-diff-empty").first();
+    const [left,right]=await Promise.all([blank.boundingBox(),first.boundingBox()]);
+    assert.equal(left.y,right.y);
+    assert.equal(left.height,right.height);
+    if(process.env.RSI_WEB_REPORT) await split.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-grid-"+locale+".png")});
+    await page.locator('[data-diff-mode="unified"]').click();
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"review-one-"+locale+".png")});
   } finally { await page.close(); }
 }
 

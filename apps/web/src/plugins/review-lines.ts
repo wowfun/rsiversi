@@ -183,6 +183,15 @@ export function renderReviewLines(
     unifiedBtn.setAttribute("aria-pressed", String(view.mode === "unified"));
     splitBtn.setAttribute("aria-pressed", String(view.mode === "split"));
     body.dataset.diffView = view.mode;
+    if (split) {
+      body.removeAttribute("tabindex");
+      body.removeAttribute("role");
+      body.removeAttribute("aria-label");
+    } else {
+      body.tabIndex = 0;
+      body.setAttribute("role", "region");
+      body.setAttribute("aria-label", t("review.unified"));
+    }
   }
 
   function paint(page: number): void {
@@ -244,27 +253,23 @@ export function renderReviewLines(
         warning.textContent = t("review.truncatedLine");
         parent.append(warning);
       }
-      const pre = doc.createElement("pre");
-      pre.className = "rsi-diff-lines";
-      parent.append(pre);
-      return pre;
     }
 
-    const columns = split ? [column("left"), column("right")] as const : null;
-    if (columns) followScroll(...columns);
+    const left = split ? column("left") : undefined;
+    const right = split ? column("right") : undefined;
+    if (left && right) followScroll(left, right);
+    const before = left ?? contents;
     let active: ParsedDiffHunk | undefined;
-    let before: HTMLPreElement;
-    let after: HTMLPreElement;
     for (const block of pageBlocks(hunks, layout[page - 1]!, split)) {
       const {hunk} = block;
       if (hunk !== active) {
         active = hunk;
-        before = section(columns?.[0] ?? contents, hunk);
-        if (columns) after = section(columns[1], hunk);
+        section(before, hunk);
+        if (right) section(right, hunk);
       }
       if (!block.count) continue;
-      before!.append(cell(block, split ? block.left : block.left ?? block.right, "old"));
-      if (columns) after!.append(cell(block, block.right, "new"));
+      before.append(cell(block, split ? block.left : block.left ?? block.right, "old"));
+      if (right) right.append(cell(block, block.right, "new"));
     }
     body.replaceChildren(contents);
     applyCssHighlights(highlightTargets, lang);
@@ -316,6 +321,7 @@ export function renderReviewLines(
       }
       view.page = page;
       paint(page);
+      body.scrollLeft = 0;
       container.scrollTop = 0;
       if ((page === 1 && doc.activeElement === previous) || (page === pages && doc.activeElement === next)) {
         field.focus({ preventScroll: true });

@@ -508,14 +508,18 @@ even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
 units display as plain text. Syntax highlights belong to the mounted review
 and leave the document registry when the user closes or replaces it.
 Lines of one kind within a hunk share a selectable text block. Empty
-lines keep their line number and sign. A page shows up to 5,000 rows.
+lines keep their line number and sign. All Unified hunks on a page
+use one horizontal scroll position and one line width. The background
+of a short change covers that full width. Each page starts at the
+leading edge. Text selection excludes the line number gutter. A page shows up to 5,000 rows.
 Up to 48 hunk headers fit on a page, including headers of empty hunks.
 Within those hunks, up to 512 groups fit before the next page. This
 keeps ordinary multi-edit hunks together and limits the number of
 elements for patches that alternate changes on every line. A replacement
 counts as one group, even when one side is longer. Layout and page
-controls stay reachable while scrolling. Changing either starts at the
-top of the selected page.
+controls stay reachable while scrolling. File, page and layout controls
+are at least 44 CSS pixels tall on touch screens. Changing the page or
+layout starts at the top of the selected page.
 Split aligns each run of deletions with the following additions before
 paging, including replacements longer than a page. A context line occupies both columns and unpaired changes leave
 the opposite cell empty. In Split, Before and After are two named,

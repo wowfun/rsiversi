@@ -306,7 +306,7 @@ body {
 
 code,
 pre,
-.rsi-diff-lines,
+[data-diff-view],
 .rsi-terminal-view {
   text-autospace: no-autospace;
 }
@@ -3016,13 +3016,12 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   text-align: left;
 }
 
-.rsi-md-codeblock pre,
-.rsi-diff-lines {
+.rsi-md-codeblock pre {
   overflow-x: auto;
   margin: 0;
   padding: 8px;
 }
-.rsi-md-codeblock pre, .rsi-md-inline-code, .rsi-diff-lines, .rsi-tool-result pre {
+.rsi-md-codeblock pre, .rsi-md-inline-code, [data-diff-view], .rsi-tool-result pre {
   font-family: var(--rsi-code-font); font-size: var(--rsi-code-font-size);
 }
 .rsi-md-codeblock pre code, .rsi-surface-code code { font: inherit; }
@@ -3372,7 +3371,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-diff-pager button { min-inline-size: 32px; font-size: 18px; padding: 2px 6px; }
 .rsi-diff-pager button:disabled { opacity: .45; cursor: default; }
 @media (pointer: coarse) {
-  .rsi-diff-pager button, .rsi-diff-pager input { min-block-size: 44px; }
+  :is(button, select)[data-review-control],
+  .rsi-diff-tools :is(button, input) { min-block-size: 44px; }
   .rsi-diff-pager button { min-inline-size: 44px; }
 }
 
@@ -3419,17 +3419,20 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   min-block-size: 0;
   flex: 1 0 6lh;
 }
-[data-diff-side] {
-  overflow: scroll;
-  overscroll-behavior: contain;
+[data-diff-view="unified"], [data-diff-side] {
+  overflow-x: auto;
   display: grid;
   grid-template-columns: minmax(max-content, 100%);
   align-content: start;
   white-space: pre;
   outline-offset: -2px;
 }
+[data-diff-side] {
+  overflow: scroll;
+  overscroll-behavior: contain;
+}
 [data-diff-side] + [data-diff-side] { border-inline-start: 1px solid var(--rsi-border); }
-[data-diff-side] .rsi-diff-lines { overflow: visible; }
+.rsi-diff-line + .rsi-diff-header, .rsi-diff-cell + .rsi-diff-header { margin-block-start: 8px; }
 .rsi-diff-cell { line-height: 1.5; }
 .rsi-diff-empty {
   background: var(--rsi-surface-muted);
