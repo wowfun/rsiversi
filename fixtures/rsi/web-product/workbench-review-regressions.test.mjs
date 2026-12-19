@@ -1447,6 +1447,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkToolImages(context, serverOrigin, locale);
     await checkSentImages(context, serverOrigin, locale);
     await checkUserExtensions(context, serverOrigin, locale);
     await checkMaskLifetime(context, serverOrigin, locale);
@@ -6226,6 +6227,73 @@ async function checkAuxiliaryMasks(context, origin) {
   } finally { await page.close(); }
 }
 
+async function checkToolImages(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const image=width=>({type:"image",media:{id:"e".repeat(64),width,height:24,bytes:121,mime:"image/png"}});
+      const tool=(seq,content)=>({
+        id:"p"+seq,turnId:"a",role:"tool",toolName:"picture",text:"",factSeq:seq,toolResult:{value:null,content},
+      });
+      env.controller.store.setState(s=>({...s,entries:[
+        {id:"u",role:"user",text:"Generate",factSeq:1,turnId:"a"},
+        tool(2,[image(36)]),tool(3,[image(80),{type:"text",text:"Literal <img>"},image(100)]),
+      ]}));
+      env.galleries=[];
+      env.slots.forGeneration("media@1","media").register({
+        id:"images",slot:"tool.call.images",order:1,render(host,ctx) {
+          env.galleries.push(ctx);
+          const b=document.createElement("button");
+          b.dataset.gallery=ctx.props.align;
+          b.textContent=ctx.props.images.map(item=>item.width).join(" + ");
+          host.append(b);
+        },
+      });
+    });
+    const first=page.locator('[data-entry-id="p2"]');
+    const second=page.locator('[data-entry-id="p3"]');
+    const toggle=row=>row.locator(".rsi-tool-result > summary");
+    const live=()=>page.evaluate(()=>window.__E2E__.galleries.map(c=>c.isActionValid()));
+    const count=()=>page.evaluate(()=>window.__E2E__.rpcLog.length);
+    const fold=page.locator('[data-action="toggle-turn-fold"][aria-expanded="false"]');
+    if (await fold.isVisible()) await fold.click();
+    await first.waitFor();
+    const before=await count();
+    if (await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) {
+      assert((await toggle(first).boundingBox()).height>=44);
+    }
+    assert.deepEqual(await live(),[]);
+    await toggle(first).press("Enter");
+    await first.locator("[data-gallery=start]").waitFor();
+    assert((await first.innerText()).includes("36 × 24"));
+    assert(!(await first.innerText()).includes("e".repeat(64)));
+    await toggle(second).press("Enter");
+    await second.locator("[data-gallery=start]").waitFor();
+    assert.equal(await second.locator("[data-gallery=start]").innerText(),"80 + 100");
+    assert((await second.innerText()).includes("Literal <img>"));
+    assert.equal(await second.locator("img").count(),0);
+    await toggle(second).press("Enter");
+    await second.locator("[data-gallery=start]").waitFor({state:"detached"});
+    assert.deepEqual(await live(),[true,false]);
+    await page.evaluate(()=>window.__E2E__.slots.forGeneration("feed@1","feed").register({
+      id:"feed",slot:"conversation.chat.flow",order:1,render(host){host.textContent="Replacement"},
+    }));
+    assert.deepEqual(await live(),[false,false]);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("feed@1"));
+    await first.locator("[data-gallery=start]").focus();
+    assert.deepEqual(await live(),[false,false,true]);
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("media@1"));
+    assert(await toggle(first).evaluate(el=>document.activeElement===el));
+    assert((await first.innerText()).includes(locale==="en"?"121 bytes":"121 字节"));
+    assert.deepEqual(await live(),[false,false,false]);
+    assert.equal(await count(),before);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"tool-images-"+locale+".png")});
+  } finally { await page.close(); }
+}
+
 async function checkSentImages(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -6502,6 +6570,7 @@ async function checkReasoningBody(context, origin, locale) {
         else owner.register({id:name,slot:"conversation.chat.reasoning.body",order:1,render});
       };
       env.installBody("default",true);
+      env.previousView=env.controller.preferences.displayStore.getSnapshot().transcript_view;
       env.controller.preferences.setDisplay("transcript_view","verbose");
       env.controller.store.setState(s=>({...s,activeSessionRunning:true,liveEntries:[
         {id:"reply",turnId:"task",role:"assistant",text:"Report",reasoning:"Step 0",streaming:true},
@@ -6587,6 +6656,10 @@ async function checkReasoningBody(context, origin, locale) {
     const expired=await records();
     assert(expired.every(row=>!row[2]&&!row[3]));
     console.info("reasoning bodies",JSON.stringify(expired));
+    await page.evaluate(()=>{
+      const {controller,previousView}=window.__E2E__;
+      controller.preferences.setDisplay("transcript_view",previousView);
+    });
   } finally { await page.close(); }
 }
 

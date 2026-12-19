@@ -1,5 +1,6 @@
 import type { SlotAuthorityHandle, SlotOutletController, SlotRegistry } from "../../kernel/slots.ts";
 import type { SlotName } from "../../kernel/slot-catalog.ts";
+import type { createToolDisclosure } from "./tool-output.ts";
 import type { TurnTail } from "./process-folding.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 
@@ -13,6 +14,7 @@ export interface MessageRow {
     release(): void;
     setChat(active: boolean): void;
   };
+  tool?: ReturnType<typeof createToolDisclosure>;
   actions?: HTMLElement;
   bodyEl?: HTMLElement;
   renderedMode?: "chat" | "trajectory";
@@ -54,6 +56,7 @@ export function releaseGallery(row: MessageRow) {
 }
 
 export function releaseMessage(row: MessageRow) {
+  row.tool?.setMounted(false);
   releaseGallery(row);
   releaseUser(row);
   row.reasoning?.setChat(false);
@@ -211,6 +214,7 @@ export function createMessageSlots(
     const visible = mode === "chat";
     for (const row of rows.values()) {
       if (!row.el.parentNode) continue;
+      row.tool?.setMounted(!!mode);
       row.reasoning?.setChat(visible);
       if (row.entry.role === "user") {
         if (visible) updateUser(row);

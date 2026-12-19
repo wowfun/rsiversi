@@ -2298,7 +2298,6 @@ export function mountWorkbenchApp(
     hydrated?: boolean;
     showReasoning?: boolean;
     renderedLocale?: string;
-    tool?: ReturnType<typeof createToolDisclosure>;
   };
   const copyText = (text: string) => bridge.copyText(text);
   const actionCards = createActionCards(panes, controller, copyText, () => {
@@ -2506,7 +2505,8 @@ export function mountWorkbenchApp(
       article.append(actions);
     } else if (entry.role === "tool") {
       row.tool = createToolDisclosure(doc, entry,
-        composition.handles["tool.call.toolview"], controller.recordedToolFor(entry));
+        composition.handles["tool.call.toolview"], controller.recordedToolFor(entry),
+        composition.handles["tool.call.images"]);
       row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
@@ -2579,10 +2579,7 @@ export function mountWorkbenchApp(
     const clearRows = () => {
       userTextRenderer.conceal(root);
       messages?.clearTurns();
-      for (const row of reconciledEntries.values()) {
-        row.tool?.setMounted(false);
-        releaseMessage(row);
-      }
+      for (const row of reconciledEntries.values()) releaseMessage(row);
       reconciledEntries.clear();
     };
     let previous: ConversationEntry[] | undefined;
@@ -2805,7 +2802,6 @@ export function mountWorkbenchApp(
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {
             if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, filtering);
-            row.tool?.setMounted(false);
             releaseMessage(row);
           }
         }
@@ -3135,7 +3131,7 @@ export function mountWorkbenchApp(
     const changed = displayedChat !== chat;
     if (changed) {
       displayedChat = chat;
-      if (!chat) durableRows.messages?.show();
+      if (!chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
       chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
       syncStatistics();

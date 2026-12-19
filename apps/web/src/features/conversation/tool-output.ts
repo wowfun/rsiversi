@@ -8,8 +8,14 @@ function record(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+type RecordedImage = {id:string; mime:string; width:number; height:number; bytes:number};
+
 /** Build a settled result on disclosure. All content comes from the recorded call. */
-export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "toolName" | "toolResult" | "isError" | "text">): HTMLElement {
+export function renderToolOutput(
+  doc: Document,
+  entry: Pick<ConversationEntry, "toolName" | "toolResult" | "isError" | "text">,
+  gallery?: (parent: HTMLElement, images: RecordedImage[]) => void,
+): HTMLElement {
   const body = doc.createElement("div");
   body.className = "rsi-tool-output";
   const result = entry.toolResult;
@@ -20,11 +26,21 @@ export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "
     parent.append(el);
     return el;
   };
+  const content = result?.content;
+  let images: RecordedImage[] | undefined;
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block?.type === "image" && block.media) (images ??= []).push(block.media);
+    }
+  }
   const recordedText = () => {
-    const content = result?.content;
-    return Array.isArray(content)
-      ? content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n")
-      : "";
+    if (!Array.isArray(content)) return "";
+    let output: string | undefined;
+    for (const block of content) {
+      if (block?.type !== "text" || typeof block.text !== "string") continue;
+      output = output === undefined ? block.text : output + "\n" + block.text;
+    }
+    return output ?? "";
   };
   switch (entry.toolName) {
     case "external_agent": {
@@ -143,8 +159,18 @@ export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "
     }
   }
   if (!body.hasChildNodes()) {
-    body.classList.add("rsi-tool-preview");
-    text("pre", recordedText() || entry.text || JSON.stringify(result ?? {}, null, 2));
+    const structured = images ? result?.value : result ?? {};
+    const output = recordedText() || entry.text || (structured != null && JSON.stringify(structured, null, 2));
+    if (output) {
+      const preview = text("pre", output);
+      (images ? preview : body).classList.add("rsi-tool-preview");
+    }
+  }
+  if (images) {
+    gallery?.(body, images);
+    for (const {mime, width, height, bytes} of images) {
+      text("p", t("tool.imageInfo", {mime, width, height, bytes}));
+    }
   }
   return body;
 }
@@ -213,6 +239,7 @@ export function createToolDisclosure(
   entry: ConversationEntry,
   owner?: SlotAuthorityHandle,
   read?: ReadRecordedTool,
+  imageView?: SlotAuthorityHandle,
 ) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
@@ -253,14 +280,25 @@ export function createToolDisclosure(
   function sync() {
     if (element.open && mounted) {
       if (outlet || output.hasChildNodes()) return;
-      const fallback = () => renderToolOutput(doc, entry);
       if (owner) outlet = owner.mountOutlet(output, {
         entryKey: name,
         instanceId: entry.id,
         props: {toolName: entry.toolName, effectId: entry.effectId, result: entry.toolResult, text:entry.text},
-        fallback,
+        mountFallback(host) {
+          let gallery: SlotOutletController | undefined;
+          host.replaceChildren(renderToolOutput(doc, entry, imageView && ((parent, images) => {
+            const container = doc.createElement("div");
+            parent.append(container);
+            gallery = imageView.mountOutlet(container, {
+              props:{images, align:"start"},
+              onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
+            });
+          })));
+          return gallery?.dispose;
+        },
+        onSelection:(_, focused) => { if (focused) summary.focus({preventScroll:true}); },
       });
-      else output.append(fallback());
+      else output.append(renderToolOutput(doc, entry));
       if (read) {
         raw = recordedResult(doc, read);
         element.append(raw.element);

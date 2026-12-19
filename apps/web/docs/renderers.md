@@ -309,6 +309,15 @@ and enforce the complete client composition contract:
   Copy and attachments stay with the row. Leaving native Chat or evicting
   a row retires its renderers and conceals revealed values. Imports,
   inherited messages and Trajectory use the native text renderer.
+- An open, mounted Tool result in the native transcript offers
+  `tool.call.toolview` keyed by the recorded Tool name. Its default
+  presents `tool.call.images` for image content with `images` in
+  recorded order and `align: "start"`. The renderer receives Media
+  references, with no authority to resolve an ID to bytes. The recorded
+  dimensions, MIME type and byte count remain visible with any gallery.
+  Tool disclosure summaries have a minimum 44 px touch target in both
+  transcript views. Replacing the Tool view, closing the result or hiding the native
+  transcript releases its children and returns to the default on removal.
 - Sent image previews in native Chat use `conversation.chat.user.images`
   above the bubble. An expanded Trajectory record uses
   `conversation.trajectory.images`. Each gallery receives the available

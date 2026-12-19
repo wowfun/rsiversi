@@ -1724,7 +1724,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   & .rsi-tool-result { padding-inline-start: 4px; border: 0; }
   & .rsi-tool-result summary { padding-block: 8px; }
   @media (pointer: coarse) {
-    & .rsi-record-toggle, & .rsi-tool-result summary { min-height: 44px; }
+    & .rsi-record-toggle { min-height: 44px; }
   }
 }
 .rsi-trajectory-filter {
@@ -4745,6 +4745,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 
 .rsi-tool-result { border-left: 2px solid var(--rsi-border); padding-inline-start: 12px; }
 .rsi-tool-result summary { cursor: pointer; font-weight: 500; }
+@media (pointer: coarse) {
+  .rsi-tool-result summary { min-height: 44px; padding-block: 10px; }
+}
 .rsi-tool-result summary bdi {
   display: inline-block;
   max-inline-size: 72%;

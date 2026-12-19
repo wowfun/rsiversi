@@ -630,7 +630,9 @@ or close receipt names the operation, endpoint, state observed at that moment
 and local conversation ID. These snapshots do not imply a live connection,
 an accepted permission or a successful task. History and unrecognized
 receipts retain their original output. An unknown tool retains its textual
-or structured result. These recorded outputs require no follow-up read.
+or structured result. For Tool images, the [recorded gallery](renderers.md)
+keeps the media information readable alongside text or structured output.
+These recorded outputs require no follow-up read.
 For a paired local Tool, opening Raw result requests a literal preview and
 the declaration that applied at invocation time. The view marks truncated
 output and shows contract mismatches. A successful disclosure temporarily
