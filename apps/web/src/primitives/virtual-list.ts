@@ -413,7 +413,7 @@ export function createVirtualList<T, M extends string = string>(
   };
 
   const onScroll = () => {
-    if (disposed || !virtualized) return;
+    if (disposed || !virtualized || host.hidden) return;
     const remaining = remainingScroll(scrollPort);
     pinnedToEnd = remaining <= FOLLOW_DISTANCE;
     if (reconcile(false) && pinnedToEnd) {

@@ -100,6 +100,7 @@ import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../ker
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution, type SlotName, type SlotOutletController } from "../kernel/slots.ts";
+import { createSignal, type Signal } from "../kernel/store.ts";
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
   WorkbenchController,
@@ -833,12 +834,15 @@ export function mountWorkbenchApp(
   let frameHero = false;
   mainArea.append(replacement, topbar, errorBanner, trajectoryTools, heroFrame ? frame : conversationBody);
 
+  function sessionCwd(state: WorkbenchModelState) {
+    return state.activeSummary?.cwd || state.activeWorkspace?.path;
+  }
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
     sessionPanel.update({
       sessionId: transcript.hidden ? null : state.activeSessionId,
       viewMode: state.viewMode,
-      cwd: state.activeSummary?.cwd || state.activeWorkspace?.path,
+      cwd: sessionCwd(state),
       location: state.activeWorkspace?.location,
       workspacePluginCount: state.mountedWorkspacePlugins.length,
       activeSessionRunning: state.activeSessionRunning,
@@ -2970,7 +2974,9 @@ export function mountWorkbenchApp(
     };
   };
   const durableRows = makeTranscriptRows("current");
-  transcript.append(durableRows.root, surfaceStrip);
+  const flowHost = doc.createElement("div");
+  flowHost.hidden = true;
+  transcript.append(flowHost, durableRows.root, surfaceStrip);
 
   function mountInheritedHistory() {
     const rows = makeTranscriptRows("inherited");
@@ -3002,27 +3008,65 @@ export function mountWorkbenchApp(
     if (transferFocus) transcript.focus({preventScroll:true});
   };
 
+  function flowSnapshot(state: WorkbenchModelState) {
+    return {
+      entries:state.entries, inheritedEntries:state.inheritedEntries, liveEntries:state.liveEntries,
+      pendingInputs:state.queue.items, cwd:sessionCwd(state),
+    };
+  }
+
+  let flowSource: Signal<ReturnType<typeof flowSnapshot>> | undefined;
+  let nativeOffset: number | undefined;
+  const chatFlow = composition.handles["conversation.chat.flow"]?.mountOutlet(flowHost, {
+    visible:false,
+    props(valid) {
+      const source = flowSource = createSignal(flowSnapshot(controller.store.getSnapshot()));
+      return {flow:{getSnapshot:() => valid() ? source.get() : null, subscribe:source.subscribe}};
+    },
+    onSelection(host, restore) {
+      if (!host) flowSource = undefined;
+      const replaced = !!host;
+      if (durableRows.root.hidden !== replaced) {
+        restore ||= transcript.contains(doc.activeElement) && doc.activeElement !== earlierHistory;
+        if (replaced) nativeOffset = transcript.scrollTop;
+        durableRows.root.hidden = replaced;
+        if (inheritedHistory) {
+          inheritedHistory.rows.root.hidden = replaced;
+          inheritedHistory.divider.hidden = replaced;
+        }
+        if (replaced) {
+          lastDurableTurns = [];
+          turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
+        } else if (!transcript.hidden && displayedChat && displayedChat === controller.store.getSnapshot().activeSessionId) {
+          renderTranscript();
+        }
+      }
+      if (restore) transcript.focus({preventScroll:true});
+    },
+  });
+
   const renderTranscript = (prepended = false, controlsChanged = false, foldOnly = false) => {
     const state = controller.store.getSnapshot();
-    const locale = localeStore.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
     if (sessionChanged) {
       previousTranscriptSessionId = state.activeSessionId;
+      nativeOffset = undefined;
       pendingSessionOpenAnchor = true;
-      if (transcript.hidden) {
-        durableRows.releaseSession();
-        clearInherited();
-        emptyPlaceholderEl.remove();
-      }
+      if (transcript.hidden) releasePreviousSession();
     }
     if (transcript.hidden) return;
+    const locale = localeStore.getSnapshot();
     const modeChanged = previousTranscriptMode !== state.viewMode;
     const localeChanged = previousTranscriptLocale !== locale;
-    const anchorToEnd = !prepended && !trajectoryQuery && (
+    if (nativeOffset !== undefined && !flowSource) {
+      transcript.scrollTop = nativeOffset;
+      nativeOffset = undefined;
+    }
+    const anchorToEnd = !flowSource && !prepended && !trajectoryQuery && (
       pendingSessionOpenAnchor || (foldOnly && durableRows.isVirtualized()
         ? durableRows.isPinnedToEnd() : nearListEnd(transcript))
     );
-    const keepRow = !anchorToEnd && (prepended || modeChanged);
+    const keepRow = !flowSource && !anchorToEnd && (prepended || modeChanged);
     const inheritedAnchor = keepRow ? inheritedHistory?.rows.captureAnchor() : null;
     const anchor = keepRow && !inheritedAnchor ? durableRows.captureAnchor() : null;
     const targetLabelledBy = state.viewMode === "trajectory" ? "rsi-tab-trajectory" : "rsi-tab-chat";
@@ -3035,8 +3079,6 @@ export function mountWorkbenchApp(
       trajectoryFilter.placeholder = t("trajectory.filter");
       trajectoryFilter.setAttribute("aria-label", trajectoryFilter.placeholder);
     }
-    previousTranscriptMode = state.viewMode;
-    previousTranscriptLocale = locale;
     const empty = isBlank(state);
     if (empty) {
       if (localeChanged || !emptyPlaceholderEl.parentElement) {
@@ -3054,9 +3096,16 @@ export function mountWorkbenchApp(
     const changed = displayedChat !== chat;
     if (changed) {
       displayedChat = chat;
+      chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
       syncStatistics();
     }
+    if (flowSource) {
+      if (sessionChanged) releasePreviousSession();
+      return;
+    }
+    previousTranscriptMode = state.viewMode;
+    previousTranscriptLocale = locale;
     let inherited = 0;
     if (state.inheritedEntries.length) {
       const mounted = inheritedHistory ?? mountInheritedHistory();
@@ -3093,6 +3142,12 @@ export function mountWorkbenchApp(
       if (entering || changed) scheduleActiveTurn();
     }
   };
+  function releasePreviousSession() {
+    durableRows.releaseSession();
+    clearInherited();
+    emptyPlaceholderEl.remove();
+  }
+
   function clearInherited() {
     if (!inheritedHistory) return;
     inheritedHistory.rows.dispose();
@@ -3107,6 +3162,7 @@ export function mountWorkbenchApp(
     trajectoryTools.hidden = true;
     if (displayedChat !== null) {
       displayedChat = null;
+      chatFlow?.show(false);
       readingWidth.setActive(false);
       syncStatistics();
     }
@@ -3881,6 +3937,7 @@ export function mountWorkbenchApp(
       conversationHeading.removeAttribute("title");
       showHeaderActions(undefined);
       sessionPanel.releaseSession();
+      chatFlow?.show(false);
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     } else if (next.connected !== prevModel.connected) {
@@ -3947,6 +4004,19 @@ export function mountWorkbenchApp(
         (next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries) &&
         next.earlierHistoryBefore !== prevModel.earlierHistoryBefore;
       renderTranscript(prepended, historyControlsChanged);
+    }
+    if (flowSource) {
+      const previous = flowSource.get();
+      if (previous.entries !== next.entries || previous.inheritedEntries !== next.inheritedEntries ||
+          previous.liveEntries !== next.liveEntries || previous.pendingInputs !== next.queue.items ||
+          previous.cwd !== sessionCwd(next)) {
+        const source = flowSource;
+        try {
+          source.set(flowSnapshot(next));
+        } catch {
+          if (flowSource === source) chatFlow?.rejectCurrent();
+        }
+      }
     }
     if (
       sessionChanged ||

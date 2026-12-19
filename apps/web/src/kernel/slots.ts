@@ -123,6 +123,7 @@ export interface SlotOutletController {
   readonly element: HTMLElement;
   update(options?: Partial<SlotOutletOptions>): void;
   show(visible: boolean, nextProps?: SlotOutletOptions["props"]): void;
+  rejectCurrent(): void;
   dispose(): void;
 }
 
@@ -1070,6 +1071,11 @@ export class SlotRegistry {
 
     const outlet: ObservedOutlet & SlotOutletController = {
       element, onEntries, onSession,
+      rejectCurrent() {
+        if (!winner) return;
+        (rejected ??= new WeakSet()).add(winner);
+        refresh();
+      },
       update(next) {
         requireOwner();
         if (disposed) return;

@@ -1446,6 +1446,7 @@ window.__E2E__ = {
     await checkWorkspaceMenu(context, serverOrigin, locale);
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
+    await checkChatFlow(context, serverOrigin, locale);
     await checkActivityGlyph(context, serverOrigin, locale);
     await checkChatAside(context, serverOrigin, locale);
     await checkPanelSections(context, serverOrigin, locale);
@@ -6164,6 +6165,131 @@ async function checkWorkflowSettlement(context, origin, locale) {
   } finally {
     await page.close();
   }
+}
+
+async function checkChatFlow(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(origin+"/workbench");
+    const chat = page.locator("#rsi-conversation-transcript");
+    const prompt = page.locator("textarea[name=prompt]");
+    const flow = chat.locator('[data-slot="conversation.chat.flow"]');
+    await prompt.fill("Do not submit");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.flowMounts=[];
+      env.flows=env.slots.forGeneration("stream@1","stream");
+      env.flows.register({id:"reader",slot:"conversation.chat.flow",order:1,
+        render(host,ctx) {
+          const {flow}=ctx.props;
+          const field = document.createElement("input");
+          field.className="rsi-input";
+          field.setAttribute("aria-label","Filter");
+          const body=document.createElement("p");
+          host.append(field,body);
+          const record={ctx,flow,changes:0};
+          env.flowMounts.push(record);
+          const update=()=>{
+            const state=env.controller.store.getSnapshot();
+            const data=flow.getSnapshot();
+            if (!data || data.entries!==state.entries || data.liveEntries!==state.liveEntries ||
+                data.inheritedEntries!==state.inheritedEntries || data.pendingInputs!==state.queue.items) {
+              record.bad=true;
+              return;
+            }
+            body.textContent = data.liveEntries[0]?.text ?? data.entries.at(-1)?.text;
+          };
+          update();
+          return flow.subscribe(()=>{record.changes++;update();});
+        }});
+    });
+    assert(await flow.isHidden(),"an empty conversation keeps the home");
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,
+      inheritedEntries:[{id:"inherited",role:"user",text:"Earlier work"}],
+      entries:[{id:"sent",role:"user",text:"Read notes"}],
+      liveEntries:[{id:"answer",role:"assistant",streaming:true,text:"First"}],
+    })));
+    assert(await flow.isVisible(),"Chat can delegate its full message flow");
+    assert(await chat.getByText("Earlier work",{exact:true}).isHidden());
+    const filter=flow.getByRole("textbox",{name:"Filter"});
+    await filter.fill("Today");
+    await page.evaluate(()=>{
+      const {controller}=window.__E2E__;
+      for (let i=1;i<=60;i++) {
+        controller.store.setState(s=>({...s,liveEntries:[{...s.liveEntries[0],text:"Part "+i}]}));
+        controller.store.setState(s=>({...s,lastError:i%2?"Probe":null}));
+      }
+    });
+    assert.equal(await flow.locator("p").textContent(),"Part 60");
+    assert.equal(await filter.inputValue(),"Today");
+    assert(await filter.evaluate(el=>el===document.activeElement));
+    assert.equal(await prompt.inputValue(),"Do not submit");
+    const counts=()=>page.evaluate(()=>window.__E2E__.flowMounts.map(row=>[row.changes,!!row.bad,row.ctx.isActionValid(),!!row.flow.getSnapshot()]));
+    assert.deepEqual(await counts(),[[60,false,true,true]]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"chat-flow-"+locale+".png")});
+    await page.locator("#rsi-tab-trajectory").click();
+    assert(await flow.isHidden());
+    assert.deepEqual(await counts(),[[60,false,false,false]]);
+    await page.locator("#rsi-tab-chat").click();
+    await filter.waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,
+      liveEntries:[],entries:[...s.entries,{id:"done",role:"assistant",text:"Ready"}],
+    })));
+    assert.equal(await flow.locator("p").textContent(),"Ready");
+    await filter.focus();
+    await page.evaluate(()=>window.__E2E__.slots.discardGeneration("stream@1"));
+    await chat.getByText("Ready",{exact:true}).waitFor();
+    await chat.getByText("Earlier work",{exact:true}).waitFor();
+    assert(await chat.evaluate(el=>el===document.activeElement));
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.controller.store.setState(s=>({...s,inheritedEntries:[],
+        entries:Array.from({length:240},(_,i)=>({id:"q"+i,role:"user",text:"Question "+i})),
+      }));
+    });
+    await chat.evaluate(el=>el.scrollTop=Math.floor(el.scrollHeight/3));
+    const position = () => chat.evaluate(async el=>{
+      for (let i=0;i<4;i++) await new Promise(requestAnimationFrame);
+      return el.scrollTop;
+    });
+    await position();
+    const offset = await position();
+    assert(offset>0);
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.forGeneration("stream@2","stream").register({
+        id:"faulty",slot:"conversation.chat.flow",order:0,render(host,ctx) {
+          host.textContent="Replacement";
+          env.faulty=ctx;
+          return ctx.props.flow.subscribe(()=>{throw Error("interrupted");});
+        },
+      });
+    });
+    await flow.waitFor();
+    await position();
+    await page.evaluate(()=>window.__E2E__.controller.store.setState(s=>({...s,
+      entries:[...s.entries,{id:"q240",role:"user",text:"Last message"}],
+    })));
+    assert(await flow.isHidden(),"an interrupted update yields to the native view");
+    assert.equal(await position(),offset);
+    assert(await page.evaluate(()=>!window.__E2E__.faulty.isActionValid()));
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.slots.forGeneration("stream@3","stream").register({
+        id:"reader",slot:"conversation.chat.flow",order:1,render(host,ctx) {
+          host.textContent=ctx.props.flow.getSnapshot().entries.at(-1)?.text;
+          if (!env.third) env.third=ctx;
+        },
+      });
+    });
+    await flow.getByText("Last message").waitFor();
+    await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
+    assert.equal(await page.evaluate(()=>window.__E2E__.third.props.flow.getSnapshot()),null);
+    const rows=await counts();
+    assert.deepEqual(rows,[[60,false,false,false],[1,false,false,false]]);
+    console.info("flow updates",JSON.stringify(rows));
+  } finally { await page.close(); }
 }
 
 async function checkActivityGlyph(context, origin, locale) {

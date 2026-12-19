@@ -992,6 +992,36 @@ test("a pending Session notification cannot clear a reused outlet after disposal
   stop();
 });
 
+test("a failed live renderer retires in its own outlet and yields to the next registration", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  const slot = "conversation.chat.flow";
+  slots.setActiveSession("session");
+  const owner = slots.declareSlot(slot);
+  const first = doc.createElement("div");
+  const second = doc.createElement("div");
+  const contexts = [];
+  const add = (id, order) => slots.register({pluginId:"reader",slot,id,order,render(host,ctx) {
+    host.textContent = id;
+    contexts.push(ctx);
+  }});
+  add("first",0);
+  const remove = add("next",1);
+  const outlet = owner.mountOutlet(first);
+  const peer = owner.mountOutlet(second);
+  outlet.rejectCurrent();
+  assert.equal(first.textContent,"next");
+  assert.equal(second.textContent,"first");
+  assert.deepEqual(contexts.map(ctx=>ctx.isActionValid()),[false,true,true]);
+  remove();
+  assert(first.hidden);
+  add("late",2);
+  assert.equal(first.textContent,"late");
+  outlet.dispose();
+  peer.dispose();
+  owner.dispose();
+});
+
 test("root controls mount only while visible and skip a failed candidate on sibling changes", () => {
   const doc = createMiniDocument();
   const slots = new SlotRegistry();

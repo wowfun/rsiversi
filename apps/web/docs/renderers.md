@@ -274,6 +274,19 @@ and enforce the complete client composition contract:
   retiring a generation release the affected renderers. When a focused
   surface retires, move focus into its replacement. Use 44 pixel touch
   targets for its buttons.
+- `conversation.chat.flow` supplies the message list for a nonblank
+  native Chat view. The workbench keeps earlier history, the panel and
+  decision controls. A mounted renderer reads `flow.getSnapshot()` and
+  subscribes with `flow.subscribe(listener)`. Its read-only borrowed
+  `entries`, `inheritedEntries`, `liveEntries`, `pendingInputs` and `cwd`
+  follow the current Session. Updating a segment keeps its siblings and
+  renderer in place. A renderer handles user text with the same credential
+  masking and tool output with the same plain text rules as native Chat.
+  The stream is private to the in-document renderer. Leaving Chat or its
+  Session or removing the renderer stops updates and makes reads return
+  null. A subscriber that throws retires that renderer. Returning to
+  the native list restores its scroll position in the same Session.
+  Retiring a focused flow restores access to the transcript.
 - `conversation.view` contributes a Session tab using the registration
   ID and title. The first registration for an ID supplies that view.
   `chat` and `trajectory` have native fallbacks. Only the selected view
@@ -346,6 +359,9 @@ and enforce the complete client composition contract:
     `pluginGenerationId`). A renderer receives its host inside the outlet.
     If it throws, the next candidate gets a fresh host. If none succeeds,
     the owner supplies the fallback. Root outlets use the same election.
+    An owner observing a failed live update can call `rejectCurrent()`
+    while the failing mount is current. The same election then excludes
+    that registration for this occurrence, as for an initial failure.
     For a non-overlay `single`, `keyed` or `chain`, an owner that needs
     resources only while its fallback is visible can supply
     `mountFallback(host)` in place of a fallback node. It owns the host
