@@ -1235,6 +1235,9 @@ the same path again keeps a pending read or a live preview. If the read
 failed or the file is no longer observed, selecting it reads fresh bytes.
 A failed preview offers a retry in place, including when opened without
 the file tree. A timeout has its own localized explanation.
+An installed presentation can handle the selected file before the
+built-in viewer opens. If it cannot display the file, the next available
+presentation takes over in the same pane.
 Contributed actions wrap below the file heading. File-specific recovery
 actions appear with Retry and disappear on the next attempt.
 Switching back to a recent file can reuse its bytes while the file remains

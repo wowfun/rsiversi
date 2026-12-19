@@ -1467,6 +1467,7 @@ window.__E2E__ = {
     await checkDirectoryFlows(context, serverOrigin, locale);
     await checkRemoteEnvironment(context, serverOrigin, locale);
     await checkAuxiliaryMasks(context, serverOrigin);
+    await checkDocumentBodies(context, serverOrigin, locale);
     await checkDocumentActions(context, serverOrigin, locale);
     await checkDeliveryActions(context, serverOrigin, locale);
     await checkNavigatorParts(context, serverOrigin, locale);
@@ -6255,6 +6256,104 @@ async function checkAuxiliaryMasks(context, origin) {
     await page.evaluate(()=>window.__E2E__.openHistory.close());
     await expired(again);
     console.info("mask retirement",JSON.stringify({search:1,child:2}));
+  } finally { await page.close(); }
+}
+
+async function checkDocumentBodies(context, origin, locale) {
+  const page=await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:812});
+    await page.goto(origin+"/workbench");
+    await page.evaluate(locale=>{
+      const env=window.__E2E__,owner=env.slots.forGeneration("preview@1","preview");
+      env.views=[];
+      env.addView=(id,site,key)=>owner.register({
+        slot:"sidebar.right.tab.document"+site,id,key,
+        render(host,ctx){
+          const p=ctx.props;
+          env.views.push(ctx);
+          const label=document.createElement("p");
+          label.textContent=p.name;
+          const b=document.createElement("button");
+          b.className="rsi-btn";
+          b.dataset.body=id;
+          b.textContent=locale==="en"?"Use next viewer":"切换查看器";
+          b.onclick=p.unavailable;
+          host.append(label,b);
+        }
+      });
+      env.addView("text","","text");
+      env.addView("office","","office");
+      env.addView("native",".office.native");
+      env.addView("sheet",".office.spreadsheet","office");
+      env.addView("paged",".office.pdf","office");
+      owner.register({id:"fonts",slot:"sidebar.right.tab.document.office.native.action",render(host,ctx){
+        const label=document.createElement("span");
+        label.dataset.font=ctx.props.extension;
+        label.textContent=locale==="en"?"Fonts":"字体";
+        host.append(label);
+      }});
+      const files=["docs/notes.txt","Report.XLSX","Summary.docx","sales.csv"];
+      env.controller.store.setState(s=>({...s,viewMode:"chat",activeSessionRunning:false,entries:[
+        {id:"preview-user",turnId:"preview",role:"user",text:"Files"},
+        {id:"preview-tool",turnId:"preview",role:"tool",toolName:"present",text:"",
+         toolResult:{is_error:false,content:[],value:{presented:{version:1,files:files.map(path=>({
+           path_hex:new TextEncoder().encode(path).toHex(),description:"",length:10,
+         }))}}}},
+        {id:"preview-answer",turnId:"preview",role:"assistant",text:"Ready"},
+      ]}));
+    },locale);
+    const work=()=>page.evaluate(()=>{
+      const env=window.__E2E__;
+      return [env.rpcLog.filter(c=>/files\/(document|workspace-body|tree)\//.test(c.path)).length,
+        env.fileWatches?.size??0,document.querySelectorAll(".rsi-file-viewer iframe:not([hidden])").length];
+    });
+    const cards=page.locator(".rsi-delivery-card");
+    const close=page.locator('#rsi-inspector [data-action="close-inspector"]');
+    const pane=page.locator(".rsi-file-viewer");
+    const button=id=>pane.locator('[data-body="'+id+'"]');
+    for (const [index,last] of [[1,"sheet"],[2,"paged"],[3,"sheet"]]) {
+      await cards.nth(index).click();
+      await button("office").click();
+      if(index!==3) {
+        await button("native").waitFor();
+        assert.equal(await page.locator("[data-font]").getAttribute("data-font"),index===1?"xlsx":"docx");
+        await button("native").click();
+      }
+      await button(last).waitFor();
+      assert.deepEqual(await work(),[0,0,0]);
+      assert.equal(await pane.locator("iframe").count(),0);
+      if(index===1 && process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"doc-view-"+locale+".png")});
+      await close.click();
+    }
+    await cards.first().click();
+    await button("text").waitFor();
+    const initial=await work();
+    assert.deepEqual(initial,[0,0,0]);
+    await button("text").press("Enter");
+    const frame=pane.frameLocator("iframe").locator("pre");
+    await frame.waitFor();
+    const opened=await work();
+    assert.deepEqual(opened,[1,1,1]);
+    assert(await page.locator('[aria-controls="rsi-file-navigator"]').evaluate(el=>el===document.activeElement));
+    assert.deepEqual(await pane.locator('[data-slot="sidebar.right.tab.document"]').evaluate(el=>[el.hidden,el.childElementCount]),[true,0]);
+    await page.evaluate(()=>{const env=window.__E2E__;env.remove=env.addView("late","","text");});
+    await button("late").waitFor();
+    const hidden=await work();
+    assert.deepEqual(hidden,[1,0,0]);
+    await page.evaluate(()=>window.__E2E__.remove());
+    await frame.waitFor();
+    const resumed=await work();
+    assert.deepEqual(resumed,[2,1,1]);
+    await close.click();
+    const retired=await page.evaluate(()=>{
+      const env=window.__E2E__;
+      for(const ctx of env.views) ctx.props.unavailable();
+      return env.views.filter(ctx=>ctx.isActionValid()).length;
+    });
+    assert.equal(retired,0);
+    assert.deepEqual(await work(),[2,0,0]);
+    console.info("document bodies",JSON.stringify({initial,opened,hidden,resumed,retired}));
   } finally { await page.close(); }
 }
 

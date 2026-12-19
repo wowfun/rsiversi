@@ -508,8 +508,9 @@ and enforce the complete client composition contract:
     that registration for this occurrence, as for an initial failure.
     For a non-overlay `single`, `keyed` or `chain`, an owner that needs
     resources only while its fallback is visible can supply
-    `mountFallback(host)` in place of a fallback node. It owns the host
-    contents and returns cleanup for replacement, hiding and disposal.
+    `mountFallback(host)` in place of a fallback node. It receives an
+    empty host and returns cleanup for replacement, hiding and disposal.
+    A rejected registration follows the same focus recovery as removal.
     These outlet kinds can project a selection into a native control
     with `onSelection`. It receives the outlet after a successful mount,
     or `null` for fallback or hiding. Its second argument reports whether
@@ -652,7 +653,7 @@ and enforce the complete client composition contract:
   - Each file has `sidebar.right.tab.document.actions` for general
     actions. Once the preview opens, `sidebar.right.tab.document.action`
     selects by viewer kind (`text`, `code`, `markdown`, `html`, `image`,
-    `pdf` or `office`). DOCX and PPTX also have
+    `pdf` or `office`). DOCX, XLSX and PPTX also have
     `sidebar.right.tab.document.office.native.action`. A failed read or
     viewer startup offers `sidebar.right.tab.document.unpreviewable`
     alongside Retry. Parser notices inside the sandbox stay there.
@@ -661,8 +662,21 @@ and enforce the complete client composition contract:
     Only failure actions receive `retry()`. Replacing or closing the
     file retires the controls. The viewer owns its bytes and decoded
     content. No preview data or file API is supplied by an action.
+  - `sidebar.right.tab.document` selects a presentation by viewer kind
+    before opening a file. Office files fall through to
+    `sidebar.right.tab.document.office.native` for DOCX, XLSX and PPTX,
+    then to `sidebar.right.tab.document.office.spreadsheet` for workbook
+    and delimited data or `sidebar.right.tab.document.office.pdf` for
+    paged documents. Both latter slots use the key `office`. These are
+    presentation choices. The workbench does not convert a file to PDF.
+    A presenter gets the same metadata and navigator operation as the
+    actions, plus `unavailable()` to yield to the next choice for this
+    file. Changing presenter preserves the selected file. The built-in
+    reader runs only when no presenter handles it. A takeover releases
+    the current read, watch and cached file. Closing a covered file
+    never opens the underlying reader.
   - The Files pane creates an opaque `sandbox="allow-scripts"` iframe on
-    first preview, overlapping the read with loading `/preview-local.html`.
+    first built-in preview, overlapping the read with loading `/preview-local.html`.
     A file opens on activation. A pointer press alone starts neither a
     preview read nor a watch. The navigator, Chat and comparison actions
     share the pending read and the displayed, watched preview for the

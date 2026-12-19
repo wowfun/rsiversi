@@ -20,11 +20,13 @@ function viewerKind(extension: string) {
   }
 }
 
-export function documentActions(
+export function mountDocument(
   handles: InstalledWorkbenchComposition["handles"],
   file: WorkspaceFileSelection,
   toolbar: HTMLElement,
   status: HTMLElement,
+  viewer: HTMLElement,
+  refresh: () => void,
   showNavigator: () => void,
   focusOnRemoval: () => void,
 ) {
@@ -47,7 +49,8 @@ export function documentActions(
   }
   const general = bind(handles["sidebar.right.tab.document.actions"]);
   const action = bind(handles["sidebar.right.tab.document.action"], false);
-  const native = extension === "docx" || extension === "pptx"
+  const nativeFormat = extension === "docx" || extension === "pptx" || extension === "xlsx";
+  const native = nativeFormat
     ? bind(handles["sidebar.right.tab.document.office.native.action"], false) : undefined;
   let failure: SlotOutletController | undefined;
 
@@ -57,7 +60,50 @@ export function documentActions(
     failure = undefined;
   }
 
+  let covered = false;
+  let mounted = false;
+  function select(next: boolean) {
+    if (next === covered) return;
+    covered = next;
+    if (mounted) refresh();
+  }
+
+  type Mount = (parent: HTMLElement) => (() => void) | undefined;
+  function layer(owner: SlotAuthorityHandle | undefined, next: Mount): Mount {
+    if (!owner) return next;
+    return parent => {
+      const host = parent.ownerDocument.createElement("div");
+      parent.append(host);
+      const outlet = owner.mountOutlet(host, {
+        entryKey:kind, focusOnRemoval,
+        props:valid => ({
+          ...props(valid),
+          unavailable() {
+            queueMicrotask(() => { if (valid()) outlet.rejectCurrent(); });
+          },
+        }),
+        mountFallback:next,
+        onSelection(choice) { if (choice) select(true); },
+      });
+      return () => {
+        outlet.dispose();
+        host.remove();
+      };
+    };
+  }
+
+  let fallback: Mount = () => { select(false); return undefined; };
+  if (kind === "office") {
+    fallback = layer(extension === "docx" || extension === "pptx"
+      ? handles["sidebar.right.tab.document.office.pdf"]
+      : handles["sidebar.right.tab.document.office.spreadsheet"], fallback);
+    if (nativeFormat) fallback = layer(handles["sidebar.right.tab.document.office.native"], fallback);
+  }
+  const releaseBody = layer(handles["sidebar.right.tab.document"], fallback)(viewer);
+  mounted = true;
+
   return {
+    get covered() { return covered; },
     format: kind === "pdf" || kind === "office" ? extension : undefined,
     image: kind === "image",
     clearFailure,
@@ -79,6 +125,7 @@ export function documentActions(
       });
     },
     dispose() {
+      releaseBody?.();
       action?.dispose();
       native?.dispose();
       clearFailure();

@@ -7,7 +7,7 @@ import {
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
-import { documentActions, type WorkspaceFileSelection } from "./document-preview.ts";
+import { mountDocument, type WorkspaceFileSelection } from "./document-preview.ts";
 import { MuxCallError, parseFrameJson } from "../kernel/mux-client.ts";
 import { createContextMenu, isMenuKey, type ContextAction } from "../primitives/context-menu.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
@@ -140,7 +140,7 @@ export function mountWorkspaceFiles(
 
   let readTask: BoundedPreviewTask<CachedPreview> | undefined;
   let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
-  let documentView: ReturnType<typeof documentActions> | undefined;
+  let documentView: ReturnType<typeof mountDocument> | undefined;
   let displayed: string | undefined;
   let viewerFrame: {frame: HTMLIFrameElement; ready: boolean; html: boolean} | undefined;
   const workerBlobs: Partial<Record<"xls" | "delimited", Blob>> = {};
@@ -411,9 +411,7 @@ export function mountWorkspaceFiles(
     input?.select();
   }
 
-  function closePreviewPane() {
-    documentView?.dispose();
-    documentView = undefined;
+  function releaseReader() {
     readTask?.abort();
     readTask = undefined;
     if (selected) {
@@ -422,6 +420,12 @@ export function mountWorkspaceFiles(
     }
     if (viewerFrame && !viewerFrame.ready) teardownFrame();
     resetActivePreview();
+  }
+
+  function closePreviewPane() {
+    documentView?.dispose();
+    documentView = undefined;
+    releaseReader();
     viewer.hidden = true;
     toolbar.hidden = true;
     showNavigator(true);
@@ -587,7 +591,7 @@ export function mountWorkspaceFiles(
   }
 
   async function readPreview({path, name}: WorkspaceFileSelection,
-    {format, image}: ReturnType<typeof documentActions>, signal: AbortSignal): Promise<CachedPreview> {
+    {format, image}: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<CachedPreview> {
     const ready = observePreview(path);
     if (ready) {
       const stop = () => stopPreviewWatch(path);
@@ -704,7 +708,7 @@ export function mountWorkspaceFiles(
       selected?.button?.removeAttribute("aria-current");
       file.button?.setAttribute("aria-current", "true");
     }
-    if (selected?.path === path && !forceReload && (readTask || (displayed === path && previewWatches.has(path)))) {
+    if (selected?.path === path && !forceReload && (documentView?.covered || readTask || (displayed === path && previewWatches.has(path)))) {
       selected.button = file.button;
       revealLayout();
       return;
@@ -715,14 +719,22 @@ export function mountWorkspaceFiles(
       documentView = undefined;
     }
     selected = file;
-    const controls = documentView ??= documentActions(handles, file, toolbar, previewStatus,
+    const controls = documentView ??= mountDocument(handles, file, toolbar, previewStatus, viewer,
+      () => void open(selected!, true),
       () => { showNavigator(true); focusSelection(); }, () => toggle.focus({preventScroll:true}));
     controls.clearFailure();
     openInApp.refresh();
-    readTask?.abort();
-    if (viewerFrame?.html) teardownFrame();
     heading.textContent = name;
     heading.title = name;
+    if (controls.covered) {
+      releaseReader();
+      controls.ready();
+      viewer.hidden = false;
+      revealLayout();
+      return;
+    }
+    readTask?.abort();
+    if (viewerFrame?.html) teardownFrame();
     const view = ensureFrame();
     if (forceReload) viewerPool.delete(path);
     const cached = viewerPool.get(path);
@@ -1010,7 +1022,7 @@ export function mountWorkspaceFiles(
     if (!controller.localSessionWorkspace) return;
     void launcher.load();
     for (const dir of directories.values()) dir.observe();
-    if (selected && !previewWatches.has(selected.path)) void open(selected, true);
+    if (selected && !documentView?.covered && !previewWatches.has(selected.path)) void open(selected, true);
   }
 
   return {

@@ -998,6 +998,7 @@ export class SlotRegistry {
           if (overlayFallbackHost.hidden !== !!winner) overlayFallbackHost.hidden = !!winner;
         } else if (!singleCleanup) {
           if (opts.mountFallback) {
+            if (element.firstChild) element.replaceChildren();
             element.hidden = false;
             singleCleanup = opts.mountFallback(element);
           } else renderFallback(element);
@@ -1098,7 +1099,7 @@ export class SlotRegistry {
       rejectCurrent() {
         if (!winner) return;
         (rejected ??= new WeakSet()).add(winner);
-        refresh();
+        onEntries();
       },
       update(next) {
         requireOwner();

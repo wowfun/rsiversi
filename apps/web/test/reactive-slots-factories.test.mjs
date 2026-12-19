@@ -1010,9 +1010,12 @@ test("a failed live renderer retires in its own outlet and yields to the next re
   }});
   add("first",0);
   const remove = add("next",1);
-  const outlet = owner.mountOutlet(first);
+  let restored = 0;
+  const outlet = owner.mountOutlet(first, {focusOnRemoval() { restored++; }});
   const peer = owner.mountOutlet(second);
+  doc.activeElement = first.firstChild;
   outlet.rejectCurrent();
+  assert.equal(restored,1);
   assert.equal(first.textContent,"next");
   assert.equal(second.textContent,"first");
   assert.deepEqual(contexts.map(ctx=>ctx.isActionValid()),[false,true,true]);
@@ -1624,6 +1627,7 @@ test("a Session picker keeps the owner's native controls on a private draft", ()
   const slot = "conversation.input.model";
   const outlet = slots.mountSlotOutlet(host, slot, {
     mountFallback(element) {
+      assert.equal(element.firstChild,null);
       element.textContent = "Native";
       events.push("native");
       return () => events.push("closed");
