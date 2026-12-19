@@ -2137,7 +2137,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/13\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/14\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -2325,7 +2325,7 @@ test("human claims in one turn resolve only their own optimistic message", async
       turn_id:"one-turn", source:{type:"human",message_id:"mixed-"+seq}, content}}});
   }
   const all = controller.store.getSnapshot().entries;
-  assert.deepEqual(all.filter(row => row.role === "system").map(row => [row.id,row.notice]), [["system-1",{kind:"context"}]]);
+  assert.deepEqual(all.filter(row => row.role === "system").map(row => [row.id,row.notice]), [["system-1",{kind:"context",source:"plugin_context"}]]);
   const rows = all.filter(row => row.role === "user");
   assert.equal(rows[0].files, undefined);
   assert.deepEqual(rows.slice(2).map(e => [e.text,e.promptText,e.files]), [
@@ -2359,11 +2359,12 @@ test("live tool results retain intent metadata from the opening and earlier hist
   observe({body:{kind:"fact",fact:{seq:4,type:"tool_intent",effect_id:"read",turn_id:"other",name:"unrelated"}}});
   observe({body:{kind:"fact",fact:{seq:5,type:"turn_terminal",turn_id:"other",outcome:{status:"cancelled"}}}});
   for (const [seq,effect_id] of [[6,"read"],[7,"mount"]]) {
-    observe({body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",
+    observe({body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",timestamp_ms:seq*10,
       result:{value:null,content:[],is_error:false}}}});
   }
   const [read,mount] = controller.store.getSnapshot().entries;
   assert.deepEqual([read.intentSeq,mount.intentSeq], [1,3]);
+  assert.deepEqual([read.timestampMs,mount.timestampMs],[read.factSeq * 10, mount.factSeq * 10]);
   assert.deepEqual(read.subcall, {parent_effect_id:"parent", ordinal:7});
   assert.equal(read.toolName, "read_file");
   assert.equal(mount.toolName, "ui_mount");

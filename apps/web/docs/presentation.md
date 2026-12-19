@@ -661,9 +661,26 @@ only matches in their original order, including new live records and earlier
 pages. Filtering out an open tool releases its mounted output. Clearing the
 query restores the rows and their disclosure state. Leaving Trajectory clears
 the query.
-Trajectory presents message records in compact rows labelled by role. Activating
-a row reveals its full message and actions. Tool rows open their existing
-result disclosure. Expanded tool results use recorded output. Shell results
+Trajectory shows a compact table in Fact order. Include the role, Turn boundary,
+elapsed time when known and a short preview. Label System records by their
+source, including the kind of context added. Keep the same credential masks as Chat. Inspect in Trajectory
+selects the same message, opens it and moves keyboard focus to its row.
+The timeline separates input, model and tool activity. A click or the arrow
+keys select a recorded row. Equal widths show order. Duration scales the
+intervals between observed Fact timestamps. A missing timestamp or a
+backward clock provides no elapsed time. The Turn total, when available,
+uses admission and normal completion. Never attribute a gap between
+settlements to a single operation.
+
+Search includes the loaded records in collapsed Turns. Controls can fold
+Turns, tool results and subcalls and wrap long JSON strings. A row disclosure
+reveals the full message and its actions. Tool rows open their existing result
+disclosure. Structured data expands one branch at a time, in pages. Never
+stringify a record just to show its collapsed preview. Inspecting the
+arguments of a local program reads the original intent on demand. For
+`run_code`, show the highlighted JavaScript body and the original arguments
+as alternative views. An inherited row cannot use its coordinates to read
+the current Session. Expanded tool results use recorded output. Shell results
 separate stdout and stderr and show the observed exit or signal. A collapsed
 file read names the path from its result. Byte reads use the recorded page
 heading, including its byte range. Expanding either read shows the returned
@@ -2107,7 +2124,7 @@ the same ID and order. Other contributions keep their own positions.
 An empty conversation has no statistics row. Its optional workspace
 cards share the centered width of the composer. Transcript cards follow
 the messages in the same scroll area. They leave the input and statistics
-controls reachable even in short windows. Active Chat reserves one row
+controls reachable even in short windows. Chat and Trajectory reserve one row
 for readings so their arrival leaves the composer in place. The row aligns with the transcript's reading column,
 including the scrollbar gutter. Compact controls preserve a 44px touch
 target and keep the context percentage visible. In narrow touch Chat the
@@ -2142,7 +2159,9 @@ An arriving Turn updates the Session readings and any open Session breakdown
 in place. The focused control stays mounted. An open completed Turn keeps
 its own values. Escape returns focus to the opener. Leaving Chat, switching
 Sessions, clicking outside or removing the opener dismisses the breakdown
-and releases its contents. Detached controls cannot
+and releases its contents. Switching between Chat and Trajectory retains
+the Session readings and closes an open breakdown. The context meter is a
+shortcut into the Chat panel and appears only there. Detached controls cannot
 reopen it. A completed Turn can open its own token breakdown when the loaded
 history includes the Turn's start and all attempts have exact usage. The usage icon includes the Turn
 number and token total in its accessible name and tooltip. A wide action

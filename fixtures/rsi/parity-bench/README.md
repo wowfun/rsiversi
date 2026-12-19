@@ -80,7 +80,8 @@ tools, repeated calls or absent task and file projections fail the capture.
 `todo-and-plan` submits a single checklist with three distinct states,
 enters plan mode with `/plan` and expands the saved checklist. Every view
 must restore the same three tasks and an active plan mode control without
-an extra provider turn.
+an extra provider turn. `trajectory` switches the restored session from
+Chat to Trajectory and requires the original prompt inside its record table.
 
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each
@@ -326,8 +327,10 @@ For both timed views each sample must leave the seeded conversation selected.
 After the last sample the driver uses Chat's earlier-history action to reach
 the first turn and returns to the latest reply. It checks the ordered text
 and roles of all 240 user prompts and 240 replies through each product's
-paged committed history for that same session. Reference context injections
-are separate from human prompts. Both reads run outside timing and must not
+paged committed history for that same session. The reference's context injections and the native
+context and system prompt notices are separate from human prompts. Ignore
+only these notices when checking the ordered corpus. All user, model and
+tool messages must still match. Both reads run outside timing and must not
 trigger another provider request. A timing ratio alone cannot pass either
 workload without the two complete histories.
 

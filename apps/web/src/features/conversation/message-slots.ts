@@ -436,7 +436,7 @@ export function createMessageSlots(
     if (!row.entry.files || !row.bodyEl) return;
     const site = mode === "chat" ? "conversation.chat.user.images" : "conversation.trajectory.images";
     if (!mode || mode !== row.renderedMode ||
-        (mode === "trajectory" && row.el.firstElementChild?.getAttribute("aria-expanded") !== "true")) {
+        (mode === "trajectory" && row.el.querySelector(".rsi-record-toggle")?.getAttribute("aria-expanded") !== "true")) {
       return releaseGallery(row);
     }
     const owner = handles[site];

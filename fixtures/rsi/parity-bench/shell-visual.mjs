@@ -15,7 +15,7 @@ const preset = surface === 'agent-presets' || surface === 'preset-source';
 const pairing = surface === 'remote-pairing';
 const settings = surface === 'settings' || preset || pairing;
 const plugins = ['plugins', 'discover', 'connectors'].includes(surface);
-const conversation = ['conversation', 'session-panel', 'terminal', 'file-preview', 'agent-team', 'deliverables', 'todo-and-plan'].includes(surface);
+const conversation = ['conversation', 'session-panel', 'terminal', 'file-preview', 'agent-team', 'deliverables', 'todo-and-plan', 'trajectory'].includes(surface);
 
 function pixelRects(locator) {
   return locator.evaluateAll(nodes => nodes.flatMap(node => {

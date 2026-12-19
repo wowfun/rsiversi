@@ -114,7 +114,9 @@ local Facts remain. Filtering every row still advances that cursor.
 
 A System row names a specific fact in that same window. Prepared system
 sections, authored input context and non-human deliveries expose a disclosure,
-with content read only on demand. An installed automatic compaction names
+with content read only on demand. A context notice names its input source
+kind or the authored step inputs. It carries neither a second copy of the
+message nor paths, checksums or sender identities. An installed automatic compaction names
 the settlement containing its summary. Plugin checkpoints and explicit
 compaction settlements name their own fact. A manual command is independent
 of a Turn. A token-limit marker belongs to the exact Step. A scheduled retry
@@ -134,6 +136,10 @@ forward. A successful value is interpreted only against its declaration at
 the intent. Opaque results, unavailable declarations, mismatches and Tool
 errors keep their raw JSON. The read uses no current catalog, plugin execution
 or new persistent state.
+
+Each projected local entry includes its Fact timestamp. A Tool row uses the
+result Fact, independent of the page containing its intent. This is a
+settlement time. A Tool can overlap another operation.
 
 For local Turn evidence the page carries the acceptance timestamp and the
 terminal outcome when their Facts fall in the window. A normal completion

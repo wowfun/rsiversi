@@ -1162,11 +1162,15 @@ const mockMux = {
       ]}};
     }
     if (path.endsWith("/session/history/11/read")) {
+      if (req.input.before === 13 && req.input.limit === 1) {
+        return {target:req.target,body:{facts:[{seq:12,timestamp_ms:40,type:"tool_intent",effect_id:"program",
+          arguments:{script:"const result = 42; return result;",nested:Array.from({length:5000},(_,n)=>({n}))}}]}};
+      }
       if (req.input.before !== 3 || req.input.limit !== 1) throw Error("Unexpected history window");
       return {target:req.target,body:{facts:[{seq:2,timestamp_ms:1,type:"model_attempt_settled",purpose:"context_compaction",
         attempt:{v:2,records:[{k:"text",i:0,s:["## Stored summary"]}]}}]}};
     }
-    if (path.includes("session/conversation-history/13") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/14") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -1179,7 +1183,7 @@ const mockMux = {
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/13")) {
+    if (path.includes("session/conversation-history/14")) {
       const target = req.target;
       if (mockMux.queueFirst) {
         const {message_id} = rpcLog.findLast(c => c.path.includes("/session/submit/")).req.input;
@@ -1459,6 +1463,7 @@ window.__E2E__ = {
     await checkLiveReasoning(page, locale, false);
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
+    await checkTrajectoryInspection(context, serverOrigin, locale);
     await checkCodeFenceHighlights(page);
     await checkCodeBlockLayout(page);
     await checkReadingColumn(page);
@@ -16988,5 +16993,87 @@ async function checkRecordedEdits(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     await dock.waitFor({state:"hidden"});
     await edits.waitFor({state:"detached"});
+  } finally { await page.close(); }
+}
+
+async function checkTrajectoryInspection(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin + "/workbench");
+    await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const older = Array.from({length:240},(_,i)=>({id:'u'+i,turnId:'prior'+i,role:"user",text:"Turn "+i}));
+      store.setState(s=>({...s,viewMode:"chat",entries:[...older,
+        {id:"human",role:"user",turnId:"t",factSeq:11,timestampMs:1,text:"Calculate the result."},
+        {id:"call",role:"tool",turnId:"t",factSeq:14,timestampMs:128,text:"",intentSeq:12,effectId:"program",
+          toolName:"run_code",toolResult:{value:{result:42},content:[{type:"text",text:"Returned 42"}]}},
+        {id:"nested",role:"tool",turnId:"t",factSeq:15,timestampMs:135,text:"",effectId:"nested",
+          toolName:"read",subcall:{parent_effect_id:"program",ordinal:1},toolResult:{value:{path:"example.txt"}}},
+        {id:"answer",role:"assistant",turnId:"t",factSeq:16,timestampMs:358,text:"The answer is forty-two."},
+      ]}));
+    });
+    const readCount = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(call=>call.path.includes('/session/history/')).length);
+    const answer = page.locator('[data-entry-id=answer]');
+    await answer.locator('[data-action=inspect-trajectory]').click();
+    const selected = answer.locator('.rsi-record-toggle');
+    await selected.waitFor();
+    assert.equal(await selected.getAttribute("aria-expanded"), "true");
+    assert(await selected.evaluate(el=>document.activeElement===el));
+    const table = page.getByRole("table", {name:locale==='en'?'Trajectory':'轨迹',exact:true});
+    const call = table.locator('[data-entry-id=call]');
+    const inspect = call.locator(".rsi-record-inspector > button");
+    const action = name => page.locator('[data-trajectory='+name+']');
+    const timeline = page.locator('.rsi-timeline canvas');
+    await timeline.press('Home');
+    await table.locator('[data-entry-id=u0]').waitFor();
+    await timeline.press('End');
+    await call.waitFor();
+    assert.equal(await timeline.getAttribute('aria-valuenow'), '244');
+    await action("duration").click();
+    assert.match(await call.locator(".rsi-record-time").innerText(), /127/);
+    await action("subcalls").click();
+    assert.equal(await table.locator('[data-entry-id=nested]').count(),0);
+    await action("subcalls").click();
+    await action("calls").click();
+    await call.locator(".rsi-tool-result[open]").waitFor();
+    await action("calls").click();
+    await action("turns").click();
+    assert.equal(await call.count(),0);
+    const search = page.locator('.rsi-trajectory-toolbar input');
+    await search.fill("run_code");
+    await call.waitFor();
+    assert.equal(await readCount(),0);
+    await inspect.click();
+    const source = call.locator(".rsi-record-program pre");
+    await source.waitFor();
+    assert(await inspect.evaluate(el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight));
+    assert.equal(await source.textContent(),"const result = 42; return result;");
+    await page.waitForFunction(()=>CSS.highlights.get("rsi-md-kw")?.size);
+    assert.equal(await readCount(),1);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-code-"+locale+".png")});
+    await call.locator(".rsi-record-program > button").click();
+    const tree = call.locator(".rsi-json");
+    await tree.locator('.rsi-json-key').filter({hasText:"nested"}).waitFor();
+    assert.equal(await tree.locator('.rsi-json-key').count(),2);
+    await tree.locator("summary").filter({hasText:"nested"}).click();
+    const nested = tree.locator(".rsi-json-fields .rsi-json-fields").first();
+    await nested.waitFor();
+    assert.equal(await nested.locator(':scope > details').count(),24);
+    await tree.getByRole("button",{name:locale==="en"?"Show more":"加载更多"}).click();
+    assert.equal(await nested.locator(':scope > details').count(),48);
+    await action("subcalls").click();
+    await action("wrap").press("Enter");
+    assert.equal(await tree.evaluate(el=>getComputedStyle(el).whiteSpace), "pre-wrap");
+    await call.locator(".rsi-record-program > button").click();
+    await source.waitFor();
+    assert.equal(await readCount(),1);
+    await inspect.click();
+    assert.equal(await source.count(),0);
+    await search.fill("");
+    await action("turns").click();
+    await timeline.press('Home');
+    await timeline.press('Enter');
+    assert.equal(await table.locator('[data-entry-id=u0] .rsi-record-toggle').getAttribute("aria-expanded"),"true");
   } finally { await page.close(); }
 }

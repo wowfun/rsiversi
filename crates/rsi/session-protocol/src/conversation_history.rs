@@ -23,6 +23,36 @@ pub enum ConversationEntryRole {
     System,
 }
 
+/// Authorship without the payload or identifying fields of the input source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextSource {
+    /// Admitted Session command.
+    Command,
+    /// Program completion.
+    Program,
+    /// Unattended application input.
+    Application,
+    /// Automatic continuation.
+    Continuation,
+    /// Another Agent.
+    Agent,
+    /// Child settlement.
+    Completion,
+    /// Workspace instructions.
+    AgentInstructions,
+    /// Available skills.
+    SkillCatalog,
+    /// Invoked skill.
+    UserSkillInvocation,
+    /// Runtime snapshot.
+    RuntimeContext,
+    /// Pinned context contribution.
+    PluginContext,
+    /// Additional messages authored during step preparation.
+    StepInputs,
+}
+
 /// Small display coordinates. Read the corresponding Fact only on disclosure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -30,7 +60,10 @@ pub enum ConversationNotice {
     /// Prepared instructions with explicit sections.
     SystemPrompt,
     /// An authored input or a non-human delivery.
-    Context,
+    Context {
+        /// Type of input that was added.
+        source: ContextSource,
+    },
     /// Installed automatic summary, potentially outside this page.
     Compaction {
         /// The settlement containing the summary text.
@@ -122,7 +155,7 @@ pub struct ConversationEntryView {
     /// Exact paired Tool intent, when present on this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent_seq: Option<u64>,
-    /// Fact timestamp in Unix milliseconds for user and assistant entries.
+    /// Timestamp of the visible Fact in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<u64>,
     /// Originating human message ID when claimed from the inbox.
@@ -407,6 +440,70 @@ impl ConversationEntryView {
         }
     }
 
+    fn notice(body: SessionFactBody, seq: u64, ms: u64) -> Option<Self> {
+        match body {
+            SessionFactBody::StepInputsPrepared {
+                turn_id, decision, ..
+            } if decision.authored_content().next().is_some() => Some(Self::system(
+                turn_id,
+                seq,
+                ms,
+                ConversationNotice::Context {
+                    source: ContextSource::StepInputs,
+                },
+            )),
+            SessionFactBody::StepPrepared {
+                turn_id,
+                prompt: Some(prompt),
+                ..
+            } if !prompt.sections().is_empty() => Some(Self::system(
+                turn_id,
+                seq,
+                ms,
+                ConversationNotice::SystemPrompt,
+            )),
+            SessionFactBody::StepEnded {
+                turn_id,
+                outcome: StepOutcome::MaxTokens,
+                ..
+            } => Some(Self::system(
+                turn_id,
+                seq,
+                ms,
+                ConversationNotice::MaxTokens,
+            )),
+            SessionFactBody::ContextCompactionInstalled {
+                turn_id,
+                settlement_seq,
+                ..
+            } => Some(Self::system(
+                turn_id,
+                seq,
+                ms,
+                ConversationNotice::Compaction {
+                    summary_seq: settlement_seq,
+                },
+            )),
+            SessionFactBody::PluginContextCompacted { turn_id, .. } => Some(Self::system(
+                turn_id,
+                seq,
+                ms,
+                ConversationNotice::PluginCompaction,
+            )),
+            SessionFactBody::ManualCompaction {
+                event: ManualCompactionEvent::Settled { attempt },
+                ..
+            } => Some(Self {
+                is_error: matches!(
+                    attempt.terminal(),
+                    rsi_ai_protocol::LanguageEvent::Failed { .. }
+                ),
+                ..Self::system(None, seq, ms, ConversationNotice::CompactCommand)
+            }),
+            _ => None,
+        }
+    }
+
     fn claimed(
         turn: &TurnId,
         seq: u64,
@@ -414,13 +511,32 @@ impl ConversationEntryView {
         source: InputMessageSource,
         content: Vec<AgentMessageContent>,
     ) -> Option<Self> {
-        let InputMessageSource::Human { message_id, .. } = source else {
-            return Some(Self::system(
+        use InputMessageSource as Source;
+        let source_notice = |source| {
+            Some(Self::system(
                 turn.clone(),
                 seq,
                 ms,
-                ConversationNotice::Context,
-            ));
+                ConversationNotice::Context { source },
+            ))
+        };
+        let message_id = match source {
+            Source::Human { message_id, .. } => message_id,
+            Source::Command { .. } => return source_notice(ContextSource::Command),
+            Source::Program { .. } => return source_notice(ContextSource::Program),
+            Source::Application { .. } => return source_notice(ContextSource::Application),
+            Source::Continuation { .. } => return source_notice(ContextSource::Continuation),
+            Source::Agent { .. } => return source_notice(ContextSource::Agent),
+            Source::Completion { .. } => return source_notice(ContextSource::Completion),
+            Source::AgentInstructions { .. } => {
+                return source_notice(ContextSource::AgentInstructions);
+            }
+            Source::SkillCatalog { .. } => return source_notice(ContextSource::SkillCatalog),
+            Source::UserSkillInvocation { .. } => {
+                return source_notice(ContextSource::UserSkillInvocation);
+            }
+            Source::RuntimeContext => return source_notice(ContextSource::RuntimeContext),
+            Source::PluginContext { .. } => return source_notice(ContextSource::PluginContext),
         };
         let (text, prompt_text, files) = claimed_content(content);
         (!text.is_empty()).then(|| Self {
@@ -538,6 +654,7 @@ impl ToolIntent {
         intent: Option<Self>,
         turn: TurnId,
         seq: u64,
+        ms: u64,
         effect: EffectId,
         result: rsi_tools_protocol::ToolResult,
     ) -> ConversationEntryView {
@@ -551,6 +668,7 @@ impl ToolIntent {
             None => (None, "tool".into(), None, None),
         };
         ConversationEntryView {
+            timestamp_ms: Some(ms),
             intent_seq,
             effect_id: Some(effect),
             tool_name: Some(name),
@@ -639,6 +757,44 @@ impl ConversationHistoryPage {
         }
     }
 
+    fn settled(
+        &mut self,
+        turn_id: TurnId,
+        seq: u64,
+        ms: u64,
+        effect_id: EffectId,
+        purpose: ModelEventPurpose,
+        attempt: &rsi_agent_session_protocol::ModelAttemptLog,
+    ) {
+        let mut entry = if purpose == ModelEventPurpose::Conversation {
+            self.last_settled_seq = Some(seq);
+            ConversationEntryView::answer(&turn_id, seq, ms, effect_id, attempt)
+        } else {
+            None
+        };
+        if let Some(retry) = attempt.scheduled_retry() {
+            let notice = ConversationNotice::Retry {
+                number: retry.number,
+                delay_ms: retry.delay_ms,
+            };
+            if let Some(reply) = &mut entry {
+                reply.notice = Some(notice);
+            } else {
+                entry = Some(ConversationEntryView::system(
+                    turn_id.clone(),
+                    seq,
+                    ms,
+                    notice,
+                ));
+            }
+        }
+        self.entries.extend(entry);
+        self.turn_usage
+            .entry(turn_id)
+            .or_default()
+            .settle(attempt.usage());
+    }
+
     fn project(&mut self, facts: Vec<rsi_agent_session_protocol::SessionFact>) {
         let mut tool_intents = HashMap::new();
         for fact in facts {
@@ -676,79 +832,6 @@ impl ConversationHistoryPage {
                         &turn_id, seq, ms, source, content,
                     ));
                 }
-                SessionFactBody::StepInputsPrepared {
-                    turn_id, decision, ..
-                } if decision.authored_content().next().is_some() => {
-                    self.entries.push(ConversationEntryView::system(
-                        turn_id,
-                        seq,
-                        ms,
-                        ConversationNotice::Context,
-                    ));
-                }
-                SessionFactBody::StepPrepared {
-                    turn_id,
-                    prompt: Some(prompt),
-                    ..
-                } if !prompt.sections().is_empty() => {
-                    self.entries.push(ConversationEntryView::system(
-                        turn_id,
-                        seq,
-                        ms,
-                        ConversationNotice::SystemPrompt,
-                    ));
-                }
-                SessionFactBody::StepEnded {
-                    turn_id,
-                    outcome: StepOutcome::MaxTokens,
-                    ..
-                } => {
-                    self.entries.push(ConversationEntryView::system(
-                        turn_id,
-                        seq,
-                        ms,
-                        ConversationNotice::MaxTokens,
-                    ));
-                }
-                SessionFactBody::ContextCompactionInstalled {
-                    turn_id,
-                    settlement_seq,
-                    ..
-                } => {
-                    self.entries.push(ConversationEntryView::system(
-                        turn_id,
-                        seq,
-                        ms,
-                        ConversationNotice::Compaction {
-                            summary_seq: settlement_seq,
-                        },
-                    ));
-                }
-                SessionFactBody::PluginContextCompacted { turn_id, .. } => {
-                    self.entries.push(ConversationEntryView::system(
-                        turn_id,
-                        seq,
-                        ms,
-                        ConversationNotice::PluginCompaction,
-                    ));
-                }
-                SessionFactBody::ManualCompaction {
-                    event: ManualCompactionEvent::Settled { attempt },
-                    ..
-                } => {
-                    self.entries.push(ConversationEntryView {
-                        is_error: matches!(
-                            attempt.terminal(),
-                            rsi_ai_protocol::LanguageEvent::Failed { .. }
-                        ),
-                        ..ConversationEntryView::system(
-                            None,
-                            seq,
-                            ms,
-                            ConversationNotice::CompactCommand,
-                        )
-                    });
-                }
                 SessionFactBody::ModelStarted { turn_id, .. } => {
                     self.turn_usage.entry(turn_id).or_default().started += 1;
                 }
@@ -758,33 +841,7 @@ impl ConversationHistoryPage {
                     attempt,
                     purpose,
                 } => {
-                    let mut entry = if purpose == ModelEventPurpose::Conversation {
-                        self.last_settled_seq = Some(seq);
-                        ConversationEntryView::answer(&turn_id, seq, ms, effect_id, &attempt)
-                    } else {
-                        None
-                    };
-                    if let Some(retry) = attempt.scheduled_retry() {
-                        let notice = ConversationNotice::Retry {
-                            number: retry.number,
-                            delay_ms: retry.delay_ms,
-                        };
-                        if let Some(reply) = &mut entry {
-                            reply.notice = Some(notice);
-                        } else {
-                            entry = Some(ConversationEntryView::system(
-                                turn_id.clone(),
-                                seq,
-                                ms,
-                                notice,
-                            ));
-                        }
-                    }
-                    self.entries.extend(entry);
-                    self.turn_usage
-                        .entry(turn_id)
-                        .or_default()
-                        .settle(attempt.usage());
+                    self.settled(turn_id, seq, ms, effect_id, purpose, &attempt);
                 }
                 SessionFactBody::ToolIntent {
                     turn_id,
@@ -808,7 +865,7 @@ impl ConversationHistoryPage {
                     let key = (turn_id, effect_id);
                     let intent = tool_intents.remove(&key);
                     self.entries
-                        .push(ToolIntent::result(intent, key.0, seq, key.1, result));
+                        .push(ToolIntent::result(intent, key.0, seq, ms, key.1, result));
                 }
                 SessionFactBody::TurnTerminal {
                     turn_id, outcome, ..
@@ -818,7 +875,9 @@ impl ConversationHistoryPage {
                     self.turn_usage.entry(turn_id).or_default().end =
                         Some(ConversationTurnEnd::from_outcome(outcome, ms));
                 }
-                _ => {}
+                other => self
+                    .entries
+                    .extend(ConversationEntryView::notice(other, seq, ms)),
             }
         }
         self.unmatched_tool_intents = tool_intents
@@ -1044,6 +1103,27 @@ mod tests {
         assert_eq!(decoded, page);
     }
 
+    #[test]
+    fn context_identifies_the_input_without_retaining_its_body_or_identity() {
+        let row = ConversationEntryView::claimed(
+            &TurnId::new("turn").unwrap(),
+            42,
+            17,
+            InputMessageSource::SkillCatalog {
+                sha256: "a".repeat(64),
+            },
+            vec![AgentMessageContent::Text {
+                text: "available skills".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(row.timestamp_ms, Some(17));
+        assert!(row.text.is_empty());
+        assert_eq!(
+            serde_json::to_value(row.notice).unwrap(),
+            json!({"kind":"context","source":"skill_catalog"})
+        );
+    }
     #[test]
     fn single_text_moves_the_body_and_separate_blocks_keep_the_original_prompt() {
         let text = "original".to_owned();
@@ -1283,6 +1363,7 @@ mod tests {
             })
         };
         assert_eq!((entry.intent_seq, entry.fact_seq), (Some(1), 3));
+        assert_eq!(entry.timestamp_ms, Some(3));
         assert_eq!(entry.subcall, origin(1));
         assert!(entry.is_error);
         assert_eq!(entry.tool_name.as_deref(), Some("read_file"));

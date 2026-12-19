@@ -163,7 +163,7 @@ attempt outside the transcript
 needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
 the original event boundary. Initial conversation opens and earlier-page loads request the
-server-derived [`session/conversation-history/13/read`](../../../crates/rsi/session-api/README.md)
+server-derived [`session/conversation-history/14/read`](../../../crates/rsi/session-api/README.md)
 projection. Selecting a Session starts its history read before publishing
 the pending view, including when opened by keyboard. The selected view
 publishes loaded history only after the reply. Browsing the directory,

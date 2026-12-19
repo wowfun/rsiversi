@@ -197,6 +197,15 @@ export async function startConversation(options) {
         assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation' || surface === 'todo-and-plan') return;
+        if (surface === 'trajectory') {
+          const tab = page.getByRole('tab', {name:/^(Trajectory|轨迹)$/});
+          await tab.click();
+          const row = native ? '.rsi-transcript[aria-labelledby="rsi-tab-trajectory"] article[data-entry-id]'
+            : '[data-trajectory-scroll] tr[data-trajectory-row-key]';
+          await page.locator(row).filter({hasText:seed}).first().waitFor();
+          assert.equal(await tab.getAttribute('aria-selected'), 'true');
+          return;
+        }
         if (surface === 'session-panel' || surface === 'agent-team') {
           await showPanel(page, native);
           if (tool) await page.locator('[data-session-panel]').getByText(task.subject, {exact:true}).waitFor();

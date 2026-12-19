@@ -3,7 +3,7 @@ import { fixtureReply } from '../web-product/service.mjs';
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 
 export async function nativeHistory(page, target, before) {
-  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 13, 'read',
+  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 14, 'read',
     { target, input: { before: before ?? null, limit: 128, include_inherited: false } });
   assert.equal(response.status, 200);
   assert.equal(response.body.target, target);
@@ -47,8 +47,10 @@ async function verifyEntries(remaining, readPage, check) {
     cursor ??= page.cursor;
     assert(Number.isSafeInteger(cursor) && page.cursor === cursor, 'history cursor changed');
     for (let i = page.entries.length - 1; i >= 0; i--) {
+      const entry = page.entries[i];
+      if (entry.role === 'system' && (entry.notice?.kind === 'context' || entry.notice?.kind === 'system_prompt')) continue;
       assert(remaining > 0, 'unexpected conversation message');
-      check(--remaining, page.entries[i]);
+      check(--remaining, entry);
     }
     if (page.next == null) break;
     assert(page.next < (before ?? cursor + 1), 'history cursor did not move backwards');

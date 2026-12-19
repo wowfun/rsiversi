@@ -30,13 +30,22 @@ export function planCard(doc: Document, plan: {seq:number; title:string}, show: 
   return button;
 }
 
+export function noticeLabel({notice, isError}:ConversationEntry) {
+  if (!notice) return "";
+  switch (notice.kind) {
+    case "context": return t("history.source." + notice.source);
+    case "retry": return t("history.retry", {number:notice.number, delay:notice.delay_ms / 1000});
+    case "compact_command": if (isError) return t("history.compactFailed");
+  }
+  return t("history." + notice.kind);
+}
+
 export function renderNotice(container: HTMLElement, entry: ConversationEntry, show?: OpenHistory) {
   const {notice, factSeq} = entry;
   if (!notice) return;
   const type = notice.kind;
   const doc = container.ownerDocument;
-  const label = type === "retry" ? t("history.retry", {number:notice.number, delay:notice.delay_ms / 1000})
-    : type === "compact_command" && entry.isError ? t("history.compactFailed") : t("history." + type);
+  const label = noticeLabel(entry);
   let node: HTMLElement;
   if (!show || !factSeq || type === "max_tokens" || type === "retry" || entry.isError) {
     node = doc.createElement("small");

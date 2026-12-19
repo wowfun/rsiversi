@@ -1,3 +1,4 @@
+import { createTrajectoryView, matchesTrajectory, mountRecord } from "../features/conversation/trajectory-view.ts";
 import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
@@ -5,7 +6,7 @@ import { createFileActions, fileMentions, renderPresentedFiles, type PresentedFi
 import { mountPresentations } from "./presentations.ts";
 import { changedFilesCard, showComparisonCounts, showTotals } from "../features/conversation/changed-files-card.ts";
 import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts";
-import { mountHistoryDocument, planCard, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
+import { mountHistoryDocument, planCard, noticeLabel, renderNotice, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createInspectorTabs, inspectorKey, mountInspectorGuide } from "./inspector-tabs.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
@@ -139,14 +140,6 @@ export interface MountedWorkbench {
   dock: ReturnType<typeof createDockStore>;
   bridge: DesktopBridgeClient;
   dispose(): void;
-}
-
-function matchesTrajectory(entry: ConversationEntry, query: RegExp): boolean {
-  if (query.test(entry.text) || (entry.reasoning && query.test(entry.reasoning))
-    || (entry.toolName && query.test(entry.toolName))) return true;
-  const content = entry.toolResult?.content;
-  return Array.isArray(content) && content.some(block => block?.type === "text"
-    && typeof block.text === "string" && query.test(block.text));
 }
 
 export function mountWorkbenchApp(
@@ -321,7 +314,7 @@ export function mountWorkbenchApp(
   trajectoryFilter.setAttribute("aria-controls", transcript.id);
   const filterStatus = doc.createElement("span");
   filterStatus.setAttribute("role", "status");
-  trajectoryTools.append(trajectoryFilter, filterStatus);
+  let trajectory: ReturnType<typeof createTrajectoryView> | undefined;
   let trajectoryQuery: RegExp | undefined;
 
   const surfaceStrip = doc.createElement("section");
@@ -861,7 +854,9 @@ export function mountWorkbenchApp(
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
     interactionZone);
   function syncStatistics() {
-    statistics.update(displayedChat, activeTelemetry,
+    const state = controller.store.getSnapshot();
+    const session = !transcript.hidden && trajectory && !isBlank(state) ? state.activeSessionId : displayedChat;
+    statistics.update(session, activeTelemetry,
       controller.preferences.displayStore.getSnapshot().performance_usage);
   }
   const frame = doc.createElement("div");
@@ -2348,6 +2343,7 @@ export function mountWorkbenchApp(
 
   type TranscriptRow = MessageRow & {
     inherited?: boolean;
+    record?: ReturnType<typeof mountRecord>;
     outcome?: HTMLElement;
     hydrated?: boolean;
     showReasoning?: boolean;
@@ -2362,7 +2358,7 @@ export function mountWorkbenchApp(
   const expandedOnEviction = new WeakSet<ConversationEntry>();
   const addRecordToggle = (row: TranscriptRow, entry: ConversationEntry, toggle?: HTMLButtonElement) => {
     if (entry.role === "tool") return;
-    const article = row.el;
+    const article = row.record?.main ?? row.el;
     if (!toggle) {
       toggle = doc.createElement("button");
       toggle.className = "rsi-record-toggle";
@@ -2392,7 +2388,7 @@ export function mountWorkbenchApp(
         ({ prefix, continued } = userTextRenderer.prefix(entry.text, limit));
       }
     } else if (!entry.text) {
-      const source = entry.reasoning || "";
+      const source = entry.notice ? noticeLabel(entry) : (entry.reasoning || "");
       prefix = source.slice(0, limit);
       continued = source.length > limit;
     } else if (row.hydrated) {
@@ -2409,7 +2405,8 @@ export function mountWorkbenchApp(
       prefix = source.slice(0, limit);
       continued = source.length > limit;
     }
-    const role = t(`trajectory.${entry.role}`);
+    const role = t("trajectory." + (entry.notice?.kind === "context" ? "context" : entry.role));
+    (toggle.firstElementChild as HTMLElement).dataset.short = role[0];
     toggle.firstElementChild!.textContent = entry.imported ? `${role} · ${t("history.imported")}` : role;
     toggle.lastElementChild!.textContent = prefix.replace(/[\uD800-\uDBFF]$/u, "").replace(/\s+/gu, " ").trim() + (continued ? "…" : "");
     article.prepend(toggle);
@@ -2430,7 +2427,8 @@ export function mountWorkbenchApp(
     }
     const {details, update} = row.reasoning ??= reasoningBlock(
       row, slots, composition.handles["conversation.chat.reasoning.body"], copyText);
-    if (details.parentNode !== row.el) row.el.insertBefore(details, row.bodyEl!);
+    const host = row.record?.main ?? row.el;
+    if (details.parentNode !== host) host.insertBefore(details, row.bodyEl!);
     update();
   }
 
@@ -2440,7 +2438,7 @@ export function mountWorkbenchApp(
     body.dataset.textInteractionSource = "true";
     row.bodyEl = body;
     row.needsMarkdown = false;
-    row.el.append(body);
+    (row.record?.main ?? row.el).append(body);
     return body;
   }
 
@@ -2526,13 +2524,13 @@ export function mountWorkbenchApp(
       }
       streamedBody = row.bodyEl;
     }
-    const article = row.el;
-    article.className = `rsi-entry rsi-entry-${entry.role}`;
-    article.dataset.entryId = entry.id;
+    const article = row.record?.main ?? row.el;
+    row.el.className = `rsi-entry rsi-entry-${entry.role}`;
+    row.el.dataset.entryId = entry.id;
     if (entry.turnId) {
-      article.dataset.turnId = entry.turnId;
+      row.el.dataset.turnId = entry.turnId;
     } else {
-      delete article.dataset.turnId;
+      delete row.el.dataset.turnId;
     }
 
     if (streaming) {
@@ -2585,7 +2583,7 @@ export function mountWorkbenchApp(
       article.append(actions);
     } else if (entry.role === "tool") {
       row.tool = createToolDisclosure(doc, entry,
-        composition.handles["tool.call.toolview"], controller.recordedToolFor(entry),
+        composition.handles["tool.call.toolview"], row.inherited ? undefined : controller.recordedToolFor(entry),
         composition.handles["tool.call.images"], entry.toolName === "todo_write" && !row.inherited
           ? () => previousTodos(entry, controller.store.getSnapshot()) : undefined);
       row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
@@ -2635,6 +2633,14 @@ export function mountWorkbenchApp(
       row.actions = actions;
       article.appendChild(actions);
     }
+    if (row.actions && !entry.streaming) {
+      const inspect = messageAction("list",t("trajectory.jump"),() => {
+        controller.store.setState(s => ({...s,viewMode:"trajectory"}));
+        revealRecord({entry, inherited:!!row.inherited},true);
+      });
+      inspect.dataset.action = "inspect-trajectory";
+      row.actions.append(inspect);
+    }
     if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
     if (toggleFocused && toggle?.isConnected) toggle.focus({ preventScroll: true });
     if (focusedAction) {
@@ -2662,7 +2668,10 @@ export function mountWorkbenchApp(
     const clearRows = () => {
       userTextRenderer.conceal(root);
       messages?.clearTurns();
-      for (const row of reconciledEntries.values()) releaseMessage(row);
+      for (const row of reconciledEntries.values()) {
+        row.record?.remove();
+        releaseMessage(row);
+      }
       reconciledEntries.clear();
     };
     let previous: ConversationEntry[] | undefined;
@@ -2801,8 +2810,13 @@ export function mountWorkbenchApp(
       root.classList.toggle("rsi-compact-work", mode === "chat" && policy.viewMode === "compact");
       if (mode === "trajectory") {
         lastTurns = [];
-        const query = activeQuery;
-        return query ? entries.filter(entry => matchesTrajectory(entry, query)) : entries;
+        root.setAttribute("role","table");
+        root.setAttribute("aria-label",t("view.trajectory"));
+        return trajectory!.project(entries, !ownHistory, lastRunning, activeQuery);
+      }
+      if (root.hasAttribute("role")) {
+        root.removeAttribute("role");
+        root.removeAttribute("aria-label");
       }
       const previousTurns = lastTurns;
       lastTurns = assembleConversationTurns(entries, previous);
@@ -2890,7 +2904,7 @@ export function mountWorkbenchApp(
       host: root,
       getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
-        if (mode === "trajectory" || !("kind" in item)) return 37;
+        if (mode === "trajectory" || !("kind" in item)) return coarsePointer.matches ? 45 : 30;
         if (item.kind === "action-card") return 150;
         if (item.kind === "turn-tail") return item.tail.files ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
@@ -2911,6 +2925,8 @@ export function mountWorkbenchApp(
           const row = reconciledEntries.get(el.dataset.entryId);
           if (row) {
             if (row.entry.role === "user") row.restoreMasks = userTextRenderer.conceal(el, filtering);
+            row.record?.remove();
+            row.record = undefined;
             releaseMessage(row);
           }
         }
@@ -2953,6 +2969,11 @@ export function mountWorkbenchApp(
         const existing = reconciledEntries.get(entry.id);
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry, inherited:!ownHistory};
         const el = row.el;
+        const info = mode === "trajectory" ? trajectory!.row(entry,!ownHistory) : undefined;
+        if (row.record && (mode !== "trajectory" || row.entry !== entry || row.renderedLocale !== activeLocale)) {
+          row.record.remove();
+          row.record = undefined;
+        }
         if (existing) {
           if (!existingEl) {
             reconciledEntries.delete(entry.id);
@@ -3028,6 +3049,11 @@ export function mountWorkbenchApp(
         if (messages) messages.render(row);
         else if (row.needsMarkdown && row.bodyEl) renderAssistant(row);
         else if (entry.role === "user" && !row.userContent && row.bodyEl) renderUser(row, false);
+        if (mode === "trajectory") {
+          if (row.record) row.record.update(info);
+          else row.record = mountRecord(el,entry,info,controller,!ownHistory);
+          if (row.tool) trajectory!.applyCalls(entry,row.tool.element);
+        }
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", !!item?.nested);
           if (item?.nested) el.style.setProperty("--depth", String(item.nested));
@@ -3050,7 +3076,7 @@ export function mountWorkbenchApp(
         const state = controller.store.getSnapshot();
         const running = ownHistory && state.activeSessionRunning
           && entries.at(-1)?.turnId !== state.lastTerminalTurn;
-        const foldChanged = mode === "chat" && (previousFoldRev !== foldRevision || lastRunning !== running);
+        const foldChanged = previousFoldRev !== foldRevision || lastRunning !== running;
         lastRunning = running;
         if (layoutOpts?.resetMeasurements) {
           virtualList.clearMeasurements();
@@ -3122,6 +3148,18 @@ export function mountWorkbenchApp(
     };
   };
   const durableRows = makeTranscriptRows("current");
+
+  function revealRecord({entry,inherited}:{entry:ConversationEntry; inherited:boolean}, focus:boolean) {
+    const rows = inherited ? inheritedHistory?.rows : durableRows;
+    const el = rows?.scrollToKey(entry.id, "start");
+    const toggle = el?.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-tool-result > summary");
+    if (!el || !toggle) return;
+    if (focus) {
+      if (toggle.getAttribute("aria-expanded") === "false" || toggle.parentElement?.matches("details:not([open])")) toggle.click();
+      toggle.focus({preventScroll:true});
+    }
+    el.scrollIntoView({block:"nearest"});
+  }
   const flowHost = doc.createElement("div");
   flowHost.hidden = true;
   transcript.append(flowHost, durableRows.root, surfaceStrip);
@@ -3149,6 +3187,7 @@ export function mountWorkbenchApp(
     earlierHistory.hidden = hideEarlier;
     earlierHistory.ariaDisabled = String(state.loadingEarlierHistory);
     trajectoryTools.hidden = transcript.hidden || !state.activeSessionId || state.viewMode !== "trajectory";
+    conversationBody.classList.toggle("rsi-tracing", !trajectoryTools.hidden);
     if (!transcript.hidden && trajectoryTools.hidden && trajectoryFilter.value) {
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
@@ -3225,6 +3264,8 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     const sessionChanged = previousTranscriptSessionId !== state.activeSessionId;
     if (sessionChanged) {
+      trajectory?.dispose();
+      trajectory = undefined;
       previousTranscriptSessionId = state.activeSessionId;
       nativeOffset = undefined;
       pendingSessionOpenAnchor = true;
@@ -3236,9 +3277,20 @@ export function mountWorkbenchApp(
     if (modeChanged) {
       clearCommandView();
       quotePreview.dismiss();
+      if (statistics.popup.matches(":popover-open")) statistics.popup.hidePopover();
     }
     if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
+    if (trajectory && (modeChanged || localeChanged)) {
+      trajectory.dispose();
+      trajectory = undefined;
+    }
+    if (state.viewMode === "trajectory") trajectory ??= createTrajectoryView(
+      trajectoryTools,trajectoryFilter,filterStatus,transcript,controller,revealRecord,() => {
+        foldRevision++;
+        renderTranscript(false,false,true);
+      },
+    );
     if (nativeOffset !== undefined && !flowSource) {
       transcript.scrollTop = nativeOffset;
       nativeOffset = undefined;
@@ -3257,8 +3309,6 @@ export function mountWorkbenchApp(
     if (controlsChanged) syncHistoryControls(state);
     if (localeChanged) {
       earlierHistory.textContent = t("history.earlier");
-      trajectoryFilter.placeholder = t("trajectory.filter");
-      trajectoryFilter.setAttribute("aria-label", trajectoryFilter.placeholder);
     }
     const empty = isBlank(state);
     if (empty) {
@@ -3280,8 +3330,8 @@ export function mountWorkbenchApp(
       if (!chat) durableRows.messages?.show(empty ? undefined : state.viewMode);
       chatFlow?.show(chat !== null);
       readingWidth.setActive(chat !== null);
-      syncStatistics();
     }
+    if (changed || modeChanged || sessionChanged) syncStatistics();
     if (flowSource) {
       if (sessionChanged) releasePreviousSession();
       return;
@@ -3316,6 +3366,7 @@ export function mountWorkbenchApp(
       renderedThrough = state.completedThrough;
       scheduleReading();
     }
+    trajectory?.sync(!!inheritedHistory);
     const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
@@ -3350,13 +3401,14 @@ export function mountWorkbenchApp(
     clearCommandView();
     quotePreview.dismiss();
     trajectoryTools.hidden = true;
+    conversationBody.classList.remove("rsi-tracing");
     durableRows.messages?.show();
     if (displayedChat !== null) {
       displayedChat = null;
       chatFlow?.show(false);
       readingWidth.setActive(false);
-      syncStatistics();
     }
+    syncStatistics();
     lastDurableTurns = [];
     turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), false);
     showHome();
@@ -4861,6 +4913,7 @@ export function mountWorkbenchApp(
       panelAbort?.abort();
       extensions?.close();
       clocks.dispose();
+      trajectory?.dispose();
       inheritedHistory?.rows.dispose();
       durableRows.dispose();
       historySearch?.dispose();

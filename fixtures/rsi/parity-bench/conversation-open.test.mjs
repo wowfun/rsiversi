@@ -23,6 +23,16 @@ test('committed history can split a pair across pages and include metadata-only 
   assert.deepEqual(result, { verified_turns: 2, durable_seq: 15 });
 });
 
+test('context and prompt notices do not consume seeded positions or excuse a missing message', async () => {
+  const notice = kind => ({role:'system',text:'',notice:{kind}});
+  const verify = rows => verifyStoredTurns(prompts, async () => ({cursor:15, entries:rows}));
+  const context = notice('context');
+  const complete = [first,context,notice('system_prompt'),reply,last,context,answer];
+  assert.equal((await verify(complete)).verified_turns,2);
+  await assert.rejects(verify(complete.filter(entry => entry !== reply)), /conversation/);
+  await assert.rejects(verify([...complete,notice('retry')]), /conversation/);
+});
+
 test('wrong, duplicated or missing committed messages and invalid cursors fail verification', async () => {
   for (const entries of [[last, answer], [last, answer, first, reply], [first, reply, last, reply],
     [first, reply, last, { ...answer, role: 'user' }], [first, first, reply, last, answer]]) {

@@ -309,8 +309,12 @@ export interface RecordedToolResult {
   raw: {text:string; more:boolean};
 }
 
+type ContextSource = "command" | "program" | "application" | "continuation" | "agent" | "completion"
+  | "agent_instructions" | "skill_catalog" | "user_skill_invocation" | "runtime_context" | "plugin_context" | "step_inputs";
+
 export type ConversationNotice =
-  | {kind:"context" | "system_prompt" | "plugin_compaction" | "compact_command" | "max_tokens"}
+  | {kind:"context"; source:ContextSource}
+  | {kind:"system_prompt" | "plugin_compaction" | "compact_command" | "max_tokens"}
   | {kind:"compaction"; summary_seq:number}
   | {kind:"retry"; number:number; delay_ms:number};
 
@@ -523,7 +527,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/75";
+export const SESSION_API = "rsi-session-api/76";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -624,8 +628,8 @@ function projectConversationFact(
     }
   } else if (kind === "input_message_claimed" && Array.isArray(factBody.content)) {
     sawTurnAccepted = true;
-    const source = factBody.source as {type?: string; message_id?: string} | undefined;
-    if (source?.type === "human") {
+    const source = factBody.source as {type: ContextSource | "human"; message_id?: string};
+    if (source.type === "human") {
       messageId = source.message_id;
       let joined: string | undefined;
       let promptText: string | undefined;
@@ -657,10 +661,10 @@ function projectConversationFact(
         };
       }
     }
-    else entry = system({kind:"context"});
+    else entry = system({kind:"context", source:source.type});
   } else if (kind === "step_inputs_prepared") {
     const decision = factBody.decision as {messages?:{kind:string}[]};
-    if (decision.messages?.some(item => item.kind !== "claimed")) entry = system({kind:"context"});
+    if (decision.messages?.some(item => item.kind !== "claimed")) entry = system({kind:"context", source:"step_inputs"});
   } else if (kind === "step_prepared") {
     const prompt = factBody.prompt as {sections:unknown[]} | null;
     if (prompt?.sections.length) entry = system({kind:"system_prompt"});
@@ -748,7 +752,7 @@ function projectConversationFact(
     }
   }
 
-  if (entry && entry.role !== "tool" && typeof factWrapper.timestamp_ms === "number") {
+  if (entry && typeof factWrapper.timestamp_ms === "number") {
     entry.timestampMs = factWrapper.timestamp_ms;
   }
   return { sawTurnAccepted, failureCode, kind, turnId, messageId, settledId, entry };
@@ -2131,7 +2135,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/13/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/14/read`,
       {
         target: sessionId,
         input: {
